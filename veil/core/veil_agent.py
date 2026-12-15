@@ -206,6 +206,7 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
         'tools': tools_line,
         'voice': voice_line,
         'capabilities': capability_line,
+        'maintenance': '',  # Retired placeholder in saved system.facts overrides.
     })
     changing = (f'Local time: {stamp} ({weekday}).\n'
                 + budget.context_line(stamp, cfg.id))

@@ -2,9 +2,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from tests.timeline_support import timeline_payload, without_time
+from veil import prompts
+from veil.prompts.store import PromptStore
 from veil.core.veil_agent import Budget, Character, Chat, Store, history_keep, parse_cache_usage, self_facts
 
 
@@ -52,6 +54,20 @@ class CacheOrderTests(unittest.TestCase):
         self.assertEqual(left, right)
         self.assertNotIn('Collapsed tool groups', left)
         self.assertNotIn('Expanded browser', right)
+
+    def test_saved_system_facts_can_keep_retired_maintenance_placeholder(self):
+        overrides = Path(self.temp.name) / 'instructions'
+        overrides.mkdir()
+        saved = overrides / 'system.facts.md'
+        old = b'Custom facts for {name}. {maintenance}Keep my wording.'
+        saved.write_bytes(old)
+
+        with patch.object(prompts, '_store', PromptStore(prompts.DEFAULTS, overrides)):
+            self.chat.send('hello')
+
+        self.assertIn('Custom facts for "Example". Keep my wording.',
+                      [message['content'] for message in self.sent[-1] if message['role'] == 'system'])
+        self.assertEqual(saved.read_bytes(), old)
 
     def test_recalled_memory_does_not_break_the_prefix(self):
         memory = Mock()
