@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from veil.core.agent_types import UserError, now
 from veil.tools.host_execution import run_host_command
-from veil.tools.tool_access import current_execution_task, current_host_work
+from veil.tools.tool_access import current_execution_task, current_host_work, current_subagent_id
 
 ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'launch_failed', 'timed_out')
@@ -82,8 +82,11 @@ class HostJobs:
         if not cwd.is_dir():
             raise ValueError(f'Working directory is not a folder: {cwd}')
         job = 'host-' + uuid4().hex[:16]
+        sub_id = current_subagent_id()
         data = dict(job_id=job, execution_task_id=task, cwd=str(cwd), started_at=now(),
                     status='running', exit_code=None)
+        if sub_id:
+            data['subagent_id'] = sub_id
         cancel = threading.Event()
         with self.lock:
             if should_stop and should_stop():
@@ -92,7 +95,7 @@ class HostJobs:
             self._save(data)
             self.active[job] = cancel
             self.resumable = {key: pair for key, pair in self.resumable.items() if pair[1].valid(self.root.parent.name)}
-            if (work := current_host_work()) and work.valid(self.root.parent.name):
+            if not sub_id and (work := current_host_work()) and work.valid(self.root.parent.name):
                 self.resumable[job] = (task, work)
             thread = threading.Thread(target=self._run, args=(dict(data), command, cwd, timeout, cancel),
                                       daemon=True, name=job)
@@ -155,6 +158,14 @@ class HostJobs:
 
     def _notify(self, data):
         job = data['job_id']
+        if data.get('subagent_id'):
+            with self.lock:
+                try:
+                    self._save(dict(data, notified=True))
+                    self.last_results.pop(job, None)
+                except OSError:
+                    LOG.exception('Could not finalize subagent child job %s', job)
+            return
         try:
             self.notices.add(f"Host job {job} {data['status']}. Use long_task_status with job_id for results.",
                              kind='host_job', execution_task_id=data['execution_task_id'], notice_id=job)
@@ -187,6 +198,23 @@ class HostJobs:
                 with self.lock:
                     self.claimed_resumes.pop(claim)
 
+    def stop_for_subagent(self, sub_id):
+        if not sub_id:
+            return False
+        stopped = False
+        with self.lock:
+            for job, cancel in list(self.active.items()):
+                data = self._record(job)
+                if data and data.get('subagent_id') == sub_id:
+                    cancel.set()
+                    data.update(status='stopping')
+                    try:
+                        self._save(data)
+                    except OSError:
+                        pass
+                    stopped = True
+        return stopped
+
     def stop_all(self):
         with self.lock:
             for _, work in self.resumable.values():
@@ -215,7 +243,7 @@ class HostJobs:
         next_offset = end if capped and end >= size else end - len(decoder.getstate()[0])
         return text, next_offset, capped
 
-    def control(self, args, *, owner):
+    def control(self, args, *, owner, subagent_id=''):
         action, job = args.get('action', 'status'), args.get('job_id')
         if action == 'list' and set(args) == {'action'} and owner:
             return json.dumps([{k: row.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')}
@@ -228,7 +256,8 @@ class HostJobs:
             data = self._record(job)
             same_task = bool(current_execution_task() and data and
                              data['execution_task_id'] == current_execution_task())
-            if not data or not (owner or (same_task and action != 'stop')):
+            same_sub = bool(subagent_id and data and data.get('subagent_id') == subagent_id)
+            if not data or not (owner or same_sub or (same_task and action != 'stop')):
                 return 'Unknown or unavailable job.', '被拒绝', job
             if action == 'stop':
                 self.resumable.pop(job, None)

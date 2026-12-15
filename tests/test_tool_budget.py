@@ -12,10 +12,10 @@ from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZ
                          group_of, groups_named, inventory)
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
-PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'lab', 'self',
+PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.integrations.browser_tools', 'veil.life.life_records',
+SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.integrations.browser_tools', 'veil.life.life_records',
                   'veil.tools.host_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
                   'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
@@ -68,13 +68,15 @@ class RegistryTests(unittest.TestCase):
     def test_retired_agent_runtimes_and_file_approval_tools_are_not_registered(self):
         grouped = {name for names in GROUP_TOOL_NAMES.values() for name in names}
         retired = {
-            'workbench', 'maintenance', 'run_lab_python',
+            'workbench', 'maintenance', 'run_lab_python', 'delegate',
             'windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
             'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
             'desktop_tidy_apply', 'desktop_tidy_revert',
         }
         self.assertTrue(retired.isdisjoint(ALWAYS_ON | grouped))
         self.assertNotIn('desktop_files', GROUP_TOOL_NAMES)
+        self.assertNotIn('build', GROUP_TOOL_NAMES)
+        self.assertIn('subagent', ALWAYS_ON)
 
     def test_new_tools_and_new_services_are_not_carried_on_every_request(self):
         self.assertEqual(effective_group('brand_new_tool', PETER_GROUPS), 'other')
@@ -168,7 +170,7 @@ tool_groups = [{groups}]
 
         root = Path(self.tmp.name)
         file = root / 'characters' / 'test' / 'character.toml'
-        old = file.read_text(encoding='utf-8').replace('tool_groups = [', 'tool_groups = ["desktop_files", ')
+        old = file.read_text(encoding='utf-8').replace('tool_groups = [', 'tool_groups = ["desktop_files", "build", ')
         file.write_text(old, encoding='utf-8')
         self.assertEqual(load_character(root, 'test').tools['tool_groups'], PETER_GROUPS)
 

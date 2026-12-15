@@ -1,5 +1,7 @@
 # 当前待验收清单
 
+P6 v7 D 候选（未部署）：已在隔离目录 + 真实 `web_agent` HTTP 入口（`/api/send`、`/api/events`）+ 真实 `deepseek-chat` 模型完成端到端验收：同一轮同时派两个并行子 Agent（`research` 查资料 + `fix-proj` 修复 workspace 外真实 Windows 测试项目）；中途发消息 Peter 立即正常回复且两子任务继续运行未暂停或重跑；停掉 `research` 后其进程树立即终止且不授予续跑权限，`fix-proj` 照常完成 `unittest` 失败→改代码→重跑 `exit_code: 0`（零审批），完成后自动唤醒主对话收回实际测试结果并汇报；验证自主触发/系统事件不可启动子 Agent、`host_execution=false` 角色与 `mode=readonly` 均不可扩权；用量记入共享账本，重启标中断不重放，旧 `delegate_agent.py` 与 `delegate` 工具已彻底删除。待 Lan 亲自体验验收并决定合并部署。
+
 P6 v7 C2 候选（未部署）：旧 `windows_files`、`desktop_list`/扫描、`desktop_tidy_*`、`desktop_create_file`、`desktop_read_*`、`desktop_move_to_trash`、`desktop_files` 分组及 `/api/desktop-tidy/revert` 固定清单审批与 UI 已彻底清退；新增通用宿主看图工具 `read_image`（按需展开“桌面控制”后，把本地图片送入模型视觉输入）并保留历史 `desktop_tidy_runs.jsonl` 独立恢复脚本 `scripts/restore_legacy_tidy.py`。待 Lan 体验验收：首轮工具清单无旧文件/审批入口；普通目录读、改、删、整理与恢复全程无逐文件审批卡；发图/让 Peter 看本地图片能真正看见画面内容；预算、自主次数审批和手机通知照常；A/B 后台任务无回归。
 
 历史桌面整理：在仓库根目录运行 `python scripts/restore_legacy_tidy.py --role peter --list`。选中记录后用 `--tidy-id <ID> --dry-run` 预览，确认后改用 `--apply`。脚本只恢复文件且不覆盖现有文件；如果结果还列出 `desktop_icon_snapshot_to_restore`，可把该 ID 交给 Peter，用现有 `restore_desktop_layout` 恢复图标位置。

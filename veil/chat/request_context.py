@@ -629,6 +629,9 @@ def model_tool_result(name, result, state):
     if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)
+    if name == 'subagent':
+        return wrap_untrusted_tool_data(
+            'subagent', prompts.text('safety.untrusted_subagent'), result)
     if state != '成功':
         return result
     if name.startswith('mcp__'):

@@ -77,8 +77,7 @@
         "thoughts",
         "long_tasks",
         "work_checkpoint",
-        "investigation_checkpoint",
-        "delegate_agent"
+        "investigation_checkpoint"
       ],
       "veil/life": [
         "life_state",

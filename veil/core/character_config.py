@@ -236,7 +236,8 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
         from veil.tools.tool_groups import TOOL_GROUPS
-        groups = tuple(group for group in raw_tools.get('tool_groups', ()) if group != 'desktop_files')
+        groups = tuple(group for group in raw_tools.get('tool_groups', ())
+                       if group not in ('desktop_files', 'build'))
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
             raise ValueError('tools.tool_groups may only list: ' + ', '.join(TOOL_GROUPS))
         tools['tool_groups'] = groups

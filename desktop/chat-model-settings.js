@@ -12,7 +12,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   }
   function fillModelSelect(select,view,value,followOption){
     const follow=followOption?[(()=>{const o=document.createElement('option');o.value='follow-chat';o.textContent='跟随聊天模型';return o})()]:[];
-    const optional=select.id==='use-delegate'?[(()=>{const o=document.createElement('option');o.value='';o.textContent='关闭委派';return o})()]:[];
+    const optional=select.id==='use-delegate'?[(()=>{const o=document.createElement('option');o.value='';o.textContent='跟随聊天模型';return o})()]:[];
     const placeholder=!value&&select.id!=='use-delegate'?[(()=>{const o=document.createElement('option');o.value='';o.textContent='请选择模型';o.disabled=true;return o})()]:[];
     select.replaceChildren(...optional,...placeholder,...follow,...view.models.map(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=modelName(m)+(m.key_set?'':'（没有 Key）');o.dataset.modelName=m.label||m.model;o.dataset.modelGroup=m.builtin?'内置':m.endpoint_name;o.dataset.modelNote=m.key_set?'':'未配置 Key';return o}));
     select.value=value;
@@ -205,7 +205,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       const m=data.models.models.find(x=>x.id===id);
       if(role==='glance'){add('notice',id==='follow-chat'?'已跟随聊天模型':'瞄一眼改用 '+modelName(m)+'，下一次瞄一眼生效。');return}
       if(role==='autonomy'){add('notice','自主活动改用 '+modelName(m)+'，下次自主活动起生效');return}
-      if(role==='delegate'){add('notice',id?'委派任务改用 '+modelName(m)+'。':'委派任务已关');return}
+      if(role==='delegate'){add('notice',id?'子 Agent 改用 '+modelName(m)+'。':'子 Agent 已改回跟随聊天模型');return}
       add('notice',role==='peter'?('下一句起，'+characterName()+' 用 ')+modelName(m)+'。':'记忆后台改成 '+modelName(m)+'，重启后生效');
     }catch(e){add('error','切换失败，检查 Agent 连接')}
     finally{modelsSaving=false;$('model-switch').disabled=isStopping();renderFallbacks()}
