@@ -626,7 +626,7 @@ def model_tool_result(name, result, state):
     """Preserve tool data and failures, wrapping untrusted external results."""
     if not isinstance(result, str):
         return result
-    if name in ('run_lab_python', 'tinker_in_lab', 'run_command', 'long_task_status'):
+    if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)
     if name in ('desktop_tidy_apply', 'desktop_tidy_revert', 'windows_files'):

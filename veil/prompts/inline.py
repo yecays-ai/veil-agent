@@ -39,7 +39,6 @@ PROMPT_MODULES = (
     'veil/brain/recall/recall_judge.py',
     'veil/persona/user_persona.py',
     'veil/persona/voice_style.py',
-    'veil/tools/executor_opencode.py',
     'veil/windows/windows_observer.py',
 )
 

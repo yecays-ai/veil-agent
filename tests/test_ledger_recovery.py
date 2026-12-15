@@ -109,6 +109,15 @@ class BudgetGuardTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
+    def test_upgrade_still_recovers_an_unsettled_workbench_estimate(self):
+        request_id, _ = self.budget.reserve_amount('fixture', 'm', '0.12', 'workbench-estimate')
+        self.assertEqual(self.budget.recover_interrupted(), 1)
+        settled = next(r for r in self.store.read('costs.jsonl')
+                       if r['type'] == 'settle' and r['id'] == request_id)
+        self.assertEqual(Decimal(settled['amount']), Decimal('0.12'))
+        self.assertEqual(settled['accounting'], 'workbench-estimate-recovered')
+        self.assertEqual(self.budget.recover_interrupted(), 0)
+
     def test_unverified_costs_stop_new_paid_requests_until_verified(self):
         reservation = self.budget.reserve_amount('fixture', 'm', '0.1', 'chat')
         ledger.mark_unverified(self.store.root, 'restore-reconciliation', 1, 'costs-unverified.jsonl')

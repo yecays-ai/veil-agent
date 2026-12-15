@@ -9,8 +9,6 @@ import os
 import re
 import socket
 import threading
-import secrets
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import urlsplit, unquote
 
@@ -21,7 +19,6 @@ from veil.windows.windows_interaction import DesktopInputMonitor
 BROWSER_TOOL_NAMES = frozenset({'browser'})
 MAX_BYTES = 8192
 TEXT_BYTES = 4500
-MAX_MCP_REQUEST_BYTES = 64 * 1024
 FORBIDDEN = re.compile(
     r'login|signin|signout|logout|passport|oauth|account|checkout|purchase|delete|'
     r'download|upload|publish|comment|reply|like|favorite|coin|subscribe|message|send|'
@@ -411,7 +408,7 @@ class BrowserTools:
             self.stopped = lambda: False
 
     def invoke(self, name, args, approval=None, *, should_stop=None, background=False):
-        """`background` (the workbench): never show a window, never wait on Lan's input."""
+        """`background`: never show a window, never wait on Lan's input."""
         summary = 'isolated public browser'
         if not self.enabled or name not in BROWSER_TOOL_NAMES:
             return 'Isolated browsing is unavailable for this role/platform.', '被拒绝', summary
@@ -523,162 +520,3 @@ class BrowserTools:
             # A closed instance must not look like a running worker: the next invoke starts a fresh loop.
             self.loop = None
             self.thread = None
-
-    def workbench_gateway(self, should_stop, container=False):
-        """A one-run MCP bridge.  It deliberately exposes no selectors, scripts or host paths."""
-        return BrowserWorkbenchGateway(self, should_stop, container=container)
-
-
-class BrowserWorkbenchGateway:
-    """Task-local Streamable HTTP MCP service for the already-isolated public browser."""
-    def __init__(self, browser, should_stop, *, container=False):
-        self.browser = browser
-        self.should_stop = should_stop
-        self.token = secrets.token_urlsafe(24)
-        self.host = '0.0.0.0' if container else '127.0.0.1'
-        self.server = self.thread = None
-        self.started = False
-        self.cancelled = threading.Event()
-
-    def stop(self):
-        self.cancelled.set()
-
-    def stopped(self):
-        # The workbench browses in the background, so Lan using her computer never stops it; only the
-        # stop button, pause, limits or the end of the run do.
-        return self.cancelled.is_set() or self.should_stop()
-
-    @staticmethod
-    def request_size(value):
-        try:
-            size = int(value or 0)
-        except (TypeError, ValueError):
-            raise ValueError('invalid Content-Length') from None
-        if size < 0:
-            raise ValueError('invalid Content-Length')
-        if size > MAX_MCP_REQUEST_BYTES:
-            raise OverflowError('MCP request body is too large')
-        return size
-
-    def __enter__(self):
-        gateway = self
-        gate = getattr(self.browser, 'gate', None)
-        if gate is not None and not gate.acquire(blocking=False):
-            raise RuntimeError('Browser is busy; the workbench browser gateway was not started.')
-
-        class Handler(BaseHTTPRequestHandler):
-            protocol_version = 'HTTP/1.1'
-            timeout = 10  # idle or slow unauthenticated clients must not hold a worker thread
-
-            def log_message(self, *_args):
-                pass
-
-            def _send(self, body, status=200, session=None):
-                data = json.dumps(body, ensure_ascii=False).encode('utf-8')
-                self.send_response(status)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(data)))
-                if status >= 400:
-                    # The request body may be unread (401/413); never parse it as the next request.
-                    self.send_header('Connection', 'close')
-                    self.close_connection = True
-                if session:
-                    self.send_header('Mcp-Session-Id', session)
-                self.end_headers()
-                self.wfile.write(data)
-
-            def do_POST(self):
-                if self.path != '/mcp' or not secrets.compare_digest(
-                        self.headers.get('Authorization', '').encode('utf-8', 'ignore'),
-                        ('Bearer ' + gateway.token).encode()):
-                    return self._send({'error': {'code': -32001, 'message': 'unauthorized'}}, 401)
-                try:
-                    size = gateway.request_size(self.headers.get('Content-Length'))
-                    request = json.loads(self.rfile.read(size))
-                    if not isinstance(request, dict) or not isinstance(request.get('method'), str):
-                        raise ValueError('invalid request')
-                    params = request.get('params') or {}
-                    if not isinstance(params, dict):
-                        raise ValueError('invalid params')
-                    method, request_id = request['method'], request.get('id')
-                    if method == 'initialize':
-                        return self._send({'jsonrpc': '2.0', 'id': request_id, 'result': {
-                            'protocolVersion': params.get('protocolVersion', '2025-03-26'),
-                            'capabilities': {'tools': {}}, 'serverInfo': {'name': 'veil-browser', 'version': '1'}}},
-                            session=gateway.token)
-                    if method == 'notifications/initialized':
-                        return self._send({}, 202)
-                    if method == 'tools/list':
-                        return self._send({'jsonrpc': '2.0', 'id': request_id, 'result': {'tools': [
-                            {'name': 'public_browser', 'description': (
-                                'Use the isolated public browser to open HTTPS pages, observe, follow a fresh '
-                                'public link, scroll, fill an observed non-sensitive search field, or submit an '
-                                'observed GET search form. No login, upload, download, JavaScript, files or private '
-                                'network access is available.'),
-                             'inputSchema': {'type': 'object', 'properties': {
-                                 'action': {'type': 'string', 'enum': ['open', 'observe', 'click', 'scroll', 'fill', 'submit']},
-                                 'url': {'type': 'string'}, 'link_id': {'type': 'string'},
-                                 'control_id': {'type': 'string'}, 'text': {'type': 'string'},
-                                 'direction': {'type': 'string', 'enum': ['up', 'down']}},
-                                 'required': ['action'], 'additionalProperties': False}}
-                        ]}})
-                    if method == 'tools/call':
-                        arguments = params.get('arguments', {})
-                        if params.get('name') != 'public_browser':
-                            raise ValueError('unknown tool')
-                        if (not isinstance(arguments, dict)
-                                or arguments.get('action') not in {'open', 'observe', 'click', 'scroll',
-                                                                  'fill', 'submit'}):
-                            raise ValueError('unsupported browser action')
-                        # The workbench browses in the background only; it never puts a window on Lan's screen.
-                        arguments = {key: value for key, value in arguments.items() if key != 'show'}
-                        text, state, _summary = gateway.browser.invoke(
-                            'browser', arguments, should_stop=gateway.stopped, background=True)
-                        result = {'content': [{'type': 'text', 'text': text}],
-                                  'isError': state != '成功'}
-                        return self._send({'jsonrpc': '2.0', 'id': request_id, 'result': result})
-                    return self._send({'jsonrpc': '2.0', 'id': request_id,
-                                       'error': {'code': -32601, 'message': 'method not found'}})
-                except OverflowError:
-                    return self._send({'jsonrpc': '2.0', 'id': None,
-                                       'error': {'code': -32600, 'message': 'request body too large'}}, 413)
-                except (TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
-                    return self._send({'jsonrpc': '2.0', 'id': None,
-                                       'error': {'code': -32602, 'message': str(exc)[:200]}}, 400)
-
-        try:
-            if getattr(self.browser, 'page', None) is not None and hasattr(self.browser, 'close'):
-                # Every workbench task starts from a fresh isolated context: an idle page left by
-                # the previous task must not be observable by the next one.
-                self.browser.close()
-            self.server = ThreadingHTTPServer((self.host, 0), Handler)
-            self.thread = threading.Thread(target=self.server.serve_forever, daemon=True, name='veil-browser-mcp')
-            self.thread.start()
-            self.started = True
-            return self
-        except Exception:
-            self.__exit__(None, None, None)
-            raise
-        finally:
-            if gate is not None:
-                gate.release()
-
-    @property
-    def url(self):
-        host = 'host.docker.internal' if self.host == '0.0.0.0' else '127.0.0.1'
-        return f'http://{host}:{self.server.server_address[1]}/mcp'
-
-    def __exit__(self, *_args):
-        started = self.started
-        self.stop()
-        if self.server is not None:
-            if started:
-                # shutdown() waits for serve_forever(); a failed thread start never runs it.
-                self.server.shutdown()
-            self.server.server_close()
-            self.server = None
-        if self.thread is not None:
-            if started:
-                self.thread.join(timeout=2)
-            self.thread = None
-        self.started = False

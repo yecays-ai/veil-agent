@@ -2145,8 +2145,7 @@ def main(argv=None):
                 from dataclasses import replace
                 cfg = replace(cfg, memory={}, voice=None,
                               windows_observation=None, windows_interaction=None,
-                              desktop_file_read=None, screen_pop=None, glance=None,
-                              executor={**(cfg.executor or {}), 'enabled': False})
+                              desktop_file_read=None, screen_pop=None, glance=None)
             budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
             if cfg.glance:
                 budget.glance_daily = cfg.glance['daily_budget_cny']
@@ -2252,6 +2251,5 @@ def main(argv=None):
 
 if __name__ == '__main__':
     raise SystemExit(main())
-
 
 

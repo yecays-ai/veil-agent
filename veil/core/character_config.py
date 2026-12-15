@@ -1,7 +1,6 @@
 """Resolve a role's startup configuration and model/tool settings."""
 from dataclasses import dataclass
 from decimal import Decimal
-import json
 from pathlib import Path
 import re
 import tomllib
@@ -41,8 +40,6 @@ class Character:
     background_provider: dict = None
     models: object = None
     tool_aliases: dict = None
-    # Ticket 237: optional workbench executor (OpenCode); None or enabled=False means the tool is not offered.
-    executor: dict = None
     # Ticket 390: ordinary-chat work checkpoint (see [context] in character.toml).
     context: dict = None
     # Ticket 394: where the persona file is, for saving it from the Peter page.
@@ -139,46 +136,6 @@ MISSING_PROVIDER = {
 }
 
 
-def _executor_roots(value):
-    if not isinstance(value, list) or not all(isinstance(r, str) and r.strip() for r in value):
-        raise ValueError('executor.project_roots must be a list of folder paths')
-    return [r.strip() for r in value]
-
-
-WORKBENCH_LOCAL_KEYS = {'enabled': bool, 'project_roots': list, 'container_image': str, 'web_hosts': list}
-REMOVED_WORKBENCH_KEYS = {'host_mode', 'host_keep_old_tools', 'host_desktop_handover'}
-
-
-def _web_hosts(value):
-    """Sites the workbench's headless browser may open (host names only; empty = no browsing)."""
-    if not isinstance(value, list) or len(value) > 50 or any(
-            not isinstance(h, str) or not re.fullmatch(r'[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?', h.casefold()) for h in value):
-        raise ValueError('executor.web_hosts must be a list of host names')
-    return [h.casefold() for h in value]
-
-
-def workbench_local_path(root, character_id):
-    return Path(root) / 'data' / character_id / 'workbench.json'
-
-
-def workbench_local_settings(root, character_id):
-    """Ticket 239: the workbench switch lives in data/<character>/workbench.json (git-ignored, survives updates), so
-    turning it on never edits a tracked file. Only enabled, project_roots and container_image may be set here."""
-    path = workbench_local_path(root, character_id)
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError) as exc:
-        raise UserError('工作台本地设置读不了，请删掉或修好 data 里的 workbench.json。') from exc
-    if isinstance(data, dict):  # host-path switches (tickets 329-334) were removed; old files may still carry them
-        data = {k: v for k, v in data.items() if k not in REMOVED_WORKBENCH_KEYS}
-    if not isinstance(data, dict) or any(k not in WORKBENCH_LOCAL_KEYS or type(v) is not WORKBENCH_LOCAL_KEYS[k]
-                                         for k, v in data.items()):
-        raise UserError('工作台本地设置字段无效，请删掉或修好 data 里的 workbench.json。')
-    return data
-
-
 def _startup_models(root, character_id, cfg):
     providers = cfg.get('providers')
     if not isinstance(providers, dict):
@@ -257,9 +214,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         enabled = tools.get('enabled', True)
         if type(enabled) is not bool:
             raise ValueError('tools.enabled must be boolean')
-        python_sandbox = tools.get('python_sandbox', False)
-        if type(python_sandbox) is not bool:
-            raise ValueError('tools.python_sandbox must be boolean')
         host_execution = tools.get('host_execution', False)
         if type(host_execution) is not bool:
             raise ValueError('tools.host_execution must be boolean')
@@ -269,7 +223,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         tools = {
             'enabled': enabled,
             'host_execution': host_execution,
-            'python_sandbox': python_sandbox,
             'split_bubbles': split_paragraphs,
             'folder': str(tools.get('folder', f'data/{character_id}/workspace')),
             'max_steps': positive_int(tools.get('max_steps', 6)),
@@ -490,27 +443,6 @@ def load_character(root, character_id):
                    'browser_interaction': browser_interaction,
                    'xiaohongshu_readonly': xiaohongshu_readonly,
                    'github_repository': github_repository}
-        executor = cfg.get('executor')
-        local = workbench_local_settings(root, character_id)  # ticket 239: lan's own switch, kept out of the repo
-        if local:
-            executor = {**(executor or {}), **local}
-        if executor is not None:
-            if type(executor.get('enabled', False)) is not bool:
-                raise ValueError('executor.enabled must be boolean')
-            executor = {'enabled': executor.get('enabled', False),
-                        'command': str(executor.get('command', '')),
-                        'max_seconds': positive_int(executor.get('max_seconds', 600)),
-                        'repeat_limit': positive_int(executor.get('repeat_limit', 3)),
-                        'run_budget_cny': str(price(executor.get('run_budget_cny', '0.5'))),
-                        'wake_budget_cny': str(price(executor.get('wake_budget_cny', '0.3'))),
-                        'project_roots': _executor_roots(executor.get('project_roots', [])),
-                        'container_image': str(executor.get('container_image', '')),
-                        'web_hosts': _web_hosts(executor.get('web_hosts', [])),
-                        'maintenance_repo': str(executor.get('maintenance_repo') or root),
-                        'worktree_root': str(executor.get('worktree_root') or (Path(root).parent / 'worktrees')),
-                        'github_repo': str(executor.get('github_repo') or 'yecays-ai/veil-agent'),
-                        'github_token_file': str(executor.get('github_token_file') or ''),
-                        'maintenance_hours': positive_int(executor.get('maintenance_hours', 2))}
         context_cfg = dict(cfg.get('context') or {})
         keep_checkpoint = context_cfg.get('work_checkpoint', True)
         if type(keep_checkpoint) is not bool:
@@ -524,7 +456,7 @@ def load_character(root, character_id):
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),
                          background_provider=background_provider, models=models,
-                         tool_aliases=tool_aliases, executor=executor,
+                         tool_aliases=tool_aliases,
                          context={'work_checkpoint': keep_checkpoint},
                          user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))
     except UserError:

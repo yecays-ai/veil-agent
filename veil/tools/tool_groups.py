@@ -21,7 +21,7 @@ ALWAYS_ON = frozenset({
     'ongoing_update',
     # Host execution, real-path file tools and desktop discovery. Web search/fetch follow the role's web setting.
     'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
-    'run_lab_python', 'desktop_list', 'windows_files', 'windows_observe',
+    'desktop_list', 'windows_files', 'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
@@ -35,7 +35,7 @@ GROUP_TOOL_NAMES = {
                                   'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
-    'build': frozenset({'workbench', 'maintenance', 'delegate'}),
+    'build': frozenset({'delegate'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'append_file', 'create_directory', 'lab_file_digest',
                       'open_lab_game', 'preview_lab_page', 'move_lab_file', 'grant_append',
@@ -69,7 +69,7 @@ GROUP_SUMMARIES = {
                        'managing windows, arranging desktop icons',
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
-    'build': 'the workbench: running code and commands, maintaining your own code, delegating research',
+    'build': 'delegating research',
     'desktop_files': "files on the user's Windows desktop: find, read, create, tidy, undo, trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
@@ -94,7 +94,7 @@ SERVICE_GROUP_PREFIX = 'mcp_'
 # Ticket 357 budget, in bytes of tool definitions as sent. Draft numbers until the full list has been measured on
 # Lan's computer; OVERSIZE_EXEMPT lists the tools that were already larger and takes no new members.
 BUDGET = {'always_on': 36000, 'tool': 1500, 'group': 12000}
-OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop', 'workbench', 'maintenance',
+OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop',
                              'delegate', 'windows_canvas_action'})
 
 
@@ -205,7 +205,7 @@ ORIGIN_LABELS = (
     ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
     ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
     ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'),
-    ('build', 'the workbench'))
+    ('build', 'delegating research'))
 
 
 def origin_note(tool_summaries, canonical=lambda name: name):

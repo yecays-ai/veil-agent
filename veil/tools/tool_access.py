@@ -109,7 +109,6 @@ TOOL_ACCESS = {
     'read_multiple_files': 'rd',
     'read_text_file': 'rd',
     'run_command': 'w',
-    'run_lab_python': 'w',
     'search_chat_history': 'd',
     'search_files': 'rd',
     'trace': 'w',
@@ -175,7 +174,7 @@ def capability_policy_label(policy, canonical_name, cfg):
     elif policy == 'workspace':
         label = 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)'
     elif policy == 'lab':
-        label = 'Direct use on workspace pages and Lab scripts (no host scripts)'
+        label = 'Preview or open workspace HTML pages'
     elif canonical_name == 'trace':
         label = identity_text("Deletion needs {user_name}'s approval", cfg)
     else:
@@ -183,19 +182,17 @@ def capability_policy_label(policy, canonical_name, cfg):
     return label
 
 
-def _job_handlers(files):
+def _scan_reader(files):
     files = getattr(files, 'files', files)
     reader = getattr(files, 'desktop_file_reads', None)
-    sandbox = getattr(files, 'lab_sandbox', None)
-    return (reader if reader and reader.enabled else None,
-            sandbox.jobs if sandbox and sandbox.enabled else None)
+    return reader if reader and reader.enabled else None
 
 
 def task_jobs(files, task_id):
-    reader, lab = _job_handlers(files)
+    reader = _scan_reader(files)
     scan = getattr(reader, 'scan', None)
     host = getattr(getattr(files, 'files', files), 'host_jobs', None)
-    data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}), *(host.snapshot() if host else []))
+    data = (getattr(scan, 'state', {}), *(host.snapshot() if host else []))
     return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
             for record in data if record.get('execution_task_id') == task_id]
 
@@ -207,10 +204,8 @@ def job_control(files, args, *, owner=False):
     job_id, action = args.get('job_id'), args.get('action', 'status')
     if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):
         return 'Give a job_id and status or stop.', '被拒绝', 'job'
-    reader, lab = _job_handlers(files)
+    reader = _scan_reader(files)
     scan = getattr(reader, 'scan', None)
     if job_id == getattr(scan, 'state', {}).get('job_id'):
         return reader.invoke('desktop_list', {'scan': action, 'job_id': job_id})
-    if lab:
-        return lab.control(job_id, action)
     return 'Unknown job.', '被拒绝', 'job'

@@ -76,8 +76,7 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertEqual(json.loads(records.moods_path.read_text(encoding='utf-8')), moods)
 
     def test_tools_use_each_roles_configured_name(self):
-        from veil.chat.tool_schemas import REQUEST_APPROVAL, render_tool_identity
-        from veil.tools.executor_opencode import TOOL_SCHEMA
+        from veil.chat.tool_schemas import REQUEST_APPROVAL
         for user in ('Mira', 'Lan'):
             cfg = replace(self.cfg, user_name=user)
             chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=lambda _: None)
@@ -85,11 +84,7 @@ class MultiCharacterTests(unittest.TestCase):
             approval = next(s['function'] for s in chat.tool_schemas(full=True)
                             if s['function']['name'] == 'request_approval')
             self.assertIn(f'decision card to {user}', approval['description'])
-            workbench = render_tool_identity(TOOL_SCHEMA, cfg)['function']
-            self.assertIn(f'asked of {user}', workbench['description'])
-            self.assertIn(f'{user} is asked', workbench['parameters']['properties']['budget_cny']['description'])
         self.assertIn('{user_name}', REQUEST_APPROVAL['function']['description'])
-        self.assertIn('{user_name}', TOOL_SCHEMA['function']['description'])
 
     def test_ghost_status_and_named_default_prompts(self):
         from veil import prompts

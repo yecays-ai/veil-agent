@@ -19,10 +19,7 @@
         "tool_groups",
         "learned_tools",
         "pending_approvals",
-        "desktop_files",
-        "executor_opencode",
-        "workbench_scope",
-        "workbench_switch"
+        "desktop_files"
       ]
     },
     "B2": {
@@ -32,7 +29,6 @@
         "mcp_services",
         "mcp_hidden_stdio",
         "github_readonly",
-        "github_token_setup",
         "xiaohongshu_tools",
         "xiaohongshu_setup",
         "setup_fetch"
@@ -92,7 +88,6 @@
         "virtual_cards",
         "lab_games",
         "lab_preview",
-        "lab_sandbox",
         "nowhere_integration"
       ],
       "veil/chat": [

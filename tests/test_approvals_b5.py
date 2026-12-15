@@ -12,9 +12,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
-from veil.integrations.mcp_services import MCPServices
 from veil.server.web_agent import Hub
-from veil.system.maintenance import MaintenanceManager
 from veil.tools import approvals
 from veil.tools.tool_access import execution_task
 from veil.tools.pending_approvals import PendingApprovals
@@ -224,32 +222,6 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         self.assertEqual(mcp.invoke('mcp__printer__submit_print', {'text': '2'}, approve)[1], '成功')
         self.assertEqual(approve.call_count, 2)
         self.assertEqual(fake_worker.call.call_count, 2)
-
-    def test_mcp_ask_permission_and_maintenance_respect_stop(self):
-        mcp = MCPServices(self.root / 'mcp.json', {}, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
-        mcp.save({'enabled': True, 'services': [
-            {'id': 'printer', 'enabled': True, 'command': 'fictional', 'permission': 'ask'}]})
-        fake_worker = SimpleNamespace(
-            thread=SimpleNamespace(is_alive=lambda: True),
-            tools=[SimpleNamespace(name='submit', description='print', inputSchema={'type': 'object'})],
-            call=Mock(return_value='printed'),
-        )
-        mcp.workers['printer'] = fake_worker
-        stopped = False
-
-        def approve_then_stop(_prompt):
-            nonlocal stopped
-            stopped = True
-            return 'y'
-
-        res, state, _ = mcp.invoke('mcp__printer__submit', {'text': 'hi'},
-                                   approve_then_stop, should_stop=lambda: stopped)
-        self.assertEqual(state, '被拒绝')
-        fake_worker.call.assert_not_called()
-
-        store = Store(self.root / 'data')
-        maint = MaintenanceManager(store, 'test', repo_path=self.root, approval=lambda _p: 'y', stopped=lambda: True)
-        self.assertFalse(maint._ask('merge? y/N '))
 
     def test_legacy_pending_approvals_readable_and_terminal_states_stay_locked(self):
         legacy_items = [

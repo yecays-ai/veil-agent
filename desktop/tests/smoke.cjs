@@ -41,7 +41,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     models:[{id:'a',label:'Fixture Model',model:'model-one',builtin:true,key_set:true},
       {id:'b',label:'Fixture Model',model:'model-two',builtin:false,endpoint_name:'Test Channel',key_set:true}],
     output_limits:{chat:2048,tools:128},authorized_models:[],request_options:{peter:{temperature:0.8,top_p:0.7}}};
-  let previewWorkbench = { enabled: true, project_roots: [path.join(os.tmpdir(), 'fictional-project-root')], web_hosts: ['github.com'] };
   const activitySwitches = {'/api/activity':false, '/api/glance':false, '/api/quiet-hours':false};
   let mcpRevision = 0;
   let voiceStyle = {available:true, enabled:false, text:'Fictional example.', samples:1, characters:18, limit:100};
@@ -241,16 +240,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       json(res, { ok: true, settings: body });
     } else if (url.pathname === '/api/brain/health/export') {
       json(res, { schema_version: 1, format: 'markdown', text: '# VEIL Brain 只读健康报告（预览示例）\n' });
-    } else if (url.pathname === '/api/workbench') {
-      if (req.method === 'POST') {
-        const b = await readBody(req);
-        if (typeof b.enabled === 'boolean') previewWorkbench.enabled = b.enabled;
-        if (b.add && !previewWorkbench.project_roots.includes(b.add)) previewWorkbench.project_roots.push(b.add);
-        if (b.remove) previewWorkbench.project_roots = previewWorkbench.project_roots.filter(x => x !== b.remove);
-        if (b.add_host && !previewWorkbench.web_hosts.includes(b.add_host)) previewWorkbench.web_hosts.push(b.add_host);
-        if (b.remove_host) previewWorkbench.web_hosts = previewWorkbench.web_hosts.filter(x => x !== b.remove_host);
-      }
-      json(res, { ...previewWorkbench, image_ready: true });
     } else if (url.pathname === '/api/windows-apps') {
       json(res, { apps: [], candidates: [] });
     } else if (url.pathname === '/api/models/use') {
@@ -740,13 +729,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     await wait(()=>voiceStyle.enabled===enabled, 'voice sample switch did not save '+enabled);
   }
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
-  const wb = () => chat.webContents.executeJavaScript('document.querySelector("#workbench-toggle").click()');
-  await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch not ready');
-  await wb();
-  await wait(()=>!previewWorkbench.enabled, 'workbench switch did not turn off');
-  await wait(()=>chat.webContents.executeJavaScript('!document.querySelector("#workbench-toggle").disabled'), 'workbench switch did not settle');
-  await wb();
-  await wait(()=>previewWorkbench.enabled, 'workbench switch did not turn on');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("activity")');
   for(const [id,route] of [['activity-toggle','/api/activity'],['glance-toggle','/api/glance'],['quiet-toggle','/api/quiet-hours']]){
     for(const enabled of [true,false]){

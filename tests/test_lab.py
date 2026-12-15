@@ -340,7 +340,6 @@ persistent_append_file = "growth-journal.md"
         names = {t.name for t in reopened.tools}
         self.assertIn('create_directory', names)
         self.assertNotIn('open_lab_game', names)
-        self.assertNotIn('run_lab_python', names)
         self.assertFalse(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['lab'])
         self.assertIn('实验室不可用', reopened.startup_notice)
 
@@ -368,7 +367,7 @@ persistent_append_file = "growth-journal.md"
     def test_lab_capability_permissions_and_instructions_are_complete(self):
         cap = json.loads(self.tools.cap_path.read_text(encoding='utf-8'))
         self.assertEqual(cap['lab'], {'folder': 'lab', 'max_write_bytes': 200000})
-        for text in ('File tools work inside your role workspace.', 'run_lab_python',
+        for text in ('File tools work inside your role workspace.',
                      'preview_lab_page', 'growth journal'):
             self.assertIn(text, self.tools.description)
 
@@ -378,7 +377,6 @@ persistent_append_file = "growth-journal.md"
         self.assertIsNone(reopened.lab)
         disabled_names = {t['function']['name'] for t in permitted_tools(reopened.tools)}
         self.assertNotIn('preview_lab_page', disabled_names)
-        self.assertNotIn('run_lab_python', disabled_names)
         # Ticket 247: turning the lab folder off no longer takes Peter's workspace permissions away.
         result = self.call('write_file', 'lab/new.md', 'new', tools=reopened)
         self.assertEqual(result[1], '成功')
