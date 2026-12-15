@@ -9,7 +9,8 @@ from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError, timeline_time
 
-JOB_NOTICE_KINDS = frozenset({'host_job'})
+# Pending Lab receipts from older installs are display-only.
+JOB_NOTICE_KINDS = frozenset({'host_job', 'lab_job'})
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
 MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget',
@@ -217,7 +218,7 @@ class UserNotices:
     def execution_task_for_batch(self, ids):
         with self.lock:
             matched = {item.get('execution_task_id') for item in self._read()['items']
-                       if item['id'] in ids and item.get('kind') in JOB_NOTICE_KINDS}
+                       if item['id'] in ids and item.get('kind') == 'host_job'}
         return (matched.pop() or '') if len(matched) == 1 else ''
 
     def host_resume(self, ids, task_id):

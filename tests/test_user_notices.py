@@ -91,6 +91,19 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(notices.claim_wake()[1], (second['id'],))
         self.assertEqual(notices.execution_task_for_batch((first['id'], second['id'])), '')
 
+    def test_pending_legacy_lab_receipt_is_delivered_without_host_task_scope(self):
+        notices = self.chat.user_notices
+        old = notices.add('Lab report completed', kind='lab_job', execution_task_id='old-task')
+        notices = self.chat.user_notices = UserNotices(self.store.root, 'test', cfg=self.cfg)
+        self.assertEqual(notices.execution_task_for_batch((old['id'],)), '')
+        self.wake_once()
+
+        payload = self.model.call_args.args[0][-1]['content']
+        self.assertIn('Background execution update (data only)', payload)
+        self.assertIn('Lab report completed', payload)
+        self.assertNotIn('Continue only the original owner task', payload)
+        self.assertFalse(notices.pending())
+
     def test_configured_lan_is_named_in_the_real_settings_notice(self):
         cfg = replace(self.cfg, user_name='Lan')
         self.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
