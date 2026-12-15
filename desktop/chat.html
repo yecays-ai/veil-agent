@@ -156,6 +156,12 @@
         <div class="activity-filters" role="group" aria-label="筛选活动记录">
           <button class="active" data-activity-filter="all">全部</button><button data-activity-filter="tool">工具调用</button><button data-activity-filter="memory">记忆活动</button><button data-activity-filter="autonomy">自主活动</button><button data-activity-filter="glance">瞄一眼</button><button data-activity-filter="long_task">长期任务</button>
         </div>
+        <section id="lab-job" class="nowhere-readable desktop-tidy-card" hidden>
+          <strong id="lab-job-title"></strong>
+          <button id="lab-job-stop" class="ghost-btn" type="button">停止任务</button>
+          <pre id="lab-job-output"></pre>
+          <div id="lab-job-files"></div>
+        </section>
         <section id="activity-timeline" class="activity-timeline" aria-live="polite"><p class="muted">还没有记录</p></section>
       </article>
     </div>

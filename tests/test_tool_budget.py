@@ -154,6 +154,33 @@ tool_groups = [{groups}]
     def names(self):
         return {item['function']['name'] for item in self.chat.tool_schemas()}
 
+    def test_work_entry_points_are_visible_on_the_first_model_request(self):
+        from veil.life.lab_job import python_tool
+        self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
+        self.chat.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
+        self.cfg.provider['max_input_tokens'] = 65536
+        direct = {'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file',
+                  'desktop_list', 'windows_observe', 'web_search', 'web_fetch'}
+        extra = {'browser', 'web_research', 'desktop_icons_read', 'desktop_find_file',
+                 'append_file', 'delete_file', 'create_directory', 'preview_lab_page', 'desktop_tidy_apply', 'desktop_tidy_revert'}
+        self.tools.tools = [tool(n) for n in sorted(direct | extra)] + [python_tool()]
+        seen = []
+        def model(messages, **kwargs):
+            seen.append([x['function']['name'] for x in kwargs['tools']])
+            return SimpleNamespace(content='ok', tool_calls=[]), 10, 5, 0
+        self.chat.model.side_effect = model
+        for request in ('hello', 'Count the rows in this CSV'):
+            self.chat.send(request)
+        self.assertEqual(len(seen), 2)
+        for names in seen:
+            self.assertEqual(set(names) & (direct | extra | {'tinker_in_lab', 'run_lab_python'}),
+                             direct | {'tinker_in_lab'})
+            self.assertEqual(names.count('tinker_in_lab'), 1)
+            self.assertIn('send_message', names)
+        self.chat.expand_capability(json.dumps({'groups': ['web', 'lab', 'desktop_files', 'desktop_control']}))
+        self.assertLessEqual(extra - {'append_file'}, self.names())
+        self.assertNotIn('append_file', self.names())
+
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):
         names = self.names()
         self.assertLessEqual({'read_text_file', 'hold', 'send_message', 'desktop_list', 'expand_capability'}, names)

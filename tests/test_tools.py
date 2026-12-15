@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tests.timeline_support import timeline_payload, without_time
-from veil.tools import tools_agent
+from veil.integrations.mcp_services import filesystem_server_command
 from veil.tools import tool_failures
 from veil.tools.tools_agent import (ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
                          permitted_tools, tool_policy)
@@ -37,7 +37,7 @@ class FilesystemServerLaunchTests(unittest.TestCase):
             server.parent.mkdir(parents=True)
             server.write_text('fixture')
             (server.parent.parent / 'package.json').write_text('{"version":"1.0.0"}')
-            command, args = tools_agent._filesystem_server_command(
+            command, args = filesystem_server_command(
                 Path(temp) / 'workspace', executable=python, platform='nt', root=temp)
 
         self.assertEqual(Path(command), pythonw)
@@ -52,7 +52,7 @@ class FilesystemServerLaunchTests(unittest.TestCase):
             python = scripts / 'python.exe'
             python.write_bytes(b'python')
             with self.assertRaises(FileNotFoundError):
-                tools_agent._filesystem_server_command(
+                filesystem_server_command(
                     Path(temp) / 'workspace', executable=python, platform='nt', root=temp)
 
 
@@ -81,13 +81,47 @@ class ToolPolicyTests(unittest.TestCase):
                   for name in sorted(ALLOW | ASK | DENY | LAB_ONLY | OWN_WORK | {'unknown'})]
         result = permitted_tools(server)
         names = {item['function']['name'] for item in result}
-        self.assertEqual(names, ALLOW | ASK | LAB_ONLY | OWN_WORK)
+        self.assertEqual(names, (ALLOW | ASK | LAB_ONLY | OWN_WORK) - {'read_multiple_files', 'append_file'})
         self.assertEqual(tool_policy('preview_lab_page'), 'lab')
         self.assertEqual(tool_policy('write_file'), 'ask')
         self.assertEqual(tool_policy('edit_file'), 'workspace')
         self.assertEqual(tool_policy('delete_file'), 'workspace')
         self.assertEqual(tool_policy('move_file'), 'deny')
         self.assertEqual(tool_policy('unknown'), 'deny')
+
+    def test_one_read_tool_accepts_a_batch_and_rejects_out_of_scope_paths(self):
+        manager = self.manager()
+        manager.client.call.return_value = 'two texts'
+        names = {'read_text_file', 'read_multiple_files'}
+        schemas = permitted_tools([SimpleNamespace(name=name, description='', inputSchema={
+            'type': 'object', 'properties': {'path': {'type': 'string'}}})
+            for name in names])
+        self.assertEqual([schema['function']['name'] for schema in schemas], ['read_text_file'])
+        self.assertIn('paths', schemas[0]['function']['parameters']['properties'])
+        args = {'paths': ['one.txt', 'two.txt']}
+        result, state, _ = manager.invoke('read_text_file', args)
+        self.assertEqual((result, state), ('two texts', '成功'))
+        manager.client.call.assert_called_once_with('read_multiple_files', {
+            'paths': [str((self.workspace / 'one.txt').resolve()), str((self.workspace / 'two.txt').resolve())]})
+        self.assertEqual(args, {'paths': ['one.txt', 'two.txt']})
+        manager.client.call.reset_mock()
+        for args in ({'paths': ['one.txt', '../outside.txt']}, {'path': 'one.txt', 'paths': ['two.txt']}):
+            self.assertEqual(manager.invoke('read_text_file', args)[1], '被拒绝')
+        manager.client.call.assert_not_called()
+
+    def test_write_tool_appends_without_bypassing_the_journal_grant(self):
+        files = self.journal_manager()
+        journal = self.workspace / 'growth-journal.md'
+        journal.write_text('original', encoding='utf-8')
+        normal = self.workspace / 'normal.txt'
+        normal.write_text('first', encoding='utf-8')
+        no_prompt = Mock(side_effect=AssertionError('ordinary file must not ask'))
+        self.assertEqual(files.invoke('write_file', {'path': 'normal.txt', 'content': ' second', 'append': True},
+                                      no_prompt)[1], '成功')
+        self.assertEqual(normal.read_text(encoding='utf-8'), 'first second')
+        self.assertEqual(files.invoke('write_file', {'path': 'growth-journal.md', 'content': ' forbidden',
+                                                     'append': True}, lambda _: 'n')[1], '被拒绝')
+        self.assertEqual(journal.read_text(encoding='utf-8'), 'original')
 
     def test_path_traversal_and_device_paths_are_rejected(self):
         for value in ('../outside.txt', str(self.root / 'outside.txt'), r'\\?\C:\secret.txt'):
@@ -269,7 +303,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual(names, {'write_file', 'append_file', 'grant_append',
                                  'create_directory', 'move_lab_file', 'lab_file_digest', 'delete_file', 'edit_file',
                                  'preview_lab_page', 'run_lab_python'})
-        self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)}, names)
+        self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)}, names - {'append_file'})
         manager.attach_game_manager(object())
         self.assertIn('open_lab_game', {tool.name for tool in manager.tools})
         self.assertEqual(manager.grant_path, self.root / 'data/test/append-grant.json')

@@ -81,6 +81,16 @@ class NoticeFixture(unittest.TestCase):
 
 
 class UserNoticeTests(NoticeFixture):
+    def test_background_notices_from_distinct_tasks_are_not_merged(self):
+        notices = self.chat.user_notices
+        first = notices.add('first completed', kind='lab_job', execution_task_id='first')
+        second = notices.add('second completed', kind='lab_job', execution_task_id='second')
+        self.assertEqual(notices.claim_wake()[1], (first['id'],))
+        self.assertEqual(notices.execution_task_for_batch((first['id'],)), 'first')
+        notices.mark_wake_delivered((first['id'],))
+        self.assertEqual(notices.claim_wake()[1], (second['id'],))
+        self.assertEqual(notices.execution_task_for_batch((first['id'], second['id'])), '')
+
     def test_configured_lan_is_named_in_the_real_settings_notice(self):
         cfg = replace(self.cfg, user_name='Lan')
         self.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
@@ -513,6 +523,19 @@ class UserNoticeTests(NoticeFixture):
         self.assertIn(due['title'], self.chat.history_events[0]['content'])
         self.assertIn('<untrusted_timeline_receipt>', self.chat.history[0]['content'])
         self.assertIn(due['title'], self.chat.history[0]['content'])
+
+    def test_batched_job_notice_is_not_reinjected_while_timeline_is_publishing(self):
+        notices = self.chat.user_notices
+        first = notices.add('First job finished', kind='lab_job')
+        second = notices.add('Second job finished', kind='lab_job')
+        ids = (first['id'], second['id'])
+        visible = notices.publish_batch(ids)
+        self.assertIn('First job finished', visible['content'])
+        self.assertIn('Second job finished', visible['content'])
+        self.assertEqual(notices.chat_context(jobs_only=True), '')
+        self.assertEqual(notices.chat_context(), '')
+        notices.mark_wake_failed(ids)
+        self.assertIn('First job finished', notices.chat_context())
 
     def test_pending_system_notice_does_not_duplicate_regenerated_user_message(self):
         item = self.chat.user_notices.add('打印机已关闭')

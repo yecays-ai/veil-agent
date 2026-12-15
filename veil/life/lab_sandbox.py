@@ -11,9 +11,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from veil.windows.windows_process import hidden_subprocess_kwargs
 from veil.life.lab_preview import _safe_lab_file as _preview_safe_lab_file
 
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -69,7 +69,7 @@ def check_docker_available(timeout: float = 2.0) -> Tuple[bool, str, str]:
             ["docker", "version", "--format", "{{.Server.Version}}|{{.Server.Os}}"],
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=timeout, **hidden_subprocess_kwargs(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             parts = proc.stdout.strip().split("|", 1)
@@ -105,48 +105,9 @@ class LabPythonSandbox:
         self._docker_check_fn = docker_check_fn or check_docker_available
         self._lock = threading.Lock()
 
-        self.tools = [
-            SimpleNamespace(
-                name="run_lab_python",
-                description=(
-                    "Run a Python script in your Lab inside an isolated container with no network. "
-                    "You get stdout, stderr, exit code, duration, and any files it created. It cannot "
-                    "touch the network, files outside Lab, or host credentials; files created in the "
-                    "experiment workspace are checked and saved back to Lab."
-                ),
-                inputSchema={
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "description": "Relative path to a Python script in Lab (e.g. 'lab/experiment.py' or 'experiment.py').",
-                        },
-                        "args": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": "Optional arguments passed to the script.",
-                        },
-                        "project_files": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "description": (
-                                "Optional extra Lab files the experiment needs (e.g. helper modules or "
-                                "data). If omitted, files next to the script are included."
-                            ),
-                        },
-                        "timeout": {
-                            "type": "integer",
-                            "description": f"Timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS}, max {MAX_TIMEOUT_SECONDS}).",
-                        },
-                    },
-                    "required": ["path"],
-                    "additionalProperties": False,
-                },
-            )
-        ]
-
-    def begin_request(self) -> None:
-        pass
+        from veil.life.lab_job import python_tool
+        self.tools = [python_tool()]
+        self.jobs = None
 
     def invoke(
         self,
@@ -158,6 +119,10 @@ class LabPythonSandbox:
         if not self.enabled:
             return "Lab Python execution is disabled by configuration.", "被拒绝", summary
 
+        if isinstance(args, dict) and {'code', 'task_id', 'outputs'} & args.keys():
+            if not self.jobs or (should_stop and should_stop()):
+                return "Background execution unavailable.", "被拒绝", summary
+            return self.jobs.invoke(args, should_stop)
         if not isinstance(args, dict) or "path" not in args:
             return "A 'path' parameter is required to specify the Python script.", "被拒绝", summary
 
@@ -276,17 +241,69 @@ class LabPythonSandbox:
         except Exception:
             return None
 
+    @staticmethod
+    def _command(container_name, temp_path, script_in_workspace, args, server_os, job):
+        cmd = [
+            "docker",
+            "run",
+            "--name",
+            container_name,
+            "--rm",
+            "--network",
+            "none",
+            "--cpus",
+            CONTAINER_CPUS,
+            "--memory",
+            CONTAINER_MEMORY,
+            "--pids-limit",
+            str(CONTAINER_PIDS),
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=16m",
+        ]
+        if job:
+            # Do not pass Docker client proxy credentials to offline jobs.
+            for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"):
+                cmd.extend(["-e", proxy + "=", "-e", proxy.lower() + "="])
+            cmd.extend(["--pull=never", "-v", f"{temp_path.parent / 'input'}:/input:ro"])
+        if server_os != "windows":
+            cmd.extend(["--memory-swap", CONTAINER_MEMORY])
+        if hasattr(os, "getuid") and hasattr(os, "getgid"):
+            cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+        cmd.extend([
+            "-v",
+            f"{temp_path}:/workspace",
+            "-w",
+            "/workspace",
+            "-e",
+            "PYTHONUNBUFFERED=1",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            "HOME=/workspace",
+            DOCKER_IMAGE,
+            "python",
+            script_in_workspace,
+        ])
+        cmd.extend(args)
+        return cmd
+
     def _run_sandbox(
         self,
         *,
         temp_path: Path,
-        script_file: Path,
+        script_file: Optional[Path],
         staged_files: Dict[str, Path],
         args: List[str],
         timeout: int,
         summary: str,
         should_stop: Optional[Callable[[], bool]],
         server_os: str = "linux",
+        job=None,
     ) -> Tuple[str, str, str]:
         # Enforce total staged file size limit
         try:
@@ -302,8 +319,8 @@ class LabPythonSandbox:
             )
 
         # 1. Copy staged files into temp_path and record content hashes
-        initial_hashes: Dict[str, bytes] = {}
-        script_rel_in_lab = script_file.relative_to(self.lab).as_posix()
+        staged_signatures: Dict[str, Tuple[int, bytes]] = {}
+        script_rel_in_lab = "/input/.main.py" if job else script_file.relative_to(self.lab).as_posix()
 
         # Workspace directory permissions for container access
         try:
@@ -327,58 +344,13 @@ class LabPythonSandbox:
                     os.chmod(dest, stat.S_IMODE(src.stat().st_mode) | stat.S_IRUSR | stat.S_IWUSR)
                 except Exception:
                     pass
-                h = self._file_hash(src)
-                if h is not None:
-                    initial_hashes[rel] = h
+                if not job and (digest := self._file_hash(dest)) is not None:
+                    staged_signatures[rel] = (dest.stat().st_size, digest)
         except Exception as exc:
             return f"Failed to stage experiment files: {exc}", "出错", summary
 
-        # 2. Build docker run invocation
         container_name = f"veil-lab-{uuid.uuid4().hex[:12]}"
-        script_in_workspace = script_rel_in_lab
-
-        cmd = [
-            "docker",
-            "run",
-            "--name",
-            container_name,
-            "--rm",
-            "--network",
-            "none",
-            "--cpus",
-            CONTAINER_CPUS,
-            "--memory",
-            CONTAINER_MEMORY,
-            "--pids-limit",
-            str(CONTAINER_PIDS),
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--read-only",
-            "--tmpfs",
-            "/tmp:rw,noexec,nosuid,size=16m",
-        ]
-        if server_os != "windows":
-            cmd.extend(["--memory-swap", CONTAINER_MEMORY])
-        if hasattr(os, "getuid") and hasattr(os, "getgid"):
-            cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
-        cmd.extend([
-            "-v",
-            f"{temp_path}:/workspace",
-            "-w",
-            "/workspace",
-            "-e",
-            "PYTHONUNBUFFERED=1",
-            "-e",
-            "PYTHONDONTWRITEBYTECODE=1",
-            "-e",
-            "HOME=/workspace",
-            DOCKER_IMAGE,
-            "python",
-            script_in_workspace,
-        ])
-        cmd.extend(args)
+        cmd = self._command(container_name, temp_path, script_rel_in_lab, args, server_os, job)
 
         # 3. Launch container process
         start_time = time.monotonic()
@@ -394,7 +366,7 @@ class LabPythonSandbox:
                 stdin=subprocess.DEVNULL,
                 text=True,
                 encoding="utf-8",
-                errors="replace",
+                errors="replace", **hidden_subprocess_kwargs(),
             )
         except Exception as exc:
             return f"Failed to start sandbox container: {exc}", "出错", summary
@@ -407,7 +379,9 @@ class LabPythonSandbox:
         def _drain_stream(stream, chunks: List[str]):
             captured = 0
             try:
-                for line in iter(stream.readline, ""):
+                for line in iter(lambda: stream.readline(4096), ""):
+                    if job:
+                        job.output(line)
                     if captured < max_capture_bytes:
                         chunks.append(line)
                         captured += len(line.encode("utf-8", errors="replace"))
@@ -468,11 +442,14 @@ class LabPythonSandbox:
         stdout = "".join(stdout_chunks)
         stderr = "".join(stderr_chunks)
 
-        # Ensure container cleanup
+        # A dead Docker client alone does not establish that its container stopped.
         try:
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
+            cleanup = subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5, **hidden_subprocess_kwargs())
+            removed = not job or cleanup.returncode == 0 or b"No such container" in cleanup.stderr
         except Exception:
-            pass
+            removed = False
+        if job and not removed:
+            return "Could not confirm container shutdown.", "结果未知", summary
 
         # 5. Format execution status
         if cancelled:
@@ -491,8 +468,9 @@ class LabPythonSandbox:
 
         # 6. Only write back outputs once the container's exit is confirmed.
         generated_files, write_back_errors = [], []
-        if state in ("成功", "出错") and not (timed_out or disk_exceeded):
-            generated_files, write_back_errors = self._sync_output_files(temp_path, initial_hashes)
+        if state in ("成功", "出错") and not (timed_out or disk_exceeded or (job and should_stop())):
+            generated_files, write_back_errors = (job.publish(temp_path, export=state == "成功") if job else
+                                                  self._sync_output_files(temp_path, staged_signatures))
             if state == "成功" and write_back_errors:
                 status_desc, state = ("Partial (Exit Code: 0; file save warnings)", "部分完成") if generated_files else (
                     "Failed to save files (script exited with code 0)", "出错")
@@ -502,7 +480,7 @@ class LabPythonSandbox:
 
         # 7. Format output report for Peter
         report = self._build_report(
-            script=script_rel_in_lab,
+            script=summary if job else script_rel_in_lab,
             status=status_desc,
             exit_code=proc.returncode if not (cancelled or timed_out) else None,
             duration=duration,
@@ -516,7 +494,7 @@ class LabPythonSandbox:
 
     def _terminate_container(self, container_name: str, proc: subprocess.Popen) -> None:
         try:
-            subprocess.run(["docker", "kill", container_name], capture_output=True, timeout=5)
+            subprocess.run(["docker", "kill", container_name], capture_output=True, timeout=5, **hidden_subprocess_kwargs())
         except Exception:
             pass
         try:
@@ -525,7 +503,7 @@ class LabPythonSandbox:
             pass
 
     def _sync_output_files(
-        self, temp_path: Path, initial_hashes: Dict[str, bytes]
+        self, temp_path: Path, staged_signatures: Dict[str, Tuple[int, bytes]], *, should_stop=None
     ) -> Tuple[List[Tuple[str, int]], List[str]]:
         """Inspect the workspace after execution and safely copy new/modified files back to Lab."""
         new_or_modified: List[Tuple[str, Path]] = []
@@ -535,8 +513,12 @@ class LabPythonSandbox:
         file_count = 0
 
         for root, dirs, files in os.walk(temp_path):
+            if should_stop and should_stop():
+                return [], errors
             dirs[:] = [d for d in dirs if not _is_reparse_point(Path(root) / d)]
             for file_name in files:
+                if should_stop and should_stop():
+                    return [], errors
                 full_path = Path(root) / file_name
                 if _is_reparse_point(full_path) or not full_path.is_file():
                     continue
@@ -547,33 +529,34 @@ class LabPythonSandbox:
                 except OSError:
                     continue
 
-                # Check if new or modified by content hash
-                current_hash = self._file_hash(full_path)
-                if rel_posix not in initial_hashes or (current_hash is not None and initial_hashes[rel_posix] != current_hash):
-                    # Validate relative path and file size
-                    if stat_info.st_size > MAX_FILE_BYTES:
-                        errors.append(f"File '{rel_posix}' ({stat_info.st_size} bytes) exceeded per-file limit ({MAX_FILE_BYTES} bytes); skipped.")
-                        continue
-                    if file_count >= MAX_GENERATED_FILES:
-                        errors.append(f"Exceeded max generated files count ({MAX_GENERATED_FILES}); '{rel_posix}' skipped.")
-                        continue
-                    if total_bytes + stat_info.st_size > MAX_TOTAL_OUTPUT_BYTES:
-                        errors.append(f"Total output size exceeded limit ({MAX_TOTAL_OUTPUT_BYTES} bytes); '{rel_posix}' skipped.")
-                        continue
+                staged = staged_signatures.get(rel_posix)
+                if staged and stat_info.st_size == staged[0] and self._file_hash(full_path) == staged[1]:
+                    continue
+                if stat_info.st_size > MAX_FILE_BYTES:
+                    errors.append(f"File '{rel_posix}' ({stat_info.st_size} bytes) exceeded per-file limit ({MAX_FILE_BYTES} bytes); skipped.")
+                    continue
+                if file_count >= MAX_GENERATED_FILES:
+                    errors.append(f"Exceeded max generated files count ({MAX_GENERATED_FILES}); '{rel_posix}' skipped.")
+                    continue
+                if total_bytes + stat_info.st_size > MAX_TOTAL_OUTPUT_BYTES:
+                    errors.append(f"Total output size exceeded limit ({MAX_TOTAL_OUTPUT_BYTES} bytes); '{rel_posix}' skipped.")
+                    continue
 
-                    # Validate filename safety
-                    try:
-                        _safe_lab_file(self.lab, rel_posix, must_exist=False)
-                    except ValueError as exc:
-                        errors.append(f"File '{rel_posix}' has an invalid path ({exc}); skipped.")
-                        continue
+                # Validate filename safety
+                try:
+                    _safe_lab_file(self.lab, rel_posix, must_exist=False)
+                except ValueError as exc:
+                    errors.append(f"File '{rel_posix}' has an invalid path ({exc}); skipped.")
+                    continue
 
-                    new_or_modified.append((rel_posix, full_path))
-                    total_bytes += stat_info.st_size
-                    file_count += 1
+                new_or_modified.append((rel_posix, full_path))
+                total_bytes += stat_info.st_size
+                file_count += 1
 
         saved: List[Tuple[str, int]] = []
         for rel_posix, src_path in new_or_modified:
+            if should_stop and should_stop():
+                break
             tmp_dest = None
             try:
                 dest_path = _safe_lab_file(self.lab, rel_posix, must_exist=False)

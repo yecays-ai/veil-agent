@@ -16,6 +16,7 @@ from veil.integrations.mcp_services import MCPServices
 from veil.server.web_agent import Hub
 from veil.system.maintenance import MaintenanceManager
 from veil.tools import approvals
+from veil.tools.tool_access import execution_task
 from veil.tools.pending_approvals import PendingApprovals
 
 
@@ -40,6 +41,20 @@ daily_budget_cny = "2"
 
 
 class UnifiedApprovalRulesTests(unittest.TestCase):
+    def test_exact_action_approval_cannot_cross_task_boundaries(self):
+        scope = {'op': 'move', 'path': 'sample.txt'}
+        with execution_task('task-one'):
+            grant = approvals.ask_now(lambda _: 'y', kind='action', summary='move', scope=scope, prompt='move?')
+            self.assertEqual(grant.task_id, 'task-one')
+        with execution_task('task-two'), self.assertRaises(approvals.ApprovalDenied):
+            approvals.consume(grant, expected_scope=scope)
+        self.assertEqual(grant.uses_left, 1)
+        with execution_task('task-one'):
+            with self.assertRaises(approvals.ApprovalDenied):
+                approvals.consume(grant, expected_scope={'op': 'move', 'path': 'other.txt'})
+            approvals.consume(grant, expected_scope=scope)
+            with self.assertRaises(approvals.ApprovalDenied):
+                approvals.consume(grant, expected_scope=scope)
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

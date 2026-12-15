@@ -1253,7 +1253,7 @@ daily_budget_cny = "2"
                     'path': '../outside.txt', 'state': '成功'}]
         self.assertEqual(unchanged_read_lines([row], outside, workspace, canonical), [])
 
-    def test_a_multi_file_read_lists_each_unchanged_file(self):
+    def test_batch_receipt_does_not_guess_unchanged_file_identities(self):
         from veil.autonomy.autonomy import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
@@ -1268,10 +1268,9 @@ daily_budget_cny = "2"
         tools = [{'autonomy_run_id': started.isoformat(), 'tool': 'binge_read',
                   'path': 'lab/one.py, lab/two.py', 'state': '成功'}]
         canonical = lambda name: 'read_multiple_files' if name == 'binge_read' else name
-        lines = unchanged_read_lines([row], tools, workspace, canonical)
-        self.assertEqual(len(lines), 2)
-        self.assertIn('lab/one.py', lines[0])
-        self.assertIn('lab/two.py', lines[1])
+        self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
+        tools[0].update(tool='read_text_file', batch_read=True)
+        self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
 
     def test_crash_recovery_restores_only_this_wakes_confirmed_tools_and_cost(self):
         run_id = self.budget.clock()

@@ -8,6 +8,27 @@ may use it. This table decides nothing about permission: asking, allowing and re
 and in each tool.
 """
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+
+_execution_task = ContextVar('execution_task', default='')
+
+
+def current_execution_task():
+    return _execution_task.get()
+
+
+@contextmanager
+def execution_task(task_id):
+    """Associate a tool turn with a task. This identity grants no permissions."""
+    token = _execution_task.set(task_id or '')
+    try:
+        yield
+    finally:
+        _execution_task.reset(token)
+
+
 TOOL_ACCESS = {
     'append_file': 'w',
     'breath_search': 'rd',
@@ -129,3 +150,32 @@ def capability_policy_label(policy, canonical_name, cfg):
     else:
         label = 'Available'
     return label
+
+
+def _job_handlers(files):
+    files = getattr(files, 'files', files)
+    reader = getattr(files, 'desktop_file_reads', None)
+    sandbox = getattr(files, 'lab_sandbox', None)
+    return (reader if reader and reader.enabled else None,
+            sandbox.jobs if sandbox and sandbox.enabled else None)
+
+
+def task_jobs(files, task_id):
+    reader, lab = _job_handlers(files)
+    scan = getattr(reader, 'scan', None)
+    data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}))
+    return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
+            for record in data if record.get('execution_task_id') == task_id]
+
+
+def job_control(files, args):
+    job_id, action = args.get('job_id'), args.get('action', 'status')
+    if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):
+        return 'Give a job_id and status or stop.', '被拒绝', 'job'
+    reader, lab = _job_handlers(files)
+    scan = getattr(reader, 'scan', None)
+    if job_id == getattr(scan, 'state', {}).get('job_id'):
+        return reader.invoke('desktop_list', {'scan': action, 'job_id': job_id})
+    if lab:
+        return lab.control(job_id, action)
+    return 'Unknown job.', '被拒绝', 'job'

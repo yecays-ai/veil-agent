@@ -493,7 +493,7 @@ persistent_append_file = "growth-journal.md"
     def test_real_chat_initialization_offers_lab_and_executes_without_approval(self):
         actions = [('create_directory', {'path': 'lab/research'}),
                    ('write_file', {'path': 'lab/research/v1.md', 'content': 'original'}),
-                   ('append_file', {'path': 'lab/research/v1.md', 'content': '\naddition'})]
+                   ('write_file', {'path': 'lab/research/v1.md', 'content': '\naddition', 'append': True})]
         offered = []
         def model(messages, **kwargs):
             offered.append({t['function']['name'] for t in kwargs.get('tools') or []})
@@ -510,7 +510,7 @@ persistent_append_file = "growth-journal.md"
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
                     approval=self.no_approval, output=lambda text: None)
         self.assertEqual(chat.send('The lab is open; choose what to create.'), 'Saved.')
-        self.assertTrue({'write_file', 'append_file', 'grant_append', 'create_directory',
+        self.assertTrue({'write_file', 'grant_append', 'create_directory',
                          'preview_lab_page'} <= offered[0])
         self.assertEqual((self.lab / 'research/v1.md').read_bytes(), b'original\naddition')
         self.no_approval.assert_not_called()

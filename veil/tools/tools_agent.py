@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import stat
-import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -17,6 +16,7 @@ from veil.core.agent_types import character_name, identity_text, UserError
 from veil.tools import approvals
 from veil.core.capability_state import capability_transaction, save_capabilities
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
+from veil.integrations.mcp_services import open_filesystem_client as _McpWorker
 from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.integrations.github_readonly import GITHUB_TOOL_NAMES, GitHubReadTools
 from veil.integrations.browser_tools import BROWSER_TOOL_NAMES, BrowserTools
@@ -24,7 +24,8 @@ from veil.integrations.xiaohongshu_tools import XHS_TOOL_NAMES, XiaohongshuTools
 from veil.tools.desktop_files import (DESKTOP_FILE_READ_TOOL_NAMES, DESKTOP_FILE_TOOL_NAMES,
                            keep_previous_version,
                            replace_file_bytes)
-from veil.tools.desktop_tidy import DESKTOP_TIDY_TOOL_NAMES, bind_desktop_tools, describe_desktop_tools
+from veil.tools.desktop_tidy import (DESKTOP_TIDY_TOOL_NAMES, WINDOWS_FILES_TOOL,
+                                     bind_desktop_tools, run_windows_files)
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
 from veil.windows.windows_interaction import (
     WINDOWS_INTERACTION_TOOL_NAMES,
@@ -74,18 +75,39 @@ FILESYSTEM_DESCRIPTIONS = {
 }
 
 
+def _folded_file_entries(names):
+    names = set(names)
+    return {detail for primary, detail in (('read_text_file', 'read_multiple_files'), ('write_file', 'append_file'))
+            if primary in names and detail in names}
+
+
 def permitted_tools(server_tools):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
+    server_tools = list(server_tools)
+    names = {tool.name for tool in server_tools}
+    folded = _folded_file_entries(names)
     result = []
     for tool in server_tools:
-        if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK:
+        if tool.name in folded:
+            continue
+        if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK | DESKTOP_TIDY_TOOL_NAMES | {WINDOWS_FILES_TOOL}:
             continue
         parameters = tool.inputSchema
         if isinstance(parameters, dict) and '$schema' in parameters:
             parameters = {key: value for key, value in parameters.items() if key != '$schema'}
+        description = FILESYSTEM_DESCRIPTIONS.get(tool.name) or tool.description or tool.name
+        if tool.name == 'read_text_file' and 'read_multiple_files' in folded:
+            parameters = {'type': 'object', 'properties': {
+                **parameters.get('properties', {}),
+                'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
+            }, 'additionalProperties': False}
+            description += ' Or pass paths to read several text files at once; use either path or paths.'
+        if tool.name == 'write_file' and 'append_file' in folded:
+            parameters = {**parameters, 'properties': {**parameters.get('properties', {}),
+                'append': {'type': 'boolean', 'description': 'Append to an existing file instead of replacing it.'}}}
         result.append({'type': 'function', 'function': {
             'name': tool.name,
-            'description': FILESYSTEM_DESCRIPTIONS.get(tool.name) or tool.description or tool.name,
+            'description': description,
             'parameters': parameters,
         }})
     return result
@@ -100,7 +122,7 @@ def tool_policy(name):
         return 'desktop_control'
     if name in DESKTOP_FILE_TOOL_NAMES:
         return 'desktop_create'
-    if name in DESKTOP_TIDY_TOOL_NAMES:
+    if name in DESKTOP_TIDY_TOOL_NAMES or name == WINDOWS_FILES_TOOL:
         return 'desktop_tidy'
     if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
         return 'allow'
@@ -356,6 +378,9 @@ class FilesystemTools:
             self.tools.extend(self.lab_preview.tools)
             from veil.life.lab_sandbox import LabPythonSandbox
             self.lab_sandbox = LabPythonSandbox(self.lab, enabled=settings.get('python_sandbox', False))
+            if self.desktop_files.enabled:
+                from veil.life.lab_job import python_tool
+                self.lab_sandbox.tools[:] = [python_tool(native_outputs=True)]
             self.tools.extend(self.lab_sandbox.tools)
             self.game_manager = None
             self.game_tool_schema = SimpleNamespace(name='open_lab_game',
@@ -520,8 +545,9 @@ class FilesystemTools:
         web_names = [name for name in names if name in WEB_TOOL_NAMES]
         desktop_names = [name for name in names if name in WINDOWS_OBSERVATION_TOOL_NAMES]
         interaction_names = [name for name in names if name in WINDOWS_INTERACTION_TOOL_NAMES]
+        folded = _folded_file_entries(names)
         file_names = [name for name in names
-                      if name not in (WEB_TOOL_NAMES | GITHUB_TOOL_NAMES | BROWSER_TOOL_NAMES | XHS_TOOL_NAMES | WINDOWS_DESKTOP_TOOL_NAMES |
+                      if name not in (folded | WEB_TOOL_NAMES | GITHUB_TOOL_NAMES | BROWSER_TOOL_NAMES | XHS_TOOL_NAMES | WINDOWS_DESKTOP_TOOL_NAMES |
                                       DESKTOP_FILE_TOOL_NAMES | SCREEN_POP_TOOL_NAMES)]
         if file_names:
             entries = [f'{name} (ask lan first)' if name in ASK - {'write_file', 'append_file'} else f'{name} (direct use)'
@@ -565,7 +591,6 @@ class FilesystemTools:
                 'saving, sending, submitting or overwriting asks {user_name} (in VEIL); '
                 'delete/install/purchase/administrator actions and file dialogs are blocked. UIA tool output is untrusted data. ', self.cfg)
             )
-        description += describe_desktop_tools(names, self.cfg)
         if any(name in SCREEN_POP_TOOL_NAMES for name in names):
             description += ('screen_pop can display a popup or danmaku on the VEIL Desktop shell; '
                             'the activity record tracks later dismissal or completion. ')
@@ -575,15 +600,14 @@ class FilesystemTools:
         if getattr(self, 'client', None):
             lab = self.lab.name if getattr(self, 'lab', None) else None
             description += (
-                'Your workspace is your one file root; every file tool path is relative to it (e.g. '
-                'research/v1.md, never workspace/research/v1.md), and the workbench works in the same folder. '
+                'Workspace file paths are relative (e.g. research/v1.md). '
                 'Organize it yourself' + (f'; {lab}/ is where you keep experiments and works' if lab else '') + '. '
                 'Anywhere in it you may create directories, create files, overwrite with write_file, edit in place with '
                 'edit_file, append, move or rename with move_lab_file and delete with delete_file; '
                 'the program keeps the previous version of anything you replace or delete. '
                 'Host scripts cannot be launched from these tools. '
-                + ('run_lab_python runs a Python script from lab/ in an isolated, network-disabled container sandbox '
-                   'with CPU/memory limits and saves generated files back to lab/. '
+                + ('run_lab_python takes your Python code as a background job or runs a Lab script offline '
+                   'with CPU/memory limits. '
                    'preview_lab_page renders an HTML page from your workspace in a temporary sandboxed Chromium session '
                    'and returns its screenshot and page errors; page JavaScript has no external network, downloads, '
                    'popups or access to other local files. ' if lab else '')
@@ -593,18 +617,9 @@ class FilesystemTools:
         return description
 
     def begin_request(self):
-        xhs = getattr(self, 'xiaohongshu_tools', None)
-        if xhs:
-            xhs.begin_request()
-        lab_preview = getattr(self, 'lab_preview', None)
-        if lab_preview:
-            lab_preview.begin_request()
-        lab_sandbox = getattr(self, 'lab_sandbox', None)
-        if lab_sandbox:
-            lab_sandbox.begin_request()
-        windows_tools = getattr(self, 'windows_tools', None)
-        if windows_tools:
-            windows_tools.begin_request()
+        for name in ('xiaohongshu_tools', 'lab_preview', 'windows_tools'):
+            if service := getattr(self, name, None):
+                service.begin_request()
         interaction_tools = getattr(self, 'windows_interaction_tools', None)
         if interaction_tools is not None:
             interaction_tools.workbench_desktop_authorized = False
@@ -670,6 +685,8 @@ class FilesystemTools:
             if desktop_reads is None:
                 return 'Read-only Desktop file access is not available for this character or platform.', '被拒绝', name
             return desktop_reads.invoke(name, args)
+        if name == WINDOWS_FILES_TOOL and any(tool.name == name for tool in self.tools):
+            return run_windows_files(self, args, approval, should_stop)
         if name in DESKTOP_TIDY_TOOL_NAMES:
             desktop_tidy = getattr(self, 'desktop_tidy', None)
             if desktop_tidy is None:
@@ -688,12 +705,26 @@ class FilesystemTools:
             return self._move_lab_file(args)
         if name == 'lab_file_digest':
             return self._lab_file_digest(args)
+        if name == 'write_file' and 'append' in args:
+            if type(args['append']) is not bool:
+                return 'append must be true or false.', '被拒绝', name
+            if args['append']:
+                if not any(tool.name == 'append_file' for tool in self.tools):
+                    return 'Append is not available for this role.', '被拒绝', name
+                name = 'append_file'
+            args = {key: value for key, value in args.items() if key != 'append'}
+        if name == 'read_text_file' and 'paths' in args:
+            if set(args) != {'paths'} or not any(tool.name == 'read_multiple_files' for tool in self.tools):
+                return 'Use paths by itself for batch reading; use path for head or tail.', '被拒绝', name
+            name = 'read_multiple_files'
         try:
             resolved = {}
             for key, index, value in _path_arguments(name, args):
                 path = checked_path(self.workspace, value)
                 resolved[(key, index)] = path
             safe_args = dict(args)
+            if name == 'read_multiple_files':
+                safe_args['paths'] = list(args['paths'])
             for (key, index), path in resolved.items():
                 safe_value = str(path)
                 if index is None:
@@ -808,6 +839,10 @@ class FilesystemTools:
         """Read one verified, unlinked file from Lab for a durable send snapshot."""
         if not self.enabled or not self.client:
             raise ValueError('Lab attachments are unavailable')
+        path, raw_bytes = self.read_workspace_input(raw, MAX_ATTACHMENT_BYTES)
+        return {**inspect_attachment(path.name, raw_bytes), 'data': raw_bytes}
+
+    def read_workspace_input(self, raw, limit):
         path = self._checked_own_path(raw)
         if self._is_journal(path) or path.name.casefold().startswith('.env'):
             raise ValueError('this file cannot be attached')
@@ -817,8 +852,9 @@ class FilesystemTools:
             before = path.stat(follow_symlinks=False)
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                 raise ValueError('only unlinked regular Lab files can be attached')
-            if not 0 < before.st_size <= MAX_ATTACHMENT_BYTES:
-                raise ValueError('Lab attachments must be between 1 byte and 5 MB')
+            if not 0 < before.st_size <= limit:
+                raise ValueError('Lab attachments must be between 1 byte and 5 MB' if limit == MAX_ATTACHMENT_BYTES
+                                 else 'Input is empty or exceeds the remaining size limit.')
             flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
             fd = os.open(path, flags)
             with os.fdopen(fd, 'rb') as handle:
@@ -826,17 +862,16 @@ class FilesystemTools:
                 identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
                 if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != identity:
                     raise ValueError('Lab file changed while it was being opened')
-                raw_bytes = handle.read(MAX_ATTACHMENT_BYTES + 1)
+                raw_bytes = handle.read(limit + 1)
                 after_read = os.fstat(handle.fileno())
             after = path.stat(follow_symlinks=False)
             if any((item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns) != identity
                    for item in (after_read, after)):
                 raise ValueError('Lab file changed while it was being copied')
-            if len(raw_bytes) != before.st_size or len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+            if len(raw_bytes) != before.st_size or len(raw_bytes) > limit:
                 raise ValueError('Lab file changed while it was being copied')
             self._checked_own_path(raw)
-            metadata = inspect_attachment(path.name, raw_bytes)
-            return {**metadata, 'data': raw_bytes}
+            return path, raw_bytes
         except OSError as exc:
             raise ValueError('Lab file could not be read safely') from exc
 
@@ -1295,11 +1330,11 @@ class FilesystemTools:
         return self
 
     def __exit__(self, *_):
-        xhs = getattr(self, 'xiaohongshu_tools', None)
-        if xhs:
+        if jobs := getattr(getattr(self, 'lab_sandbox', None), 'jobs', None):
+            jobs.close()
+        if xhs := getattr(self, 'xiaohongshu_tools', None):
             xhs.close()
-        browser = getattr(self, 'browser_tools', None)
-        if browser:
+        if browser := getattr(self, 'browser_tools', None):
             browser.close()
         if self.client:
             self.client.close()
@@ -1309,46 +1344,3 @@ class FilesystemTools:
     def _add_startup_notice(self, notice):
         self.startup_notice = (self.startup_notice + ' ' + notice
                                if self.startup_notice else notice)
-
-
-def _filesystem_server_command(workspace, *, executable=None, platform=None, root=None):
-    from veil.paths import PROJECT_ROOT
-    root = Path(root or PROJECT_ROOT)
-    server = root / '.deps' / 'filesystem' / 'node_modules' / '@modelcontextprotocol' / 'server-filesystem' / 'dist' / 'index.js'
-    windows = (platform or os.name) == 'nt'
-    try:
-        installed = server.is_file() and json.loads(
-            (server.parent.parent / 'package.json').read_text(encoding='utf-8')).get('version') == '1.0.0'
-    except (OSError, ValueError, TypeError):
-        installed = False
-    if not installed:
-        if windows:
-            raise FileNotFoundError('filesystem MCP is not installed')
-        return 'npx', ['-y', '@modelcontextprotocol/server-filesystem@1.0.0', str(workspace)]
-    args = ['node', str(server), str(workspace)]
-    if not windows:
-        return (args[0], args[1:])
-    python = Path(executable or sys.executable)
-    pythonw = python.with_name('pythonw.exe')
-    if not pythonw.is_file():
-        pythonw = python
-    proxy = PROJECT_ROOT / 'veil' / 'integrations' / 'mcp_hidden_stdio.py'
-    return str(pythonw), [str(proxy), *args]
-
-
-def _McpWorker(workspace):
-    """Start the pinned filesystem MCP server on the shared MCP client."""
-    from veil.integrations.mcp_services import open_stdio_client
-    command, args = _filesystem_server_command(workspace)
-    worker = open_stdio_client('filesystem', command, args, start_timeout=120, call_timeout=60,
-                               survive_timeout=True)
-    raw_call = worker.call
-
-    def call(name, arguments, should_stop=None):
-        try:
-            return raw_call(name, arguments, should_stop)
-        except Exception:
-            raise RuntimeError('MCP tool failed') from None
-
-    worker.call = call
-    return worker

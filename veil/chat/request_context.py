@@ -629,7 +629,7 @@ def model_tool_result(name, result, state):
     if name in ('run_lab_python', 'tinker_in_lab'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)
-    if name in ('desktop_tidy_apply', 'desktop_tidy_revert'):
+    if name in ('desktop_tidy_apply', 'desktop_tidy_revert', 'windows_files'):
         return wrap_untrusted_tool_data(
             'desktop_file', prompts.text('safety.untrusted_desktop_file'), result)
     if state != '成功':

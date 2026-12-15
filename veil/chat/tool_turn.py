@@ -6,7 +6,6 @@ from dataclasses import replace
 
 from veil import prompts
 from veil.core.facts import autonomy_tool_refs, stable_hash, tool_arguments_hash
-from veil.brain.content_safety import safe_tool_activity_detail
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.stickers import sticker_write_requested
@@ -25,6 +24,7 @@ from veil.core.agent_types import (identity_text,
 )
 from veil.core.model_routing import messages_have_images
 from veil.persona.background import append_context_log
+from veil.tools.tool_access import current_execution_task, execution_task
 from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 from veil.tools.tool_access import replay_has_side_effect
 from veil.tools.tool_aliases import alias_system_messages
@@ -54,6 +54,7 @@ class ToolTurn:
         self.replay_rows = []
         task = chat.long_tasks.read() if self.autonomy else None
         self.replay_task_id = task['task_id'] if task and task.get('status') == 'active' else None
+        self.execution_task_id = current_execution_task() or self.replay_task_id or retry_of_request_id or request_id
         self.replay_guard = chat.investigation.tool_replay_guard(
             autonomy=self.autonomy, checkpoint_resuming=self.checkpoint_resuming,
             history_events=chat.history_events,
@@ -90,6 +91,7 @@ class ToolTurn:
         self.result_call_ids = self.context.result_call_ids
         self.run_cap, self.autonomy_tool_limit, self.run_spend_start, self.max_steps = chat._tool_step_limits(self.autonomy)
         self.force_text_only_reply = False
+        self.waiting_for_job = False
         self.active_candidate_id = None
         self.active_cfg = chat.cfg
         self.model_switched = False
@@ -106,6 +108,7 @@ class ToolTurn:
         chat = self.chat
         observe_runtime = metadata.pop('_observe_runtime', True)
         path = path if isinstance(path, str) else name
+        metadata['execution_task_id'] = self.execution_task_id
         row = record_tool_activity(
             chat.store, chat.cfg.id, self.request_id, name, path, state,
             canonical_name=chat._resolve_tool_name(name, self.offered) or name,
@@ -176,6 +179,8 @@ class ToolTurn:
 
     def take_steer(self, steered):
         chat = self.chat
+        if self.waiting_for_job:
+            self.waiting_for_job = self.force_text_only_reply = False
         if getattr(steered, 'action', None) == 'request_reply':
             chat.force_reply = True
             pending_later = chat.pending_reply_later_context(cancel=True)
@@ -237,6 +242,10 @@ class ToolTurn:
 
     def run(self):
         """Send model steps and execute complete tool batches until the turn ends."""
+        with execution_task(self.execution_task_id):
+            return self._run_steps()
+
+    def _run_steps(self):
         try:
             for step in range(self.max_steps + 1):
                 if not self._begin_step(step):
@@ -303,7 +312,10 @@ class ToolTurn:
 
     def _request_step(self, step):
         chat = self.chat
-        # Phase 2: same compact form as the first step inside tool loop steps.
+        if step and not self.autonomy and not self.waiting_for_job and getattr(chat, 'lab_job', None):
+            update = chat.user_notices.chat_context(jobs_only=True)
+            if update:
+                self.loop_messages.append({'role': 'system', 'content': update})
         chat._refresh_request_capabilities(self.loop_messages, self.offered, include_names=False)
         self.context.fit_old_tool_results(self.offered)
         self.context.fit_history(self.offered)
@@ -502,9 +514,19 @@ class ToolTurn:
             chat.reply_displayed = True
         return False
 
+    def _finish_job_wait(self):
+        self.chat.tool_stop_reason = '后台任务仍在运行。'
+        if self.chat.force_reply:
+            self.final = self.chat.tool_stop_reason
+        else:
+            self.chat.reply_displayed = True
+        return False
+
     def _handle_text_reply(self, step, message, prompt, completion, finish):
         chat = self.chat
         content = message.content or ''
+        if self.waiting_for_job and not content.strip():
+            return self._finish_job_wait()
         if self.continuation_prefix:
             content = join_reply_continuation(self.continuation_prefix, content)
             self.continuation_prefix = ''
@@ -551,6 +573,8 @@ class ToolTurn:
                                 f'data/{chat.cfg.id}/memory/_agent/diagnostics.jsonl', getattr(getattr(self, 'chat', None), 'cfg', None)))
         raw_tool_format = raw_tool_call_text_format(content, chat.tool_aliases)
         if raw_tool_format:
+            if self.waiting_for_job:
+                return self._finish_job_wait()
             # Never display provider-internal tool syntax as a reply or feed
             # it to another parser. Only structured, allowlisted tool_calls
             # reach the existing permission and budget checks above.
@@ -628,6 +652,8 @@ class ToolTurn:
         from veil.tools.tools_agent import display_call
         chat = self.chat
         if self.offered is None:
+            if self.waiting_for_job:
+                return self._finish_job_wait()
             if not self.autonomy:
                 chat.investigation.interrupt('step_limit', self.request_id, self.checkpoint_resuming)
                 self.checkpoint_interrupted = True
@@ -845,8 +871,15 @@ class ToolTurn:
                 summary = call.function.name
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
+            if checkpoint_name == 'windows_files' and isinstance(args, dict):
+                classified_side_effect = bool({'create', 'publish', 'moves', 'undo', 'scan'} & args.keys())
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
-            record_investigation = not (self.autonomy or private_print)
+            lab_job = (checkpoint_name == 'run_lab_python' and isinstance(args, dict) and bool({'code', 'task_id', 'outputs'} & args.keys())
+                       or checkpoint_name == 'long_task_status' and isinstance(args, dict) and 'job_id' in args)
+            if lab_job and 'job_id' in args:
+                classified_side_effect = args.get('action') == 'stop'
+            native_files = checkpoint_name == 'windows_files'
+            record_investigation = not (self.autonomy or private_print or lab_job or native_files)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
             # Sticker saves match by exact arguments, not a shared tool summary.
@@ -972,14 +1005,11 @@ class ToolTurn:
                 # Ticket 415: the funnel already wrote the real reason, the
                 # arguments received and, only when known, the correction.
                 log_detail = execution.failure_detail
-            if private_print:
-                log_detail = display_detail = 'Private printer tool.'
+            if private_print or lab_job or native_files:
+                log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
             activity_metadata = tool_activity_metadata(
-                checkpoint_name, call.function.name,
-                {} if private_print else args, None if private_print else raw_execution_result, state)
-            if execution.lab_outputs:
-                activity_metadata['lab_outputs'] = [path for path in execution.lab_outputs
-                                                   if safe_tool_activity_detail(path, limit=len(path)) == path]
+                checkpoint_name, call.function.name, args, raw_execution_result, state,
+                private=private_print or lab_job or native_files, lab_outputs=execution.lab_outputs)
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,
@@ -993,6 +1023,12 @@ class ToolTurn:
                 self.summaries[-1]['lab_outputs'] = activity_metadata['lab_outputs']
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id
+            if (not self.autonomy and lab_job and state == '成功' and len(message.tool_calls) == 1
+                    and 'job_id' in args and args.get('action', 'status') == 'status'
+                    and (job := getattr(chat, 'lab_job', None)) and (current := job.snapshot()).get('job_id') == args['job_id']
+                    and current['status'] in ('running', 'stopping')):
+                # Completion arrives through the job notice; don't buy repeated status checks in this turn.
+                self.waiting_for_job = self.force_text_only_reply = True
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
                 chat.autonomy_interrupted = True
                 chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)

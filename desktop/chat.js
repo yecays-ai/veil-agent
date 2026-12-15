@@ -221,7 +221,6 @@ function receiveEvent(e,initial){
     setBusy(busy);
   }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
 }
-
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function render(text){
   const match=text.match(/^> ([^\n]{1,100})：\n((?:>[^\n]*(?:\n|$))+)(?:\n)?([\s\S]*)$/);
@@ -1082,6 +1081,7 @@ async function poll(){
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
     $('activity-status').textContent=state;
+    renderLabJob(s.lab_job);
     renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[],s.desktop_tidy_runs||[]);
     void approvalList.load();
     renderLiveContext(s.live_context);

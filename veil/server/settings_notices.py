@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 from contextlib import nullcontext
 from decimal import Decimal
 
+from veil.tools.tool_access import execution_task
+
 from veil.autonomy import phone_push
 from veil.chat.delivery import read_reply_later
 from veil.server import chat_timeline
@@ -493,7 +495,8 @@ def deliver(chat, payload, output):
         scope = scope if grant else None
         category = (chat.budget.autonomous(chat.cfg.id) if scope == 'autonomy' else
                     chat.budget.glancing(chat.cfg.id) if scope == 'glance' else nullcontext())
-        with category, chat.budget.granted(grant) if grant else nullcontext():
+        task_id = chat.user_notices.execution_task_for_batch(ids) if ids else ''
+        with category, execution_task(task_id), chat.budget.granted(grant) if grant else nullcontext():
             reply = chat.send(notice, persist_user=False, system_event=True, event_time=event_time,
                               **({'reaction_notice': reaction} if reaction else {}))
     except (TooLong, RequestFailed, UserError) as exc:
@@ -738,6 +741,9 @@ def stop_turn(hub):
             return False
         cancel_delivery = getattr(hub.chat, 'cancel_autonomy_messages', None)
         cancelled_delivery = cancel_delivery() if cancel_delivery else False
+        job = getattr(hub.chat, 'lab_job', None)
+        current = job.snapshot() if job else {}
+        stopped_job = current.get('status') == 'running' and job.stop(current['job_id'])
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
             hub.autonomy_interrupted.set()
@@ -749,7 +755,7 @@ def stop_turn(hub):
         except UserError:
             cancelled = False
         if not active:
-            return cancelled or cancelled_delivery
+            return bool(stopped_job or cancelled or cancelled_delivery)
         if hub.pending is not None:
             hub.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
         hub.push('notice', '已叫停，等这一步说完就停。')
