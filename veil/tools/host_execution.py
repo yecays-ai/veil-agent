@@ -1132,7 +1132,8 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 old = edit['oldText'].replace('\r\n', '\n')
                 if not old:
                     raise ValueError('Each oldText must match exactly one place in the file.')
-                pattern = r'\r?\n'.join(re.escape(part) for part in old.split('\n'))
+                # Treat each CRLF as one possible match start.
+                pattern = r'(?:\r\n|(?<!\r)\n)'.join(re.escape(part) for part in old.split('\n'))
                 needle = re.compile(pattern)
                 match = needle.search(updated)
                 if match is None or needle.search(updated, match.start() + 1) is not None:

@@ -349,6 +349,21 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertEqual(result[1], '被拒绝', result)
         self.assertEqual(path.read_bytes(), b'aaa\n')
 
+    def test_edit_starting_at_a_newline_counts_each_line_break_once(self):
+        path = self.external / 'draft.txt'
+        edits = [{'oldText': '\nsecond', 'newText': '\nchanged'}]
+        for sep in (b'\r\n', b'\n'):
+            with self.subTest(sep=sep):
+                path.write_bytes(sep.join((b'first', b'second')))
+                result = invoke_host_file_tool(self.workspace, 'edit_file',
+                                               {'path': str(path), 'edits': edits})
+                self.assertEqual(path.read_bytes(), sep.join((b'first', b'changed')), result)
+        duplicate = b'first\r\nsecond\nsecond'
+        path.write_bytes(duplicate)
+        result = invoke_host_file_tool(self.workspace, 'edit_file', {'path': str(path), 'edits': edits})
+        self.assertIn('must match exactly one place', result[0])
+        self.assertEqual(path.read_bytes(), duplicate)
+
     def test_edit_preserves_untouched_mixed_line_endings(self):
         path = self.external / 'mixed.txt'
         path.write_bytes(b'a\r\nb\nc\r\n')
