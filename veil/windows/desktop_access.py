@@ -1,6 +1,10 @@
 """One process-wide gate for operations that share Windows desktop state."""
 import ctypes
+import os
+from pathlib import Path
+import stat
 import threading
+import uuid
 import weakref
 from contextlib import contextmanager
 
@@ -88,3 +92,42 @@ def _windows_input_clock():
     def now_ms():
         return ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
     return last_input_ms, now_ms
+
+
+_DESKTOP_FOLDER_GUID = '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}'
+
+
+def _known_desktop_folder():
+    """The real (possibly OneDrive-redirected) Windows Desktop path."""
+    if os.name == 'nt':
+        class GUID(ctypes.Structure):
+            _fields_ = [('Data1', ctypes.c_uint32), ('Data2', ctypes.c_uint16),
+                        ('Data3', ctypes.c_uint16), ('Data4', ctypes.c_ubyte * 8)]
+        raw = uuid.UUID(_DESKTOP_FOLDER_GUID).bytes_le
+        guid = GUID.from_buffer_copy(raw)
+        path = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) == 0:
+            try:
+                return Path(path.value)
+            finally:
+                ctypes.windll.ole32.CoTaskMemFree(path)
+    return Path.home() / 'Desktop'
+
+
+def desktop_item_names(limit=40, *, folder_for=None):
+    """Names (never contents) of what sits on the user's Desktop, for a glance at the bare desktop."""
+    try:
+        base = folder_for('desktop') if callable(folder_for) else _known_desktop_folder()
+        entries = sorted(base.iterdir(), key=lambda entry: entry.stat().st_mtime, reverse=True)
+    except OSError:
+        return None
+    names = []
+    for entry in entries:
+        try:
+            hidden = getattr(entry.stat(), 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_HIDDEN', 2)
+        except OSError:
+            continue
+        if hidden or entry.name.startswith('.') or entry.name.casefold() == 'desktop.ini':
+            continue
+        names.append(entry.name + ('/' if entry.is_dir() else ''))
+    return names[:limit], len(names) > limit

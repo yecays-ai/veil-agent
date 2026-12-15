@@ -93,7 +93,7 @@ P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码�
 | `veil/autonomy/`（6） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint`, `delegate_agent` |
 | `veil/life/`（7） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |
-| `veil/tools/`（17） | `approval_requests`, `approvals`, `desktop_files`, `desktop_scan`, `desktop_tidy`, `file_batch`, `host_execution`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
+| `veil/tools/`（14） | `approval_requests`, `approvals`, `host_execution`, `host_files`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
 | `veil/integrations/`（8） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch` |
 | `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `guest_profiles`, `screen_pop` |
 | `veil/system/`（6） | `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |

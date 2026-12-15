@@ -18,26 +18,11 @@ test('a refused tool call shows 被拒绝 with its real reason, never 权限拒�
   assert.match(helpers, /工具内部故障/);
 });
 
-
-test('desktop tidy card posts the exact run ID and shows partial undo', async () => {
-  const vm = require('node:vm');
-  const element = () => ({children: [], appendChild(child) { this.children.push(child); },
-    addEventListener(name, handler) { this[name] = handler; }});
-  const calls = [];
-  let rerenders = 0;
-  const ctx = {document: {createElement: element},
-    api: async (url, payload) => {
-      calls.push([url, payload.tidy_id, Object.keys(payload)]);
-      return {ok:true, json:async()=>({partial:true, ok:false, runs:[]})};
-    },
-    rerender: () => { rerenders++; }};
-  vm.createContext(ctx);
-  vm.runInContext(await read('chat-tool-activity.js'), ctx);
-  const card = vm.runInContext(
-    "renderDesktopTidyResult({tidy_id:'tidy-20261214-000000-abcd',status:'doing'},api,rerender)",ctx);
-  await card.children.find(x=>x.className?.includes('desktop-tidy-revert-btn')).click();
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['/api/desktop-tidy/revert','tidy-20261214-000000-abcd',['tidy_id']],
-  ]);
-  assert.equal(rerenders,1);
+test('retired desktop tidy and legacy file approval UI routes are gone', async () => {
+  const js = await read('chat.js');
+  const helpers = await read('chat-tool-activity.js');
+  const main = await read('main.cjs');
+  for (const content of [js, helpers, main]) {
+    assert.doesNotMatch(content, /desktop-tidy|desktop_tidy|windows_files|desktop_files|desktop_list|desktop_find_file/);
+  }
 });

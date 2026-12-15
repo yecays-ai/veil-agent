@@ -25,7 +25,6 @@ from veil.core.agent_types import (identity_text,
 from veil.core.model_routing import messages_have_images
 from veil.persona.background import append_context_log
 from veil.tools.tool_access import current_execution_task, execution_task
-from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 from veil.tools.tool_access import replay_has_side_effect
 from veil.tools.tool_aliases import alias_system_messages
 
@@ -854,15 +853,12 @@ class ToolTurn:
                 summary = call.function.name
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
-            if checkpoint_name == 'windows_files' and isinstance(args, dict):
-                classified_side_effect = bool({'create', 'publish', 'moves', 'undo', 'scan'} & args.keys())
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
             background_job = (checkpoint_name == 'long_task_status' and isinstance(args, dict)
                               and ('job_id' in args or args.get('action') == 'list'))
             if background_job:
                 classified_side_effect = args.get('action') == 'stop'
-            native_files = checkpoint_name == 'windows_files'
-            record_investigation = not (self.autonomy or private_print or background_job or native_files)
+            record_investigation = not (self.autonomy or private_print or background_job)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
             # Sticker saves match by exact arguments, not a shared tool summary.
@@ -969,13 +965,11 @@ class ToolTurn:
                     else:
                         self.loop_failure_history[result_key] = result_hash
             log_detail = execution.result
-            if canonical_name in DESKTOP_FILE_READ_TOOL_NAMES:
-                log_detail = f'{canonical_name}: {execution.summary} ({state})'
             if canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser':
                 log_detail = (execution.activity_detail or (
                     'Isolated public browser step.' if canonical_name == 'browser'
                     else 'Windows desktop action completed.'))
-            if result_state == '结果过长' and canonical_name not in DESKTOP_FILE_READ_TOOL_NAMES:
+            if result_state == '结果过长':
                 log_detail = display_detail
             if ((canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser')
                     and state != '成功'):
@@ -988,11 +982,11 @@ class ToolTurn:
                 # Ticket 415: the funnel already wrote the real reason, the
                 # arguments received and, only when known, the correction.
                 log_detail = execution.failure_detail
-            if private_print or background_job or native_files:
+            if private_print or background_job:
                 log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
             activity_metadata = tool_activity_metadata(
                 checkpoint_name, call.function.name, args, raw_execution_result, state,
-                private=private_print or background_job or native_files)
+                private=private_print or background_job)
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,

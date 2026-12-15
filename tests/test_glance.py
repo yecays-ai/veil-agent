@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 from veil.autonomy.autonomy import GlanceController
 from veil.core.veil_agent import ActivityState, Budget, Store
-from veil.tools.desktop_files import desktop_item_names
+from veil.windows.desktop_access import desktop_item_names
 
 
 def controller(results, root):

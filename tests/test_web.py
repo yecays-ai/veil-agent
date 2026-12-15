@@ -1584,22 +1584,11 @@ output_cny_per_million = "8"
         origin = f'http://127.0.0.1:{self.port}'
         self.assertEqual(self.call('/game/missing/score', {}, token='wrong', origin=origin)[0], 404)
 
-    def test_desktop_tidy_card_and_undo_work_with_and_without_memory_tools(self):
-        from veil.brain.memory_native import ToolSet
-
+    def test_retired_desktop_tidy_route_and_snapshot_field_are_absent(self):
         self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        run = {'tidy_id': 'fixture-run', 'status': 'applied'}
-        tidy = SimpleNamespace(enabled=True, list_runs=Mock(return_value=[run]),
-                               revert=Mock(return_value=('Files restored.', '成功', None)))
-        files = SimpleNamespace(desktop_tidy=tidy, tools=[], description='')
-        for tools in (files, ToolSet(files, SimpleNamespace(tools=[], description=''))):
-            with self.subTest(tools=type(tools).__name__):
-                self.hub.chat.tools = tools
-                self.assertEqual(self.call('/api/events')[1]['desktop_tidy_runs'], [run])
-                status, result = self.call('/api/desktop-tidy/revert', {'tidy_id': run['tidy_id']})
-                self.assertEqual(status, 200)
-                self.assertTrue(result['ok'])
-                tidy.revert.assert_called_with({'tidy_id':run['tidy_id']})
+        self.assertNotIn('desktop_tidy_runs', self.call('/api/events')[1])
+        status, _ = self.call('/api/desktop-tidy/revert', {'tidy_id': 'fixture-run'})
+        self.assertEqual(status, 404)
 
     def test_ephemeral_port_uses_actual_port_for_host_validation(self):
         server = start_server(self.hub, TOKEN, 0)

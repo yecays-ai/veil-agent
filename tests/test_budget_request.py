@@ -175,16 +175,15 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
 
 
 class PermissionMergeTests(unittest.TestCase):
-    def test_old_desktop_buckets_are_merged_without_opening_anything(self):
-        self.assertEqual(tool_policy('desktop_read_text_file'), 'desktop_file_read')
-        self.assertEqual(tool_policy('desktop_read_image'), 'desktop_file_read')
-        self.assertEqual(tool_policy('desktop_create_file'), 'desktop_create')
+    def test_retired_desktop_file_tools_are_denied_and_host_tools_run_directly(self):
+        for retired in ('windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
+                        'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
+                        'desktop_tidy_apply', 'desktop_tidy_revert'):
+            self.assertEqual(tool_policy(retired), 'deny', retired)
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
-        # General host command and real-path file tools run directly; Lab stays scoped.
-        self.assertEqual(tool_policy('run_command'), 'allow')
-        self.assertEqual(tool_policy('write_file'), 'allow')
-        self.assertEqual(tool_policy('edit_file'), 'allow')
-        self.assertEqual(tool_policy('delete_file'), 'allow')
+        # General host command and real-path file/image tools run directly; Lab stays scoped.
+        for direct in ('run_command', 'read_image', 'write_file', 'edit_file', 'delete_file'):
+            self.assertEqual(tool_policy(direct), 'allow', direct)
         self.assertIn('request_approval', AUTONOMY_DIRECT)
         self.assertIn('request_approval', tool_groups.ALWAYS_ON)
         self.assertNotIn('request_approval', tool_groups.GROUP_TOOL_NAMES['self'])

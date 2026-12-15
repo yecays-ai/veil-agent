@@ -19,9 +19,9 @@ ALWAYS_ON = frozenset({
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
-    # Host execution, real-path file tools and desktop discovery. Web search/fetch follow the role's web setting.
-    'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
-    'desktop_list', 'windows_files', 'windows_observe',
+    # Host execution, real-path file and image tools, and window observation. Web search/fetch follow the role's web setting.
+    'run_command', 'list_directory', 'search_files', 'read_text_file', 'read_image', 'write_file', 'edit_file', 'delete_file',
+    'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
@@ -42,9 +42,6 @@ GROUP_TOOL_NAMES = {
                       'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
-    'desktop_files': frozenset({'desktop_create_file', 'desktop_find_file', 'desktop_tidy_apply',
-                                'desktop_tidy_revert', 'desktop_read_text_file', 'desktop_read_image',
-                                'desktop_move_to_trash'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -70,7 +67,6 @@ GROUP_SUMMARIES = {
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
     'build': 'delegating research',
-    'desktop_files': "files on the user's Windows desktop: find, read, create, tidy, undo, trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -78,7 +74,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'workspace: append, delete, create folders, fingerprint, preview, play, '
+    'lab': 'workspace: append, create folders, fingerprint, preview, play, '
            'browsing, moving and inspecting files',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }

@@ -1,11 +1,11 @@
 # HANDOFF
 
-- **P6 v7 C1 候选**：删除 OpenCode/workbench、旧 maintenance 和 Docker Lab Python 执行；A/B 的宿主命令/真实文件/后台任务保留，`host_jobs.py`、`long_task_status` 通用分支及通知链路保持一致。旧 `windows_files`/审批链仍留 C2。
+- **P6 v7 C2 候选**：删除旧 `windows_files`、桌面专用文件读写/扫描/整理、固定清单审批、`desktop_files` 分组及 `/api/desktop-tidy/revert` 路由/UI/测试；新增通用宿主看图工具 `read_image`（走模型真视觉输入，并拆出 `veil/tools/host_files.py`）；历史 `desktop_tidy_runs.jsonl` 可通过独立脚本 `scripts/restore_legacy_tidy.py` 列表、预览和无覆盖恢复。A/B 的宿主命令、通用文件与后台任务，以及预算/自主次数审批和桌面窗口控制均保留。下一棒可按顺序推进 D（完整子 Agent）。
 
 ## 当前接手
 
 - **从哪起步**：先看 [STATUS.md](STATUS.md) 的正式运行基线，再看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 的待验行为。主线、正式服务和真机体验分别记录。更新版本时，核对正式源码提交、服务重新启动和健康结果；只更新代码或 CI 通过，不记为正式已运行。
-- **P6 平台 v7 · 交付单 A → B 交接**：交付单 A 已把通用宿主命令与进程树控制原语集中在 [host_execution.py](veil/tools/host_execution.py)（`build_shell_command`、`host_process_kwargs`、`start_host_process`、`terminate_process_tree`、`run_host_command`、`HostCommandResult`、`format_command_result`），并将通用文件工具改为原生操作真实宿主路径、零逐文件审批。交付单 B 直接复用这些启动与进程树终止原语叠加后台运行、状态查询和完成通知，不重写第二套命令执行；C1 已清退旧工作台/Lab/maintenance；旧 `windows_files`/审批链留待 C2。
+- **P6 平台 v7 · A → B → C1 → C2 交接**：通用宿主命令与进程树原语在 [host_execution.py](veil/tools/host_execution.py)，真实路径文件与 `read_image` 视觉读图在 [host_files.py](veil/tools/host_files.py)，后台任务与完成通知在 [host_jobs.py](veil/tools/host_jobs.py)。旧工作台/Lab/maintenance（C1）和旧 `windows_files`/固定清单审批链（C2）均已清退；D/E 所需工具注册与后台任务基础设施保持完整。
 - **最近一次接力**：已读、个性化记忆及新记忆正文流程已进入正式运行基线。接下来随正常使用看 Peter 能否保留后来的理解、能否只更新有变化的记忆，以及 iPhone 和桌面上的前台已读表现。旧记忆没有在发布时被批量整理。
 - **独立 UI 单**：[#612](https://github.com/yecays-ai/veil-agent/pull/612) 涉及一起的日子、收藏、聊天搜索、手机配色和语音倒数。小画框、手机首页重排和设置拆分均未纳入。
 - **维护页**：发布和统计口径见 [维护说明](maintenance/README.md)；不从维护网页的更新时间推断 Peter 已更新。

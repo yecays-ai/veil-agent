@@ -477,7 +477,7 @@ class XiaohongshuTests(unittest.TestCase):
         from veil.core.agent_types import UserError
         cfg = SimpleNamespace(id='peter', web=self.cfg.web,
                               tools={'folder': 'data/peter'}, screen_pop=None,
-                              windows_interaction=None, desktop_file_read=None,
+                              windows_interaction=None,
                               windows_observation=None)
         store = SimpleNamespace(root=self.root / 'data')
         with self.assertRaises(UserError):

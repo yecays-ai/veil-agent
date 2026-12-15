@@ -108,7 +108,7 @@ max_steps = 20
 # are always offered. To go back to the grouping before ticket 357, use the next line instead:
 # tool_groups = ["web", "github", "social", "desktop_control"]
 # Keep web tools directly available (1.4 KB) so Peter can search and browse without an extra expand step.
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "garden_forum", "garden_play", "garden_games", "garden_more", "nowhere", "xiaohongshu", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "garden_forum", "garden_play", "garden_games", "garden_more", "nowhere", "xiaohongshu", "other"]
 max_result_bytes = 8192
 
 [context]
@@ -193,10 +193,6 @@ apps_file = "windows-apps.toml"
 # A short idle window keeps the prompt's own final keystroke from blocking a requested action.
 idle_seconds = 3
 
-[desktop_file_read]
-# Ticket 151: independent, read-only access to visible text files on the Windows Desktop.
-enabled = true
-
 [tool_aliases]
 windows_foreground = "peek_screen"
 windows_list = "snooping_around"
@@ -204,10 +200,6 @@ windows_discover_apps = "scout_apps"
 desktop_icons_read = "scout_desktop_icons"
 desktop_icons_arrange = "tidy_desktop_icons"
 desktop_icons_restore = "restore_desktop_layout"
-desktop_list = "rummage_desktop"
-desktop_find_file = "sniff_out_file"
-desktop_read_text_file = "peek_desktop_note"
-desktop_move_to_trash = "sweep_my_mess"
 list_directory = "case_the_lab"
 list_directory_with_sizes = "weigh_the_pile"
 directory_tree = "xray_the_lab"
