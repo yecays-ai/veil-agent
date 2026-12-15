@@ -75,7 +75,7 @@ class HostJobs:
 
     def start(self, command, cwd, timeout, should_stop):
         task = current_execution_task()
-        if not task or (should_stop and should_stop()):
+        if not task:
             raise ValueError('Background execution needs an active owner chat task.')
         if not cwd.is_dir():
             raise ValueError(f'Working directory is not a folder: {cwd}')
@@ -84,6 +84,8 @@ class HostJobs:
                     status='running', exit_code=None)
         cancel = threading.Event()
         with self.lock:
+            if should_stop and should_stop():
+                raise ValueError('Background execution needs an active owner chat task.')
             self.root.mkdir(parents=True, exist_ok=True)
             self._save(data)
             self.active[job] = cancel

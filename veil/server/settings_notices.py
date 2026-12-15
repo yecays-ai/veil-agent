@@ -753,13 +753,13 @@ def stop_turn(hub):
         job = getattr(hub.chat, 'lab_job', None)
         current = job.snapshot() if job else {}
         stopped_job = current.get('status') == 'running' and job.stop(current['job_id'])
-        if host_jobs := getattr(getattr(hub.chat, 'user_notices', None), 'host_jobs', None):
-            stopped_job = host_jobs.stop_all() or stopped_job
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
             hub.autonomy_interrupted.set()
         elif active:
             hub.chat.user_stop.set()
+        if host_jobs := getattr(getattr(hub.chat, 'user_notices', None), 'host_jobs', None):
+            stopped_job = host_jobs.stop_all() or stopped_job
         router = getattr(hub.chat, 'model_router', None)
         try:
             cancelled = router is not None and router.cancel_paused_task('user_stop')

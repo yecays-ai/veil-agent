@@ -166,6 +166,46 @@ class HostCommandExecutionTests(unittest.TestCase):
                 time.sleep(0.02)
             self.fail(f'child {pid} was still running')
 
+    def test_output_reader_start_failure_stops_the_real_process_tree(self):
+        import threading
+        from unittest.mock import patch
+
+        start = threading.Thread.start
+        for fail_stream in ('stdout', 'stderr'):
+            with self.subTest(stream=fail_stream):
+                ready, cmd = self._child_command()
+                ready.unlink(missing_ok=True)
+                launched = []
+
+                def launch(*args, **kwargs):
+                    proc, job = start_host_process(*args, **kwargs)
+                    launched.append((proc, job))
+                    return proc, job
+
+                def start_reader(reader):
+                    if reader._args[-1] != fail_stream:
+                        return start(reader)
+                    deadline = time.monotonic() + 10
+                    while not (ready.exists() and ready.stat().st_size):
+                        self.assertLess(time.monotonic(), deadline, 'child never started')
+                        time.sleep(.02)
+                    raise RuntimeError('simulated output reader startup failure')
+
+                try:
+                    with patch('veil.tools.host_execution.start_host_process', side_effect=launch), \
+                         patch.object(threading.Thread, 'start', start_reader):
+                        result = run_host_command(cmd, cwd=self.root, timeout=15)
+                    self.assertIn('output reader', result.error or '')
+                    self.assertIsNone(result.exit_code)
+                    self._assert_child_exited(ready)
+                    self.assertTrue(all(pipe.closed for pipe in (launched[0][0].stdout, launched[0][0].stderr)))
+                finally:
+                    for proc, job in launched:
+                        if proc.poll() is None:
+                            terminate_process_tree(proc, job_handle=job)
+                            proc.stdout.close()
+                            proc.stderr.close()
+
     def test_timeout_kills_entire_process_tree(self):
         ready, cmd = self._child_command()
         result = run_host_command(cmd, cwd=self.root, timeout=4)

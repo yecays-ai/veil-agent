@@ -569,22 +569,28 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         hook = (lambda chunk: output_chunk(name, chunk)) if output_chunk is not None else None
         box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook)
 
-    t_out = threading.Thread(target=pump, args=(proc.stdout, out_box, 'stdout'), daemon=True)
-    t_err = threading.Thread(target=pump, args=(proc.stderr, err_box, 'stderr'), daemon=True)
-    t_out.start()
-    t_err.start()
-
+    streams = ((proc.stdout, out_box, 'stdout'), (proc.stderr, err_box, 'stderr'))
+    readers = []
+    read_error = None
     timed_out = False
     stopped = False
     cleanup_confirmed = True
     deadline = started + max(0.1, float(timeout))
     try:
-        while True:
+        try:
+            for args in streams:
+                reader = threading.Thread(target=pump, args=args, daemon=True)
+                reader.start()
+                readers.append(reader)
+        except RuntimeError as exc:
+            read_error = f'Could not start host command output reader: {exc}'
+
+        while read_error is None:
             exited = proc.poll() is not None
             if exited and job is not None:
                 cleanup_confirmed = job.terminate()
                 job = None
-            if exited and not (t_out.is_alive() or t_err.is_alive()):
+            if exited and not any(reader.is_alive() for reader in readers):
                 break
             if should_stop and should_stop():
                 stopped = True
@@ -598,16 +604,19 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
                 break
             time.sleep(0.05)
     finally:
-        if job is not None:
-            terminate_process_tree(proc, job_handle=job)
-        t_out.join(timeout=3)
-        t_err.join(timeout=3)
+        if job is not None or len(readers) != len(streams):
+            cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
+        for stream, _, _ in streams[len(readers):]:
+            stream.close()
+        for reader in readers:
+            reader.join(timeout=3)
 
     return HostCommandResult(
         command=command,
         cwd=str(resolved_cwd),
-        started=True, cleanup_confirmed=cleanup_confirmed and not (t_out.is_alive() or t_err.is_alive()),
-        exit_code=None if (timed_out or stopped) else proc.returncode,
+        started=True, cleanup_confirmed=cleanup_confirmed and not any(reader.is_alive() for reader in readers),
+        exit_code=None if (timed_out or stopped or read_error) else proc.returncode,
+        error=read_error,
         stdout=_decode_host_bytes(out_box[0]),
         stderr=_decode_host_bytes(err_box[0]),
         stdout_bytes=out_box[1],
