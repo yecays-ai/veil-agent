@@ -31,10 +31,6 @@ class ApiRoutes:
     def _header_guard(self):
         return self._guard(self.headers.get('X-Token'))
 
-    def _desktop_tidy(self):
-        tools = getattr(self.hub.chat, 'tools', None)
-        return getattr(getattr(tools, 'files', tools), 'desktop_tidy', None)
-
     def _get_memory(self, url, query):
         if not self._header_guard():
             return
@@ -120,13 +116,6 @@ class ApiRoutes:
                         if env_lock is not None:
                             env_lock.release()
             snapshot = self.hub.snapshot(after)
-            if self.chat_device() != 'phone':
-                tidy = self._desktop_tidy()
-                if tidy is not None and tidy.enabled:
-                    try:
-                        snapshot['desktop_tidy_runs'] = tidy.list_runs(limit=15)
-                    except OSError:
-                        pass
             self._send(200, snapshot)
 
     def _get_mcp(self, query):
@@ -1061,7 +1050,6 @@ class ApiRoutes:
         '/api/approve': ('_post_approve', True),
         '/api/stop': ('_post_stop', False),
         '/api/desktop-icons/restore': ('_post_desktop_icons_restore', True),
-        '/api/desktop-tidy/revert': ('_post_desktop_tidy_revert', True),
         '/api/typing': ('_post_typing', True),
         '/api/composing': ('_post_composing', True),
         '/api/request-reply': ('_post_request_reply', False),

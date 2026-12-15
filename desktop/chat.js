@@ -698,7 +698,7 @@ function activityDetails(record){
   lines.push('本次费用：¥'+record.cost_cny);
   return lines.join('\n');
 }
-const TOOL_LABELS={delegate:'委派研究',desktop_list:'查看桌面',desktop_find_file:'查找桌面文件',desktop_tidy_apply:'整理桌面',desktop_tidy_revert:'撤回桌面整理',desktop_icons_read:'查看桌面图标',desktop_icons_arrange:'排列桌面图标',desktop_icons_restore:'恢复桌面图标',read_text_file:'读取文件',read_multiple_files:'读取多个文件',write_file:'写入文件',append_file:'追加文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
+const TOOL_LABELS={delegate:'委派研究',run_command:'运行命令',desktop_icons_read:'查看桌面图标',desktop_icons_arrange:'排列桌面图标',desktop_icons_restore:'恢复桌面图标',read_text_file:'读取文件',read_multiple_files:'读取多个文件',read_image:'查看图片',write_file:'写入文件',append_file:'追加文件',edit_file:'编辑文件',delete_file:'删除文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
 const NOWHERE_TOOL_LABELS={say:'记录乌有乡语录',quotes:'查看旅程语录',bury:'埋藏纪念品'};
 function combinedActivity(){
   const tools=toolActivity.map(item=>({...item,kind:item.category||'tool'}));
@@ -784,16 +784,8 @@ function updateActivityRow(row,item){
   const resultNote=item.result_state==='已截断'?'\n结果已截断':
     item.result_state==='结果过长'?'\n结果过长，没给模型':'';
   const resultDetail=String(item.detail||state.text);
-  const tidyRun=!detachedView&&!window.veilMobile?findDesktopTidyRun(item):null;
-  const friendly=tidyRun?null:window.VeilNowhereActivity?.parse(item,toolActivity);
-  if(tidyRun){
-    const tidyKey=JSON.stringify(tidyRun);
-    if(row.friendlyKey!==tidyKey||!row.values.resultContainer.querySelector('.desktop-tidy-card')){
-      row.values.resultContainer.replaceChildren(renderDesktopTidyResult(tidyRun,api,renderActivityTimeline));
-      row.friendlyKey=tidyKey;
-    }
-  }
-  else if(friendly){
+  const friendly=window.VeilNowhereActivity?.parse(item,toolActivity);
+  if(friendly){
     // 内容没变就复用现有 DOM，避免刷新时重建 <pre> 把滚动位置弹回顶部
     const friendlyKey=String(item.detail||'')+'\u0000'+JSON.stringify(friendly);
     if(row.friendlyKey!==friendlyKey||!row.values.resultContainer.querySelector('.nowhere-readable')){
@@ -842,8 +834,8 @@ function renderActivityTimeline(){
     else list.insertBefore(row.details,cursor);
   }
 }
-function renderActivity(record,history=[],tools=[],glances=[],tidyRuns=[]){
-  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];setDesktopTidyRuns(tidyRuns);renderActivityTimeline();
+function renderActivity(record,history=[],tools=[],glances=[]){
+  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];renderActivityTimeline();
 }
 const CONTEXT_KINDS={chat:'聊天',autonomy:'自主活动',glance:'瞄一眼'};
 let liveContextKey='';
@@ -856,7 +848,7 @@ function contextRow(parts){
   for(const [cls,text] of parts.lines){if(!text)continue;const el=document.createElement('div');el.className=cls;el.textContent=text;row.appendChild(el)}
   return row;
 }
-const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'动电脑',memory_admin:'整理记忆',build:'干活',desktop_files:'工具写文件',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',xiaohongshu:'小红书',social:'社交',other:'未分组的新工具'};
+const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'动电脑',memory_admin:'整理记忆',build:'干活',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',xiaohongshu:'小红书',social:'社交',other:'未分组的新工具'};
 function kb(bytes){return (bytes/1024).toFixed(1)+'KB'}
 function toolGroupLabel(group){return group?(TOOL_GROUP_LABELS[group]||group.replace(/^mcp_/,'服务 ')):'一直带着'}
 function renderToolInventory(inv){
@@ -1081,7 +1073,7 @@ async function poll(){
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
     $('activity-status').textContent=state;
-    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[],s.desktop_tidy_runs||[]);
+    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
     void approvalList.load();
     renderLiveContext(s.live_context);
     renderModels(s.models);

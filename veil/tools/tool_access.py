@@ -64,8 +64,6 @@ TOOL_ACCESS = {
     'breath_search': 'rd',
     'create_directory': 'w',
     'delete_file': 'w',
-    'desktop_tidy_apply': 'w',
-    'desktop_tidy_revert': 'w',
     'directory_tree': 'rd',
     'edit_file': 'w',
     'get_file_info': 'rd',
@@ -106,6 +104,7 @@ TOOL_ACCESS = {
     'memory_history': 'rd',
     'memory_read': 'rd',
     'move_lab_file': 'w',
+    'read_image': 'rd',
     'read_multiple_files': 'rd',
     'read_text_file': 'rd',
     'run_command': 'w',
@@ -132,9 +131,7 @@ READ_ONLY_TOOLS = tools_with('r')
 REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | {
     'autonomy_history',
     'browser',
-    'desktop_find_file',
     'desktop_icons_read',
-    'desktop_list',
     'expand_capability',
     'github_read',
     'long_task_status',
@@ -161,14 +158,8 @@ def capability_policy_label(policy, canonical_name, cfg):
         label = 'Direct use'
     elif policy == 'desktop_read':
         label = 'Direct read-only Windows observation'
-    elif policy == 'desktop_file_read':
-        label = identity_text("Direct read-only access to {user_name}'s visible Desktop files", cfg)
     elif policy == 'desktop_control':
         label = identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', cfg)
-    elif policy == 'desktop_create':
-        label = identity_text('Create files in {user_name}\'s Windows folders; rewrite or trash only your own', cfg)
-    elif policy == 'desktop_tidy':
-        label = identity_text("Organize {user_name}'s visible desktop files via one fixed approved list, with revert", cfg)
     elif policy == 'ask':
         label = identity_text("Needs {user_name}'s approval where policy requires it", cfg)
     elif policy == 'workspace':
@@ -182,17 +173,9 @@ def capability_policy_label(policy, canonical_name, cfg):
     return label
 
 
-def _scan_reader(files):
-    files = getattr(files, 'files', files)
-    reader = getattr(files, 'desktop_file_reads', None)
-    return reader if reader and reader.enabled else None
-
-
 def task_jobs(files, task_id):
-    reader = _scan_reader(files)
-    scan = getattr(reader, 'scan', None)
     host = getattr(getattr(files, 'files', files), 'host_jobs', None)
-    data = (getattr(scan, 'state', {}), *(host.snapshot() if host else []))
+    data = tuple(host.snapshot()) if host else ()
     return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
             for record in data if record.get('execution_task_id') == task_id]
 
@@ -204,8 +187,4 @@ def job_control(files, args, *, owner=False):
     job_id, action = args.get('job_id'), args.get('action', 'status')
     if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):
         return 'Give a job_id and status or stop.', '被拒绝', 'job'
-    reader = _scan_reader(files)
-    scan = getattr(reader, 'scan', None)
-    if job_id == getattr(scan, 'state', {}).get('job_id'):
-        return reader.invoke('desktop_list', {'scan': action, 'job_id': job_id})
     return 'Unknown job.', '被拒绝', 'job'

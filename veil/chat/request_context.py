@@ -19,12 +19,12 @@ from veil.core.facts import (
     request_byte_size as request_byte_size, request_schema_bytes,
 )
 from veil.persona.background import background_context
-from veil.tools.desktop_files import DESKTOP_FILE_READ_TOOL_NAMES
 
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
 MIN_PLAUSIBLE_USAGE_RATIO = 0.05
 MAX_PLAUSIBLE_USAGE_RATIO = 1.0
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
+IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
 
 
@@ -428,8 +428,8 @@ class ToolRequestContext:
             return None
         if screenshot_omitted and name in PRIVATE_PRINT_TOOLS:
             raw = PRINT_PROOF_OMITTED
-        if screenshot_omitted and name == 'desktop_read_image':
-            raw = 'Desktop image was not sent to the model; its contents were not seen.'
+        if screenshot_omitted and name == 'read_image':
+            return None
         if screenshot_omitted:
             raw = raw.replace(
                 'Screenshot captured: yes.',
@@ -468,6 +468,9 @@ class ToolRequestContext:
             self.pending_image_messages.append(image_message)
         image_pending = bool(image_message)
         image_was_omitted = False
+        fallback_content = IMAGE_OMITTED_RESULT if name == 'read_image' else OMITTED_RESULT
+        fallback_display = ('图片未发送，模型没有看到画面。'
+                            if name == 'read_image' else OMITTED_DISPLAY)
 
         def omit_image():
             nonlocal image_pending, image_was_omitted
@@ -482,13 +485,13 @@ class ToolRequestContext:
             )
             if name in PRIVATE_PRINT_TOOLS:
                 raw = PRINT_PROOF_OMITTED
-            if name == 'desktop_read_image':
-                raw = identity_text(f'Desktop image was not sent to the model ({reason}); {{character_name}} has not seen its contents.', self.cfg)
-            elif name == 'xiaohongshu':
+            if name == 'read_image':
+                tool_message['content'] = fallback_content
+                return fallback_display
+            if name == 'xiaohongshu':
                 raw += identity_text(f'\nThe note pictures were not sent to the model ({reason}); {{character_name}} has not seen them.', self.cfg)
             tool_message['content'] = self.render_result(name, raw, execution.state)
-            return (identity_text('桌面图片因输入长度上限未发送；{character_name} 尚未看见画面。', self.cfg) if name == 'desktop_read_image' else
-                    '帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else
+            return ('帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else
                     '界面文字已读取；截图因输入长度上限未发送。')
 
         # A tool result must not evict ordinary chat history merely because
@@ -513,8 +516,8 @@ class ToolRequestContext:
                     display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
                     result_state = '已截断'
                 else:
-                    tool_message['content'] = OMITTED_RESULT
-                    display_detail = OMITTED_DISPLAY
+                    tool_message['content'] = fallback_content
+                    display_detail = fallback_display
                     result_state = '结果过长'
         self.fit_old_tool_results(next_offered, protected=tool_message)
         self.fit_history(next_offered)
@@ -532,16 +535,13 @@ class ToolRequestContext:
                 display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
                 result_state = '已截断'
         if self.request_size(next_offered) > self.limit:
-            tool_message['content'] = OMITTED_RESULT
-            display_detail = OMITTED_DISPLAY
+            tool_message['content'] = fallback_content
+            display_detail = fallback_display
             result_state = '结果过长'
         if result_state == '结果过长' and execution.state == '成功':
             if display_detail == OMITTED_DISPLAY:
                 tool_message['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
                 display_detail = '工具已执行成功；' + OMITTED_DISPLAY
-        if image_was_omitted and name == 'desktop_read_image':
-            tool_message['content'] = identity_text('Desktop image was not sent to the model; {character_name} has not seen its contents.', self.cfg)
-            display_detail = identity_text('桌面图片未发送给模型；{character_name} 尚未看见画面。', self.cfg)
         return display_detail, result_state
 
 
@@ -629,9 +629,6 @@ def model_tool_result(name, result, state):
     if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)
-    if name in ('desktop_tidy_apply', 'desktop_tidy_revert', 'windows_files'):
-        return wrap_untrusted_tool_data(
-            'desktop_file', prompts.text('safety.untrusted_desktop_file'), result)
     if state != '成功':
         return result
     if name.startswith('mcp__'):
@@ -643,9 +640,6 @@ def model_tool_result(name, result, state):
     if name == 'xiaohongshu':
         return wrap_untrusted_tool_data(
             'xiaohongshu', prompts.text('safety.untrusted_xiaohongshu'), result)
-    if name in DESKTOP_FILE_READ_TOOL_NAMES or name == 'rummage_desktop':
-        return wrap_untrusted_tool_data(
-            'desktop_file', prompts.text('safety.untrusted_desktop_file'), result)
     from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
     if name in WINDOWS_DESKTOP_TOOL_NAMES:
         return wrap_untrusted_tool_data(

@@ -60,25 +60,22 @@ tool_groups = ["web", "github"]
         self.assertEqual(group_of('mcp__xiaohongshu__xiaohongshu'), 'xiaohongshu')
         self.assertEqual(group_of('desktop_icons_arrange'), 'desktop_control')
         self.assertEqual(group_of('desktop_icons_restore'), 'desktop_control')
-        self.assertEqual(group_of('desktop_tidy_apply'), 'desktop_files')
-        self.assertEqual(group_of('desktop_tidy_revert'), 'desktop_files')
         self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
         # Phase 2b: rarer lab/workspace tools are opened on demand.
         for name in ('append_file', 'create_directory', 'lab_file_digest',
                      'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'):
             self.assertEqual(group_of(name), 'lab', name)
+        self.assertEqual(group_of('read_image'), 'desktop_control')
         for name in ('run_command', 'delete_file'):
             self.assertIsNone(group_of(name), name)
         for name in ('set_wake_rhythm', 'card_action', 'capability_history'):
             self.assertEqual(group_of(name), 'self', name)
         # Kept always-on on purpose (including core tangible gestures).
-        self.assertEqual(group_of('desktop_create_file'), 'desktop_files')
         for name in ('mcp__printer__print_note',):
             self.assertIsNone(group_of(name), name)
         self.assertEqual(group_of('mcp__printer__preview_image'), 'mcp_printer')
         self.assertEqual(group_of('desktop_icons_read'), 'desktop_control')
-        self.assertEqual(group_of('desktop_read_text_file'), 'desktop_files')
         self.assertEqual(group_of('mcp__galatea_garden__get_thread'), 'garden_forum')
         self.assertEqual(group_of('mcp__galatea_garden__nostos_status'), 'garden_play')
         self.assertEqual(group_of('mcp__galatea_garden__join_game'), 'garden_games')

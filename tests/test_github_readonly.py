@@ -16,7 +16,6 @@ from veil.integrations.github_readonly import GitHubReadTools, MCP_URL, TOKEN_EN
 from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
 from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store, load_character
 from veil.autonomy.autonomy import AutonomyController
-from veil.tools.desktop_files import DesktopFileTools
 from veil.server.web_agent import Hub
 
 SHA = 'a' * 40
@@ -49,6 +48,10 @@ class GitHubBoundaryTests(unittest.TestCase):
         self.mcp = Mock(return_value='indexed code results')
         self.tools = GitHubReadTools(config(), get=self.get, mcp_search=self.mcp)
         self.args = {'repository': 'example/companion', 'resource': 'file', 'path': 'wake.py'}
+
+    def test_research_proposal_uses_the_workspace(self):
+        self.assertIn('workspace under proposals/', self.tools.description)
+        self.assertNotIn('Desktop', self.tools.description)
 
     def test_source_has_commit_permalink_and_actual_line_numbers(self):
         result, state, _ = self.tools.invoke('github_read', self.args)
@@ -250,15 +253,13 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             manager = FilesystemTools(root, cfg, store)
             get = Mock(side_effect=fixture_get)
             manager.github_tools = GitHubReadTools(cfg, get=get)
-            manager.desktop_files = DesktopFileTools(True, folder_for=lambda _name: desktop)
-            manager.tools.extend(manager.desktop_files.tools)
             self.assertNotIn('mcp__github__github_read', [t['function']['name'] for t in permitted_tools(manager.tools)])
             source_url = 'https://github.com/example/companion/blob/' + SHA + '/wake.py#L2'
             proposal = '# 改进申请\n目标：提供自由探索入口。\n源码证据：' + source_url + '\n收益：方便探索。\n风险：需保留暂停。\n验收：自主醒来可探索，等待 Lan 审批实现。'
             requests = [
                 ('mcp__github__github_read', {'repository': 'example/companion', 'resource': 'tree'}),
                 ('mcp__github__github_read', {'repository': 'example/companion', 'resource': 'file', 'ref': SHA, 'path': 'wake.py'}),
-                ('desktop_create_file', {'folder': 'desktop', 'path': '改进申请.md', 'content': proposal}),
+                ('write_file', {'path': 'proposals/改进申请.md', 'content': proposal}),
             ]
             seen = []
             def model(messages, **kwargs):
@@ -282,7 +283,7 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             chat = Chat(cfg, store, Budget(store), model, tools=ToolSet(manager, native), output=hub.output)
             controller = AutonomyController(chat, hub)
             controller.run()
-            self.assertEqual((desktop / '改进申请.md').read_text(encoding='utf-8'), proposal)
+            self.assertEqual((manager.workspace / 'proposals' / '改进申请.md').read_text(encoding='utf-8'), proposal)
             rows = [r for r in store.read('test/tools.jsonl') if r.get('state') != '进行中']
             self.assertEqual([r['state'] for r in rows], ['成功'] * 3)
             self.assertEqual([r['tool'] for r in rows], [r[0] for r in requests])
@@ -292,9 +293,8 @@ class GitHubWakeIntegrationTests(unittest.TestCase):
             self.assertIn('mcp__github__github_read',
                           {row['function']['name'] for row in chat.tool_schemas()})
             self.assertIn('callable tools', chat.current_capability_snapshot())
-            self.assertEqual(tool_policy('desktop_create_file'), 'desktop_create')
-            # Existing file protection remains active, including on repeated wakes.
-            self.assertEqual(manager.invoke('desktop_create_file', requests[-1][1])[1], '被拒绝')
+            self.assertEqual(tool_policy('write_file'), 'allow')
+            self.assertEqual(tool_policy('desktop_create_file'), 'deny')
             disabled = replace(cfg, tools={**cfg.tools, 'enabled': False})
             closed = FilesystemTools(root, disabled, store)
             self.assertNotIn('mcp__github__github_read', [t.name for t in closed.tools])

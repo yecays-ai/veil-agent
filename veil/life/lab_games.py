@@ -2,6 +2,7 @@
 from __future__ import annotations
 from veil.core.character_config import identity_text
 
+import ctypes
 import json
 import mimetypes
 import os
@@ -26,6 +27,31 @@ REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
 def _plain(path):
     info = path.lstat()
     return not stat.S_ISLNK(info.st_mode) and not (getattr(info, 'st_file_attributes', 0) & REPARSE)
+
+
+def _final_path_for_fd(fd):
+    if os.name != 'nt':
+        return None
+    import msvcrt
+    handle = msvcrt.get_osfhandle(fd)
+    get_path = ctypes.windll.kernel32.GetFinalPathNameByHandleW
+    get_path.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32)
+    get_path.restype = ctypes.c_uint32
+    size = 512
+    while size <= 32768:
+        buffer = ctypes.create_unicode_buffer(size)
+        written = get_path(handle, buffer, size, 0)
+        if not written:
+            return None
+        if written < size:
+            value = buffer.value
+            if value.startswith('\\\\?\\UNC\\'):
+                value = '\\\\' + value[8:]
+            elif value.startswith('\\\\?\\'):
+                value = value[4:]
+            return Path(value)
+        size = written + 1
+    return None
 
 
 class LabGames:
@@ -156,7 +182,6 @@ class LabGames:
                             (opened.st_ino, opened.st_size, opened.st_mtime_ns))):
                     raise OSError('Score file redirected.')
                 if os.name == 'nt':
-                    from veil.tools.desktop_files import _final_path_for_fd
                     final = _final_path_for_fd(fd)
                     if final is None or os.path.normcase(str(final)) != os.path.normcase(str(score_file)):
                         raise OSError('Score file redirected.')

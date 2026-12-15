@@ -18,12 +18,12 @@ from veil.tools.host_execution import (
     build_shell_command,
     format_command_result,
     host_process_kwargs,
-    invoke_host_file_tool,
     invoke_run_command,
     run_host_command,
     start_host_process,
     terminate_process_tree,
 )
+from veil.tools.host_files import invoke_host_file_tool
 from veil.tools.tools_agent import FilesystemTools
 
 
@@ -445,7 +445,7 @@ enabled = true
 host_execution = true
 max_steps = 10
 max_result_bytes = 8192
-tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "other"]
+tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
 ''', encoding='utf-8')
         self.cfg = load_character(self.root, 'peter')
         self.store = Store(self.root / 'data')
@@ -773,6 +773,338 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             for cancel in list(host.active.values()):
                 cancel.set()
             wait(lambda: not host.active)
+
+
+class HostImageAndLegacyTidyRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'characters' / 'test').mkdir(parents=True)
+        (self.root / 'persona').mkdir()
+        (self.root / 'persona' / 'test.md').write_text('Test persona.', encoding='utf-8')
+        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
+user_name = "Lan"
+provider = "fake"
+persona = "persona/test.md"
+max_output_tokens = 200
+[providers.fake]
+model = "fake-vision"
+input_modalities = ["text", "image"]
+base_url = "https://example.invalid/v1"
+api_key_env = "FAKE_KEY"
+max_input_tokens = 32768
+input_cny_per_million = "2"
+cached_input_cny_per_million = "1"
+output_cny_per_million = "8"
+[tools]
+enabled = true
+host_execution = true
+max_steps = 6
+tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
+''', encoding='utf-8')
+        self.cfg = load_character(self.root, 'test')
+        self.store = Store(self.root / 'data')
+        self.tools = FilesystemTools(self.root, self.cfg, self.store)
+
+    def _make_image(self, path, fmt='PNG', color=(18, 120, 220)):
+        from PIL import Image
+        img = Image.new('RGB', (16, 12), color)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        img.save(path, format=fmt)
+        return path
+
+    def test_read_image_feeds_real_visual_input_to_next_model_step_without_approval(self):
+        external_img = self._make_image(self.root / 'outside' / 'sample.png')
+        no_approval = Mock(side_effect=AssertionError('read_image must not ask for approval'))
+        seen_messages = []
+        seen_tools = []
+        calls_left = [
+            ('expand_capability', {'groups': ['desktop_control']}),
+            ('read_image', {'path': str(external_img)}),
+        ]
+
+        def model(messages, **kwargs):
+            seen_messages.append(messages)
+            seen_tools.append([item['function']['name'] for item in kwargs.get('tools') or []])
+            if calls_left:
+                name, args = calls_left.pop(0)
+                call = SimpleNamespace(
+                    id='img-1', type='function',
+                    function=SimpleNamespace(name=name, arguments=json.dumps(args)),
+                )
+                return SimpleNamespace(
+                    content=None, tool_calls=[call], reasoning_content='',
+                    model_dump=lambda **_: {'role': 'assistant', 'content': None, 'tool_calls': [
+                        {'id': call.id, 'type': 'function', 'function': vars(call.function)}]},
+                ), 20, 10, 0
+            return SimpleNamespace(content='I see a 16x12 blue PNG image.', tool_calls=[], reasoning_content=''), 40, 10, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
+                    approval=no_approval, output=lambda *_: None)
+        reply = chat.send(f'Look at {external_img}')
+        self.assertIn('blue PNG', reply)
+        no_approval.assert_not_called()
+        self.assertNotIn('read_image', seen_tools[0])
+        self.assertIn('read_image', seen_tools[1])
+        for retired in ('windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
+                        'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
+                        'desktop_tidy_apply', 'desktop_tidy_revert'):
+            self.assertNotIn(retired, seen_tools[0])
+        self.assertEqual(len(seen_messages), 3)
+        image_parts = [
+            part for msg in seen_messages[2] if msg.get('role') == 'user' and isinstance(msg.get('content'), list)
+            for part in msg['content'] if isinstance(part, dict) and part.get('type') == 'image_url'
+        ]
+        self.assertEqual(len(image_parts), 1, seen_messages[2])
+        import base64
+        mime, encoded = image_parts[0]['image_url']['url'].split(',', 1)
+        self.assertEqual(mime, 'data:image/png;base64')
+        self.assertEqual(base64.b64decode(encoded), external_img.read_bytes())
+
+    def test_oversize_image_leaves_a_receipt_that_fits_the_request(self):
+        from veil.chat.request_context import ToolRequestContext
+
+        img = self._make_image(self.root / 'picture.png')
+        result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
+        ctx = ToolRequestContext([{'role': 'user', 'content': 'Look at the image.'}], 0, 0,
+                                 self.cfg.provider, None, cfg=self.cfg,
+                                 render_result=lambda name, value, status: str(value),
+                                 degrade_photo=Mock(), log_tool=Mock())
+        receipt = 'Image not sent; the model has not seen it.'
+        ctx.loop_messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
+        ctx.limit = ctx.request_size([])
+        ctx.loop_messages.pop()
+        ctx.append_tool_result(SimpleNamespace(id='image-1'), SimpleNamespace(result=result, state=state),
+                               'read_image', [])
+
+        self.assertEqual(ctx.loop_messages[-1]['content'], receipt)
+        self.assertEqual(ctx.pending_image_messages, [])
+        self.assertLessEqual(ctx.request_size([]), ctx.limit)
+
+    def test_read_image_supports_jpeg_webp_gif_and_rejects_non_image(self):
+        for ext, fmt, mime in (
+            ('.jpg', 'JPEG', 'image/jpeg'),
+            ('.webp', 'WEBP', 'image/webp'),
+            ('.gif', 'GIF', 'image/gif'),
+        ):
+            img = self._make_image(self.root / 'imgs' / f'pic{ext}', fmt=fmt)
+            result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
+            self.assertEqual(state, '成功', (ext, result))
+            self.assertTrue(getattr(result, 'image_data_uri', '').startswith(f'data:{mime};base64,'))
+
+        bad = self.root / 'imgs' / 'fake.png'
+        bad.write_text('not an image', encoding='utf-8')
+        _, state, _ = self.tools.invoke('read_image', {'path': str(bad)}, owner_host_turn=True)
+        self.assertEqual(state, '被拒绝')
+
+    def test_host_read_keeps_docx_and_text_pdf_support(self):
+        from docx import Document
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        outside = self.root / 'documents'
+        outside.mkdir()
+        docx = outside / 'order.docx'
+        word = Document()
+        word.add_paragraph('Order details')
+        table = word.add_table(rows=1, cols=2)
+        table.rows[0].cells[0].text = 'Item'
+        table.rows[0].cells[1].text = 'Lantern'
+        word.save(docx)
+
+        pdf = outside / 'receipt.pdf'
+        writer = PdfWriter()
+        page = writer.add_blank_page(200, 200)
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
+                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                NameObject('/BaseFont'): NameObject('/Helvetica'),
+            })}),
+        })
+        contents = DecodedStreamObject()
+        contents.set_data(b'BT /F1 12 Tf 10 100 Td (Paid receipt) Tj ET')
+        page.replace_contents(contents)
+        writer.write(pdf)
+
+        no_approval = Mock(side_effect=AssertionError('Reading documents must not ask for approval'))
+        result, state, _ = self.tools.invoke('read_text_file', {'paths': [str(docx), str(pdf)]},
+                                             approval=no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        for text in ('Order details', 'Item | Lantern', 'Paid receipt'):
+            self.assertIn(text, result)
+        no_approval.assert_not_called()
+
+    def test_long_docx_and_pdf_page_without_losing_text(self):
+        import re
+        from docx import Document
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        word = Document()
+        word.add_paragraph('\u4e2d' * 6000 + 'END WORD')
+        docx = self.root / 'long.docx'
+        word.save(docx)
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(200, 200)
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
+                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                NameObject('/BaseFont'): NameObject('/Helvetica'),
+            })}),
+        })
+        pdf_text = 'a' * 17000 + 'END PDF'
+        contents = DecodedStreamObject()
+        contents.set_data(f'BT /F1 12 Tf 10 100 Td ({pdf_text}) Tj ET'.encode())
+        page.replace_contents(contents)
+        pdf = self.root / 'long.pdf'
+        writer.write(pdf)
+
+        for path, full_text in ((docx, '\u4e2d' * 6000 + 'END WORD'), (pdf, pdf_text)):
+            received = ''
+            for _ in range(5):
+                piece, state, _ = self.tools.invoke(
+                    'read_text_file', {'path': str(path), 'offset': len(received), 'tail': 1},
+                    owner_host_turn=True)
+                self.assertEqual(state, '成功', piece)
+                match = re.search(r'\n\[[^\n]+offset=(\d+)\]$', piece)
+                received += piece[:match.start()] if match else piece
+                if not match:
+                    break
+                self.assertEqual(int(match[1]), len(received))
+            self.assertEqual(received, full_text)
+
+    def test_non_file_approvals_and_notification_hook_remain_intact(self):
+        notices = []
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=self.tools, output=lambda *_: None)
+        chat.pending_approvals.on_request = notices.append
+
+        _, state_budget, _ = chat._request_approval({
+            'kind': 'budget', 'summary': 'extra chat budget', 'reason': 'long debugging',
+            'amount_cny': '1.00', 'activity': 'chat',
+        })
+        _, state_wake, _ = chat._request_approval({
+            'kind': 'extra_wake', 'summary': 'extra wake', 'reason': 'check build',
+        })
+        self.assertEqual(state_budget, '成功')
+        self.assertEqual(state_wake, '成功')
+        self.assertEqual(len(notices), 2)
+        kinds = {item['kind'] for item in chat.pending_approvals.list()['items']}
+        self.assertEqual(kinds, {'budget', 'extra_wake'})
+
+    def test_restore_legacy_tidy_script_recovers_moved_trashed_wal_and_respects_conflicts(self):
+        import importlib.util
+        script_path = Path(__file__).resolve().parent.parent / 'scripts' / 'restore_legacy_tidy.py'
+        spec = importlib.util.spec_from_file_location('restore_legacy_tidy', script_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        folder = self.root / 'legacy-desktop'
+        trash_root = self.root / 'data' / 'peter' / 'desktop_tidy_trash'
+        runs_path = self.root / 'data' / 'peter' / 'desktop_tidy_runs.jsonl'
+        tidy_id = 'tidy-20261214-120000-abcdef'
+        trash_base = trash_root / tidy_id
+
+        # Create moved file, trashed file, crash-WAL unrecorded moved file, and conflict file.
+        moved_dst = folder / 'Docs' / 'report.txt'
+        moved_dst.parent.mkdir(parents=True, exist_ok=True)
+        moved_dst.write_text('report content', encoding='utf-8')
+        moved_fp = mod._fingerprint(moved_dst)
+
+        trashed_dst = trash_base / 'old.txt'
+        trashed_dst.parent.mkdir(parents=True, exist_ok=True)
+        trashed_dst.write_text('old trash content', encoding='utf-8')
+        trashed_fp = mod._fingerprint(trashed_dst)
+
+        wal_dst = folder / 'Images' / 'pic.txt'
+        wal_dst.parent.mkdir(parents=True, exist_ok=True)
+        wal_dst.write_text('wal moved content', encoding='utf-8')
+        wal_fp = mod._fingerprint(wal_dst)
+
+        conflict_dst = folder / 'Docs' / 'conflict.txt'
+        conflict_dst.write_text('original moved away', encoding='utf-8')
+        conflict_fp = mod._fingerprint(conflict_dst)
+        conflict_orig = folder / 'conflict.txt'
+        conflict_orig.write_text('new file at original path', encoding='utf-8')
+
+        record = {
+            'tidy_id': tidy_id,
+            'status': 'doing',
+            'time': '2026-12-14T12:00:00+08:00',
+            'folder': 'desktop',
+            'folder_root': str(folder),
+            'trash_base': str(trash_base),
+            'summary': 'legacy desktop tidy',
+            'icon_snapshot_id': 'before-tidy-layout',
+            'planned_moves': [
+                {'source': 'report.txt', 'destination': 'Docs/report.txt', 'action': 'move', 'trash_path': '', 'fingerprint': moved_fp},
+                {'source': 'old.txt', 'destination': 'trash/old.txt', 'action': 'trash', 'trash_path': str(trashed_dst), 'fingerprint': trashed_fp},
+                {'source': 'pic.txt', 'destination': 'Images/pic.txt', 'action': 'move', 'trash_path': '', 'fingerprint': wal_fp},
+                {'source': 'conflict.txt', 'destination': 'Docs/conflict.txt', 'action': 'move', 'trash_path': '', 'fingerprint': conflict_fp},
+            ],
+            'moved': [
+                {'source': 'report.txt', 'destination': 'Docs/report.txt', 'action': 'move', 'trash_path': '', 'fingerprint': moved_fp, 'restored': False},
+                {'source': 'old.txt', 'destination': 'trash/old.txt', 'action': 'trash', 'trash_path': str(trashed_dst), 'fingerprint': trashed_fp, 'restored': False},
+                {'source': 'conflict.txt', 'destination': 'Docs/conflict.txt', 'action': 'move', 'trash_path': '', 'fingerprint': conflict_fp, 'restored': False},
+            ],
+            'skipped': [],
+            'revert': None,
+        }
+        runs_path.parent.mkdir(parents=True, exist_ok=True)
+        runs_path.write_text(json.dumps(record, ensure_ascii=False) + '\n', encoding='utf-8')
+
+        # Dry-run leaves everything untouched.
+        dry = mod.restore_run(runs_path, tidy_id=tidy_id, apply=False)
+        self.assertTrue(dry['partial'])
+        self.assertEqual(len(dry['restored']), 3, dry)
+        self.assertEqual(len(dry['conflicts']), 1)
+        self.assertFalse((folder / 'report.txt').exists())
+
+        # Apply restores moved, trashed, and WAL files, and preserves the conflict file without overwriting.
+        applied = mod.restore_run(runs_path, tidy_id=tidy_id, apply=True)
+        self.assertTrue(applied['partial'])
+        self.assertEqual((folder / 'report.txt').read_text(encoding='utf-8'), 'report content')
+        self.assertEqual((folder / 'old.txt').read_text(encoding='utf-8'), 'old trash content')
+        self.assertEqual((folder / 'pic.txt').read_text(encoding='utf-8'), 'wal moved content')
+        self.assertEqual(conflict_orig.read_text(encoding='utf-8'), 'new file at original path')
+        self.assertEqual(conflict_dst.read_text(encoding='utf-8'), 'original moved away')
+        updated = mod.load_runs(runs_path)[0]
+        self.assertEqual(updated['status'], 'reverted_partial')
+        self.assertNotIn('desktop_icon_snapshot_to_restore', applied)
+
+        conflict_orig.unlink()
+        completed = mod.restore_run(runs_path, tidy_id=tidy_id, apply=True)
+        self.assertTrue(completed['ok'], completed)
+        self.assertEqual(completed['desktop_icon_snapshot_to_restore'], 'before-tidy-layout')
+
+    def test_legacy_restore_leaves_a_target_with_a_changed_parent_alone(self):
+        from scripts import restore_legacy_tidy as recovery
+        import subprocess
+
+        original = self.root / 'original'
+        original.mkdir()
+        alternate = self.root / 'alternate'
+        alternate.mkdir()
+        file = alternate / 'note.txt'
+        file.write_text('leave in place', encoding='utf-8')
+        junction = original / 'moved'
+        if os.name == 'nt':
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(junction), str(alternate)],
+                           check=True, capture_output=True)
+        else:
+            junction.symlink_to(alternate, target_is_directory=True)
+        runs = self.root / 'desktop_tidy_runs.jsonl'
+        record = {'tidy_id': 'tidy-test', 'folder_root': str(original), 'status': 'complete',
+                  'moved': [{'source': 'note.txt', 'destination': 'moved/note.txt',
+                             'fingerprint': recovery._fingerprint(file)}]}
+        runs.write_text(json.dumps(record) + '\n', encoding='utf-8')
+
+        result = recovery.restore_run(runs, tidy_id='tidy-test', apply=True)
+        self.assertFalse(result['ok'])
+        self.assertIn('junction', result['conflicts'][0]['reason'])
+        self.assertEqual(file.read_text(encoding='utf-8'), 'leave in place')
+        self.assertFalse((original / 'note.txt').exists())
 
 
 if __name__ == '__main__':

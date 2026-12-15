@@ -1,5 +1,4 @@
 """Ticket 133: wake count, quiet hours, honest approvals, own-work rewrite/trash, wake input window."""
-import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -10,7 +9,6 @@ from unittest.mock import Mock, patch
 
 from veil.core.agent_types import NOT_ASKED_TEXT, not_asked
 from veil.autonomy.autonomy import AutonomyController
-from veil.tools.desktop_files import DesktopFileTools
 from veil.tools.tools_agent import FilesystemTools
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, parse_quiet_hours, self_facts
 from veil.server.web_agent import Hub
@@ -193,60 +191,6 @@ class HonestApprovalTests(unittest.TestCase):
             self.assertEqual(move('lab/play/old.html', 'lab/trash/play/old.html')[1], '成功')
             self.assertEqual((tools.lab / 'trash/play/old.html').read_text(encoding='utf-8'), '<p>old</p>')
             self.assertEqual(move('lab/trash/play/old.html', 'lab/play/old.html')[1], '成功')
-
-
-class OwnDesktopWorkTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
-        for name in ('Desktop', 'Documents', 'Pictures', 'lab'):
-            (self.root / name).mkdir()
-        self.tools = DesktopFileTools(True, folder_for=lambda name: self.root / name.capitalize())
-        self.tools.bind_own_work(self.root / 'data/desktop-created.json', self.root / 'data/versions',
-                                 lambda: self.root / 'lab' / 'trash')
-
-    def create(self, path, content, replace_existing=False):
-        args = {'folder': 'desktop', 'path': path, 'content': content}
-        if replace_existing:
-            args['replace'] = True
-        return self.tools.invoke('desktop_create_file', args)
-
-    def test_rewrites_own_file_keeping_previous_version(self):
-        self.assertEqual(self.create('art/sun.svg', '<svg>1</svg>')[1], '成功')
-        self.assertEqual(self.create('art/sun.svg', '<svg>2</svg>')[1], '被拒绝')
-        result, state, _ = self.create('art/sun.svg', '<svg>2</svg>', True)
-        self.assertEqual(state, '成功', result)
-        self.assertEqual((self.root / 'Desktop/art/sun.svg').read_text(encoding='utf-8'), '<svg>2</svg>')
-        kept = list((self.root / 'data/versions').rglob('*sun.svg'))
-        self.assertEqual([p.read_text(encoding='utf-8') for p in kept], ['<svg>1</svg>'])
-        self.assertEqual(self.create('art/sun.svg', '<svg>3</svg>', True)[1], '成功')
-
-    def test_lans_files_and_replacements_are_never_touched(self):
-        hers = self.root / 'Desktop/diary.txt'
-        hers.write_text('Lan wrote this', encoding='utf-8')
-        self.assertEqual(self.create('diary.txt', 'x', True)[1], '被拒绝')
-        self.assertEqual(self.tools.invoke('desktop_move_to_trash', {'folder': 'desktop', 'path': 'diary.txt'})[1],
-                         '被拒绝')
-        self.assertEqual(hers.read_text(encoding='utf-8'), 'Lan wrote this')
-        self.assertEqual(self.create('note.md', 'mine')[1], '成功')
-        note = self.root / 'Desktop/note.md'
-        replacement = note.with_name('lan-note.md')
-        replacement.write_text('Lan replaced it', encoding='utf-8')
-        replacement.replace(note)
-        self.assertEqual(self.create('note.md', 'mine again', True)[1], '被拒绝')
-        self.assertEqual(self.tools.invoke('desktop_move_to_trash', {'folder': 'desktop', 'path': 'note.md'})[1],
-                         '被拒绝')
-        self.assertEqual(note.read_text(encoding='utf-8'), 'Lan replaced it')
-
-    def test_moves_own_file_into_lab_trash(self):
-        self.assertEqual(self.create('mess/toy.html', '<b>toy</b>')[1], '成功')
-        result, state, _ = self.tools.invoke('desktop_move_to_trash', {'folder': 'desktop', 'path': 'mess/toy.html'})
-        self.assertEqual(state, '成功', result)
-        self.assertFalse((self.root / 'Desktop/mess/toy.html').exists())
-        self.assertEqual((self.root / 'lab/trash/desktop/mess/toy.html').read_text(encoding='utf-8'), '<b>toy</b>')
-        ledger = json.loads((self.root / 'data/desktop-created.json').read_text(encoding='utf-8'))
-        self.assertEqual(ledger, {})
 
 
 if __name__ == '__main__':

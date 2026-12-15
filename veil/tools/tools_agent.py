@@ -19,17 +19,12 @@ from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.integrations.github_readonly import GITHUB_TOOL_NAMES, GitHubReadTools
 from veil.integrations.browser_tools import BROWSER_TOOL_NAMES, BrowserTools
 from veil.integrations.xiaohongshu_tools import XHS_TOOL_NAMES, XiaohongshuTools
-from veil.tools.desktop_files import (DESKTOP_FILE_READ_TOOL_NAMES, DESKTOP_FILE_TOOL_NAMES,
-                           keep_previous_version)
-from veil.tools.desktop_tidy import (DESKTOP_TIDY_TOOL_NAMES, WINDOWS_FILES_TOOL,
-                                     bind_desktop_tools, run_windows_files)
-from veil.tools.host_execution import (
-    HOST_COMMAND_TOOL_NAME,
+from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
+from veil.tools.host_files import (
     HOST_FILE_TOOL_NAMES,
-    HOST_TOOL_SCHEMAS,
     _path_summary as _host_path_summary,
     invoke_host_file_tool,
-    invoke_run_command,
+    keep_previous_version,
     resolve_host_path,
 )
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
@@ -48,8 +43,7 @@ VERSION = 1
 ALLOW = {
     HOST_COMMAND_TOOL_NAME, *HOST_FILE_TOOL_NAMES,
     *WEB_TOOL_NAMES, *GITHUB_TOOL_NAMES,
-    *WINDOWS_OBSERVATION_TOOL_NAMES, *WINDOWS_INTERACTION_TOOL_NAMES, *DESKTOP_FILE_TOOL_NAMES,
-    *DESKTOP_FILE_READ_TOOL_NAMES,
+    *WINDOWS_OBSERVATION_TOOL_NAMES, *WINDOWS_INTERACTION_TOOL_NAMES,
     *SCREEN_POP_TOOL_NAMES, *BROWSER_TOOL_NAMES, *XHS_TOOL_NAMES,
 }
 ASK = {'grant_append'}
@@ -70,8 +64,9 @@ FILESYSTEM_DESCRIPTIONS = {
         'Git, gh, tests, etc.) under the current user environment. Supports cwd and timeout; '
         'returns cwd, exit code, stdout and stderr.'
     ),
-    'read_text_file': 'Read a UTF-8 text file at any host path (absolute or relative to workspace); head/tail return first/last N lines.',
-    'read_multiple_files': 'Read several UTF-8 text files at once from any host path; one failure does not stop the rest.',
+    'read_text_file': 'Read UTF-8 text, DOCX, or a text-based PDF at any host path. Use head/tail for lines; repeat the same arguments with offset to continue.',
+    'read_multiple_files': 'Read several text, DOCX, or text-based PDF files at once; one failure does not stop the rest.',
+    'read_image': 'View an image file (JPG, PNG, WebP, or GIF, up to 5 MB) at any host path as visual input.',
     'write_file': 'Create or overwrite a UTF-8 text file at any host path (absolute or relative to workspace). Missing parent folders are created automatically. Runs directly.',
     'append_file': 'Append UTF-8 text to an existing file at any host path without altering existing content. Runs directly.',
     'edit_file': 'Edit a UTF-8 text file in place at any host path: edits is [{oldText, newText}]. Runs directly; dryRun: true previews changes.',
@@ -100,7 +95,7 @@ def permitted_tools(server_tools, *, host_execution=True):
     for tool in server_tools:
         if tool.name in folded or (tool.name == HOST_COMMAND_TOOL_NAME and not host_execution):
             continue
-        if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK | DESKTOP_TIDY_TOOL_NAMES | {WINDOWS_FILES_TOOL}:
+        if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK:
             continue
         parameters = tool.inputSchema
         if isinstance(parameters, dict) and '$schema' in parameters:
@@ -127,16 +122,10 @@ def permitted_tools(server_tools, *, host_execution=True):
 
 
 def tool_policy(name):
-    if name in DESKTOP_FILE_READ_TOOL_NAMES:
-        return 'desktop_file_read'
     if name in WINDOWS_OBSERVATION_TOOL_NAMES or name in ('windows_discover_apps', 'desktop_icons_read'):
         return 'desktop_read'
     if name in WINDOWS_INTERACTION_TOOL_NAMES:
         return 'desktop_control'
-    if name in DESKTOP_FILE_TOOL_NAMES:
-        return 'desktop_create'
-    if name in DESKTOP_TIDY_TOOL_NAMES or name == WINDOWS_FILES_TOOL:
-        return 'desktop_tidy'
     if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
         return 'allow'
     if name in OWN_WORK:
@@ -317,10 +306,6 @@ class FilesystemTools:
         self.windows_tools.candidate_for_window = self.windows_interaction_tools.candidate_for_window
         self.tools.extend(self.windows_tools.tools)
         self.tools.extend(self.windows_interaction_tools.tools)
-        self.desktop_files, self.desktop_file_reads, self.desktop_tidy = bind_desktop_tools(
-            self.tools, cfg, store, self.windows_interaction_tools, lambda: self.lab,
-            windows_enabled=os.name == 'nt' and interaction_settings.get('enabled') is True and not interaction_error,
-        )
         if cfg.tools is None:
             self.enabled = False
             self.description = 'You have no tools (cannot open files/folders or run scripts). '
@@ -513,7 +498,7 @@ class FilesystemTools:
         folded = _folded_file_entries(names)
         file_names = [name for name in names
                       if name not in (folded | WEB_TOOL_NAMES | GITHUB_TOOL_NAMES | BROWSER_TOOL_NAMES | XHS_TOOL_NAMES | WINDOWS_DESKTOP_TOOL_NAMES |
-                                      DESKTOP_FILE_TOOL_NAMES | SCREEN_POP_TOOL_NAMES)]
+                                      SCREEN_POP_TOOL_NAMES)]
         if file_names:
             entries = [f'{name} (ask first)' if name in ASK else f'{name} (direct use)'
                        for name in file_names]
@@ -624,23 +609,6 @@ class FilesystemTools:
             if windows_tools is None:
                 return 'Windows interaction is unavailable for this character or platform.', '被拒绝', name
             return windows_tools.invoke(name, args, approval, should_stop=should_stop)
-        if name in DESKTOP_FILE_TOOL_NAMES:
-            desktop_files = getattr(self, 'desktop_files', None)
-            if desktop_files is None:
-                return 'Creating files on the Windows desktop is not available here.', '被拒绝', name
-            return desktop_files.invoke(name, args)
-        if name in DESKTOP_FILE_READ_TOOL_NAMES:
-            desktop_reads = getattr(self, 'desktop_file_reads', None)
-            if desktop_reads is None:
-                return 'Read-only Desktop file access is not available for this character or platform.', '被拒绝', name
-            return desktop_reads.invoke(name, args)
-        if name == WINDOWS_FILES_TOOL and any(tool.name == name for tool in self.tools):
-            return run_windows_files(self, args, approval, should_stop)
-        if name in DESKTOP_TIDY_TOOL_NAMES:
-            desktop_tidy = getattr(self, 'desktop_tidy', None)
-            if desktop_tidy is None:
-                return 'Desktop tidy is not available for this character or platform.', '被拒绝', name
-            return desktop_tidy.invoke(name, args, approval, should_stop=should_stop)
         if name in WEB_TOOL_NAMES:
             if self.web_tools is None:
                 return 'This web tool is unavailable for the current role.', '被拒绝', name
@@ -670,7 +638,7 @@ class FilesystemTools:
             args = {key: value for key, value in args.items() if key != 'append'}
         if name == 'read_text_file' and isinstance(args, dict) and 'paths' in args:
             if set(args) != {'paths'} or not any(tool.name == 'read_multiple_files' for tool in self.tools):
-                return 'Use paths by itself for batch reading; use path for head or tail.', '被拒绝', name
+                return 'Use paths by itself for batch reading; use path for head, tail, or offset.', '被拒绝', name
             name = 'read_multiple_files'
         if name == 'grant_append':
             try:

@@ -19,9 +19,9 @@ ALWAYS_ON = frozenset({
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
-    # Host execution, real-path file tools and desktop discovery. Web search/fetch follow the role's web setting.
+    # Host execution, real-path file tools, and window observation. Web search/fetch follow the role's web setting.
     'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
-    'desktop_list', 'windows_files', 'windows_observe',
+    'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
@@ -31,7 +31,7 @@ ALWAYS_ON = frozenset({
 GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
     'github': frozenset({'github_read'}),
-    'desktop_control': frozenset({'windows_foreground', 'windows_list', 'desktop_icons_read',
+    'desktop_control': frozenset({'read_image', 'windows_foreground', 'windows_list', 'desktop_icons_read',
                                   'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
@@ -42,9 +42,6 @@ GROUP_TOOL_NAMES = {
                       'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
-    'desktop_files': frozenset({'desktop_create_file', 'desktop_find_file', 'desktop_tidy_apply',
-                                'desktop_tidy_revert', 'desktop_read_text_file', 'desktop_read_image',
-                                'desktop_move_to_trash'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
         'get_thread', 'list_threads', 'create_thread', 'create_reply', 'delete_reply', 'list_notifications',
         'list_activity', 'get_self', 'get_tool_schema')),
@@ -65,12 +62,11 @@ GROUP_TOOL_PREFIXES = {
 GROUP_SUMMARIES = {
     'web': 'getting online: search, reading pages, browsing',
     'github': 'reading the GitHub project',
-    'desktop_control': 'operating the computer: finding and launching apps, clicking, drawing on the canvas, '
+    'desktop_control': 'viewing image files and operating the computer: finding and launching apps, clicking, drawing on the canvas, '
                        'managing windows, arranging desktop icons',
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
     'build': 'delegating research',
-    'desktop_files': "files on the user's Windows desktop: find, read, create, tidy, undo, trash",
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -78,7 +74,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'workspace: append, delete, create folders, fingerprint, preview, play, '
+    'lab': 'workspace: append, create folders, fingerprint, preview, play, '
            'browsing, moving and inspecting files',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }

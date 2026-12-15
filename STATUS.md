@@ -1,25 +1,24 @@
 # 当前状态
 
-P6 v7 C1（清退旧 Agent 运行时，候选未部署）：已删除 OpenCode/workbench、旧 maintenance 自维护、Docker Lab Python 执行及其后台、注册、配置、UI、路由、别名和测试；Lab 预览/小游戏入口保留。A 的宿主命令/真实文件工具与 B 的后台任务保持可用；旧 windows_files、文件扫描/批处理和逐文件审批链仍留 C2。本轮未部署、未改动正式 Peter 数据。
+P6 v7 C2（清退旧文件/审批工具层，候选未部署）：已删除 `windows_files`、`desktop_list`（含后台扫描）、`desktop_find_file`、`desktop_read_text_file`、`desktop_read_image`、`desktop_create_file`、`desktop_move_to_trash`、`desktop_tidy_apply`/`desktop_tidy_revert` 以及 `desktop_files.py`、`desktop_scan.py`、`desktop_tidy.py`、`file_batch.py`、`/api/desktop-tidy/revert` 路由、固定清单审批卡与对应分组/别名/UI/测试；新增通用真实路径图片读取工具 `read_image`（按需展开“桌面控制”，实际图片经视觉输入传给模型）并从 `host_execution.py` 拆出 `host_files.py`；历史可撤回的 `desktop_tidy_runs.jsonl` 记录保留在磁盘并由独立恢复脚本 `scripts/restore_legacy_tidy.py` 承接（支持 `--list`/`--dry-run`/`--apply`）。A/B 的宿主命令、通用文件与后台任务，以及预算/自主次数审批、桌面窗口控制、聊天/记忆/手机功能保持不变。本轮未部署、未改动正式 Peter 数据。
 
-P6 v7 B（通用后台任务，候选未部署）：`run_command(background=true)` 复用 A 的宿主执行；`long_task_status` 统一列任务、查状态、分页读输出和停止。多个后台任务独立运行，沿用现有完成通知；原用户任务可在进程内接着做，停止或重启不重放，普通系统事件仍没有宿主权限。旧 Lab 执行平台已由 C1 清退；旧扫描仍留 C2。
+P6 v7 C1（清退旧 Agent 运行时，候选未部署）：已删除 OpenCode/workbench、旧 maintenance 自维护、Docker Lab Python 执行及其后台、注册、配置、UI、路由、别名和测试；Lab 预览/小游戏入口保留。A 的宿主命令/真实文件工具与 B 的后台任务保持可用。本轮未部署、未改动正式 Peter 数据。
 
-P6 平台 v7 · 交付单 A（宿主执行核心）本地候选，未部署。已新增通用宿主命令工具 `run_command`（Windows PowerShell 直通当前用户环境、支持 `cwd`/超时/stdout/stderr/退出码与预算内头尾截断，超时与手动停止通过 Windows Job Object + 进程树终止清理全部子进程；底层同步原语集中在 `veil/tools/host_execution.py` 供交付单 B 复用）；通用文件工具（`list_directory`、`search_files`、`read_text_file`、`write_file`、`edit_file`、`delete_file`、`create_directory` 等）改为原生直通真实 Windows 路径，不再受 `data/<角色>/workspace` 或 `server-filesystem` MCP / Node.js 限制，任务内普通读写改删直接执行、不再逐文件弹审批卡；`run_command` 与 `delete_file` 首轮直接可见。旧 `windows_files`/固定清单审批入口仍留 C2；旧 OpenCode/workbench、maintenance 和 Lab Python 已由 C1 清退。
+P6 v7 B（通用后台任务，候选未部署）：`run_command(background=true)` 复用 A 的宿主执行；`long_task_status` 统一列任务、查状态、分页读输出和停止。多个后台任务独立运行，沿用现有完成通知；原用户任务可在进程内接着做，停止或重启不重放，普通系统事件仍没有宿主权限。旧 Lab 执行平台已由 C1 清退；旧扫描已由 C2 清退。
 
-已合入基线（`origin/main` = `2608d23b`，#628/#629）包含 P6 v7 A/B 及此前任务/通知/扫描基础设施；C1 候选同样未部署、未改动正式 Peter 数据。
+P6 平台 v7 · 交付单 A（宿主执行核心）本地候选，未部署。已新增通用宿主命令工具 `run_command`（Windows PowerShell 直通当前用户环境、支持 `cwd`/超时/stdout/stderr/退出码与预算内头尾截断，超时与手动停止通过 Windows Job Object + 进程树终止清理全部子进程；底层同步原语集中在 `veil/tools/host_execution.py` 供交付单 B 复用）；通用文件与图片工具（`list_directory`、`search_files`、`read_text_file`、`read_image`、`write_file`、`edit_file`、`delete_file`、`create_directory` 等，拆至 `veil/tools/host_files.py`）改为原生直通真实 Windows 路径，不再受 `data/<角色>/workspace` 或 `server-filesystem` MCP / Node.js 限制，任务内普通读写改删直接执行、不再逐文件弹审批卡；`run_command` 与 `delete_file` 首轮直接可见。旧 `windows_files`/固定清单审批入口已由 C2 清退；旧 OpenCode/workbench、maintenance 和 Lab Python 已由 C1 清退。
+
+已合入基线（`origin/main` = `043daa1f`，#628/#629/#630）包含 P6 v7 A/B/C1；C2 候选同样未部署、未改动正式 Peter 数据。
 
 | 处置 | 入口 |
 | --- | --- |
-| 新增常驻 | `run_command`（通用宿主 PowerShell 命令），`delete_file` 提升为首轮可见 |
-| 真实宿主直通 | 列目录、搜索、读（含批读）、写（含追加）、局部改、删、建目录等通用文件工具改为操作任意真实宿主路径、零逐文件审批 |
-| 本单暂保留 | `windows_files` / `desktop_list` / 固定清单审批与撤回（留 C2 清退）；`growth-journal.md` 独立成长日记授权 |
+| 常驻核心 | `run_command`（通用宿主 PowerShell 命令）、`list_directory`、`search_files`、`read_text_file`、`write_file`、`edit_file`、`delete_file`、`long_task_status` |
+| 真实宿主直通 | 列目录、搜索、读（含批读）、看图（真视觉输入）、写（含追加）、局部改、删、建目录等通用文件工具操作任意真实宿主路径、零逐文件审批 |
+| 独立保留 | `growth-journal.md` 独立成长日记授权；预算/自主次数/开启能力等非文件审批；桌面窗口观察与控制 |
+| 已清退 | 旧 OpenCode/workbench、maintenance、Lab Python（C1）；旧 `windows_files`、`desktop_list`/扫描、`desktop_tidy_*`、`desktop_files` 分组及固定清单审批与 `/api/desktop-tidy/revert` 路由（C2，历史记录改由 `scripts/restore_legacy_tidy.py` 恢复） |
 | 按需分组 | 网页深度研究与浏览器、GitHub 只读、Windows 窗口控制、记忆管理、社交与生活扩展 |
 
 Lab 的独立 Python 执行已退役；Lab 预览和小游戏入口保留，作品仍可打开。旧 OpenCode 工作台、maintenance 自维护入口和不再使用的 GitHub 令牌辅助脚本已删除。
-
-P6-2 本地候选，未部署。desktop_list 在已开启桌面读取的角色内支持后台统计、查询和停止，整理与撤回沿用 #622。每个读取实例只保留最近一次任务。
-
-Windows 文件统一入口支持查看、查找、读、批量建文档、交付脚本成果、回收与撤回。同一请求可组合操作；程序根据文件归属判断是否审批，不要求模型猜。一次离线运行可直接生成到已授权的桌面、文档或图片目录下的多个指定位置，不覆盖原件。
 
 ## 运行基线 · 2026-12-13
 

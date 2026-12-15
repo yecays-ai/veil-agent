@@ -31,7 +31,6 @@ class Character:
     web: dict = None
     windows_observation: dict = None
     windows_interaction: dict = None
-    desktop_file_read: dict = None
     screen_pop: dict = None
     glance: dict = None
     background: str = None
@@ -237,7 +236,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
         from veil.tools.tool_groups import TOOL_GROUPS
-        groups = tuple(raw_tools.get('tool_groups', ()))
+        groups = tuple(group for group in raw_tools.get('tool_groups', ()) if group != 'desktop_files')
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
             raise ValueError('tools.tool_groups may only list: ' + ', '.join(TOOL_GROUPS))
         tools['tool_groups'] = groups
@@ -283,9 +282,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'apps_file': apps_file,
             'idle_seconds': idle_seconds,
         }
-    desktop_file_read = cfg.get('desktop_file_read')
-    if desktop_file_read is not None:
-        desktop_file_read = {'enabled': _enabled_table(desktop_file_read, 'desktop_file_read')}
     tool_aliases = validate_tool_aliases(cfg.get('tool_aliases'))
     screen_pop = cfg.get('screen_pop')
     if screen_pop is not None:
@@ -293,12 +289,11 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
     if tools is None and ((cfg.get('memory') or {}).get('mode') == 'native'
                           or (windows_observation or {}).get('enabled')
                           or (windows_interaction or {}).get('enabled')
-                          or (desktop_file_read or {}).get('enabled')
                           or (screen_pop or {}).get('enabled')):
         # Native memory runs on the tool loop; files stay off unless [tools] says otherwise.
         tools = {'enabled': False, 'folder': f'data/{character_id}/workspace',
                  'max_steps': 6, 'max_result_bytes': 8192}
-    return tools, windows_observation, windows_interaction, desktop_file_read, tool_aliases, screen_pop
+    return tools, windows_observation, windows_interaction, tool_aliases, screen_pop
 
 
 def load_character(root, character_id):
@@ -320,7 +315,7 @@ def load_character(root, character_id):
         persona_versions.snapshot(persona_path)  # ticket 214: never raises
         (models, provider_name, provider, background_provider,
          chat_output_limit, tools_output_limit) = _startup_models(root, character_id, cfg)
-        (tools, windows_observation, windows_interaction, desktop_file_read,
+        (tools, windows_observation, windows_interaction,
          tool_aliases, screen_pop) = _tool_settings(root, cfg, character_id, tools_output_limit)
         autonomy = dict(cfg.get('autonomy', {}))
         interval = positive_int(autonomy.get('interval_minutes', 180))
@@ -451,7 +446,7 @@ def load_character(root, character_id):
                          positive_int(cfg.get('history_rounds', 20)),
                          chat_output_limit, provider, provider_name,
                          memory, tools, autonomy, voice, profile, web, windows_observation,
-                         windows_interaction, desktop_file_read, screen_pop, glance,
+                         windows_interaction, screen_pop, glance,
                          persona_path=str(persona_path),
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),

@@ -1355,7 +1355,7 @@ class GlanceController:
         return True
 
     def desktop_items(self):
-        from veil.tools.desktop_files import desktop_item_names
+        from veil.windows.desktop_access import desktop_item_names
         return desktop_item_names()
 
     def _observe(self):

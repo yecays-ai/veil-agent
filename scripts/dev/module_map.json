@@ -18,8 +18,7 @@
         "tool_failures",
         "tool_groups",
         "learned_tools",
-        "pending_approvals",
-        "desktop_files"
+        "pending_approvals"
       ]
     },
     "B2": {
