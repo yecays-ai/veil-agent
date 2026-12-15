@@ -18,12 +18,12 @@ from veil.tools.host_execution import (
     build_shell_command,
     format_command_result,
     host_process_kwargs,
-    invoke_host_file_tool,
     invoke_run_command,
     run_host_command,
     start_host_process,
     terminate_process_tree,
 )
+from veil.tools.host_files import invoke_host_file_tool
 from veil.tools.tools_agent import FilesystemTools
 
 
@@ -855,7 +855,10 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             for part in msg['content'] if isinstance(part, dict) and part.get('type') == 'image_url'
         ]
         self.assertEqual(len(image_parts), 1, seen_messages[1])
-        self.assertTrue(image_parts[0]['image_url']['url'].startswith('data:image/png;base64,'))
+        import base64
+        mime, encoded = image_parts[0]['image_url']['url'].split(',', 1)
+        self.assertEqual(mime, 'data:image/png;base64')
+        self.assertEqual(base64.b64decode(encoded), external_img.read_bytes())
 
     def test_read_image_supports_jpeg_webp_gif_and_rejects_non_image(self):
         for ext, fmt, mime in (
@@ -872,6 +875,43 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         bad.write_text('not an image', encoding='utf-8')
         _, state, _ = self.tools.invoke('read_image', {'path': str(bad)}, owner_host_turn=True)
         self.assertEqual(state, '被拒绝')
+
+    def test_host_read_keeps_docx_and_text_pdf_support(self):
+        from docx import Document
+        from pypdf import PdfWriter
+        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        outside = self.root / 'documents'
+        outside.mkdir()
+        docx = outside / 'order.docx'
+        word = Document()
+        word.add_paragraph('Order details')
+        table = word.add_table(rows=1, cols=2)
+        table.rows[0].cells[0].text = 'Item'
+        table.rows[0].cells[1].text = 'Lantern'
+        word.save(docx)
+
+        pdf = outside / 'receipt.pdf'
+        writer = PdfWriter()
+        page = writer.add_blank_page(200, 200)
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
+                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                NameObject('/BaseFont'): NameObject('/Helvetica'),
+            })}),
+        })
+        contents = DecodedStreamObject()
+        contents.set_data(b'BT /F1 12 Tf 10 100 Td (Paid receipt) Tj ET')
+        page.replace_contents(contents)
+        writer.write(pdf)
+
+        no_approval = Mock(side_effect=AssertionError('Reading documents must not ask for approval'))
+        result, state, _ = self.tools.invoke('read_text_file', {'paths': [str(docx), str(pdf)]},
+                                             approval=no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        for text in ('Order details', 'Item | Lantern', 'Paid receipt'):
+            self.assertIn(text, result)
+        no_approval.assert_not_called()
 
     def test_non_file_approvals_and_notification_hook_remain_intact(self):
         notices = []
@@ -934,6 +974,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             'folder_root': str(folder),
             'trash_base': str(trash_base),
             'summary': 'legacy desktop tidy',
+            'icon_snapshot_id': 'before-tidy-layout',
             'planned_moves': [
                 {'source': 'report.txt', 'destination': 'Docs/report.txt', 'action': 'move', 'trash_path': '', 'fingerprint': moved_fp},
                 {'source': 'old.txt', 'destination': 'trash/old.txt', 'action': 'trash', 'trash_path': str(trashed_dst), 'fingerprint': trashed_fp},
@@ -954,7 +995,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         # Dry-run leaves everything untouched.
         dry = mod.restore_run(runs_path, tidy_id=tidy_id, apply=False)
         self.assertTrue(dry['partial'])
-        self.assertEqual(len(dry['restored']), 3)
+        self.assertEqual(len(dry['restored']), 3, dry)
         self.assertEqual(len(dry['conflicts']), 1)
         self.assertFalse((folder / 'report.txt').exists())
 
@@ -968,6 +1009,40 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertEqual(conflict_dst.read_text(encoding='utf-8'), 'original moved away')
         updated = mod.load_runs(runs_path)[0]
         self.assertEqual(updated['status'], 'reverted_partial')
+        self.assertNotIn('desktop_icon_snapshot_to_restore', applied)
+
+        conflict_orig.unlink()
+        completed = mod.restore_run(runs_path, tidy_id=tidy_id, apply=True)
+        self.assertTrue(completed['ok'], completed)
+        self.assertEqual(completed['desktop_icon_snapshot_to_restore'], 'before-tidy-layout')
+
+    def test_legacy_restore_leaves_a_target_with_a_changed_parent_alone(self):
+        from scripts import restore_legacy_tidy as recovery
+        import subprocess
+
+        original = self.root / 'original'
+        original.mkdir()
+        alternate = self.root / 'alternate'
+        alternate.mkdir()
+        file = alternate / 'note.txt'
+        file.write_text('leave in place', encoding='utf-8')
+        junction = original / 'moved'
+        if os.name == 'nt':
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(junction), str(alternate)],
+                           check=True, capture_output=True)
+        else:
+            junction.symlink_to(alternate, target_is_directory=True)
+        runs = self.root / 'desktop_tidy_runs.jsonl'
+        record = {'tidy_id': 'tidy-test', 'folder_root': str(original), 'status': 'complete',
+                  'moved': [{'source': 'note.txt', 'destination': 'moved/note.txt',
+                             'fingerprint': recovery._fingerprint(file)}]}
+        runs.write_text(json.dumps(record) + '\n', encoding='utf-8')
+
+        result = recovery.restore_run(runs, tidy_id='tidy-test', apply=True)
+        self.assertFalse(result['ok'])
+        self.assertIn('junction', result['conflicts'][0]['reason'])
+        self.assertEqual(file.read_text(encoding='utf-8'), 'leave in place')
+        self.assertFalse((original / 'note.txt').exists())
 
 
 if __name__ == '__main__':

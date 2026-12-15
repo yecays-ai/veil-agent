@@ -13,11 +13,15 @@ import re
 import stat
 from types import SimpleNamespace
 import uuid
+from zipfile import BadZipFile, ZipFile
 
 from veil.tools.host_output import DEFAULT_MAX_RESULT_BYTES
 
 MAX_TREE_ENTRIES = 1000
 MAX_SEARCH_RESULTS = 500
+_DOCUMENT_SUFFIXES = {'.docx', '.pdf'}
+MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
+MAX_DOCUMENT_TEXT = 500_000
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
 _IMAGE_FORMATS = ('JPEG', 'PNG', 'WEBP', 'GIF')
@@ -104,7 +108,7 @@ HOST_FILE_TOOLS = (
     ),
     SimpleNamespace(
         name='read_text_file',
-        description='Read a UTF-8 text file at any host path (absolute or relative to workspace); head/tail return first/last N lines.',
+        description='Read UTF-8 text, DOCX, or a text-based PDF at any host path; head/tail return first/last N lines.',
         inputSchema={
             'type': 'object',
             'properties': {
@@ -117,7 +121,7 @@ HOST_FILE_TOOLS = (
     ),
     SimpleNamespace(
         name='read_multiple_files',
-        description='Read several UTF-8 text files at once from any host path; one failure does not stop the rest.',
+        description='Read several text, DOCX, or text-based PDF files at once; one failure does not stop the rest.',
         inputSchema={
             'type': 'object',
             'properties': {'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1}},
@@ -323,6 +327,47 @@ def _atomic_write_bytes(target, data, *, expected=None):
         raise
 
 
+def _extract_document_text(raw, suffix):
+    if suffix == '.docx':
+        from docx import Document
+        from docx.opc.exceptions import PackageNotFoundError
+        from lxml.etree import XMLSyntaxError
+        try:
+            with ZipFile(BytesIO(raw)) as archive:
+                members = archive.infolist()
+                if len(members) > 1000 or sum(item.file_size for item in members) > 25 * 1024 * 1024:
+                    raise ValueError('DOCX archive exceeds the extraction limit.')
+            document = Document(BytesIO(raw))
+            lines = [paragraph.text for paragraph in document.paragraphs]
+            for table in document.tables:
+                lines.extend(' | '.join(cell.text for cell in row.cells) for row in table.rows)
+            return '\n'.join(lines)
+        except (BadZipFile, PackageNotFoundError, XMLSyntaxError, KeyError) as exc:
+            raise ValueError('DOCX has invalid document structure.') from exc
+
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+
+    chars = 0
+
+    def count_text(fragment, *_):
+        nonlocal chars
+        chars += len(fragment)
+        if chars > MAX_DOCUMENT_TEXT:
+            raise ValueError('PDF text exceeds the extraction limit.')
+
+    try:
+        reader = PdfReader(BytesIO(raw), strict=True)
+        if reader.is_encrypted or len(reader.pages) > 100:
+            raise ValueError('Encrypted PDF or more than 100 pages.')
+        text = '\n'.join(page.extract_text(visitor_text=count_text) or '' for page in reader.pages)
+    except PyPdfError as exc:
+        raise ValueError('PDF has invalid document structure.') from exc
+    if not text.strip():
+        raise ValueError('This PDF has no readable text; OCR is unavailable.')
+    return text
+
+
 def _read_single_text(target, head=None, tail=None):
     if not target.exists():
         raise FileNotFoundError(f'File not found: {target}')
@@ -334,11 +379,20 @@ def _read_single_text(target, head=None, tail=None):
     with os.fdopen(fd, 'rb') as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise ValueError(f'Path is not a regular file: {target}')
-        raw = handle.read()
-    try:
-        text = raw.decode('utf-8')
-    except UnicodeDecodeError as exc:
-        raise ValueError(f'File is not valid UTF-8 text: {target}') from exc
+        suffix = target.suffix.lower()
+        is_document = suffix in _DOCUMENT_SUFFIXES
+        raw = handle.read(MAX_DOCUMENT_BYTES + 1) if is_document else handle.read()
+    if is_document:
+        if len(raw) > MAX_DOCUMENT_BYTES:
+            raise ValueError('Document exceeds the 5 MB extraction limit.')
+        text = _extract_document_text(raw, suffix)
+        if len(text) > MAX_DOCUMENT_TEXT:
+            raise ValueError('Document text exceeds the extraction limit.')
+    else:
+        try:
+            text = raw.decode('utf-8-sig')
+        except UnicodeDecodeError as exc:
+            raise ValueError(f'File is not valid UTF-8 text: {target}') from exc
     if head is not None and tail is not None:
         raise ValueError('Use either head or tail, not both.')
     if head is not None:

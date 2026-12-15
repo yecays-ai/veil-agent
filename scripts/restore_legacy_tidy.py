@@ -4,7 +4,9 @@
 After P6 v7 C2 retires the legacy desktop_tidy tool and HTTP route, any previously
 executed tidy runs remain on disk in `data/<role>/desktop_tidy_runs.jsonl` (and
 `data/<role>/desktop_tidy_trash/<tidy_id>/`). This script inspects those records
-and restores moved/trashed files safely without overwriting existing files.
+and restores moved/trashed files without overwriting existing files. If the result
+shows desktop_icon_snapshot_to_restore, restore those positions separately with
+the existing restore_desktop_layout tool using that snapshot ID.
 
 Usage:
   python scripts/restore_legacy_tidy.py --role peter --list
@@ -31,7 +33,7 @@ def _now_iso() -> str:
 def _is_link(path: Path) -> bool:
     try:
         info = path.lstat()
-    except OSError:
+    except FileNotFoundError:
         return False
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
@@ -50,30 +52,36 @@ def _matches_file(path: Path, expected) -> bool:
         return False
 
 
-def _is_within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve(strict=False).relative_to(root.resolve(strict=False))
-        return True
-    except ValueError:
-        return False
+def _plain_path(root: Path, relative: str) -> Path:
+    path = Path(relative)
+    if not root.is_absolute() or not path.parts or path.anchor or any(
+        part == '..' or ':' in part for part in path.parts
+    ):
+        raise ValueError('Expected a relative file path inside the recorded folder.')
+    target = root / path
+    if any(_is_link(part) for part in (target, *target.parents)):
+        raise ValueError('A file or directory is now a link or junction.')
+    return target
 
 
-def _prune_empty_parents(start_dir: Path, stop_root: Path) -> None:
-    cur = start_dir
-    stop_resolved = stop_root.resolve(strict=False)
-    while True:
-        try:
-            resolved = cur.resolve(strict=False)
-            if resolved == stop_resolved:
-                break
-            resolved.relative_to(stop_resolved)
-        except ValueError:
-            break
-        try:
-            cur.rmdir()
-        except OSError:
-            break
-        cur = cur.parent
+def _record_paths(item: dict, folder: Path, trash_base: Path | None) -> tuple[Path, Path]:
+    source = _plain_path(folder, item['source'])
+    if item.get('action') != 'trash':
+        return source, _plain_path(folder, item['destination'])
+    if trash_base is None:
+        raise ValueError('No valid trash directory for this run.')
+    current = _plain_path(trash_base, item['source'])
+    if Path(item.get('trash_path') or '') != current:
+        raise ValueError('Recorded trash location does not match the run directory.')
+    return source, current
+
+
+def _move_without_overwrite(source: Path, target: Path):
+    if os.name == 'nt':
+        os.rename(source, target)
+    else:
+        os.link(source, target)
+        source.unlink()
 
 
 def load_runs(runs_path: Path) -> list[dict]:
@@ -111,7 +119,7 @@ def has_pending_items(row: dict) -> bool:
     return any(not item.get('restored') for item in moved)
 
 
-def _reconcile_planned(record: dict, folder_root: Path) -> tuple[list[dict], list[dict]]:
+def _reconcile_planned(record: dict, folder_root: Path, trash_base: Path | None) -> tuple[list[dict], list[dict]]:
     moved = [dict(item) for item in (record.get('moved') or [])]
     seen = {str(item.get('source', '')).casefold() for item in (*moved, *(record.get('skipped') or []))}
     conflicts = []
@@ -120,31 +128,15 @@ def _reconcile_planned(record: dict, folder_root: Path) -> tuple[list[dict], lis
         if not src_rel or src_rel.casefold() in seen:
             continue
         expected_fp = entry.get('fingerprint')
-        src_abs = folder_root.joinpath(*src_rel.split('/'))
-        if _is_within(src_abs, folder_root) and _matches_file(src_abs, expected_fp):
-            continue
-        is_trash = entry.get('action') == 'trash' and entry.get('trash_path')
-        dst_abs = Path(entry['trash_path']) if is_trash else folder_root.joinpath(*entry['destination'].split('/'))
-        if not dst_abs.is_file() or _is_link(dst_abs):
-            conflicts.append({
-                'source': src_rel,
-                'destination': entry.get('destination', ''),
-                'reason': 'Unrecorded move cannot be verified at original or target path; skipped.',
-            })
-            continue
-        if expected_fp is not None:
-            try:
-                actual_fp = _fingerprint(dst_abs)
-            except OSError as exc:
-                conflicts.append({'source': src_rel, 'destination': entry.get('destination', ''), 'reason': str(exc)})
+        try:
+            src_abs, dst_abs = _record_paths(entry, folder_root, trash_base)
+            if _matches_file(src_abs, expected_fp):
                 continue
-            if actual_fp != expected_fp:
-                conflicts.append({
-                    'source': src_rel,
-                    'destination': entry.get('destination', ''),
-                    'reason': 'Target file changed after move; left untouched.',
-                })
-                continue
+            if not _matches_file(dst_abs, expected_fp):
+                raise ValueError('Unrecorded move cannot be verified; file left untouched.')
+        except (KeyError, OSError, ValueError) as exc:
+            conflicts.append({'source': src_rel, 'destination': entry.get('destination', ''), 'reason': str(exc)})
+            continue
         moved.append({
             'source': src_rel,
             'destination': entry.get('destination', ''),
@@ -188,24 +180,23 @@ def restore_run(runs_path: Path, *, tidy_id: str = '', apply: bool = False) -> d
     if not folder_root.exists() or not folder_root.is_dir():
         return {'ok': False, 'error': f'Original folder does not exist: {folder_root}'}
 
-    moved, wal_conflicts = _reconcile_planned(record, folder_root)
+    trash_base = Path(record.get('trash_base') or '')
+    permitted_trash = (runs_path.absolute().parent / 'desktop_tidy_trash', folder_root / '.veil-tidy-trash')
+    if (trash_base.name != record['tidy_id']
+            or trash_base.parent.resolve() not in {path.resolve() for path in permitted_trash}):
+        trash_base = None
+    moved, wal_conflicts = _reconcile_planned(record, folder_root, trash_base)
     record['moved'] = moved
-    trash_stop = Path(record['trash_base']).parent if record.get('trash_base') else None
 
     restored, already_restored, conflicts, missing = [], [], list(wal_conflicts), []
     for item in reversed(moved):
         if item.get('restored'):
             already_restored.append({'source': item['source'], 'destination': item['destination']})
             continue
-        src_parts = item['source'].split('/')
-        src_abs = folder_root.joinpath(*src_parts)
-        if not _is_within(src_abs, folder_root):
-            conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': 'Source escapes folder_root.'})
-            continue
-        is_trash = item.get('action') == 'trash' and item.get('trash_path')
-        cur_abs = Path(item['trash_path']) if is_trash else folder_root.joinpath(*item['destination'].split('/'))
-        if not is_trash and not _is_within(cur_abs, folder_root):
-            conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': 'Target escapes folder_root.'})
+        try:
+            src_abs, cur_abs = _record_paths(item, folder_root, trash_base)
+        except (KeyError, OSError, ValueError) as exc:
+            conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': str(exc)})
             continue
         if not cur_abs.exists():
             if _matches_file(src_abs, item.get('fingerprint')):
@@ -234,16 +225,17 @@ def restore_run(runs_path: Path, *, tidy_id: str = '', apply: bool = False) -> d
         if apply:
             try:
                 src_abs.parent.mkdir(parents=True, exist_ok=True)
-                os.rename(cur_abs, src_abs)
-            except OSError as exc:
+                src_abs, cur_abs = _record_paths(item, folder_root, trash_base)
+                _move_without_overwrite(cur_abs, src_abs)
+            except (OSError, ValueError) as exc:
                 conflicts.append({'source': item['source'], 'destination': item['destination'], 'reason': f'Move failed: {exc}'})
                 continue
             item['restored'] = True
-            if is_trash and trash_stop is not None:
-                _prune_empty_parents(cur_abs.parent, trash_stop)
         restored.append({'source': item['source'], 'destination': item['destination'], 'from': str(cur_abs), 'to': str(src_abs)})
 
     incomplete = bool(conflicts or missing)
+    previous_icons = (record.get('revert') or {}).get('icon_restore')
+    snapshot = record.get('icon_snapshot_id') if record.get('folder') == 'desktop' else None
     if apply:
         record['revert'] = {
             'time': _now_iso(),
@@ -252,6 +244,7 @@ def restore_run(runs_path: Path, *, tidy_id: str = '', apply: bool = False) -> d
             'conflicts': conflicts,
             'missing': missing,
             'complete': not incomplete,
+            **({'icon_restore': previous_icons} if previous_icons else {}),
         }
         record['status'] = 'reverted_partial' if incomplete else 'reverted'
         rows[target_idx] = record
@@ -264,6 +257,8 @@ def restore_run(runs_path: Path, *, tidy_id: str = '', apply: bool = False) -> d
         'tidy_id': record['tidy_id'],
         'folder_root': str(folder_root),
         'restored': restored,
+        **({'desktop_icon_snapshot_to_restore': snapshot}
+           if snapshot and not incomplete and (previous_icons or {}).get('status') != 'success' else {}),
         'already_restored': already_restored,
         'conflicts': conflicts,
         'missing': missing,

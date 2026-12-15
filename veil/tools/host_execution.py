@@ -1,4 +1,4 @@
-"""Direct host command execution and real-path file tools for Windows/POSIX hosts.
+"""Direct host command execution for Windows/POSIX hosts.
 
 Provides reusable synchronous command primitives (shell building, process startup,
 Windows Job Object / process-tree termination, output capture and formatting) so
@@ -19,19 +19,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from veil.tools.host_files import (
-    HOST_FILE_TOOL_NAMES as HOST_FILE_TOOL_NAMES,
-    HOST_FILE_TOOLS as HOST_FILE_TOOLS,
-    HostImageResult as HostImageResult,
-    MAX_IMAGE_BYTES as MAX_IMAGE_BYTES,
-    MAX_IMAGE_PIXELS as MAX_IMAGE_PIXELS,
-    MAX_SEARCH_RESULTS as MAX_SEARCH_RESULTS,
-    MAX_TREE_ENTRIES as MAX_TREE_ENTRIES,
-    _path_summary as _path_summary,
-    invoke_host_file_tool as invoke_host_file_tool,
-    keep_previous_version as keep_previous_version,
-    resolve_host_path as resolve_host_path,
-)
+from veil.tools.host_files import HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_output import (DEFAULT_MAX_RESULT_BYTES, _decode_host_bytes, _drain_stream,
                                    format_command_result)
 from veil.windows.windows_process import hidden_subprocess_kwargs

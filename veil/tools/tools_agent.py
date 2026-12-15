@@ -19,13 +19,11 @@ from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.integrations.github_readonly import GITHUB_TOOL_NAMES, GitHubReadTools
 from veil.integrations.browser_tools import BROWSER_TOOL_NAMES, BrowserTools
 from veil.integrations.xiaohongshu_tools import XHS_TOOL_NAMES, XiaohongshuTools
-from veil.tools.host_execution import (
-    HOST_COMMAND_TOOL_NAME,
+from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
+from veil.tools.host_files import (
     HOST_FILE_TOOL_NAMES,
-    HOST_TOOL_SCHEMAS,
     _path_summary as _host_path_summary,
     invoke_host_file_tool,
-    invoke_run_command,
     keep_previous_version,
     resolve_host_path,
 )
@@ -66,8 +64,8 @@ FILESYSTEM_DESCRIPTIONS = {
         'Git, gh, tests, etc.) under the current user environment. Supports cwd and timeout; '
         'returns cwd, exit code, stdout and stderr.'
     ),
-    'read_text_file': 'Read a UTF-8 text file at any host path (absolute or relative to workspace); head/tail return first/last N lines.',
-    'read_multiple_files': 'Read several UTF-8 text files at once from any host path; one failure does not stop the rest.',
+    'read_text_file': 'Read UTF-8 text, DOCX, or a text-based PDF at any host path; head/tail return first/last N lines.',
+    'read_multiple_files': 'Read several text, DOCX, or text-based PDF files at once; one failure does not stop the rest.',
     'read_image': 'View an image file (JPG, PNG, WebP, or GIF, up to 5 MB) at any host path as visual input.',
     'write_file': 'Create or overwrite a UTF-8 text file at any host path (absolute or relative to workspace). Missing parent folders are created automatically. Runs directly.',
     'append_file': 'Append UTF-8 text to an existing file at any host path without altering existing content. Runs directly.',

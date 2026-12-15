@@ -2,6 +2,8 @@
 
 P6 v7 C2 候选（未部署）：旧 `windows_files`、`desktop_list`/扫描、`desktop_tidy_*`、`desktop_create_file`、`desktop_read_*`、`desktop_move_to_trash`、`desktop_files` 分组及 `/api/desktop-tidy/revert` 固定清单审批与 UI 已彻底清退；新增通用宿主看图工具 `read_image`（直接把本地图片送入模型视觉输入）并保留历史 `desktop_tidy_runs.jsonl` 独立恢复脚本 `scripts/restore_legacy_tidy.py`。待 Lan 体验验收：首轮工具清单无旧文件/审批入口；普通目录读、改、删、整理与恢复全程无逐文件审批卡；发图/让 Peter 看本地图片能真正看见画面内容；预算、自主次数审批和手机通知照常；A/B 后台任务无回归。
 
+历史桌面整理：在仓库根目录运行 `python scripts/restore_legacy_tidy.py --role peter --list`。选中记录后用 `--tidy-id <ID> --dry-run` 预览，确认后改用 `--apply`。脚本只恢复文件且不覆盖现有文件；如果结果还列出 `desktop_icon_snapshot_to_restore`，可把该 ID 交给 Peter，用现有 `restore_desktop_layout` 恢复图标位置。
+
 P6 v7 C1 候选（未部署）：旧 workbench、maintenance 和 Lab Python 执行入口已从产品清退；Lab 预览/小游戏入口保留，A/B 的宿主命令、真实文件与后台任务保持可用。待 Lan 用真实聊天体验复验：工具清单中不再出现上述旧入口，宿主执行/后台任务无回归，预览作品仍能打开。
 
 P6 v7 B 候选：Windows 产品聊天入口、真实子进程和临时项目验证：同一轮启动两个后台脚本，边聊边查实时输出和状态；停止一个后不再写入，另一个完成并保留文件；完成回执携带实际任务 ID，让 Peter 接着查结果，完成时只有仍有效、未被叫停的原用户任务获得一次接手机会，带原目标继续跑命令；停止、重复通知、普通系统事件及重启恢复不继承宿主权限。设置 `VEIL_HOST_JOB_ACCEPTANCE=1` 跑超过 30 秒的同场景。日志分流保存至 8 MiB，超限显式标记。测试使用固定模型响应，付费模型体验未验，未部署。另外复测两处停不干净的边界：输出读取线程任一启动失败都会清理真实子进程；提交尚未登记时按停止，后台命令不会启动；完成回执已接手但聊天还没开始时按停止，也会撤销续跑权限，下一次用户主动发消息仍正常。
