@@ -1,4 +1,5 @@
 """Role-local records and output for the existing host runner."""
+import codecs
 import json
 import logging
 import os
@@ -151,6 +152,22 @@ class HostJobs:
         except (OSError, UserError):
             LOG.exception('Could not publish host job receipt: %s', job)
 
+    def _read_output(self, job, stream, offset, status):
+        try:
+            with self._log(job, stream).open('rb') as handle:
+                handle.seek(offset)
+                raw = handle.read(PAGE_BYTES)
+                size = os.fstat(handle.fileno()).st_size
+        except FileNotFoundError:
+            return '', offset, False
+        end = offset + len(raw)
+        capped = size >= LOG_LIMIT
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        text = decoder.decode(raw, final=end >= size and status not in ACTIVE and not capped)
+        # Next page starts before a split character. A capped log cannot supply trailing bytes.
+        next_offset = end if capped and end >= size else end - len(decoder.getstate()[0])
+        return text, next_offset, capped
+
     def control(self, args, *, owner):
         action, job = args.get('action', 'status'), args.get('job_id')
         if action == 'list' and set(args) == {'action'} and owner:
@@ -174,14 +191,8 @@ class HostJobs:
             stream, offset = args.get('stream', 'stdout'), args.get('offset', 0)
             if stream not in ('stdout', 'stderr') or type(offset) is not int or not 0 <= offset <= LOG_LIMIT:
                 return 'Use stdout or stderr and a valid byte offset.', '被拒绝', job
-            try:
-                with self._log(job, stream).open('rb') as handle:
-                    handle.seek(offset)
-                    output = handle.read(PAGE_BYTES)
-            except FileNotFoundError:
-                output = b''
+            output, next_offset, capped = self._read_output(job, stream, offset, data['status'])
             data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
-                        next_offset=offset + len(output), output=output.decode('utf-8', errors='replace'),
-                        capped=data.get(stream + '_bytes', 0) > LOG_LIMIT,
+                        next_offset=next_offset, output=output, capped=capped,
                         log_error=stream in data.get('log_errors', ()))
         return json.dumps(data, ensure_ascii=False), '成功', job

@@ -518,6 +518,53 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertIn('return a + b', (project / 'calc.py').read_text(encoding='utf-8'))
         no_approval.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows host output')
+    def test_running_job_pages_utf8_without_hiding_log_cap(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.tools.tool_access import execution_task
+        from veil.tools.user_notices import UserNotices
+        from unittest.mock import patch
+
+        project = self.root / 'log-project'
+        project.mkdir()
+        project.joinpath('write.py').write_text(
+            "import sys, time\nfrom pathlib import Path\n"
+            "sys.stdout.buffer.write(('\u4e2d' * 600 + 'extra').encode('utf-8'))\n"
+            "sys.stdout.buffer.flush()\nwhile not Path('release').exists():\n    time.sleep(.05)\n",
+            encoding='utf-8')
+        notices = UserNotices(self.store.root, self.cfg.id)
+        notices.bind_background_jobs(self.tools)
+        tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
+
+        def read(job, offset):
+            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset},
+                                         files=self.tools, owner=True)
+            return json.loads(result)
+
+        with execution_task('owner-log-test'), patch('veil.tools.host_jobs.LOG_LIMIT', 1800):
+            raw, _, _ = self.tools.invoke('run_command', {'command': f'& "{sys.executable}" write.py',
+                                          'cwd': str(project), 'background': True, 'timeout': 15},
+                                          owner_host_turn=True)
+            job = json.loads(raw)['job_id']
+            try:
+                deadline = time.monotonic() + 9
+                first = read(job, 0)
+                while len(first['output'].encode()) < 999 and time.monotonic() < deadline:
+                    time.sleep(.04)
+                    first = read(job, 0)
+                self.assertEqual(first['status'], 'running', first)
+                self.assertTrue(first['capped'], first)
+                self.assertEqual(first['next_offset'], 999)
+                second = read(job, first['next_offset'])
+                self.assertEqual(first['output'] + second['output'], '\u4e2d' * 600)
+                self.assertEqual(second['next_offset'], 1800)
+            finally:
+                project.joinpath('release').touch()
+                deadline = time.monotonic() + 8
+                while not notices.pending() and time.monotonic() < deadline:
+                    time.sleep(.04)
+                self.assertTrue(notices.pending())
+
     @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
     def test_background_jobs_run_through_chat_and_resume_from_notice(self):
         from veil.server.settings_notices import deliver
@@ -536,13 +583,16 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             "while not Path('release').exists():\n    time.sleep(.05)\n"
             "Path('result.txt').write_text('42')\nprint('result = 42', flush=True)\n",
             encoding='utf-8')
-        jobs, planned, results, schemas = [], [], [], []
+        jobs, planned, results, schemas, status_actions = [], [], [], [], []
         seq = 0
 
         def model(messages, **kwargs):
             nonlocal seq
             offered = {tool['function']['name'] for tool in kwargs.get('tools') or []}
             schemas.append(offered)
+            status_actions.extend(tool['function']['parameters']['properties']['action']['enum']
+                                  for tool in kwargs.get('tools') or []
+                                  if tool['function']['name'] == 'long_task_status')
             if messages[-1]['role'] == 'tool':
                 result = messages[-1]['content']
                 results.append(result)
@@ -621,9 +671,12 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             self.assertTrue(all(job in notice for job in jobs))
             planned.append(('long_task_status', {'action': 'output', 'job_id': jobs[1]}))
             cursor = len(schemas)
+            status_actions.clear()
             deliver(chat, (notice, ids), lambda *_: None)
             self.assertIn('result = 42', results[-1])
             self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertTrue(status_actions)
+            self.assertTrue(all('output' in actions and 'list' not in actions for actions in status_actions))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
             no_approval.assert_not_called()
         finally:

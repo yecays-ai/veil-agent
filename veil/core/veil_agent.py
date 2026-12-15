@@ -474,11 +474,11 @@ class Chat(MessageDelivery):
 
     def tool_schemas(self, inventory=False, full=False):
         from veil.tools.tools_agent import permitted_tools
+        owner = bool(inventory or getattr(self.model_router.turn, 'owner_host_turn', False))
         task_tools = [{'type': 'function', 'function': {
             'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema}}
-            for tool in self.long_tasks.tools] if self.task_tools_enabled else []
-        existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=bool(
-            inventory or getattr(self.model_router.turn, 'owner_host_turn', False)))
+            for tool in self.long_tasks.offered_tools(owner=owner)] if self.task_tools_enabled else []
+        existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=owner)
         if self.autonomy_mode and self.tools and getattr(self.tools, 'lab_sandbox', None):
             try:
                 from veil.life.lab_sandbox import check_docker_available
