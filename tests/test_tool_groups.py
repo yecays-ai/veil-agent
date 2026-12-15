@@ -64,10 +64,12 @@ tool_groups = ["web", "github"]
         self.assertEqual(group_of('desktop_tidy_revert'), 'desktop_files')
         self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
         # Phase 2b: rarer lab/workspace tools are opened on demand.
-        for name in ('append_file', 'create_directory', 'delete_file', 'lab_file_digest',
+        for name in ('append_file', 'create_directory', 'lab_file_digest',
                      'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'):
             self.assertEqual(group_of(name), 'lab', name)
+        for name in ('run_command', 'delete_file'):
+            self.assertIsNone(group_of(name), name)
         for name in ('set_wake_rhythm', 'card_action', 'capability_history'):
             self.assertEqual(group_of(name), 'self', name)
         # Kept always-on on purpose (including core tangible gestures).

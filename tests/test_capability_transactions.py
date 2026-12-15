@@ -82,14 +82,15 @@ class CapabilityTransactionTests(unittest.TestCase):
 
     def test_change_record_and_manifest_write_preserve_each_other(self):
         self.interleave(lambda: self.manager.record_capability_change('Fixture setting changed.'),
-                        lambda: self.manager._record_capabilities(['read_text_file', 'write_file']))
+                        lambda: self.manager._record_capabilities(['read_text_file', 'write_file', 'grant_append']))
         row = self.read()
-        self.assertEqual(row['tools'], {'read_text_file': 'allow', 'write_file': 'ask'})
+        self.assertEqual(row['tools'], {'read_text_file': 'allow', 'write_file': 'allow', 'grant_append': 'ask'})
         self.assertIn('Fixture setting changed.', [item['text'] for item in row['capability_updates']])
         self.assertIn('Fixture setting changed.', self.manager.capability_record)
-        self.assertIn('write_file: unavailable → ask', self.manager.capability_record)
+        self.assertIn('write_file: unavailable → allow', self.manager.capability_record)
+        self.assertIn('grant_append: unavailable → ask', self.manager.capability_record)
         self.manager._record_capabilities(['read_text_file'])
-        self.assertIn('write_file: ask → unavailable', self.manager.capability_record)
+        self.assertIn('write_file: allow → unavailable', self.manager.capability_record)
 
     def test_failed_replace_keeps_original_and_stops_tools(self):
         before = self.manager.cap_path.read_bytes()

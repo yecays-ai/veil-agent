@@ -3,6 +3,7 @@
 ## 当前接手
 
 - **从哪起步**：先看 [STATUS.md](STATUS.md) 的正式运行基线，再看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 的待验行为。主线、正式服务和真机体验分别记录。更新版本时，核对正式源码提交、服务重新启动和健康结果；只更新代码或 CI 通过，不记为正式已运行。
+- **P6 平台 v7 · 交付单 A → B 交接**：交付单 A 已把通用宿主命令与进程树控制原语集中在 [host_execution.py](veil/tools/host_execution.py)（`build_shell_command`、`host_process_kwargs`、`start_host_process`、`terminate_process_tree`、`run_host_command`、`HostCommandResult`、`format_command_result`），并将通用文件工具改为原生操作真实宿主路径、零逐文件审批。交付单 B 直接复用这些启动与进程树终止原语叠加后台运行、状态查询和完成通知，不重写第二套命令执行；旧工作台/Lab 与旧 `windows_files`/审批链留待 C1/C2 统一清退。
 - **最近一次接力**：已读、个性化记忆及新记忆正文流程已进入正式运行基线。接下来随正常使用看 Peter 能否保留后来的理解、能否只更新有变化的记忆，以及 iPhone 和桌面上的前台已读表现。旧记忆没有在发布时被批量整理。
 - **独立 UI 单**：[#612](https://github.com/yecays-ai/veil-agent/pull/612) 涉及一起的日子、收藏、聊天搜索、手机配色和语音倒数。小画框、手机首页重排和设置拆分均未纳入。
 - **维护页**：发布和统计口径见 [维护说明](maintenance/README.md)；不从维护网页的更新时间推断 Peter 已更新。

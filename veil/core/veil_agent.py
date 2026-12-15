@@ -549,7 +549,7 @@ class Chat(MessageDelivery):
             schemas.append(schema)
         for schema in schemas:
             function = schema['function']
-            if function['name'] in ('write_file', 'append_file', 'long_task_update', 'letter_write'):
+            if function['name'] in ('long_task_update', 'letter_write'):
                 function = dict(function)
                 function['description'] += (
                     f' Up to 1500 new characters per call (output budget '
@@ -716,7 +716,7 @@ class Chat(MessageDelivery):
         if not groups:
             rows = []
             notice = getattr(files, 'startup_notice', None)
-            if notice or getattr(files, 'client', None) is None and getattr(files, 'enabled', None) is True:
+            if notice or (getattr(files, 'client', None) is None and not getattr(files, 'host_ready', False) and getattr(files, 'enabled', None) is True):
                 rows.append('- File tools: currently unavailable because the filesystem service is not running.')
             elif self.tools and getattr(files, 'enabled', True) is False:
                 rows.append('- File tools: disabled by this role configuration.')

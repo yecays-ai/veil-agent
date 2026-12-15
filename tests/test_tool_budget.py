@@ -15,7 +15,7 @@ from veil.core.veil_agent import Budget, Chat, Store, load_character
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'lab', 'self', 'desktop_files',
                 'garden_forum', 'garden_play', 'garden_games', 'garden_more', 'nowhere', 'xiaohongshu', 'other')
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
-SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.integrations.browser_tools', 'veil.life.life_records',
+SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.integrations.browser_tools', 'veil.life.life_records',
                   'veil.tools.desktop_files', 'veil.tools.desktop_tidy', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards', 'veil.system.maintenance',
                   'veil.tools.executor_opencode', 'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
@@ -159,10 +159,10 @@ tool_groups = [{groups}]
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.chat.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
         self.cfg.provider['max_input_tokens'] = 65536
-        direct = {'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file',
+        direct = {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
                   'desktop_list', 'windows_observe', 'web_search', 'web_fetch'}
         extra = {'browser', 'web_research', 'desktop_icons_read', 'desktop_find_file',
-                 'append_file', 'delete_file', 'create_directory', 'preview_lab_page', 'desktop_tidy_apply', 'desktop_tidy_revert'}
+                 'append_file', 'create_directory', 'preview_lab_page', 'desktop_tidy_apply', 'desktop_tidy_revert'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)] + [python_tool()]
         seen = []
         def model(messages, **kwargs):
