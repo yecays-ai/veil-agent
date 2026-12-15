@@ -375,7 +375,7 @@ def resolve_host_shell(*, platform=None):
             if found:
                 return 'powershell', found
         raise FileNotFoundError('PowerShell executable (pwsh or powershell) was not found in PATH.')
-    for candidate in ('pwsh', 'bash', 'sh'):
+    for candidate in ('bash', 'sh', 'pwsh'):
         found = shutil.which(candidate)
         if found:
             return ('powershell' if candidate == 'pwsh' else 'posix'), found
