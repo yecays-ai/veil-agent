@@ -121,7 +121,11 @@ persistent_append_file = "growth-journal.md"
 
     def test_general_file_tools_can_access_absolute_paths_outside_workspace(self):
         outside = self.root / 'outside-project' / 'note.txt'
-        self.assertEqual(self.call('write_file', str(outside), 'hello host')[1], '成功')
+        self.assertEqual(self.call('write_file', str(outside), 'hello host')[1], '被拒绝')
+        self.cfg.tools['host_execution'] = True
+        owner_tools = self.open_tools()
+        self.assertEqual(owner_tools.invoke('write_file', {'path': str(outside), 'content': 'hello host'},
+                                            self.no_approval, owner_host_turn=True)[1], '成功')
         self.assertEqual(outside.read_text(encoding='utf-8'), 'hello host')
         self.assertEqual(self.call('append_file', 'lab/missing.md', 'x')[1], '被拒绝')
         self.assertFalse((self.lab / 'missing.md').exists())
@@ -172,7 +176,7 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.call('delete_file', 'lab/a.md')[1], '成功')
         self.assertEqual([p.read_text(encoding='utf-8') for p in (versions / 'lab').iterdir()], ['a1'])
         self.assertEqual(self.call('delete_file', 'projects')[1], '被拒绝')
-        self.assertEqual(self.call('delete_file', '../nonexistent.md')[1], '出错')
+        self.assertEqual(self.call('delete_file', '../nonexistent.md')[1], '被拒绝')
 
     def test_edit_matches_lf_text_in_crlf_files_and_preserves_crlf(self):
         target = self.tools.workspace / 'projects/lines.txt'
@@ -359,8 +363,8 @@ persistent_append_file = "growth-journal.md"
     def test_lab_capability_permissions_and_instructions_are_complete(self):
         cap = json.loads(self.tools.cap_path.read_text(encoding='utf-8'))
         self.assertEqual(cap['lab'], {'folder': 'lab', 'max_write_bytes': 200000})
-        for text in ('run_command', 'real host file paths', 'without per-file approval',
-                     'run_lab_python', 'preview_lab_page', 'growth journal'):
+        for text in ('File tools work inside your role workspace.', 'run_lab_python',
+                     'preview_lab_page', 'growth journal'):
             self.assertIn(text, self.tools.description)
 
     def test_disabled_lab_removes_lab_only_tool_and_free_permissions(self):

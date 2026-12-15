@@ -91,14 +91,14 @@ def _folded_file_entries(names):
             if primary in names and detail in names}
 
 
-def permitted_tools(server_tools):
+def permitted_tools(server_tools, *, host_execution=True):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     server_tools = list(server_tools)
     names = {tool.name for tool in server_tools}
     folded = _folded_file_entries(names)
     result = []
     for tool in server_tools:
-        if tool.name in folded:
+        if tool.name in folded or (tool.name == HOST_COMMAND_TOOL_NAME and not host_execution):
             continue
         if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK | DESKTOP_TIDY_TOOL_NAMES | {WINDOWS_FILES_TOOL}:
             continue
@@ -106,6 +106,9 @@ def permitted_tools(server_tools):
         if isinstance(parameters, dict) and '$schema' in parameters:
             parameters = {key: value for key, value in parameters.items() if key != '$schema'}
         description = FILESYSTEM_DESCRIPTIONS.get(tool.name) or tool.description or tool.name
+        if not host_execution and tool.name in HOST_FILE_TOOL_NAMES:
+            description = (description.replace('any host path (absolute or relative to workspace)', 'a workspace path')
+                           .replace('any host path', 'a workspace path').replace('any host folder', 'a workspace folder'))
         if tool.name == 'read_text_file' and 'read_multiple_files' in folded:
             parameters = {'type': 'object', 'properties': {
                 **parameters.get('properties', {}),
@@ -340,6 +343,7 @@ class FilesystemTools:
         self.grant_path = Path(store.root) / cfg.id / 'append-grant.json'
         self.client = None
         self.host_ready = False
+        self.host_execution_enabled = settings.get('host_execution') is True
         self.web_tools = None
         self.github_tools = GitHubReadTools(integration_cfg)
         self.startup_notice = ('Windows 桌面交互白名单配置无效，启动、窗口动作和 UIA 操作已关闭。'
@@ -360,7 +364,8 @@ class FilesystemTools:
             except Exception:
                 self._add_startup_notice('Web tools are unavailable; their service did not start.')
         self.host_ready = True
-        self.tools.extend(HOST_TOOL_SCHEMAS)
+        self.tools.extend(tool for tool in HOST_TOOL_SCHEMAS
+                          if tool.name != HOST_COMMAND_TOOL_NAME or self.host_execution_enabled)
         self._open_lab(settings)
         if self.lab:
             from veil.life.lab_preview import LabPreview
@@ -566,12 +571,13 @@ class FilesystemTools:
         if getattr(self, 'host_ready', False) or getattr(self, 'client', None):
             lab = self.lab.name if getattr(self, 'lab', None) else None
             description += (
-                'You can run host commands directly with run_command (PowerShell under the current Windows user '
+                ('In an owner chat task you can run host commands directly with run_command (PowerShell under the current Windows user '
                 'environment, including Python, Node, npm, pip, Git, and gh) and operate on real host file paths '
                 '(absolute paths anywhere the current user can access, or paths relative to your workspace'
                 + (f'; {lab}/ is where you keep your own experiments' if lab else '') + '). '
                 'Ordinary task file reads, writes, edits, listings, searches, deletions and commands run directly '
                 'without per-file approval; budget limits, stop controls and OS permissions still apply. '
+                if HOST_COMMAND_TOOL_NAME in names else 'File tools work inside your role workspace. ')
                 + ('run_lab_python and preview_lab_page remain available for isolated Lab pages and scripts. ' if lab else '')
                 + ('The growth journal keeps its independent append-only grant. '
                    if (self.cfg.tools or {}).get('persistent_append_file') else ''))
@@ -592,7 +598,7 @@ class FilesystemTools:
         if not any(tool.name == 'open_lab_game' for tool in self.tools):
             self.tools.append(self.game_tool_schema)
 
-    def invoke(self, name, args, approval=input, *, should_stop=None):
+    def invoke(self, name, args, approval=input, *, should_stop=None, owner_host_turn=False):
         if name in XHS_TOOL_NAMES:
             return 'Xiaohongshu is managed through the MCP service; use its MCP tool.', '被拒绝', name
         if name in BROWSER_TOOL_NAMES:
@@ -663,7 +669,10 @@ class FilesystemTools:
         if policy == 'deny' or name not in {tool.name for tool in self.tools}:
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', name
         max_bytes = (self.cfg.tools or {}).get('max_result_bytes', 8192)
+        host = owner_host_turn and getattr(self, 'host_execution_enabled', False)
         if name == HOST_COMMAND_TOOL_NAME:
+            if not host:
+                return 'Host commands are available only for an owner chat task.', '被拒绝', name
             return invoke_run_command(self.workspace, args, max_result_bytes=max_bytes, should_stop=should_stop)
         if name == 'move_lab_file':
             return self._move_lab_file(args)
@@ -689,9 +698,10 @@ class FilesystemTools:
                 return 'grant_append requires a valid workspace journal path.', '被拒绝', name
             return self._invoke_append(name, target, summary, args, approval, should_stop=should_stop)
         if name in HOST_FILE_TOOL_NAMES:
+            path_for = self._file_path if host else self._workspace_file_path
             if name in ('write_file', 'append_file', 'edit_file', 'delete_file') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
-                    candidate = resolve_host_path(self.workspace, args['path'])
+                    candidate = path_for(self.workspace, args['path'])
                 except ValueError:
                     candidate = None
                 if candidate is not None and self._is_journal(candidate):
@@ -699,15 +709,30 @@ class FilesystemTools:
             lock = getattr(self, 'workspace_operation_lock', None)
             if lock is not None:
                 with lock:
-                    return self._invoke_host_file(name, args, max_bytes, should_stop=should_stop)
-            return self._invoke_host_file(name, args, max_bytes, should_stop=should_stop)
+                    return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
+            return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
         return 'This tool is not supported.', '被拒绝', name
 
-    def _invoke_host_file(self, name, args, max_bytes, *, should_stop=None):
+    @staticmethod
+    def _workspace_file_path(workspace, raw, *, follow_leaf=True):
+        if _redirected(workspace):
+            raise ValueError('workspace was redirected')
+        target = checked_path(workspace, raw)
+        return target if follow_leaf else resolve_host_path(workspace, raw, follow_leaf=False)
+
+    def _file_path(self, workspace, raw, *, follow_leaf=True):
+        target = resolve_host_path(workspace, raw, follow_leaf=follow_leaf)
+        data_root = Path(self.store.root).resolve()
+        if target.is_relative_to(data_root) and not target.is_relative_to(workspace):
+            raise ValueError('VEIL data outside this workspace is not available to file tools.')
+        return target
+
+    def _invoke_host_file(self, name, args, max_bytes, path_for, *, should_stop=None):
         if should_stop and should_stop():
             return 'Stopped before the file operation; nothing was changed.', '被拒绝', name
         return invoke_host_file_tool(
             self.workspace, name, args, max_result_bytes=max_bytes, version_hook=self._maybe_keep_version,
+            resolve_path=path_for,
         )
 
     def _invoke_journal_guard(self, name, args, approval, *, should_stop=None):

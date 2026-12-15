@@ -4,7 +4,6 @@ import json
 import os
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -110,85 +109,96 @@ class HostCommandExecutionTests(unittest.TestCase):
     def test_missing_cwd_returns_real_error_without_fallback(self):
         missing = self.root / 'does-not-exist'
         text, state, _ = invoke_run_command(self.root, {'command': 'echo hi', 'cwd': str(missing)})
-        self.assertEqual(state, '出错')
+        self.assertEqual(state, '被拒绝')
         self.assertIn('does not exist', text)
+        self.assertEqual(invoke_run_command(self.root, {'command': 'echo ok'})[1], '成功')
 
-    def test_timeout_kills_entire_process_tree_and_stops_marker_writes(self):
-        marker = self.root / 'timeout_marker.txt'
-        writer = self.root / 'writer.py'
+    def _child_command(self, *, wait=True):
+        ready = self.root / 'child-ready'
+        writer = self.root / 'child.py'
         writer.write_text(
-            f'import time\nfrom pathlib import Path\np = Path({str(marker)!r})\n'
-            'for i in range(400):\n'
-            '    p.write_text(str(i), encoding="utf-8")\n'
-            '    time.sleep(0.04)\n',
-            encoding='utf-8',
-        )
-        cmd = _spawn_grandchild_writer_command(writer)
-        result = run_host_command(cmd, cwd=self.root, timeout=1.0)
-        self.assertTrue(result.timed_out)
-        self.assertIsNone(result.exit_code)
-        snapshot = marker.read_text(encoding='utf-8') if marker.exists() else None
-        time.sleep(0.45)
-        after = marker.read_text(encoding='utf-8') if marker.exists() else None
-        self.assertEqual(snapshot, after, f'orphan grandchild kept writing: {snapshot!r} -> {after!r}')
-        text, state = format_command_result(result)
-        self.assertEqual(state, '出错')
-        self.assertIn('timed_out', text)
+            f'import os, time\nfrom pathlib import Path\n'
+            f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
+            'time.sleep(60)\n', encoding='utf-8')
+        command = _spawn_grandchild_writer_command(writer)
+        if not wait:
+            command = command.replace('; p.wait()', '')
+        return ready, command
 
-    def test_manual_stop_kills_entire_process_tree_and_stops_marker_writes(self):
-        marker = self.root / 'stop_marker.txt'
-        writer = self.root / 'writer_stop.py'
-        writer.write_text(
-            f'import time\nfrom pathlib import Path\np = Path({str(marker)!r})\n'
-            'for i in range(400):\n'
-            '    p.write_text(str(i), encoding="utf-8")\n'
-            '    time.sleep(0.04)\n',
-            encoding='utf-8',
-        )
-        stop_event = threading.Event()
-        timer = threading.Timer(0.7, stop_event.set)
-        timer.start()
-        self.addCleanup(timer.cancel)
-        cmd = _spawn_grandchild_writer_command(writer)
-        result = run_host_command(cmd, cwd=self.root, timeout=30, should_stop=stop_event.is_set)
-        self.assertTrue(result.stopped)
+    def _assert_child_exited(self, ready):
+        self.assertTrue(ready.exists(), 'child never started')
+        pid = int(ready.read_text(encoding='ascii'))
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            if not handle:
+                self.assertEqual(ctypes.get_last_error(), 87, 'could not verify process exit')
+                return
+            try:
+                self.assertEqual(kernel.WaitForSingleObject(handle, 3000), 0, f'child {pid} did not exit')
+            finally:
+                kernel.CloseHandle(handle)
+        else:
+            # A reparented child can remain a zombie in CI; it cannot execute.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                    stat_file = Path(f'/proc/{pid}/stat')
+                    if sys.platform.startswith('linux') and stat_file.read_text().rsplit(')', 1)[1].strip().startswith('Z'):
+                        return
+                except (ProcessLookupError, FileNotFoundError):
+                    return
+                time.sleep(0.02)
+            self.fail(f'child {pid} was still running')
+
+    def test_timeout_kills_entire_process_tree(self):
+        ready, cmd = self._child_command()
+        result = run_host_command(cmd, cwd=self.root, timeout=4)
+        self.assertTrue(result.timed_out, result)
         self.assertIsNone(result.exit_code)
-        snapshot = marker.read_text(encoding='utf-8') if marker.exists() else None
-        time.sleep(0.45)
-        after = marker.read_text(encoding='utf-8') if marker.exists() else None
-        self.assertEqual(snapshot, after, f'orphan grandchild kept writing after stop: {snapshot!r} -> {after!r}')
-        text, state = format_command_result(result)
-        self.assertEqual(state, '出错')
-        self.assertIn('stopped', text)
+        self._assert_child_exited(ready)
+        self.assertIn('timed_out', format_command_result(result)[0])
+
+    def test_manual_stop_kills_entire_process_tree(self):
+        ready, cmd = self._child_command()
+        result = run_host_command(cmd, cwd=self.root, timeout=15,
+                                  should_stop=lambda: ready.exists() and ready.stat().st_size > 0)
+        self.assertTrue(result.stopped, result)
+        self.assertIsNone(result.exit_code)
+        self._assert_child_exited(ready)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX pipe lifetime tested separately from Windows Job Objects')
+    def test_exited_shell_is_timed_out_while_child_still_holds_pipe(self):
+        ready, cmd = self._child_command(wait=False)
+        result = run_host_command(cmd, cwd=self.root, timeout=2)
+        self.assertTrue(result.timed_out, result)
+        self._assert_child_exited(ready)
 
     def test_reusable_process_primitives_for_background_jobs(self):
-        argv = build_shell_command('echo ok')
-        self.assertIsInstance(argv, list)
-        kwargs = host_process_kwargs(cwd=self.root)
-        self.assertEqual(kwargs['cwd'], str(self.root))
-        writer = self.root / 'reusable_writer.py'
-        marker = self.root / 'reusable_marker.txt'
-        writer.write_text(
-            f'import time\nfrom pathlib import Path\np = Path({str(marker)!r})\n'
-            'for i in range(400):\n'
-            '    p.write_text(str(i), encoding="utf-8")\n'
-            '    time.sleep(0.04)\n',
-            encoding='utf-8',
-        )
-        proc, job = start_host_process(_spawn_grandchild_writer_command(writer), cwd=self.root)
+        self.assertIsInstance(build_shell_command('echo ok'), list)
+        self.assertEqual(host_process_kwargs(cwd=self.root)['cwd'], str(self.root))
+        ready, cmd = self._child_command()
+        proc, job = start_host_process(cmd, cwd=self.root)
         try:
-            time.sleep(0.4)
-            terminate_process_tree(proc, job_handle=job)
+            deadline = time.monotonic() + 12
+            while (not ready.exists() or not ready.stat().st_size) and time.monotonic() < deadline:
+                time.sleep(0.02)
         finally:
+            terminate_process_tree(proc, job_handle=job)
             if proc.stdout:
                 proc.stdout.close()
             if proc.stderr:
                 proc.stderr.close()
         self.assertIsNotNone(proc.poll())
-        snapshot = marker.read_text(encoding='utf-8') if marker.exists() else None
-        time.sleep(0.35)
-        after = marker.read_text(encoding='utf-8') if marker.exists() else None
-        self.assertEqual(snapshot, after)
+        self._assert_child_exited(ready)
 
 
 class RealHostFileToolsTests(unittest.TestCase):
@@ -205,40 +215,40 @@ class RealHostFileToolsTests(unittest.TestCase):
         store = Store(self.root / 'data')
         cfg = SimpleNamespace(
             id='test', user_name='Lan',
-            tools={'enabled': True, 'folder': 'data/test/workspace', 'max_steps': 6,
+            tools={'enabled': True, 'host_execution': True, 'folder': 'data/test/workspace', 'max_steps': 6,
                    'max_result_bytes': DEFAULT_MAX_RESULT_BYTES},
         )
         tools = FilesystemTools(self.root, cfg, store)
         no_approval = Mock(side_effect=AssertionError('ordinary host file operations must not prompt'))
 
         target = self.external / '子目录' / '说明.txt'
-        self.assertEqual(tools.invoke('write_file', {'path': str(target), 'content': '第一行\n旧值\n'}, no_approval)[1], '成功')
+        self.assertEqual(tools.invoke('write_file', {'path': str(target), 'content': '第一行\n旧值\n'}, no_approval, owner_host_turn=True)[1], '成功')
         self.assertTrue(target.is_file())
 
-        listed, state, _ = tools.invoke('list_directory', {'path': str(target.parent)}, no_approval)
+        listed, state, _ = tools.invoke('list_directory', {'path': str(target.parent)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('[FILE] 说明.txt', listed)
 
-        found, state, _ = tools.invoke('search_files', {'path': str(self.external), 'pattern': '*.txt'}, no_approval)
+        found, state, _ = tools.invoke('search_files', {'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('说明.txt', found)
 
-        read_out, state, _ = tools.invoke('read_text_file', {'path': str(target)}, no_approval)
+        read_out, state, _ = tools.invoke('read_text_file', {'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertEqual(read_out, '第一行\n旧值\n')
 
         edit_out, state, _ = tools.invoke('edit_file', {
             'path': str(target),
             'edits': [{'oldText': '旧值', 'newText': '新值'}],
-        }, no_approval)
+        }, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功', edit_out)
         self.assertEqual(target.read_text(encoding='utf-8'), '第一行\n新值\n')
 
-        info_out, state, _ = tools.invoke('get_file_info', {'path': str(target)}, no_approval)
+        info_out, state, _ = tools.invoke('get_file_info', {'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('type: file', info_out)
 
-        del_out, state, _ = tools.invoke('delete_file', {'path': str(target)}, no_approval)
+        del_out, state, _ = tools.invoke('delete_file', {'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功', del_out)
         self.assertFalse(target.exists())
         no_approval.assert_not_called()
@@ -333,6 +343,7 @@ cached_input_cny_per_million = "1"
 output_cny_per_million = "8"
 [tools]
 enabled = true
+host_execution = true
 max_steps = 10
 max_result_bytes = 8192
 tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "other"]
@@ -340,6 +351,39 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.cfg = load_character(self.root, 'peter')
         self.store = Store(self.root / 'data')
         self.tools = FilesystemTools(self.root, self.cfg, self.store)
+
+    def test_non_owner_turns_do_not_advertise_shell(self):
+        seen = []
+
+        def model(_messages, **kwargs):
+            seen.append({tool['function']['name'] for tool in kwargs.get('tools') or []})
+            return SimpleNamespace(content='Noted.', tool_calls=[], reasoning_content=''), 100, 20, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, output=lambda *_: None)
+        chat.send('Calendar reminder', persist_user=False, system_event=True)
+        chat.send('Autonomous wake', autonomy=True, persist_user=False)
+        self.assertEqual(len(seen), 2)
+        for offered in seen:
+            self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
+            self.assertIn('read_text_file', offered)
+
+    def test_workspace_tools_still_work_in_restricted_contexts(self):
+        target = self.tools.workspace / 'own.txt'
+        target.write_text('workspace note', encoding='utf-8')
+        output, state, _ = self.tools.invoke('read_text_file', {'paths': ['own.txt']})
+        self.assertEqual(state, '成功')
+        self.assertIn('workspace note', output)
+        self.assertEqual(self.tools.invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'})[1], '被拒绝')
+        self.cfg.tools['host_execution'] = False
+        restricted_tools = FilesystemTools(self.root, self.cfg, self.store)
+        self.assertNotIn(HOST_COMMAND_TOOL_NAME, {tool.name for tool in restricted_tools.tools})
+        sibling_doc = self.root / 'data' / 'another-role' / 'note.txt'
+        sibling_doc.parent.mkdir()
+        sibling_doc.write_text('separate-role fixture', encoding='utf-8')
+        for tools, owner_turn in [(restricted_tools, True), (self.tools, False), (self.tools, True)]:
+            receipt, state, _ = tools.invoke('read_text_file', {'path': str(sibling_doc)}, owner_host_turn=owner_turn)
+            self.assertEqual(state, '被拒绝', receipt)
+            self.assertNotIn('separate-role fixture', receipt)
 
     def test_first_request_exposes_host_tools_and_fixes_external_project_without_approval(self):
         project = self.root / 'ext-repo'
@@ -356,6 +400,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         run_tests_cmd = f'& "{py}" -m unittest test_calc.py' if os.name == 'nt' else f'"{py}" -m unittest test_calc.py'
 
         actions = [
+            (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project / 'bad-cwd')}),
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
             ('edit_file', {'path': str(project / 'calc.py'), 'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}]}),
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
@@ -391,9 +436,10 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file'},
             seen_schemas[0],
         )
-        self.assertIn('exit_code: 1', seen_tool_results[0])
-        self.assertIn('AssertionError', seen_tool_results[0])
-        self.assertIn('exit_code: 0', seen_tool_results[2])
+        self.assertIn('Working directory does not exist', seen_tool_results[0])
+        self.assertIn('exit_code: 1', seen_tool_results[1])
+        self.assertIn('AssertionError', seen_tool_results[1])
+        self.assertIn('exit_code: 0', seen_tool_results[3])
         self.assertIn('return a + b', (project / 'calc.py').read_text(encoding='utf-8'))
         no_approval.assert_not_called()
 

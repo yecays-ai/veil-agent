@@ -240,6 +240,7 @@ class HostCommandResult:
     stopped: bool = False
     duration_seconds: float = 0.0
     error: str | None = None
+    started: bool = False
 
 
 if os.name == 'nt':
@@ -437,6 +438,10 @@ def host_process_kwargs(*, cwd, env=None, platform=None):
     return kwargs
 
 
+class _LaunchUncertain(OSError):
+    pass
+
+
 def start_host_process(command, *, cwd, env=None, platform=None):
     """Launch a host shell command attached to a process-tree handle (reusable by B)."""
     windows = (os.name == 'nt') if platform is None else platform == 'nt'
@@ -454,18 +459,22 @@ def start_host_process(command, *, cwd, env=None, platform=None):
             job.close()
         raise
     if job is not None:
+        released = False
         try:
             if not job.assign(proc):
                 raise OSError('Could not attach the shell to the Windows process job; the command was not run.')
+            released = True
             proc.stdin.write(b'ready\n')
             proc.stdin.close()
-        except OSError:
+        except OSError as exc:
             terminate_process_tree(proc, job_handle=job)
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 try:
                     stream.close()
                 except OSError:
                     pass
+            if released:
+                raise _LaunchUncertain('Shell launch could not be confirmed after release.') from exc
             raise
     return proc, job
 
@@ -588,7 +597,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     except (OSError, ValueError) as exc:
         return HostCommandResult(
             command=command, cwd=str(resolved_cwd), exit_code=None,
-            error=f'Failed to start host command: {exc}',
+            error=f'Failed to start host command: {exc}', started=isinstance(exc, _LaunchUncertain),
         )
 
     out_box = [b'', 0]
@@ -633,6 +642,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     return HostCommandResult(
         command=command,
         cwd=str(resolved_cwd),
+        started=True,
         exit_code=None if (timed_out or stopped) else proc.returncode,
         stdout=_decode_host_bytes(out_box[0]),
         stderr=_decode_host_bytes(err_box[0]),
@@ -711,7 +721,7 @@ def resolve_host_path(workspace, raw, *, follow_leaf=True):
             return candidate.parent.resolve(strict=False) / candidate.name
         return candidate.resolve(strict=False)
     except (OSError, RuntimeError):
-        return Path(os.path.abspath(str(candidate)))
+        raise ValueError('path could not be resolved safely') from None
 
 
 def _path_summary(workspace, target):
@@ -746,7 +756,7 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME
     result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop)
     text, state = format_command_result(result, max_result_bytes=max_result_bytes)
-    return text, state, summary
+    return text, state if result.started else '被拒绝', summary
 
 
 def _truncate_result(text, max_result_bytes):
@@ -852,7 +862,13 @@ def _matches_any(rel_posix, name, patterns):
     return False
 
 
-def _build_tree(root, exclude_patterns):
+def _walk_entry(path, visible):
+    info = path.lstat()
+    return not (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) &
+                getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)) and visible(path)
+
+
+def _build_tree(root, exclude_patterns, visible):
     if not root.exists():
         raise FileNotFoundError(f'Directory not found: {root}')
     if not root.is_dir():
@@ -874,7 +890,7 @@ def _build_tree(root, exclude_patterns):
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 is_dir = False
-            if is_dir:
+            if is_dir and _walk_entry(Path(entry.path), visible):
                 nodes.append({'name': entry.name, 'type': 'directory', 'children': walk(Path(entry.path))})
             else:
                 nodes.append({'name': entry.name, 'type': 'file'})
@@ -883,7 +899,7 @@ def _build_tree(root, exclude_patterns):
     return json.dumps(walk(root), ensure_ascii=False, indent=2)
 
 
-def _search_files(root, pattern, exclude_patterns=None):
+def _search_files(root, pattern, exclude_patterns, visible):
     if not root.exists():
         raise FileNotFoundError(f'Directory not found: {root}')
     if not root.is_dir():
@@ -902,7 +918,8 @@ def _search_files(root, pattern, exclude_patterns=None):
             rel = (rel_dir / d).as_posix() if str(rel_dir) != '.' else d
             if _matches_any(rel, d, exclude_patterns):
                 continue
-            kept_dirs.append(d)
+            if _walk_entry(Path(current) / d, visible):
+                kept_dirs.append(d)
             if fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat):
                 matches.append(str(Path(current) / d))
                 if len(matches) >= MAX_SEARCH_RESULTS:
@@ -953,7 +970,8 @@ _ALLOWED_FILE_TOOL_KEYS = {
 }
 
 
-def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, version_hook=None):
+def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
+                          version_hook=None, resolve_path=resolve_host_path):
     """Execute any general host file tool directly on real paths without approval prompts."""
     if not isinstance(args, dict):
         return 'Arguments must be a JSON object.', '被拒绝', name
@@ -962,14 +980,21 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
         unknown = set(args) - allowed_keys
         if unknown:
             return f'Unknown {name} argument(s): {", ".join(sorted(unknown))}.', '被拒绝', name
+    def visible(path):
+        try:
+            resolve_path(workspace, str(path))
+        except ValueError:
+            return False
+        return True
+
     try:
         if name == 'list_directory':
-            target = resolve_host_path(workspace, args.get('path', '.'))
+            target = resolve_path(workspace, args.get('path', '.'))
             summary = _path_summary(workspace, target)
             return _truncate_result(_list_dir(target), max_result_bytes), '成功', summary
 
         if name == 'list_directory_with_sizes':
-            target = resolve_host_path(workspace, args.get('path', '.'))
+            target = resolve_path(workspace, args.get('path', '.'))
             sort_by = args.get('sortBy', 'name')
             if sort_by not in ('name', 'size'):
                 return 'sortBy must be "name" or "size".', '被拒绝', _path_summary(workspace, target)
@@ -977,24 +1002,24 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return _truncate_result(_list_dir(target, with_sizes=True, sort_by=sort_by), max_result_bytes), '成功', summary
 
         if name == 'directory_tree':
-            target = resolve_host_path(workspace, args.get('path', '.'))
+            target = resolve_path(workspace, args.get('path', '.'))
             summary = _path_summary(workspace, target)
-            text = _build_tree(target, args.get('excludePatterns'))
+            text = _build_tree(target, args.get('excludePatterns'), visible)
             return _truncate_result(text, max_result_bytes), '成功', summary
 
         if name == 'search_files':
-            target = resolve_host_path(workspace, args.get('path', '.'))
+            target = resolve_path(workspace, args.get('path', '.'))
             summary = _path_summary(workspace, target)
-            text = _search_files(target, args.get('pattern'), args.get('excludePatterns'))
+            text = _search_files(target, args.get('pattern'), args.get('excludePatterns'), visible)
             return _truncate_result(text, max_result_bytes), '成功', summary
 
         if name == 'get_file_info':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_path(workspace, args.get('path'))
             summary = _path_summary(workspace, target)
             return _file_info(target), '成功', summary
 
         if name == 'read_text_file':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_path(workspace, args.get('path'))
             summary = _path_summary(workspace, target)
             text = _read_single_text(target, head=args.get('head'), tail=args.get('tail'))
             return _truncate_result(text, max_result_bytes), '成功', summary
@@ -1007,7 +1032,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             summaries = []
             for item in paths:
                 try:
-                    target = resolve_host_path(workspace, item)
+                    target = resolve_path(workspace, item)
                     content = _read_single_text(target)
                     summaries.append(_path_summary(workspace, target))
                     blocks.append(f'{target}:\n{content}')
@@ -1017,7 +1042,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, ', '.join(summaries) or name
 
         if name == 'create_directory':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_path(workspace, args.get('path'))
             summary = _path_summary(workspace, target)
             if target.exists() and not target.is_dir():
                 return f'Path exists and is not a directory: {target}', '出错', summary
@@ -1025,7 +1050,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return f'Directory ready: {target}', '成功', summary
 
         if name == 'write_file':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_path(workspace, args.get('path'))
             summary = _path_summary(workspace, target)
             content = args.get('content')
             if not isinstance(content, str):
@@ -1048,7 +1073,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return f'{action} {target} ({len(data)} bytes).', '成功', summary
 
         if name == 'append_file':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_path(workspace, args.get('path'))
             summary = _path_summary(workspace, target)
             content = args.get('content')
             if not isinstance(content, str) or not content:
@@ -1072,7 +1097,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return f'Appended {len(data)} bytes to {target}.', '成功', summary
 
         if name == 'edit_file':
-            target = resolve_host_path(workspace, args.get('path'))
+            target = resolve_path(workspace, args.get('path'))
             summary = _path_summary(workspace, target)
             edits = args.get('edits')
             if (not isinstance(edits, list) or not edits or not all(
@@ -1118,7 +1143,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             return f'Edited {target} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
 
         if name == 'delete_file':
-            target = resolve_host_path(workspace, args.get('path'), follow_leaf=False)
+            target = resolve_path(workspace, args.get('path'), follow_leaf=False)
             summary = _path_summary(workspace, target)
             if not target.exists() and not target.is_symlink():
                 return f'File not found: {target}', '出错', summary

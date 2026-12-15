@@ -260,11 +260,15 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         python_sandbox = tools.get('python_sandbox', False)
         if type(python_sandbox) is not bool:
             raise ValueError('tools.python_sandbox must be boolean')
+        host_execution = tools.get('host_execution', False)
+        if type(host_execution) is not bool:
+            raise ValueError('tools.host_execution must be boolean')
         split_paragraphs = tools.get('split_bubbles', True)
         if type(split_paragraphs) is not bool:
             raise ValueError('tools.split_bubbles must be boolean')
         tools = {
             'enabled': enabled,
+            'host_execution': host_execution,
             'python_sandbox': python_sandbox,
             'split_bubbles': split_paragraphs,
             'folder': str(tools.get('folder', f'data/{character_id}/workspace')),

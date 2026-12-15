@@ -107,6 +107,11 @@ class ToolPolicyTests(unittest.TestCase):
         result, state, _ = manager.invoke('read_text_file', args)
         self.assertEqual(state, '成功')
         self.assertIn('alpha', result)
+        self.assertIn('outside workspace', result)
+        self.assertNotIn('beta', result)
+        manager.host_execution_enabled = True
+        result, state, _ = manager.invoke('read_text_file', args, owner_host_turn=True)
+        self.assertEqual(state, '成功')
         self.assertIn('beta', result)
         self.assertEqual(args, {'paths': ['one.txt', str(outside)]})
         self.assertEqual(manager.invoke('read_text_file', {'path': 'one.txt', 'paths': ['one.txt']})[1], '被拒绝')
@@ -293,7 +298,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_journal_tools_are_offered_when_filesystem_starts(self):
         store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True,
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'host_execution': True,
             'folder': 'data/test/workspace', 'max_steps': 3,
             'max_result_bytes': 64, 'persistent_append_file': 'growth-journal.md'})
         manager = FilesystemTools(self.root, cfg, store)
@@ -356,7 +361,7 @@ class ToolPolicyTests(unittest.TestCase):
         manager = self.manager()
         result, state, _ = manager.invoke('move_file', {'source': 'a.txt', 'destination': 'b.txt'})
         self.assertEqual(state, '被拒绝')
-        result, state, _ = manager.invoke('read_text_file', {'path': str(self.root / 'missing-secret.txt')})
+        result, state, _ = manager.invoke('read_text_file', {'path': 'missing.txt'})
         self.assertEqual(state, '出错')
         self.assertIn('File not found', result)
 
@@ -390,7 +395,7 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_native_host_tools_start_without_node_mcp_server(self):
         store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'folder': 'data/test/workspace',
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'host_execution': True, 'folder': 'data/test/workspace',
             'max_steps': 6, 'max_result_bytes': 8192})
         manager = FilesystemTools(self.root, cfg, store)
         names = {tool.name for tool in manager.tools}

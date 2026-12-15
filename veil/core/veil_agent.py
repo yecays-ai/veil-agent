@@ -477,7 +477,8 @@ class Chat(MessageDelivery):
         task_tools = [{'type': 'function', 'function': {
             'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema}}
             for tool in self.long_tasks.tools] if self.task_tools_enabled else []
-        existing_tools = permitted_tools(self.tools.tools if self.tools else [])
+        existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=bool(
+            inventory or getattr(self.model_router.turn, 'owner_host_turn', False)))
         if self.autonomy_mode and self.tools and getattr(self.tools, 'lab_sandbox', None):
             try:
                 from veil.life.lab_sandbox import check_docker_available
@@ -1559,7 +1560,7 @@ class Chat(MessageDelivery):
         role = 'glance' if self.glance_mode else 'autonomy' if autonomy else None
         activity_model = self._activity_model(role) if role else None
         if activity_model is None:
-            return self._send_with_input_limit(text, autonomy=autonomy, **kwargs)
+            return self.model_router.send_with_input_limit(self, text, autonomy=autonomy, **kwargs)
         # send() holds the model lock for the whole request, so no chat request can run while the
         # provider is swapped; it is always put back.
         name, provider = activity_model
@@ -1572,7 +1573,7 @@ class Chat(MessageDelivery):
         self._apply_model_output_limits()
         try:
             ceiling = provider['max_input_tokens'] if role == 'autonomy' else None
-            return self._send_with_input_limit(text, autonomy=autonomy, input_ceiling=ceiling, **kwargs)
+            return self.model_router.send_with_input_limit(self, text, autonomy=autonomy, input_ceiling=ceiling, **kwargs)
         finally:
             self.cfg.provider.clear()
             self.cfg.provider.update(saved)
@@ -1580,19 +1581,6 @@ class Chat(MessageDelivery):
             self.cfg.max_output_tokens = saved_max_output
             if self.cfg.tools and saved_tools_output is not None:
                 self.cfg.tools['max_output_tokens'] = saved_tools_output
-
-    def _send_with_input_limit(self, text, *, autonomy=False, input_ceiling=None, **kwargs):
-        limit = (self.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
-        if input_ceiling is not None:
-            limit = min(limit or input_ceiling, input_ceiling)
-        if not limit or limit == self.cfg.provider['max_input_tokens']:
-            return self._send(text, autonomy=autonomy, **kwargs)
-        original = self.cfg
-        self.cfg = replace(original, provider={**original.provider, 'max_input_tokens': limit})
-        try:
-            return self._send(text, autonomy=autonomy, **kwargs)
-        finally:
-            self.cfg = original
 
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
@@ -1853,7 +1841,7 @@ class Chat(MessageDelivery):
         raise tool_failures.ArgumentError('invalid tool arguments')
 
     def _execute_tool_call(self, call, request_id, tool_call_id, autonomy,
-                           offered=_UNSET_TOOL_SCHEMAS):
+                           offered=_UNSET_TOOL_SCHEMAS, *, delegated=False):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from types import SimpleNamespace
         model_name = call.function.name
@@ -2033,6 +2021,9 @@ class Chat(MessageDelivery):
                         else:
                             import inspect
                             kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
+                            if getattr(self.tools, 'host_execution_enabled', False) is True:
+                                kwargs['owner_host_turn'] = (not autonomy and not delegated and
+                                                             getattr(self.model_router.turn, 'owner_host_turn', False))
                             result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                         if checkpoint is not None:
                             self.long_tasks.finish_tool(call.function.name, checkpoint, state, result)
@@ -2340,7 +2331,7 @@ class Chat(MessageDelivery):
 
         def invoke(call, _args, parent_request_id, turn, count):
             execution = self._execute_tool_call(
-                call, parent_request_id, f'delegate:{turn}:{count}', False, offered)
+                call, parent_request_id, f'delegate:{turn}:{count}', False, offered, delegated=True)
             canonical = self._resolve_tool_name(call.function.name, offered) or call.function.name
             self.store.append(f'{self.cfg.id}/tools.jsonl', {
                 'request_id': parent_request_id, 'call_id': f'{parent_request_id}:delegate:{turn}:{count}',
