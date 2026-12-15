@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import uuid
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -222,16 +223,16 @@ class UserNotices:
                        if item['id'] in ids and item.get('kind') in JOB_NOTICE_KINDS}
         return (matched.pop() or '') if len(matched) == 1 else ''
 
-    def take_host_resume(self, ids, task_id):
+    def host_resume(self, ids, task_id):
         host = getattr(self, 'host_jobs', None)
         if not host or not task_id:
-            return None
+            return nullcontext()
         with self.lock:
             items = [item for item in self._read()['items'] if item['id'] in ids]
         if len(items) != len(ids) or not all(item['kind'] == 'host_job' and item.get('execution_task_id') == task_id
                                             for item in items):
-            return None
-        return host.take_resume(ids, task_id)
+            return nullcontext()
+        return host.resume(ids, task_id)
 
     def publish_batch(self, ids):
         """Record the visible timeline entry once, independently of provider success."""

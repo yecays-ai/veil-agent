@@ -735,6 +735,39 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             self.assertTrue(status_actions)
             self.assertTrue(all('output' in actions and 'list' not in actions for actions in status_actions))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+            # Stop after the completion has claimed its work, just before chat startup
+            # clears the prior turn's stop flag.
+            from unittest.mock import patch
+
+            from veil.core.veil_agent import ActivityState
+            from veil.server.web_agent import Hub
+            from veil.tools.tool_access import current_host_work
+
+            planned.append(('run_command', {'command': 'Write-Output ready',
+                                            'cwd': str(project), 'background': True}))
+            chat.send('Start one more background check.')
+            wait(lambda: len(chat.user_notices.pending()) == 1)
+            notice, ids = chat.user_notices.claim_wake()
+            hub = Hub(chat.cfg.name, ActivityState(self.root / 'activity.json'),
+                      media_root=self.root / 'media')
+            hub.chat, hub.busy = chat, True
+            begin = chat._begin_send
+
+            def stop_after_claim(*args, **kwargs):
+                work = current_host_work()
+                self.assertIsNotNone(work)
+                self.assertTrue(hub.stop_turn())
+                begin(*args, **kwargs)
+
+            cursor = len(schemas)
+            with patch.object(chat, '_begin_send', side_effect=stop_after_claim) as stopped:
+                deliver(chat, (notice, ids), lambda *_: None)
+            stopped.assert_called_once()
+            self.assertTrue(schemas[cursor:])
+            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertFalse(host.claimed_resumes)
+            self.assertEqual(chat.send('New owner turn.'), 'I can still chat.')
+            self.assertIn('run_command', schemas[-1])
             no_approval.assert_not_called()
         finally:
             for cancel in list(host.active.values()):

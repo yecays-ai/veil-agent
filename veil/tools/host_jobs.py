@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import threading
+from contextlib import contextmanager
 from uuid import uuid4
 
 from veil.core.agent_types import UserError, now
@@ -25,6 +26,7 @@ class HostJobs:
         self.lock = threading.RLock()
         self.active = {}
         self.resumable = {}
+        self.claimed_resumes = {}
         self.last_results = {}
         for path in self.root.glob('*.json'):
             data = self._record(path.stem)
@@ -167,19 +169,31 @@ class HostJobs:
             pair = self.resumable.get(job)
             return bool(pair and pair[1].valid(self.root.parent.name))
 
-    def take_resume(self, job_ids, task_id):
+    @contextmanager
+    def resume(self, job_ids, task_id):
+        claim = object()
         with self.lock:
             eligible = [job for job in job_ids if job in self.resumable and (row := self._record(job))
                         and row['execution_task_id'] == task_id and row['status'] in RESUME_STATES]
-            pairs = [self.resumable.pop(job, None) for job in eligible]
-            return next((work for bound, work in filter(None, pairs)
+            pairs = [self.resumable.pop(job) for job in eligible]
+            work = next((work for bound, work in pairs
                          if bound == task_id and work.valid(self.root.parent.name)), None)
+            if work:
+                self.claimed_resumes[claim] = work
+        try:
+            yield work
+        finally:
+            if work:
+                with self.lock:
+                    self.claimed_resumes.pop(claim)
 
     def stop_all(self):
         with self.lock:
             for _, work in self.resumable.values():
                 work.cancelled.set()
-            stopped = bool(self.active or self.resumable)
+            for work in self.claimed_resumes.values():
+                work.cancelled.set()
+            stopped = bool(self.active or self.resumable or self.claimed_resumes)
             self.resumable.clear()
             for cancel in self.active.values():
                 cancel.set()
