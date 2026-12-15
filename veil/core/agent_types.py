@@ -110,7 +110,6 @@ class _ToolExecution:
     checkpoint_verified: bool = False
     activity_detail: str = None
     failure_detail: str = None
-    lab_outputs: tuple = ()
 
 
 class LifeNotice(str):

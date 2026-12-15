@@ -91,7 +91,6 @@ class ToolTurn:
         self.result_call_ids = self.context.result_call_ids
         self.run_cap, self.autonomy_tool_limit, self.run_spend_start, self.max_steps = chat._tool_step_limits(self.autonomy)
         self.force_text_only_reply = False
-        self.waiting_for_job = False
         self.active_candidate_id = None
         self.active_cfg = chat.cfg
         self.model_switched = False
@@ -179,8 +178,6 @@ class ToolTurn:
 
     def take_steer(self, steered):
         chat = self.chat
-        if self.waiting_for_job:
-            self.waiting_for_job = self.force_text_only_reply = False
         if getattr(steered, 'action', None) == 'request_reply':
             chat.force_reply = True
             pending_later = chat.pending_reply_later_context(cancel=True)
@@ -312,7 +309,7 @@ class ToolTurn:
 
     def _request_step(self, step):
         chat = self.chat
-        if step and not self.autonomy and not self.waiting_for_job and getattr(chat, 'user_notices', None):
+        if step and not self.autonomy and getattr(chat, 'user_notices', None):
             update = chat.user_notices.chat_context(jobs_only=True)
             if update:
                 self.loop_messages.append({'role': 'system', 'content': update})
@@ -514,19 +511,9 @@ class ToolTurn:
             chat.reply_displayed = True
         return False
 
-    def _finish_job_wait(self):
-        self.chat.tool_stop_reason = '后台任务仍在运行。'
-        if self.chat.force_reply:
-            self.final = self.chat.tool_stop_reason
-        else:
-            self.chat.reply_displayed = True
-        return False
-
     def _handle_text_reply(self, step, message, prompt, completion, finish):
         chat = self.chat
         content = message.content or ''
-        if self.waiting_for_job and not content.strip():
-            return self._finish_job_wait()
         if self.continuation_prefix:
             content = join_reply_continuation(self.continuation_prefix, content)
             self.continuation_prefix = ''
@@ -573,8 +560,6 @@ class ToolTurn:
                                 f'data/{chat.cfg.id}/memory/_agent/diagnostics.jsonl', getattr(getattr(self, 'chat', None), 'cfg', None)))
         raw_tool_format = raw_tool_call_text_format(content, chat.tool_aliases)
         if raw_tool_format:
-            if self.waiting_for_job:
-                return self._finish_job_wait()
             # Never display provider-internal tool syntax as a reply or feed
             # it to another parser. Only structured, allowlisted tool_calls
             # reach the existing permission and budget checks above.
@@ -652,8 +637,6 @@ class ToolTurn:
         from veil.tools.tools_agent import display_call
         chat = self.chat
         if self.offered is None:
-            if self.waiting_for_job:
-                return self._finish_job_wait()
             if not self.autonomy:
                 chat.investigation.interrupt('step_limit', self.request_id, self.checkpoint_resuming)
                 self.checkpoint_interrupted = True
@@ -1009,7 +992,7 @@ class ToolTurn:
                 log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
             activity_metadata = tool_activity_metadata(
                 checkpoint_name, call.function.name, args, raw_execution_result, state,
-                private=private_print or background_job or native_files, lab_outputs=execution.lab_outputs)
+                private=private_print or background_job or native_files)
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,
@@ -1019,8 +1002,6 @@ class ToolTurn:
                                               side_effect=side_effect,
                                               **dedup_metadata, **metadata, **activity_metadata))
             self.summaries[-1].update(autonomy_tool_refs(activity_metadata))
-            if 'lab_outputs' in activity_metadata:
-                self.summaries[-1]['lab_outputs'] = activity_metadata['lab_outputs']
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():

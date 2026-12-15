@@ -152,7 +152,8 @@ class ActivityState:
 # an interruption keeps their full conservative charge. Every other kind of reservation is
 # charged in full only when mark_dispatched() recorded that its request was about to be sent.
 ESTIMATE_ACCOUNTINGS = frozenset({'embedding-estimate', 'ombre-model-estimate', 'memory-extraction',
-                                  'short-term-notes-extraction'})
+                                  'short-term-notes-extraction', 'workbench-estimate'})
+# Old workbench ledger rows can still be open on upgrade; no runtime uses this accounting now.
 
 MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real limit is Lan's yes on the card
 

@@ -1227,6 +1227,9 @@ daily_budget_cny = "2"
             self.budget.settle(request_id, self.cfg, 100, 20, 0)
         self.store.append('test/tools.jsonl', {'request_id': request_id, 'autonomy_run_id': run_id,
             'tool': 'append_file', 'path': 'lab/saved.md', 'state': '成功'})
+        self.store.append('test/tools.jsonl', {'request_id': request_id, 'autonomy_run_id': run_id,
+            'call_id': 'old-lab-job', 'tool': 'tinker_in_lab', 'canonical_name': 'run_lab_python',
+            'path': 'old Lab job', 'state': '部分完成', 'lab_outputs': ['lab/old-result.txt']})
         self.store.append('test/tools.jsonl', {'request_id': 'other', 'autonomy_run_id': 'old-wake',
             'tool': 'write_file', 'path': 'lab/unrelated.md', 'state': '成功'})
         self.controller.active_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1234,8 +1237,8 @@ daily_budget_cny = "2"
         recovered = AutonomyController(self.chat, self.hub)
         row = recovered.rows[-1]
         self.assertEqual(row['result'], '部分完成')
-        self.assertEqual(row['lab_files_changed'], ['lab/saved.md'])
-        self.assertEqual(len(row['tools']), 1)
+        self.assertEqual(row['lab_files_changed'], ['lab/saved.md', 'lab/old-result.txt'])
+        self.assertEqual(len(row['tools']), 2)
         self.assertEqual(Decimal(row['cost_cny']), self.budget.category_totals('test')[0])
         self.assertIn('lab/saved.md', recovered._context())
         self.model.assert_not_called()

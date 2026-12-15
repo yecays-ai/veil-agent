@@ -2003,7 +2003,7 @@ class Chat(MessageDelivery):
         structured = (getattr(result, 'fix', None) is not None
                       or getattr(result, 'received', None) is not None)
         return _ToolExecution(text, state, summary, checkpoint_verified, activity_detail,
-                              failure_detail or (ledger if structured else None), getattr(result, "saved_files", ()))
+                              failure_detail or (ledger if structured else None))
 
     def _record_internal_failure(self, tool, error_id, exc, arguments):
         """Keep the original program error locally; only its id leaves the machine.

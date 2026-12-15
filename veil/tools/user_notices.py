@@ -54,7 +54,6 @@ class UserNotices:
         if getattr(files, 'host_execution_enabled', False):
             from veil.tools.host_jobs import HostJobs
             self.host_jobs = files.host_jobs = HostJobs(self)
-        return None
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -297,10 +296,8 @@ class UserNotices:
 
     def chat_context(self, *, jobs_only=False):
         """Deliver completion on the next available model step or a single idle wake."""
-        active = ''
         host = getattr(self, 'host_jobs', None)
-        if host and not jobs_only:
-            active = '\n'.join(filter(None, (active, host.active_context())))
+        active = host.active_context() if host and not jobs_only else ''
         with self.lock:
             if jobs_only and not self._job_pending:
                 return ''
