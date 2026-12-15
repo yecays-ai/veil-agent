@@ -521,6 +521,8 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
     @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
     def test_background_jobs_run_through_chat_and_resume_from_notice(self):
         from veil.server.settings_notices import deliver
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.user_notices import UserNotices
         import re
 
         project = self.root / 'project'
@@ -587,6 +589,18 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             self.assertEqual(chat.send('Can we talk about dinner?'), 'I can still chat.')
             by_id = lambda: {row['job_id']: row['status'] for row in host.snapshot()}
             self.assertEqual(set(by_id().values()), {'running'})
+            reboot_notices = UserNotices(self.root / 'restart-fixture', self.cfg.id)
+            reboot_root = reboot_notices.path.with_name('host-jobs')
+            reboot_root.mkdir(parents=True)
+            for job in jobs:
+                record = f'{job}.json'
+                (reboot_root / record).write_bytes((host.root / record).read_bytes())
+            recovered = HostJobs(reboot_notices)
+            self.assertEqual({row['status'] for row in recovered.snapshot()}, {'interrupted'})
+            self.assertFalse(recovered.active)
+            self.assertEqual(set(reboot_notices.claim_wake()[1]), set(jobs))
+            HostJobs(reboot_notices)
+            self.assertEqual(len(reboot_notices.pending()), 2)
             self.assertIn('first is live', status_turn('output', job_id=jobs[0]))
             self.assertIn(jobs[1], status_turn('list'))
             if os.environ.get('VEIL_HOST_JOB_ACCEPTANCE') == '1':
