@@ -332,7 +332,7 @@ class Chat(MessageDelivery):
             if getattr(filesystem_tools, 'xiaohongshu_tools', None):
                 self.mcp_services.register_adapter('xiaohongshu', filesystem_tools.xiaohongshu_tools)
         from veil.autonomy.long_tasks import LongTaskStore
-        self.long_tasks = LongTaskStore(store, cfg.id)
+        self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         from veil.life.life_records import LifeRecords
