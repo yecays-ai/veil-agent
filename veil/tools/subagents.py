@@ -16,13 +16,14 @@ from veil.chat.chat_search import record_tool_activity
 from veil.chat.request_context import (
     copy_reasoning, estimate_request_tokens, model_tool_result, reasoning_field_for,
 )
-from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, now
+from veil.core.agent_types import BudgetExceeded, RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_output import truncate_utf8_middle
 from veil.tools.tool_access import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
     subagent_scope, tools_with,
 )
+from veil.windows.windows_observer import observation_image_message
 
 ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'timed_out')
@@ -122,9 +123,9 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
             name = schema['function']['name']
             if name in SUBAGENT_EXCLUDED_MCP:
                 continue
-            if mcp_services.permission_for(name) == 'ask':
+            if mcp_services.permission_for(name) != 'allow':
                 continue
-            if mode == 'readonly' and mcp_services.needs_checkpoint(name):
+            if mode == 'readonly' and name not in tools_with('r'):
                 continue
             schemas.append(schema)
     return schemas
@@ -141,10 +142,11 @@ def _trim_messages_to_fit(messages, tools, max_input_tokens):
             if estimate_request_tokens(messages, tools=tools) <= max_input_tokens:
                 return
     while len(messages) > 6 and estimate_request_tokens(messages, tools=tools) > max_input_tokens:
-        # Drop the oldest assistant+tool exchange while preserving system + user task.
-        del messages[2]
-        while len(messages) > 3 and messages[2].get('role') == 'tool':
-            del messages[2]
+        # Drop a complete exchange, including any images attached to its tool results.
+        next_turn = next((i for i in range(3, len(messages)) if messages[i].get('role') == 'assistant'), None)
+        if next_turn is None:
+            break
+        del messages[2:next_turn]
 
 
 def _call_model_cancellable(model_fn, messages, *, tools, max_tokens, provider, purpose, stopped, timeout):
@@ -215,19 +217,20 @@ class Subagents:
         os.replace(tmp, path)
 
     def _record(self, sub_id):
-        if sub_id in self.last_results:
-            return dict(self.last_results[sub_id])
-        try:
-            row = json.loads(self._path(sub_id).read_text(encoding='utf-8'))
-            if (not isinstance(row, dict) or row.get('subagent_id') != sub_id
-                    or not {'status', 'execution_task_id'} <= row.keys()):
-                raise ValueError('Invalid subagent record')
-            return row
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError):
-            LOG.warning('Could not read persisted subagent %s; not replayed', sub_id, exc_info=True)
-            return None
+        with self.lock:
+            if sub_id in self.last_results:
+                return dict(self.last_results[sub_id])
+            try:
+                row = json.loads(self._path(sub_id).read_text(encoding='utf-8'))
+                if (not isinstance(row, dict) or row.get('subagent_id') != sub_id
+                        or not {'status', 'execution_task_id'} <= row.keys()):
+                    raise ValueError('Invalid subagent record')
+                return row
+            except FileNotFoundError:
+                return None
+            except (OSError, ValueError):
+                LOG.warning('Could not read persisted subagent %s; not replayed', sub_id, exc_info=True)
+                return None
 
     def snapshot(self):
         with self.lock:
@@ -245,7 +248,7 @@ class Subagents:
                 step = row.get('steps', 0)
                 items.append(f'{sub_id} ({label}: {row.get("status", "running")}, step {step})')
         return ('Active subagents: ' + ', '.join(items)
-                + '. Use subagent tool to check/stop; completion will arrive automatically.') if items else ''
+                + '. Use long_task_status to check/stop by job_id; completion will arrive automatically.') if items else ''
 
     def start(self, task, *, label='', cwd='', mode='full', deps, should_stop=None):
         task_id = current_execution_task()
@@ -343,7 +346,6 @@ class Subagents:
             if self.host_jobs is not None:
                 self.host_jobs.stop_for_subagent(sub_id)
             with self.lock:
-                self.active.pop(sub_id, None)
                 if data['status'] not in RESUME_STATES:
                     self.resumable.pop(sub_id, None)
                 data['ended_at'] = now()
@@ -353,8 +355,12 @@ class Subagents:
                     data['record_error'] = True
                     self.last_results[sub_id] = dict(data)
                     LOG.exception('Could not save subagent %s; keeping result in memory', sub_id)
-            done.set()
-            self._notify(data)
+            try:
+                self._notify(data)
+            finally:
+                with self.lock:
+                    self.active.pop(sub_id, None)
+                done.set()
 
     def _run_loop(self, data, task, offered, deps, step_cfg, budget, host_access, max_steps, deadline, stopped):
         user_text = f'Working directory: {data["cwd"]}\n\n{task}' if data['cwd'] else task
@@ -372,6 +378,8 @@ class Subagents:
                 return 'timed_out', '', 'Time limit reached.'
             step_tools = offered if step < max_steps - 1 else None
             _trim_messages_to_fit(messages, step_tools, max_in)
+            if estimate_request_tokens(messages, tools=step_tools) > max_in:
+                return 'failed', '', 'Task context exceeds the selected model input limit.'
             try:
                 reservation = budget.reserve(
                     step_cfg, messages=messages, tools=step_tools,
@@ -393,8 +401,10 @@ class Subagents:
                 budget.release_not_sent(reservation)
                 return 'failed', '', 'Model request not sent: ' + str(exc)[:240]
             except Exception as exc:
+                budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
                 return 'failed', '', 'Model request failed: ' + str(exc)[:240]
-            if response is None or stopped():
+            if response is None:
+                budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
                 return 'stopped', '', 'Stopped.'
             message, prompt, completion, cached, _finish = _unpack_model_response(response)
             try:
@@ -402,6 +412,8 @@ class Subagents:
                               accounting='subagent', category='delegate', tolerate_over_bound=True)
             except Exception as exc:
                 return 'failed', '', 'Cost settlement failed: ' + str(exc)[:240]
+            if stopped():
+                return 'stopped', '', 'Stopped.'
             data['steps'] = step + 1
             self._checkpoint(data)
             calls = getattr(message, 'tool_calls', None) or []
@@ -447,7 +459,8 @@ class Subagents:
         except Exception:
             return 'Arguments must be a JSON object.', '被拒绝', name, []
         summary = name
-        images = []
+        if name == 'run_command' and data['cwd']:
+            args.setdefault('cwd', data['cwd'])
         try:
             if name == 'long_task_status':
                 if self.host_jobs is None:
@@ -480,15 +493,10 @@ class Subagents:
             detail=str(result)[:400], stamp=now(),
             metadata={'execution_task_id': task_id, 'subagent_id': sub_id, 'category': 'delegate'},
         )
-        uris = getattr(result, 'image_data_uris', None)
-        if state == '成功' and uris:
-            prompt = getattr(result, 'image_prompt', None) or 'Image from file tool (data only).'
-            images.append({'role': 'user', 'content': [
-                {'type': 'text', 'text': prompt},
-                *({'type': 'image_url', 'image_url': {'url': uri}} for uri in uris),
-            ]})
+        image = (observation_image_message(result, identity_names(deps['step_cfg']))
+                 if state == '成功' else None)
         formatted = model_tool_result(name, str(result), state)
-        return truncate_utf8_middle(str(formatted), MAX_TOOL_RESULT_BYTES), state, summary, images
+        return truncate_utf8_middle(str(formatted), MAX_TOOL_RESULT_BYTES), state, summary, [image] if image else []
 
     def _checkpoint(self, data):
         with self.lock:
@@ -502,7 +510,7 @@ class Subagents:
         label = data.get('label') or sub_id
         try:
             self.notices.add(
-                f"Subagent {sub_id} ({label}) {data['status']}. Use subagent status with subagent_id for full result.",
+                f"Subagent {sub_id} ({label}) {data['status']}. Use long_task_status with job_id for the result.",
                 kind='subagent', execution_task_id=data['execution_task_id'], notice_id=sub_id,
             )
             with self.lock:
@@ -540,7 +548,7 @@ class Subagents:
                 return None
             self.resumable.pop(sub_id, None)
             entry = self.active.get(sub_id)
-            if entry is not None:
+            if entry is not None and data['status'] in ACTIVE:
                 entry[0].set()
                 data.update(status='stopping')
                 self._save(data)
@@ -606,7 +614,7 @@ class Subagents:
             done = self.active[sub_id][1] if sub_id in self.active else None
         if action == 'stop':
             data = self.stop_one(sub_id)
-            return json.dumps(data, ensure_ascii=False), '成功', sub_id
+            return SubagentResult(json.dumps(data, ensure_ascii=False)), '成功', sub_id
         wait = args.get('wait_seconds', 0)
         if type(wait) is not int or not 0 <= wait <= 30:
             return 'wait_seconds must be an integer between 0 and 30.', '被拒绝', sub_id
@@ -617,4 +625,4 @@ class Subagents:
                     break
             with self.lock:
                 data = self._record(sub_id) or data
-        return json.dumps(data, ensure_ascii=False), '成功', sub_id
+        return SubagentResult(json.dumps(data, ensure_ascii=False)), '成功', sub_id

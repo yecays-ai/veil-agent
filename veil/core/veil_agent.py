@@ -23,7 +23,7 @@ from veil.chat.request_context import (
     MIN_TOKEN_CALIBRATION_BYTES, CacheUsage, InitialRequest, copy_reasoning,
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     image_tokens_for_provider, message_request_bytes,
-    autonomy_message_facts, model_history_messages, model_tool_result, parse_cache_usage, reasoning_field_for,
+    autonomy_message_facts, model_history_messages, parse_cache_usage, reasoning_field_for,
     request_byte_size, schema_top, usage_status_for, user_message_content, wrap_untrusted_tool_data,
 )
 from veil.system.ledger_recovery import Store
@@ -52,7 +52,7 @@ from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, valid
 from veil.core.model_settings import SettingsError, connection_pool
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.tools.subagents import SUBAGENT_TOOL
-from veil.core.budget import ActivityState, Budget, MILLION
+from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import (
     Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
     toml_provider,
@@ -503,7 +503,7 @@ class Chat(MessageDelivery):
         schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *approval_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
         if (self.tool_mode and not self.autonomy_mode and not self.glance_mode
-                and (inventory or (owner and self.tools is not None))):
+                and getattr(self.user_notices, 'subagents', None) is not None and (inventory or owner)):
             schemas.append({'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])})
         if self.tool_mode and not self.glance_mode and getattr(self.cfg, 'models', None) is not None and (self.tool_groups or self.cfg.models.data.get('authorized_models') or inventory or full):
             schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})

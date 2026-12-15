@@ -111,14 +111,18 @@ tool_groups = ["web", "github"]
         self.assertNotIn('mcp__printer__preview_image', schemas)
         self.assertNotIn('printing a note', schemas['expand_capability']['description'])
 
-    def test_subagent_tool_is_available_on_owner_turns_without_old_delegate(self):
-        self.chat.model_router.turn.owner_host_turn = True
-        try:
-            names = {item['function']['name'] for item in self.chat.tool_schemas()}
-        finally:
-            self.chat.model_router.turn.owner_host_turn = False
-        self.assertIn('subagent', names)
-        self.assertNotIn('delegate', names)
+    def test_subagent_is_available_on_demand_without_old_delegate(self):
+        from veil.tools.tools_agent import FilesystemTools
+        root = Path(self.tmp.name)
+        store = Store(root / 'data')
+        self.cfg.tools['tool_groups'] = ('lab',)
+        chat = Chat(self.cfg, store, Budget(store), Mock(), tools=FilesystemTools(root, self.cfg, store))
+        chat.model_router.turn.owner_host_turn = True
+        names = lambda: {item['function']['name'] for item in chat.tool_schemas()}
+        self.assertNotIn('subagent', names())
+        self.assertIn('subagent', chat.expand_capability('{"groups":["lab"]}')[0])
+        self.assertIn('subagent', names())
+        self.assertNotIn('delegate', names())
 
     def test_opening_a_group_offers_its_tools_and_keeps_permissions(self):
         result, state, _ = self.chat.expand_capability(json.dumps({'groups': ['web'], 'reason': 'look up'}))

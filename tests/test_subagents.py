@@ -1,5 +1,4 @@
 """Parallel subagents: real host execution, non-blocking chat, stop, permissions, budget and restart."""
-from dataclasses import replace
 from decimal import Decimal
 import json
 import os
@@ -11,7 +10,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.agent_types import RequestNotSent
@@ -21,7 +20,7 @@ from veil.core.veil_agent import Chat
 from veil.server.settings_notices import deliver, stop_turn
 from veil.server.web_agent import Hub
 from veil.system.ledger_recovery import Store
-from veil.tools.subagents import Subagents
+from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.tool_access import execution_task
 from veil.tools.tools_agent import FilesystemTools
 from veil.tools.user_notices import UserNotices
@@ -165,7 +164,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 if 'FIX_TASK' in user_text:
                     fix_stage['n'] += 1
                     if fix_stage['n'] == 1:
-                        return _tool_msg([_call('run_command', {'command': run_tests, 'cwd': str(project)}, 'f1')]), 60, 15, 0
+                        return _tool_msg([_call('run_command', {'command': run_tests}, 'f1')]), 60, 15, 0
                     if fix_stage['n'] == 2:
                         fix_step1_done.set()
                         release_fix.wait(timeout=10)
@@ -174,7 +173,7 @@ class ParallelSubagentTests(unittest.TestCase):
                             'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}],
                         }, 'f2')]), 60, 15, 0
                     if fix_stage['n'] == 3:
-                        return _tool_msg([_call('run_command', {'command': run_tests, 'cwd': str(project)}, 'f3')]), 60, 15, 0
+                        return _tool_msg([_call('run_command', {'command': run_tests}, 'f3')]), 60, 15, 0
                     last_tool = messages[-1].get('content', '')
                     return _text_msg(f'Fixed calc.py and tests passed. Evidence: {last_tool[:600]}'), 80, 25, 0
                 raise AssertionError(f'Unexpected subagent task: {user_text}')
@@ -206,9 +205,11 @@ class ParallelSubagentTests(unittest.TestCase):
                 _call('subagent', {'action': 'start', 'label': 'fix-project', 'cwd': str(project),
                                    'task': 'FIX_TASK fix calc.py and run unittest'}, 'm2'),
             ])
+            main_planned.insert(0, [_call('expand_capability', {'groups': ['lab']}, 'open-lab')])
             reply1 = chat.send('Split these two jobs to two subagents.')
+            self.assertNotIn('subagent', main_schemas[0])
+            self.assertIn('subagent', main_schemas[1])
             self.assertEqual(reply1, 'Chatting normally while subagents work.')
-            self.assertIn('subagent', main_schemas[0])
             self.assertNotIn('delegate', main_schemas[0])
             self.assertIn('research', sub_ids)
             self.assertIn('fix', sub_ids)
@@ -239,7 +240,9 @@ class ParallelSubagentTests(unittest.TestCase):
             s_notice, s_ids = chat.user_notices.claim_wake()
             self.assertEqual(s_ids, (sub_ids['research'],))
             cursor = len(main_schemas)
+            main_planned.append([_call('long_task_status', {'job_id': sub_ids['research']}, 'ms')])
             deliver(chat, (s_notice, s_ids), lambda *_: None)
+            self.assertIn('"status": "stopped"', main_results[-1])
             self.assertTrue(main_schemas[cursor:])
             self.assertTrue(all('run_command' not in s and 'subagent' not in s for s in main_schemas[cursor:]))
 
@@ -253,7 +256,7 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertEqual(f_ids, (sub_ids['fix'],))
             self.assertIn(sub_ids['fix'], f_notice)
 
-            main_planned.append([_call('subagent', {'action': 'status', 'subagent_id': sub_ids['fix']}, 'm4')])
+            main_planned.append([_call('long_task_status', {'job_id': sub_ids['fix']}, 'm4')])
             cursor = len(main_schemas)
             deliver(chat, (f_notice, f_ids), lambda *_: None)
             self.assertTrue(any('run_command' in s for s in main_schemas[cursor:]))
@@ -306,6 +309,7 @@ class ParallelSubagentTests(unittest.TestCase):
         chat = Chat(cfg, store, budget, model, tools=files, output=lambda *_: None)
         subs = chat.user_notices.subagents
         try:
+            chat.expand_capability('{"groups":["lab"]}')
             chat.send('Launch two workers.')
             _wait(lambda: (project / 'tick').exists())
             self.assertEqual(len(subs.active), 2)
@@ -366,12 +370,13 @@ class ParallelSubagentTests(unittest.TestCase):
                     ]), 40, 10, 0
                 sub_tool_results.extend(m['content'] for m in messages if m.get('role') == 'tool')
                 return _text_msg('Done checking boundaries.'), 40, 10, 0
-            if not sub_offered:
+            if not any(msg.get('role') == 'tool' for msg in messages):
                 return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Try reading outside'}, 'm1')]), 60, 15, 0
             return _text_msg('Started.'), 40, 10, 0
 
         chat2 = Chat(cfg2, store2, budget2, model2, tools=files2, output=lambda *_: None)
         subs2 = chat2.user_notices.subagents
+        chat2.expand_capability('{"groups":["lab"]}')
         chat2.send('Try subagent in workspace-only role.')
         _wait(lambda: subs2.snapshot() and subs2.snapshot()[0]['status'] == 'done')
         self.assertNotIn('run_command', sub_offered[0])
@@ -395,12 +400,13 @@ class ParallelSubagentTests(unittest.TestCase):
                     ]), 40, 10, 0
                 ro_results.extend(m['content'] for m in messages if m.get('role') == 'tool')
                 return _text_msg('Readonly respected.'), 40, 10, 0
-            if not ro_offered:
+            if not any(msg.get('role') == 'tool' for msg in messages):
                 return _tool_msg([_call('subagent', {'action': 'start', 'mode': 'readonly', 'task': 'Read only'}, 'm1')]), 60, 15, 0
             return _text_msg('Started readonly.'), 40, 10, 0
 
         chat_ro = Chat(cfg, store, budget, model_ro, tools=files, output=lambda *_: None)
         subs_ro = chat_ro.user_notices.subagents
+        chat_ro.expand_capability('{"groups":["lab"]}')
         chat_ro.send('Launch readonly subagent.')
         _wait(lambda: subs_ro.snapshot() and subs_ro.snapshot()[0]['status'] == 'done')
         self.assertNotIn('run_command', ro_offered[0])
@@ -419,12 +425,13 @@ class ParallelSubagentTests(unittest.TestCase):
             if messages and 'background subagent' in messages[0].get('content', ''):
                 sub_calls['n'] += 1
                 raise RequestNotSent('No API key configured')
-            if sub_calls['n'] == 0:
+            if not any(msg.get('role') == 'tool' for msg in messages):
                 return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Run work'}, 'm1')]), 50, 10, 0
             return _text_msg('Dispatched.'), 50, 10, 0
 
         chat = Chat(cfg, store, budget, model, tools=files, output=lambda *_: None)
         subs = chat.user_notices.subagents
+        chat.expand_capability('{"groups":["lab"]}')
         chat.send('Start subagent with missing key.')
         _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'failed')
         self.assertIn('not sent', subs.snapshot()[0]['error'].lower())
@@ -442,6 +449,75 @@ class ParallelSubagentTests(unittest.TestCase):
         sub_id = json.loads(raw)['subagent_id']
         _wait(lambda: subs._record(sub_id)['status'] == 'failed')
         self.assertIn('budget', subs._record(sub_id)['error'].lower())
+
+    def test_readonly_does_not_take_third_party_mcp_hints_as_permission(self):
+        known, unknown = 'mcp__github__github_read', 'mcp__third_party__unknown'
+        mcp = Mock()
+        mcp.schemas.return_value = [{'function': {'name': name}} for name in (known, unknown)]
+        mcp.permission_for.return_value = 'allow'
+        mcp.needs_checkpoint.return_value = False
+        args = {'host_access': True, 'has_host_jobs': False}
+        for mode, expected in (('full', [known, unknown]), ('readonly', [known])):
+            offered = _build_subagent_tools(None, mcp, mode=mode, **args)
+            self.assertEqual([item['function']['name'] for item in offered], expected)
+
+    def test_subagent_receives_real_image_bytes_after_read(self):
+        import base64
+        from PIL import Image
+
+        cfg, store = _make_role(self.root)
+        image = self.root / 'sample.png'
+        Image.new('RGB', (12, 10), 'blue').save(image)
+        seen = []
+
+        def model(messages, **kwargs):
+            if 'background subagent' in messages[0].get('content', ''):
+                if not any(msg.get('role') == 'tool' for msg in messages):
+                    return _tool_msg([_call('read_image', {'path': str(image)})]), 40, 10, 0
+                seen.extend(part['image_url']['url'] for msg in messages
+                            if isinstance(msg.get('content'), list) for part in msg['content']
+                            if part.get('type') == 'image_url')
+                return _text_msg('Image checked.'), 40, 10, 0
+            if not any(msg.get('role') == 'tool' for msg in messages):
+                return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
+            return _text_msg('Started.'), 40, 10, 0
+
+        chat = Chat(cfg, store, Budget(store), model, tools=FilesystemTools(self.root, cfg, store),
+                    output=lambda *_: None)
+        chat.expand_capability('{"groups":["lab"]}')
+        chat.send('Have a subagent check sample.png.')
+        subs = chat.user_notices.subagents
+        _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'done')
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(base64.b64decode(seen[0].partition(',')[2]), image.read_bytes())
+
+    def test_stopping_a_dispatched_model_request_leaves_no_pending_budget(self):
+        cfg, store = _make_role(self.root)
+        files, budget = FilesystemTools(self.root, cfg, store), Budget(store)
+        started, release = threading.Event(), threading.Event()
+
+        def slow_model(*args, **kwargs):
+            started.set()
+            release.wait(10)
+            return _text_msg('Late response'), 40, 10, 0
+
+        subs = Subagents(UserNotices(self.root / 'notices', 'test'))
+        try:
+            with execution_task('task-stop-model'):
+                started_json = subs.start('Check stopping in flight', deps={
+                    'model': slow_model, 'step_cfg': cfg, 'budget': budget, 'store': store,
+                    'tools': files, 'mcp_services': None, 'workspace': files.workspace,
+                    'host_access': False, 'parse_args': json.loads,
+                })
+            sub_id = json.loads(started_json)['subagent_id']
+            self.assertTrue(started.wait(5))
+            subs.stop_one(sub_id)
+            _wait(lambda: subs._record(sub_id)['status'] == 'stopped')
+            spent, pending = budget.category_totals('test', category='delegate')
+            self.assertGreater(spent, Decimal(0))
+            self.assertEqual(pending, Decimal(0))
+        finally:
+            release.set()
 
     def test_restart_marks_running_subagents_interrupted_once_without_replay(self):
         notices = UserNotices(self.root / 'restart-data', 'test')
@@ -512,6 +588,7 @@ class ParallelSubagentTests(unittest.TestCase):
         subs = chat.user_notices.subagents
         host_jobs = chat.user_notices.host_jobs
         try:
+            chat.expand_capability('{"groups":["lab"]}')
             chat.send('Run bg-worker subagent.')
             sub_id = subs.snapshot()[0]['subagent_id']
             # wait_seconds returns promptly once subagent completes.

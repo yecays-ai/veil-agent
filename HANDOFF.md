@@ -1,6 +1,6 @@
 # HANDOFF
 
-- **P6 v7 D 候选**：新增并行子 Agent 能力（[subagents.py](veil/tools/subagents.py) + 常驻 `subagent` 工具），复用 A/B 的宿主命令、真实文件、联网/MCP、后台任务、单次完成通知与共享预算；旧只读 `delegate_agent.py`、`delegate` 工具与 `build` 分组已彻底删除（保留模型页可选 `delegate` 槽位，空值跟随聊天模型）。已在隔离数据 + 真实 `web_agent` HTTP + 真实 `deepseek-chat` 验证并行派单、中途闲聊、单停查资料、另一子 Agent 修复真实 Windows 项目并自动回传测试结果及权限不扩权。下一棒可按顺序推进 E（自建 MCP 热接入）。
+- **P6 v7 D 候选**：新增并行子 Agent 能力（[subagents.py](veil/tools/subagents.py) + 在 Lab 分组按需展开的 `subagent` 工具），复用 A/B 的宿主命令、真实文件、联网/MCP、后台任务、单次完成通知与共享预算；旧只读 `delegate_agent.py`、`delegate` 工具与 `build` 分组已彻底删除（保留模型页可选 `delegate` 槽位，空值跟随聊天模型）。已在隔离数据 + 真实 `web_agent` HTTP + 真实 `deepseek-chat` 验证并行派单、中途闲聊、单停查资料、另一子 Agent 修复真实 Windows 项目并自动回传测试结果及权限不扩权。下一棒可按顺序推进 E（自建 MCP 热接入）。
 
 ## 当前接手
 

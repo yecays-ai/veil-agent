@@ -11,7 +11,7 @@ from veil.chat.chat_search import project_search_history, recent_tool_facts_cont
 from veil.chat.delivery import project_open_read_receipts
 from veil.chat.interactions import project_open_interaction_states
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
-from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now
+from veil.core.agent_types import identity_text, identity_names, SubagentResult, TooLong, UserError, now
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
@@ -626,12 +626,12 @@ def model_tool_result(name, result, state):
     """Preserve tool data and failures, wrapping untrusted external results."""
     if not isinstance(result, str):
         return result
+    if name == 'subagent' or isinstance(result, SubagentResult):
+        return wrap_untrusted_tool_data(
+            'subagent', prompts.text('safety.untrusted_subagent'), result)
     if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)
-    if name == 'subagent':
-        return wrap_untrusted_tool_data(
-            'subagent', prompts.text('safety.untrusted_subagent'), result)
     if state != '成功':
         return result
     if name.startswith('mcp__'):

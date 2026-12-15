@@ -76,7 +76,8 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(retired.isdisjoint(ALWAYS_ON | grouped))
         self.assertNotIn('desktop_files', GROUP_TOOL_NAMES)
         self.assertNotIn('build', GROUP_TOOL_NAMES)
-        self.assertIn('subagent', ALWAYS_ON)
+        self.assertNotIn('subagent', ALWAYS_ON)
+        self.assertIn('subagent', GROUP_TOOL_NAMES['lab'])
 
     def test_new_tools_and_new_services_are_not_carried_on_every_request(self):
         self.assertEqual(effective_group('brand_new_tool', PETER_GROUPS), 'other')

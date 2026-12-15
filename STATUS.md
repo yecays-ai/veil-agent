@@ -1,6 +1,6 @@
 # 当前状态
 
-P6 v7 D（完整并行子 Agent，候选未部署）：新增常驻 `subagent` 入口（`veil/tools/subagents.py`），直接复用 A/B 的宿主命令、真实路径文件、联网/MCP、后台任务、单次完成通知（`UserNotices`）与共享费用账本；支持多子 Agent 并行后台运行且不阻塞主聊天，支持查看进度、单独停止某个子 Agent、整单停止联同子命令清理，以及完成后自动续接原任务收回结果。严格继承父任务权限边界（非用户触发、未开宿主执行角色、`readonly` 模式和需审批工具均不扩权，结果按不可信数据包装，重启标中断不重放）。旧只读委派 `veil/autonomy/delegate_agent.py`、`delegate` 工具及 `build` 分组已彻底删除。本轮未部署、未改动正式 Peter 数据。
+P6 v7 D（完整并行子 Agent，候选未部署）：新增按需展开的 `subagent` 入口（`veil/tools/subagents.py`），直接复用 A/B 的宿主命令、真实路径文件、联网/MCP、后台任务、单次完成通知（`UserNotices`）与共享费用账本；支持多子 Agent 并行后台运行且不阻塞主聊天，支持查看进度、单独停止某个子 Agent、整单停止联同子命令清理，以及完成后自动续接原任务收回结果。严格继承父任务权限边界（非用户触发、未开宿主执行角色、`readonly` 模式和需审批工具均不扩权，结果按不可信数据包装，重启标中断不重放）。旧只读委派 `veil/autonomy/delegate_agent.py`、`delegate` 工具及 `build` 分组已彻底删除。本轮未部署、未改动正式 Peter 数据。
 
 P6 v7 C2（清退旧文件/审批工具层，候选未部署）：已删除 `windows_files`、`desktop_list`（含后台扫描）、`desktop_find_file`、`desktop_read_text_file`、`desktop_read_image`、`desktop_create_file`、`desktop_move_to_trash`、`desktop_tidy_apply`/`desktop_tidy_revert` 以及 `desktop_files.py`、`desktop_scan.py`、`desktop_tidy.py`、`file_batch.py`、`/api/desktop-tidy/revert` 路由、固定清单审批卡与对应分组/别名/UI/测试；新增通用真实路径图片读取工具 `read_image`（按需展开“桌面控制”，实际图片经视觉输入传给模型）并从 `host_execution.py` 拆出 `host_files.py`；历史可撤回的 `desktop_tidy_runs.jsonl` 记录保留在磁盘并由独立恢复脚本 `scripts/restore_legacy_tidy.py` 承接（支持 `--list`/`--dry-run`/`--apply`）。A/B 的宿主命令、通用文件与后台任务，以及预算/自主次数审批、桌面窗口控制、聊天/记忆/手机功能保持不变。本轮未部署、未改动正式 Peter 数据。
 
@@ -14,7 +14,7 @@ P6 平台 v7 · 交付单 A（宿主执行核心）本地候选，未部署。�
 
 | 处置 | 入口 |
 | --- | --- |
-| 常驻核心 | `run_command`（通用宿主 PowerShell 命令）、`list_directory`、`search_files`、`read_text_file`、`write_file`、`edit_file`、`delete_file`、`long_task_status`、`subagent` |
+| 常驻核心 | `run_command`（通用宿主 PowerShell 命令）、`list_directory`、`search_files`、`read_text_file`、`write_file`、`edit_file`、`delete_file`、`long_task_status` |
 | 真实宿主直通 | 列目录、搜索、读（含批读）、看图（真视觉输入）、写（含追加）、局部改、删、建目录等通用文件工具操作任意真实宿主路径、零逐文件审批 |
 | 独立保留 | `growth-journal.md` 独立成长日记授权；预算/自主次数/开启能力等非文件审批；桌面窗口观察与控制 |
 | 已清退 | 旧 OpenCode/workbench、maintenance、Lab Python（C1）；旧 `windows_files`、`desktop_list`/扫描、`desktop_tidy_*`、`desktop_files` 分组及固定清单审批与 `/api/desktop-tidy/revert` 路由（C2，历史记录改由 `scripts/restore_legacy_tidy.py` 恢复）；旧只读 `delegate_agent.py`、`delegate` 工具与 `build` 分组（D） |
