@@ -699,17 +699,16 @@ class FilesystemTools:
             lock = getattr(self, 'workspace_operation_lock', None)
             if lock is not None:
                 with lock:
-                    return invoke_host_file_tool(
-                        self.workspace, name, args,
-                        max_result_bytes=max_bytes,
-                        version_hook=self._maybe_keep_version,
-                    )
-            return invoke_host_file_tool(
-                self.workspace, name, args,
-                max_result_bytes=max_bytes,
-                version_hook=self._maybe_keep_version,
-            )
+                    return self._invoke_host_file(name, args, max_bytes, should_stop=should_stop)
+            return self._invoke_host_file(name, args, max_bytes, should_stop=should_stop)
         return 'This tool is not supported.', '被拒绝', name
+
+    def _invoke_host_file(self, name, args, max_bytes, *, should_stop=None):
+        if should_stop and should_stop():
+            return 'Stopped before the file operation; nothing was changed.', '被拒绝', name
+        return invoke_host_file_tool(
+            self.workspace, name, args, max_result_bytes=max_bytes, version_hook=self._maybe_keep_version,
+        )
 
     def _invoke_journal_guard(self, name, args, approval, *, should_stop=None):
         try:
@@ -745,14 +744,10 @@ class FilesystemTools:
         return 'The new file was created.', '成功', summary
 
     def _maybe_keep_version(self, target, old_bytes):
-        try:
-            resolved = Path(target).resolve()
-            ws = Path(self.workspace).resolve()
-            if resolved.is_relative_to(ws) and len(old_bytes) <= getattr(self, 'lab_max_write_bytes', 200000):
-                root, relative = self._version_store(resolved)
-                keep_previous_version(root, relative, old_bytes)
-        except (OSError, ValueError):
-            pass
+        resolved = Path(target)
+        if resolved.is_relative_to(self.workspace) and len(old_bytes) <= getattr(self, 'lab_max_write_bytes', 200000):
+            root, relative = self._version_store(resolved)
+            keep_previous_version(root, relative, old_bytes)
 
     def _checked_own_path(self, raw):
         """One safe path inside Peter's workspace (relative to it, no links, no Windows-invalid names)."""

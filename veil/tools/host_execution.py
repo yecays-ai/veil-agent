@@ -15,6 +15,7 @@ import fnmatch
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -382,7 +383,7 @@ def resolve_host_shell(*, platform=None):
     raise FileNotFoundError('No supported shell executable was found in PATH.')
 
 
-def build_shell_command(command, *, platform=None):
+def build_shell_command(command, *, platform=None, wait_for_job=False):
     """Build argv for running `command` in the host shell with clean UTF-8 output and exit codes."""
     if not isinstance(command, str) or not command.strip() or '\x00' in command:
         raise ValueError('command must be a non-empty string without null bytes.')
@@ -393,7 +394,8 @@ def build_shell_command(command, *, platform=None):
             '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n'
             'if (Get-Variable PSStyle -ErrorAction SilentlyContinue) { $PSStyle.OutputRendering = "PlainText" }\n'
             '$global:LASTEXITCODE = 0\n'
-            f'{command}\n'
+            + ('if ([Console]::ReadLine() -ne "ready") { exit 1 }\n' if wait_for_job else '')
+            + f'{command}\n'
             '$__veil_ok = $?\n'
             'if (-not $__veil_ok) { if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } else { exit 1 } }\n'
             'exit 0\n'
@@ -437,9 +439,14 @@ def host_process_kwargs(*, cwd, env=None, platform=None):
 
 def start_host_process(command, *, cwd, env=None, platform=None):
     """Launch a host shell command attached to a process-tree handle (reusable by B)."""
-    argv = build_shell_command(command, platform=platform)
+    windows = (os.name == 'nt') if platform is None else platform == 'nt'
+    argv = build_shell_command(command, platform=platform, wait_for_job=windows)
     kwargs = host_process_kwargs(cwd=cwd, env=env, platform=platform)
-    job = _WinJobObject.create() if ((os.name == 'nt') if platform is None else (platform == 'nt')) else None
+    job = _WinJobObject.create() if windows else None
+    if windows and job is None:
+        raise OSError('Could not create the Windows process job; the command was not run.')
+    if job is not None:
+        kwargs['stdin'] = subprocess.PIPE
     try:
         proc = subprocess.Popen(argv, **kwargs)
     except Exception:
@@ -447,9 +454,19 @@ def start_host_process(command, *, cwd, env=None, platform=None):
             job.close()
         raise
     if job is not None:
-        if not job.assign(proc):
-            job.close()
-            job = None
+        try:
+            if not job.assign(proc):
+                raise OSError('Could not attach the shell to the Windows process job; the command was not run.')
+            proc.stdin.write(b'ready\n')
+            proc.stdin.close()
+        except OSError:
+            terminate_process_tree(proc, job_handle=job)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            raise
     return proc, job
 
 
@@ -476,25 +493,11 @@ def terminate_process_tree(proc, *, job_handle=None, grace_seconds=1.5):
                 except OSError:
                     pass
         else:
-            if proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except OSError:
-                    try:
-                        proc.terminate()
-                    except OSError:
-                        pass
-                deadline = time.monotonic() + max(0.1, grace_seconds)
-                while time.monotonic() < deadline and proc.poll() is None:
-                    time.sleep(0.02)
-            if proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except OSError:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
+            # The session leader's PID is also the process group ID, even after it exits.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -603,7 +606,13 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     stopped = False
     deadline = started + max(0.1, float(timeout))
     try:
-        while proc.poll() is None:
+        while True:
+            exited = proc.poll() is not None
+            if exited and job is not None:
+                job.close()
+                job = None
+            if exited and not (t_out.is_alive() or t_err.is_alive()):
+                break
             if should_stop and should_stop():
                 stopped = True
                 terminate_process_tree(proc, job_handle=job)
@@ -615,13 +624,6 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
                 job = None
                 break
             time.sleep(0.05)
-        if not timed_out and not stopped:
-            proc.wait()
-            if job is not None:
-                # Ensure any background child spawned inside a synchronous command is also cleaned up?
-                # Wait briefly for job close only after normal exit; keep normal exit clean.
-                job.close()
-                job = None
     finally:
         if job is not None:
             terminate_process_tree(proc, job_handle=job)
@@ -701,8 +703,7 @@ def resolve_host_path(workspace, raw, *, follow_leaf=True):
     """Resolve a host path: absolute paths stay anywhere on the host; relative paths resolve from workspace."""
     if not isinstance(raw, str) or not raw.strip() or '\x00' in raw:
         raise ValueError('path must be a non-empty string without null bytes.')
-    text = raw.strip()
-    candidate = Path(text)
+    candidate = Path(raw)
     if not candidate.is_absolute():
         candidate = Path(workspace) / candidate
     try:
@@ -756,7 +757,7 @@ def _truncate_result(text, max_result_bytes):
     return trimmed + f'\n[已截断，共 {len(raw)} 字节]'
 
 
-def _atomic_write_bytes(target, data):
+def _atomic_write_bytes(target, data, *, expected=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(f'.{target.name}.{uuid.uuid4().hex}.tmp')
     try:
@@ -764,6 +765,10 @@ def _atomic_write_bytes(target, data):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if expected is not None:
+            if os.name != 'nt':
+                temp.chmod(stat.S_IMODE(expected.st_mode))
+            _check_unchanged(target, expected)
         os.replace(temp, target)
     except BaseException:
         try:
@@ -774,12 +779,26 @@ def _atomic_write_bytes(target, data):
         raise
 
 
+def _check_unchanged(target, expected):
+    current = target.lstat()
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    if identity(current) != identity(expected):
+        raise OSError(f'File changed during the operation; read it again: {target}')
+
+
 def _read_single_text(target, head=None, tail=None):
     if not target.exists():
         raise FileNotFoundError(f'File not found: {target}')
     if target.is_dir():
         raise IsADirectoryError(f'Path is a directory, not a file: {target}')
-    raw = target.read_bytes()
+    if not target.is_file():
+        raise ValueError(f'Path is not a regular file: {target}')
+    fd = os.open(target, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+    with os.fdopen(fd, 'rb') as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError(f'Path is not a regular file: {target}')
+        raw = handle.read()
     try:
         text = raw.decode('utf-8')
     except UnicodeDecodeError as exc:
@@ -842,10 +861,8 @@ def _build_tree(root, exclude_patterns):
 
     def walk(folder):
         nodes = []
-        try:
-            items = sorted(os.scandir(folder), key=lambda e: e.name.casefold())
-        except OSError:
-            return nodes
+        with os.scandir(folder) as entries:
+            items = sorted(entries, key=lambda e: e.name.casefold())
         for entry in items:
             if count[0] >= MAX_TREE_ENTRIES:
                 break
@@ -875,7 +892,10 @@ def _search_files(root, pattern, exclude_patterns=None):
         raise ValueError('pattern must be a non-empty string.')
     pat = pattern.strip().replace('\\', '/')
     matches = []
-    for current, dirnames, filenames in os.walk(root):
+    def report_error(exc):
+        raise exc
+
+    for current, dirnames, filenames in os.walk(root, onerror=report_error):
         rel_dir = Path(current).relative_to(root)
         kept_dirs = []
         for d in sorted(dirnames, key=str.casefold):
@@ -1016,11 +1036,14 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 return 'The text cannot be encoded as UTF-8. No content was written; resend valid text.', '被拒绝', summary
             if target.exists() and target.is_dir():
                 return f'Cannot write file because path is a directory: {target}', '出错', summary
-            existed = target.exists() and target.is_file()
+            existed = target.is_file()
+            if target.exists() and not existed:
+                raise ValueError(f'Path is not a regular file: {target}')
+            expected = target.lstat() if existed else None
             old_bytes = target.read_bytes() if existed and version_hook else None
             if old_bytes is not None and version_hook:
                 version_hook(target, old_bytes)
-            _atomic_write_bytes(target, data)
+            _atomic_write_bytes(target, data, expected=expected)
             action = 'Overwrote' if existed else 'Wrote'
             return f'{action} {target} ({len(data)} bytes).', '成功', summary
 
@@ -1036,10 +1059,16 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 return 'The text cannot be encoded as UTF-8. No content was written; resend valid text.', '被拒绝', summary
             if not target.exists() or not target.is_file():
                 return f'The append target must be an existing regular file: {target}', '被拒绝', summary
-            with target.open('ab') as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
+            fd = os.open(target, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+            with os.fdopen(fd, 'ab') as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError(f'Path is not a regular file: {target}')
+                try:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                except OSError as exc:
+                    raise OSError(f'Append may have written some or all of the text; read it back before retrying: {exc}') from exc
             return f'Appended {len(data)} bytes to {target}.', '成功', summary
 
         if name == 'edit_file':
@@ -1054,31 +1083,38 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 return f'File not found: {target}', '出错', summary
             if not target.is_file():
                 return f'Target is not a regular file: {target}', '被拒绝', summary
+            expected = target.lstat()
             old_raw = target.read_bytes()
             try:
                 text = old_raw.decode('utf-8')
             except UnicodeDecodeError:
                 return f'Only UTF-8 text files can be edited: {target}', '被拒绝', summary
-            uses_crlf = '\r\n' in text and '\n' in text
-            normalized = text.replace('\r\n', '\n') if uses_crlf else text
-            updated = normalized
+            updated = text
             for edit in edits:
-                old = edit['oldText'].replace('\r\n', '\n') if uses_crlf else edit['oldText']
-                new = edit['newText'].replace('\r\n', '\n') if uses_crlf else edit['newText']
-                if not old or updated.count(old) != 1:
+                old = edit['oldText'].replace('\r\n', '\n')
+                if not old:
+                    raise ValueError('Each oldText must match exactly one place in the file.')
+                pattern = r'\r?\n'.join(re.escape(part) for part in old.split('\n'))
+                matches = re.finditer(pattern, updated)
+                match = next(matches, None)
+                if match is None or next(matches, None) is not None:
                     return ('Each oldText must match exactly one place in the file. Nothing was changed; '
                             'read the file again and retry.'), '被拒绝', summary
-                updated = updated.replace(old, new, 1)
+                newline = re.search(r'\r?\n', match[0]) or re.search(r'\r?\n', updated[match.end():]) or re.search(r'\r?\n', updated)
+                sep = newline[0] if newline else '\n'
+                new = edit['newText'].replace('\r\n', '\n').replace('\n', sep)
+                updated = updated[:match.start()] + new + updated[match.end():]
+            if 'dryRun' in args and type(args['dryRun']) is not bool:
+                raise ValueError('dryRun must be a boolean. Nothing was changed.')
             if args.get('dryRun') is True:
                 return f'Dry run: {len(edits)} edit(s) apply cleanly to {target}. Nothing was changed.', '成功', summary
-            final_text = updated.replace('\n', '\r\n') if uses_crlf else updated
             try:
-                data = final_text.encode('utf-8')
+                data = updated.encode('utf-8')
             except UnicodeEncodeError:
                 return 'The edited text cannot be encoded as UTF-8. Nothing was changed.', '被拒绝', summary
             if version_hook:
                 version_hook(target, old_raw)
-            _atomic_write_bytes(target, data)
+            _atomic_write_bytes(target, data, expected=expected)
             return f'Edited {target} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
 
         if name == 'delete_file':
@@ -1088,10 +1124,12 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 return f'File not found: {target}', '出错', summary
             if target.is_dir() and not target.is_symlink():
                 return f'Cannot delete a directory with delete_file: {target}', '被拒绝', summary
-            old_raw = target.read_bytes() if target.is_file() and not target.is_symlink() else None
+            expected = target.lstat()
+            old_raw = target.read_bytes() if stat.S_ISREG(expected.st_mode) else None
             if old_raw is not None and version_hook:
                 version_hook(target, old_raw)
             size = len(old_raw) if old_raw is not None else 0
+            _check_unchanged(target, expected)
             target.unlink()
             return f'Deleted {target} ({size} bytes).', '成功', summary
 

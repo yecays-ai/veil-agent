@@ -82,6 +82,15 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result)
         self.assertIn('recovered', result.stdout)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows process job')
+    def test_job_assignment_failure_does_not_run_user_command(self):
+        marker = self.root / 'started.txt'
+        with unittest.mock.patch('veil.tools.host_execution._WinJobObject.assign', return_value=False):
+            result = run_host_command(f'Set-Content -LiteralPath "{marker}" -Value started', cwd=self.root)
+        self.assertFalse(marker.exists())
+        self.assertIsNone(result.exit_code)
+        self.assertIn('command was not run', result.error)
+
     def test_long_output_truncates_within_budget_and_keeps_tail_error(self):
         py = sys.executable
         cmd = (
@@ -255,6 +264,43 @@ class RealHostFileToolsTests(unittest.TestCase):
         })
         self.assertEqual(result[1], '出错', result)
         self.assertIn('missing.txt', result[0])
+
+    def test_edit_rejects_non_boolean_dry_run_without_writing(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'first')
+        result = invoke_host_file_tool(self.workspace, 'edit_file', {
+            'path': str(path), 'dryRun': 'true',
+            'edits': [{'oldText': 'first', 'newText': 'second'}],
+        })
+        self.assertIn('dryRun must be a boolean', result[0])
+        self.assertEqual(path.read_bytes(), b'first')
+
+    def test_changed_target_during_backup_is_not_deleted(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'first')
+        result = invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(path)},
+                                       version_hook=lambda target, old: target.write_bytes(b'new original'))
+        self.assertIn('File changed', result[0])
+        self.assertEqual(path.read_bytes(), b'new original')
+
+    def test_backup_failure_never_removes_the_original(self):
+        store = Store(self.root / 'data')
+        cfg = SimpleNamespace(id='test', user_name='Lan',
+                              tools={'enabled': True, 'folder': 'data/test/workspace'})
+        tools = FilesystemTools(self.root, cfg, store)
+        path = self.workspace / 'draft.txt'
+        path.write_bytes(b'original')
+        with unittest.mock.patch('veil.tools.tools_agent.keep_previous_version', side_effect=OSError('backup failed')):
+            result = tools.invoke('delete_file', {'path': str(path)})
+        self.assertIn('backup failed', result[0])
+        self.assertEqual(path.read_bytes(), b'original')
+
+    def test_edit_preserves_untouched_mixed_line_endings(self):
+        path = self.external / 'mixed.txt'
+        path.write_bytes(b'a\r\nb\nc\r\n')
+        invoke_host_file_tool(self.workspace, 'edit_file', {'path': str(path),
+                              'edits': [{'oldText': 'c', 'newText': 'C'}]})
+        self.assertEqual(path.read_bytes(), b'a\r\nb\nC\r\n')
 
     def test_file_errors_are_not_masked_as_success(self):
         missing = self.external / 'missing.py'
