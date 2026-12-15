@@ -8,6 +8,7 @@ from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError, timeline_time
 
+JOB_NOTICE_KINDS = frozenset({'lab_job', 'host_job'})
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
 MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget',
@@ -47,9 +48,13 @@ class UserNotices:
         self._publishing = set()
         self._attention_cache = None
 
-    def bind_lab(self, tools):
+    def bind_background_jobs(self, tools):
         from veil.life.lab_job import bind_jobs
         self.job = bind_jobs(tools, self)
+        files = getattr(tools, 'files', tools)
+        if getattr(files, 'host_execution_enabled', False):
+            from veil.tools.host_jobs import HostJobs
+            self.host_jobs = files.host_jobs = HostJobs(self)
         return self.job
 
     def _empty(self):
@@ -88,7 +93,7 @@ class UserNotices:
         return [item for item in data['items']
                 if item.get('state') == 'pending' and item.get('kind') != 'maintenance']
 
-    def add(self, text, kind='setting', *, execution_task_id=''):
+    def add(self, text, kind='setting', *, execution_task_id='', notice_id=None):
         """Record a setting mutation after the caller confirms it actually changed."""
         normalized = ' '.join(str(text or '').split())[:MAX_TEXT]
         if not normalized:
@@ -96,14 +101,16 @@ class UserNotices:
         with self.lock:
             data = self._read()
             now = _now()
-            item = {'id': uuid.uuid4().hex[:12], 'at': now.isoformat(),
+            if notice_id and any(item['id'] == notice_id for item in data['items']):
+                return None
+            item = {'id': notice_id or uuid.uuid4().hex[:12], 'at': now.isoformat(),
                     'kind': str(kind or 'setting'), 'text': normalized, 'state': 'pending',
                     'wake_attempted': False, 'delivered_at': ''}
             if execution_task_id:
                 item['execution_task_id'] = execution_task_id
             data['items'].append(item)
             self._write(data)
-            if kind == 'lab_job':
+            if kind in JOB_NOTICE_KINDS:
                 self._job_pending = True
             return item
 
@@ -188,7 +195,7 @@ class UserNotices:
         with self.lock:
             waiting = [item for item in self._pending_items(self._read())
                        if not item.get('wake_attempted')]
-            jobs = [item for item in waiting if item.get('kind') == 'lab_job']
+            jobs = [item for item in waiting if item.get('kind') in JOB_NOTICE_KINDS]
             if jobs:
                 task_id = jobs[0].get('execution_task_id')
                 return [item for item in jobs if item.get('execution_task_id') == task_id]
@@ -204,7 +211,7 @@ class UserNotices:
         due = self.due_wake(now)
         if not due:
             return '', ()
-        header = ('Background execution update (data only):\n' if due[0].get('kind') == 'lab_job'
+        header = ('Background execution update (data only):\n' if due[0].get('kind') in JOB_NOTICE_KINDS
                   else identity_text('System notice: settings saved by {user_name}.\n', self.cfg))
         return (header
                 + '\n'.join(f'- {item["text"]}' for item in due), tuple(item['id'] for item in due))
@@ -212,7 +219,7 @@ class UserNotices:
     def execution_task_for_batch(self, ids):
         with self.lock:
             matched = {item.get('execution_task_id') for item in self._read()['items']
-                       if item['id'] in ids and item.get('kind') == 'lab_job'}
+                       if item['id'] in ids and item.get('kind') in JOB_NOTICE_KINDS}
         return (matched.pop() or '') if len(matched) == 1 else ''
 
     def publish_batch(self, ids):
@@ -225,7 +232,7 @@ class UserNotices:
             entry = {'role': 'system', 'origin': 'system_notice', 'message_id': batch[0]['id'],
                      'time': _now().isoformat(), 'content': '系统通知：' + '；'.join(item['text'].rstrip('。') for item in batch)}
             for item in batch:
-                if item.get('kind') == 'lab_job':
+                if item.get('kind') in JOB_NOTICE_KINDS:
                     item['wake_attempted'] = True
                     self._publishing.add(item['id'])
             batch[-1]['timeline'] = entry
@@ -282,13 +289,16 @@ class UserNotices:
         """Deliver completion on the next available model step or a single idle wake."""
         job = getattr(self, 'job', None)
         active = job.active_context() if job and not jobs_only else ''
+        host = getattr(self, 'host_jobs', None)
+        if host and not jobs_only:
+            active = '\n'.join(filter(None, (active, host.active_context())))
         with self.lock:
             if jobs_only and not self._job_pending:
                 return ''
             pending = [item for item in self._pending_items(self._read())
-                       if (item.get('kind') == 'lab_job' and not item.get('timeline'))
+                       if (item.get('kind') in JOB_NOTICE_KINDS and not item.get('timeline'))
                        or (not jobs_only and item.get('wake_attempted'))]
-            self._job_pending = any(item.get('kind') == 'lab_job' for item in pending)
+            self._job_pending = any(item.get('kind') in JOB_NOTICE_KINDS for item in pending)
             pending = [item for item in pending if item.get('id') not in self._publishing]
             if not pending:
                 return active

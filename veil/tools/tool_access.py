@@ -164,12 +164,16 @@ def _job_handlers(files):
 def task_jobs(files, task_id):
     reader, lab = _job_handlers(files)
     scan = getattr(reader, 'scan', None)
-    data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}))
+    host = getattr(getattr(files, 'files', files), 'host_jobs', None)
+    data = (lab.snapshot() if lab else {}, getattr(scan, 'state', {}), *(host.snapshot() if host else []))
     return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
             for record in data if record.get('execution_task_id') == task_id]
 
 
-def job_control(files, args):
+def job_control(files, args, *, owner=False):
+    host = getattr(getattr(files, 'files', files), 'host_jobs', None)
+    if host and (args.get('action') == 'list' or str(args.get('job_id', '')).startswith('host-')):
+        return host.control(args, owner=owner)
     job_id, action = args.get('job_id'), args.get('action', 'status')
     if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):
         return 'Give a job_id and status or stop.', '被拒绝', 'job'

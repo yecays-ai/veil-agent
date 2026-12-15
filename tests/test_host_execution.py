@@ -518,6 +518,105 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertIn('return a + b', (project / 'calc.py').read_text(encoding='utf-8'))
         no_approval.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
+    def test_background_jobs_run_through_chat_and_resume_from_notice(self):
+        from veil.server.settings_notices import deliver
+        import re
+
+        project = self.root / 'project'
+        project.mkdir()
+        project.joinpath('a.py').write_text(
+            "import time\nfrom pathlib import Path\nprint('first is live', flush=True)\n"
+            "while True:\n    Path('beat').write_text(str(time.time_ns()))\n    time.sleep(.12)\n",
+            encoding='utf-8')
+        project.joinpath('b.py').write_text(
+            "import time\nfrom pathlib import Path\nprint('second is live', flush=True)\n"
+            "while not Path('release').exists():\n    time.sleep(.05)\n"
+            "Path('result.txt').write_text('42')\nprint('result = 42', flush=True)\n",
+            encoding='utf-8')
+        jobs, planned, results, schemas = [], [], [], []
+        seq = 0
+
+        def model(messages, **kwargs):
+            nonlocal seq
+            offered = {tool['function']['name'] for tool in kwargs.get('tools') or []}
+            schemas.append(offered)
+            if messages[-1]['role'] == 'tool':
+                result = messages[-1]['content']
+                results.append(result)
+                if '"status": "submitted"' in result:
+                    jobs.append(re.search(r'host-[0-9a-f]{16}', result)[0])
+            if planned:
+                name, args = planned.pop(0)
+                self.assertIn(name, offered)
+                seq += 1
+                call = SimpleNamespace(id=f'b{seq}', type='function',
+                                       function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+                payload = {'role': 'assistant', 'content': None, 'tool_calls': [
+                    {'id': call.id, 'type': 'function', 'function': vars(call.function)}]}
+                return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='',
+                                       model_dump=lambda **kw: payload), 100, 20, 0
+            return SimpleNamespace(content='I can still chat.', tool_calls=[], reasoning_content=''), 100, 20, 0
+
+        budget = Budget(self.store)
+        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        no_approval = Mock(side_effect=AssertionError('no approval in this owner task'))
+        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+                    approval=no_approval, output=lambda *_: None)
+        host = self.tools.host_jobs
+
+        def wait(check):
+            until = time.monotonic() + 12
+            while not check():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.06)
+
+        def status_turn(action, **args):
+            planned.append(('long_task_status', dict(action=action, **args)))
+            chat.send(f'{action} my background job.')
+            return results[-1]
+
+        try:
+            for name in ('a.py', 'b.py'):
+                planned.append(('run_command', {'command': f'& "{sys.executable}" {name}',
+                                                'cwd': str(project), 'background': True, 'timeout': 45}))
+            launched = time.monotonic()
+            chat.send('Start the two scripts in the background.')
+            self.assertEqual(len(set(jobs)), 2, results)
+            wait(lambda: project.joinpath('beat').exists())
+            self.assertEqual(chat.send('Can we talk about dinner?'), 'I can still chat.')
+            by_id = lambda: {row['job_id']: row['status'] for row in host.snapshot()}
+            self.assertEqual(set(by_id().values()), {'running'})
+            self.assertIn('first is live', status_turn('output', job_id=jobs[0]))
+            self.assertIn(jobs[1], status_turn('list'))
+            if os.environ.get('VEIL_HOST_JOB_ACCEPTANCE') == '1':
+                time.sleep(max(0, 31 - (time.monotonic() - launched)))
+                self.assertEqual(set(by_id().values()), {'running'})
+            self.assertIn('stopping', status_turn('stop', job_id=jobs[0]))
+            wait(lambda: by_id()[jobs[0]] == 'stopped')
+            before = project.joinpath('beat').read_bytes()
+            time.sleep(.4)
+            self.assertEqual(project.joinpath('beat').read_bytes(), before)
+            self.assertEqual(by_id()[jobs[1]], 'running')
+            project.joinpath('release').touch()
+            wait(lambda: len(chat.user_notices.pending()) == 2)
+            self.assertEqual(by_id()[jobs[1]], 'done')
+            self.assertEqual(project.joinpath('result.txt').read_text(), '42')
+            notice, ids = chat.user_notices.claim_wake()
+            self.assertEqual(len(ids), 2)
+            self.assertTrue(all(job in notice for job in jobs))
+            planned.append(('long_task_status', {'action': 'output', 'job_id': jobs[1]}))
+            cursor = len(schemas)
+            deliver(chat, (notice, ids), lambda *_: None)
+            self.assertIn('result = 42', results[-1])
+            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+            no_approval.assert_not_called()
+        finally:
+            for cancel in list(host.active.values()):
+                cancel.set()
+            wait(lambda: not host.active)
+
 
 if __name__ == '__main__':
     unittest.main()

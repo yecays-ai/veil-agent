@@ -293,7 +293,7 @@ class Chat(MessageDelivery):
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
         self.user_notices = UserNotices(store.root, cfg.id, cfg=cfg)
-        self.lab_job = self.user_notices.bind_lab(tools)
+        self.lab_job = self.user_notices.bind_background_jobs(tools)
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
         self.history, self.rounds = self.recent()
@@ -1997,7 +1997,7 @@ class Chat(MessageDelivery):
                     result, state, summary = invoke_mcp(self, call.function.name, args, request_id, tool_call_id, autonomy)
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
-                                                                    self.approval, files=self.tools)
+                                                                    self.approval, files=self.tools, owner=not (autonomy or delegated) and getattr(self.model_router.turn, 'owner_host_turn', False))
                     checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)

@@ -25,13 +25,14 @@ import time
 from types import SimpleNamespace
 import uuid
 
+from veil.tools.host_output import (DEFAULT_MAX_RESULT_BYTES, _decode_host_bytes, _drain_stream,
+                                   format_command_result)
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'run_command'
 DEFAULT_COMMAND_TIMEOUT = 120
 MAX_COMMAND_TIMEOUT = 600
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
-DEFAULT_MAX_RESULT_BYTES = 8192
 MAX_TREE_ENTRIES = 1000
 MAX_SEARCH_RESULTS = 500
 
@@ -55,11 +56,12 @@ HOST_COMMAND_TOOL = SimpleNamespace(
     description=(
         'Run a PowerShell command directly on this Windows host (Python, Node, npm, pip, '
         'Git, gh, tests, etc.) under the current user environment. Supports working directory '
-        'and timeout; returns cwd, exit code, stdout and stderr.'
+        'and timeout; returns exit code and output. For long runs set background=true, then use long_task_status.'
     ),
     inputSchema={
         'type': 'object',
         'properties': {
+            'background': {'type': 'boolean', 'description': 'Return a job ID without waiting.'},
             'command': {'type': 'string', 'description': 'PowerShell command or script to run.'},
             'cwd': {'type': 'string', 'description': 'Working directory (absolute path or relative to workspace). Defaults to workspace.'},
             'timeout': {'type': 'integer', 'minimum': 1, 'maximum': MAX_COMMAND_TIMEOUT, 'description': 'Timeout in seconds (default 120, max 600).'},
@@ -241,6 +243,7 @@ class HostCommandResult:
     duration_seconds: float = 0.0
     error: str | None = None
     started: bool = False
+    cleanup_confirmed: bool = True
 
 
 if os.name == 'nt':
@@ -347,7 +350,7 @@ class _WinJobObject:
             self.handle, self._JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
             ctypes.byref(info), ctypes.sizeof(info), None,
         )
-        return int(info.ActiveProcesses) if ok else 0
+        return int(info.ActiveProcesses) if ok else None
 
     def terminate(self, wait_seconds=2.0):
         if not self.handle or os.name != 'nt':
@@ -357,9 +360,11 @@ class _WinJobObject:
         kernel32.TerminateJobObject.restype = wintypes.BOOL
         kernel32.TerminateJobObject(self.handle, 1)
         deadline = time.monotonic() + max(0.0, wait_seconds)
-        while time.monotonic() < deadline and self.active_processes() > 0:
+        while time.monotonic() < deadline and self.active_processes() not in (0, None):
             time.sleep(0.02)
+        confirmed = self.active_processes() == 0
         self.close()
+        return confirmed
 
     def close(self):
         if not self.handle or os.name != 'nt':
@@ -480,11 +485,12 @@ def start_host_process(command, *, cwd, env=None, platform=None):
 
 
 def terminate_process_tree(proc, *, job_handle=None, grace_seconds=1.5):
-    """Kill the process and all descendant processes before returning."""
+    """Terminate the process tree, returning whether its exit was verified."""
+    confirmed = False
     try:
         if os.name == 'nt':
             if job_handle is not None:
-                job_handle.terminate(wait_seconds=max(grace_seconds, 1.5))
+                confirmed = job_handle.terminate(wait_seconds=max(grace_seconds, 1.5))
             if proc.poll() is None:
                 try:
                     subprocess.run(
@@ -518,63 +524,19 @@ def terminate_process_tree(proc, *, job_handle=None, grace_seconds=1.5):
     finally:
         if job_handle is not None:
             job_handle.close()
+    return confirmed and proc.poll() is not None if os.name == 'nt' else _group_exited(proc.pid)
 
 
-def _drain_stream(stream, cap_bytes):
-    """Read stream to EOF keeping head+tail within cap_bytes; return (bytes_kept, total_bytes)."""
-    head_limit = max(1024, cap_bytes // 2)
-    tail_limit = max(1024, cap_bytes - head_limit)
-    head = bytearray()
-    tail = bytearray()
-    total = 0
-    truncated = False
+def _group_exited(pid):
     try:
-        while True:
-            chunk = stream.read(8192)
-            if not chunk:
-                break
-            total += len(chunk)
-            if not truncated:
-                if len(head) + len(chunk) <= cap_bytes:
-                    head.extend(chunk)
-                else:
-                    combined = bytes(head) + chunk
-                    head = bytearray(combined[:head_limit])
-                    tail = bytearray(combined[-tail_limit:])
-                    truncated = True
-            else:
-                tail.extend(chunk)
-                if len(tail) > tail_limit:
-                    del tail[:len(tail) - tail_limit]
-    except (OSError, ValueError):
-        pass
-    finally:
-        try:
-            stream.close()
-        except OSError:
-            pass
-    if not truncated:
-        return bytes(head), total
-    marker = f'\n...[output truncated in capture, total {total} bytes]...\n'.encode('utf-8')
-    return bytes(head) + marker + bytes(tail), total
-
-
-def _decode_host_bytes(raw):
-    if not raw:
-        return ''
-    try:
-        return raw.decode('utf-8')
-    except UnicodeDecodeError:
-        for encoding in ('gbk', 'cp1252'):
-            try:
-                return raw.decode(encoding)
-            except UnicodeDecodeError:
-                continue
-        return raw.decode('utf-8', errors='replace')
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_stop=None, env=None,
-                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None):
+                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None):
     """Run a host shell command synchronously and clean up its full process tree on timeout or stop."""
     started = time.monotonic()
     resolved_cwd = Path(os.path.abspath(str(cwd)))
@@ -603,33 +565,35 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     out_box = [b'', 0]
     err_box = [b'', 0]
 
-    def pump(stream, box):
-        box[0], box[1] = _drain_stream(stream, max_capture_bytes)
+    def pump(stream, box, name):
+        hook = (lambda chunk: output_chunk(name, chunk)) if output_chunk is not None else None
+        box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook)
 
-    t_out = threading.Thread(target=pump, args=(proc.stdout, out_box), daemon=True)
-    t_err = threading.Thread(target=pump, args=(proc.stderr, err_box), daemon=True)
+    t_out = threading.Thread(target=pump, args=(proc.stdout, out_box, 'stdout'), daemon=True)
+    t_err = threading.Thread(target=pump, args=(proc.stderr, err_box, 'stderr'), daemon=True)
     t_out.start()
     t_err.start()
 
     timed_out = False
     stopped = False
+    cleanup_confirmed = True
     deadline = started + max(0.1, float(timeout))
     try:
         while True:
             exited = proc.poll() is not None
             if exited and job is not None:
-                job.close()
+                cleanup_confirmed = job.terminate()
                 job = None
             if exited and not (t_out.is_alive() or t_err.is_alive()):
                 break
             if should_stop and should_stop():
                 stopped = True
-                terminate_process_tree(proc, job_handle=job)
+                cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
                 job = None
                 break
             if time.monotonic() >= deadline:
                 timed_out = True
-                terminate_process_tree(proc, job_handle=job)
+                cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
                 job = None
                 break
             time.sleep(0.05)
@@ -642,7 +606,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     return HostCommandResult(
         command=command,
         cwd=str(resolved_cwd),
-        started=True,
+        started=True, cleanup_confirmed=cleanup_confirmed and not (t_out.is_alive() or t_err.is_alive()),
         exit_code=None if (timed_out or stopped) else proc.returncode,
         stdout=_decode_host_bytes(out_box[0]),
         stderr=_decode_host_bytes(err_box[0]),
@@ -653,62 +617,6 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         duration_seconds=round(time.monotonic() - started, 3),
     )
 
-
-def truncate_utf8_middle(text, max_bytes, total_bytes=None):
-    """Trim UTF-8 text to fit `max_bytes` while preserving both start and end (errors/summaries)."""
-    raw = text.encode('utf-8')
-    total = max(len(raw), total_bytes or 0)
-    if len(raw) <= max_bytes:
-        return text
-    marker = f'\n...[truncated, total {total} bytes]...\n'
-    marker_bytes = len(marker.encode('utf-8'))
-    if max_bytes <= marker_bytes + 32:
-        return raw[:max(0, max_bytes)].decode('utf-8', errors='ignore')
-    budget = max_bytes - marker_bytes
-    head_bytes = int(budget * 0.4)
-    tail_bytes = budget - head_bytes
-    head = raw[:head_bytes].decode('utf-8', errors='ignore')
-    tail = raw[-tail_bytes:].decode('utf-8', errors='ignore') if tail_bytes > 0 else ''
-    return head + marker + tail
-
-
-def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
-    """Render HostCommandResult into `(text, state)` within the tool result byte budget."""
-    if result.error:
-        return f'cwd: {result.cwd}\nerror: {result.error}', '出错'
-
-    if result.stopped and not result.started:
-        return f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)', '被拒绝'
-    header_lines = [f'cwd: {result.cwd}']
-    if result.stopped:
-        header_lines.append(f'status: stopped after {result.duration_seconds:.2f}s (process tree terminated)')
-        state = '出错'
-    elif result.timed_out:
-        header_lines.append(f'status: timed_out after {result.duration_seconds:.2f}s (process tree terminated)')
-        state = '出错'
-    else:
-        header_lines.append(f'exit_code: {result.exit_code}')
-        state = '成功' if result.exit_code == 0 else '出错'
-
-    header = '\n'.join(header_lines)
-    header_bytes = len(header.encode('utf-8'))
-    remaining = max(256, max_result_bytes - header_bytes - 48)
-    stdout = result.stdout.rstrip('\r\n')
-    stderr = result.stderr.rstrip('\r\n')
-
-    sections = [header]
-    if stdout and stderr:
-        err_budget = min(len(stderr.encode('utf-8')), max(remaining // 2, 256))
-        out_budget = max(128, remaining - err_budget)
-        sections.append('stdout:\n' + truncate_utf8_middle(stdout, out_budget, result.stdout_bytes))
-        sections.append('stderr:\n' + truncate_utf8_middle(stderr, err_budget, result.stderr_bytes))
-    elif stdout:
-        sections.append('stdout:\n' + truncate_utf8_middle(stdout, remaining, result.stdout_bytes))
-    elif stderr:
-        sections.append('stderr:\n' + truncate_utf8_middle(stderr, remaining, result.stderr_bytes))
-    else:
-        sections.append('(no output)')
-    return '\n'.join(sections), state
 
 
 def resolve_host_path(workspace, raw, *, follow_leaf=True):
@@ -734,11 +642,12 @@ def _path_summary(workspace, target):
         return str(target)
 
 
-def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None):
+def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None,
+                       jobs=None):
     """Execute the `run_command` tool directly with no approval gate."""
     if not isinstance(args, dict):
         return 'run_command expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    unknown = set(args) - {'command', 'cwd', 'timeout'}
+    unknown = set(args) - {'command', 'cwd', 'timeout', 'background'}
     if unknown:
         return f'Unknown run_command argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
     command = args.get('command')
@@ -755,6 +664,14 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
             cwd = resolve_host_path(workspace, raw_cwd)
         except ValueError as exc:
             return f'Invalid cwd: {exc}', '被拒绝', HOST_COMMAND_TOOL_NAME
+    background = args.get('background', False)
+    if type(background) is not bool or (background and jobs is None):
+        return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    if background:
+        try:
+            return jobs.start(command, cwd, timeout, should_stop), '成功', 'host job submitted'
+        except (OSError, ValueError) as exc:
+            return str(exc), '被拒绝', HOST_COMMAND_TOOL_NAME
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME
     result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop)
     text, state = format_command_result(result, max_result_bytes=max_result_bytes)
