@@ -402,8 +402,7 @@ class BrowserLoopIntegrationTests(unittest.TestCase):
                 try:
                     cfg = replace(helper.cfg, web=CFG.web,
                                   tools={**helper.cfg.tools, 'max_result_bytes': 8192})
-                    with patch('veil.tools.tools_agent.shutil.which', return_value=None):
-                        manager = FilesystemTools(helper.root, cfg, helper.store)
+                    manager = FilesystemTools(helper.root, cfg, helper.store)
                     manager.browser_tools = BrowserTools(CFG, platform_enabled=True, monitor=Idle())
                     manager.tools = [TOOL]
                     seen = []

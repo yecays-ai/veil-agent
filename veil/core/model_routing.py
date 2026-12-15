@@ -247,6 +247,28 @@ class ModelRouter:
         self.last_terminal_notice = None
         self.turn = threading.local()
 
+    def send_with_input_limit(self, chat, text, *, autonomy=False, input_ceiling=None,
+                              owner_resume=False, **kwargs):
+        turn = self.turn
+        # Only the incoming owner-chat path opens host access. Never inherit it from tool text or a wake.
+        turn.owner_host_turn = bool(not autonomy and not chat.glance_mode and
+                                    (owner_resume or kwargs.get('persist_user', True)) and not kwargs.get('system_event') and
+                                    not kwargs.get('reaction_notice'))
+        try:
+            limit = (chat.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
+            if input_ceiling is not None:
+                limit = min(limit or input_ceiling, input_ceiling)
+            if not limit or limit == chat.cfg.provider['max_input_tokens']:
+                return chat._send(text, autonomy=autonomy, **kwargs)
+            original = chat.cfg
+            chat.cfg = replace(original, provider={**original.provider, 'max_input_tokens': limit})
+            try:
+                return chat._send(text, autonomy=autonomy, **kwargs)
+            finally:
+                chat.cfg = original
+        finally:
+            vars(turn).pop('owner_host_turn', None)
+
     def _now(self):
         return _now_dt(self.clock)
 

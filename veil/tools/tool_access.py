@@ -78,6 +78,7 @@ TOOL_ACCESS = {
     'move_lab_file': 'w',
     'read_multiple_files': 'rd',
     'read_text_file': 'rd',
+    'run_command': 'w',
     'run_lab_python': 'w',
     'search_chat_history': 'd',
     'search_files': 'rd',

@@ -377,17 +377,20 @@ output_cny_per_million = "8"
                 'name': 'read_text_file', 'description': 'Read', 'parameters': {}}},
             {'type': 'function', 'function': {
                 'name': 'write_file', 'description': 'Write', 'parameters': {}}},
+            {'type': 'function', 'function': {
+                'name': 'grant_append', 'description': 'Grant append', 'parameters': {}}},
         ]
         snapshot = self.chat.current_capability_snapshot(schemas)
-        approval = next(line for line in snapshot.splitlines() if 'write_file' in line)
-        direct = next(line for line in snapshot.splitlines() if 'read_text_file' in line)
+        approval = next(line for line in snapshot.splitlines() if 'grant_append' in line)
+        direct = next(line for line in snapshot.splitlines() if 'write_file' in line)
         self.assertIn("Needs Lan's approval", approval)
         self.assertIn('Direct use', direct)
-        self.assertIn('2 callable tools', snapshot)
+        self.assertIn('read_text_file', direct)
+        self.assertIn('3 callable tools', snapshot)
         fallback = self.chat.current_capability_snapshot(schemas, include_names=False)
-        self.assertIn('2 callable tools', fallback)
+        self.assertIn('3 callable tools', fallback)
         self.assertNotIn('read_text_file', fallback)
-        self.assertIn('- Direct use: 1 tools.', fallback)
+        self.assertIn('- Direct use: 2 tools.', fallback)
 
     def test_tools_enabled_without_runtime_manager_is_explained(self):
         model = Mock(return_value=(SimpleNamespace(content='A fictional reply.', tool_calls=[]),
@@ -1212,10 +1215,9 @@ output_cny_per_million = "8"
     def test_missing_tools_table_does_not_start_filesystem_server(self):
         from veil.tools.tools_agent import FilesystemTools
         self.assertIsNone(self.cfg.tools)
-        with patch('veil.tools.tools_agent._McpWorker') as worker:
-            tools = FilesystemTools(self.root, self.cfg, self.store)
+        tools = FilesystemTools(self.root, self.cfg, self.store)
         self.assertEqual(tools.tools, [])
-        worker.assert_not_called()
+        self.assertIsNone(tools.client)
 
     def test_interrupt_during_request_keeps_input_and_reservation(self):
         self.model.side_effect = KeyboardInterrupt

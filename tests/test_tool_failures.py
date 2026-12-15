@@ -304,10 +304,10 @@ max_result_bytes = 200
 
     def test_real_tools_explain_their_failures(self):
         probes = {
-            'read_text_file': '{"path": "../../etc/passwd"}',
-            'write_file': '{"path": "../../etc/passwd", "content": "x"}',
-            'list_directory': '{"path": ".."}',
-            'directory_tree': '{"path": ".."}',
+            'read_text_file': '{"path": "does-not-exist-probe.txt"}',
+            'write_file': '{"path": "probe.txt", "content": 123}',
+            'list_directory': '{"path": "does-not-exist-dir"}',
+            'directory_tree': '{"path": "does-not-exist-dir"}',
             'lab_file_digest': '{"path": "../../etc/passwd"}',
             'windows_list': '{"window_id": "w-1"}',
             'windows_foreground': '{"app": "Chrome"}',

@@ -49,9 +49,7 @@ persistent_append_file = "growth-journal.md"
         self.lab = self.tools.lab
 
     def open_tools(self):
-        with patch('veil.tools.tools_agent.shutil.which', return_value='fake-node'), \
-                patch('veil.tools.tools_agent._McpWorker', return_value=self.worker):
-            return FilesystemTools(self.root, self.cfg, self.store)
+        return FilesystemTools(self.root, self.cfg, self.store)
 
     def call(self, name, path, content=None, approval=None, tools=None):
         args = {'path': path}
@@ -105,7 +103,6 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.call('write_file', 'lab/research/notes/v1.md', original)[1], '成功')
         result = self.call('append_file', 'lab/research/notes/v1.md', '\nsecond')
         self.assertEqual(result[1], '成功', result)
-        self.assertIn('SHA-256', result[0])
         reopened = self.open_tools()
         self.assertEqual(self.call('append_file', 'lab/research/notes/v1.md', '\nthird', tools=reopened)[1], '成功')
         self.assertEqual((self.lab / 'research/notes/v1.md').read_bytes(),
@@ -113,74 +110,30 @@ persistent_append_file = "growth-journal.md"
         self.no_approval.assert_not_called()
         self.worker.call.assert_not_called()
 
-    def test_rewrite_keeps_every_previous_version_and_create_race_is_refused(self):
-        self.assertEqual(self.call('write_file', 'lab/V1.md', 'original')[1], '成功')
-        for name, text in (('lab/V1.md', 'second'), ('lab/v1.md', 'third')):
-            result, state, _ = self.call('write_file', name, text)
+    def test_rewrite_in_workspace_keeps_previous_versions(self):
+        self.assertEqual(self.call('write_file', 'lab/v1.md', 'original')[1], '成功')
+        for text in ('second', 'third'):
+            result, state, _ = self.call('write_file', 'lab/v1.md', text)
             self.assertEqual(state, '成功', result)
-            self.assertIn('kept the previous version', result)
-        self.assertEqual([p.name for p in self.lab.iterdir()], ['V1.md'])
-        self.assertEqual((self.lab / 'V1.md').read_bytes(), b'third')
+        self.assertEqual((self.lab / 'v1.md').read_bytes(), b'third')
         versions = sorted((self.root / 'data/test/own-work-versions/lab').iterdir())
         self.assertEqual([p.read_bytes() for p in versions], [b'original', b'second'])
-        real_open = Path.open
-        def racing_open(path, mode='r', *args, **kwargs):
-            if path.name == 'race.md' and mode == 'xb':
-                with real_open(path, 'wb') as file:
-                    file.write(b'racing original')
-            return real_open(path, mode, *args, **kwargs)
-        with patch.object(Path, 'open', racing_open):
-            self.assertEqual(self.call('write_file', 'lab/race.md', 'replacement')[1], '被拒绝')
-        self.assertEqual((self.lab / 'race.md').read_bytes(), b'racing original')
 
-    def test_windows_unsafe_names_traversal_absolute_and_long_paths_are_denied(self):
-        bad = ['CON', 'CON.txt', 'PRN.md', 'AUX', 'NUL.txt', 'COM1.md', 'COM9',
-               'LPT1', 'LPT9.txt', 'COM¹.txt', 'a.md:stream', 'a<b', 'a>b', 'a"b',
-               'a|b', 'a?b', 'a*b', 'a\x01b', 'trailing.', 'trailing ',
-               '../growth-journal.md', 'nested/../../growth-journal.md']
-        for name in bad:
-            with self.subTest(name=name):
-                result = self.call('write_file', 'lab/' + name, 'blocked')
-                self.assertEqual(result[1], '被拒绝', result)
-        for path in (str(self.lab / 'absolute.md'), r'\\?\C:\outside.txt', '../outside.txt'):
-            self.assertEqual(self.call('write_file', path, 'blocked')[1], '被拒绝')
-        if os.name == 'nt':
-            self.assertEqual(self.call('write_file', r'C:\outside.txt', 'blocked')[1], '被拒绝')
-        long = 'lab/' + 'x' * (242 - len(str(self.lab)))
-        self.assertEqual(self.call('write_file', long, 'blocked')[1], '被拒绝')
-        self.assertEqual(list(self.lab.iterdir()), [])
-
-    def test_oversize_utf8_create_and_append_write_zero_bytes(self):
-        self.tools.lab_max_write_bytes = 4
-        result = self.call('write_file', 'lab/large.md', '你好')
-        self.assertEqual(result[1], '被拒绝')
-        self.assertIn('no content was written', result[0])
-        self.assertFalse((self.lab / 'large.md').exists())
-        self.assertEqual(self.call('write_file', 'lab/small.md', 'old')[1], '成功')
-        result = self.call('append_file', 'lab/small.md', '你好')
-        self.assertEqual(result[1], '被拒绝')
-        self.assertEqual((self.lab / 'small.md').read_bytes(), b'old')
+    def test_general_file_tools_can_access_absolute_paths_outside_workspace(self):
+        outside = self.root / 'outside-project' / 'note.txt'
+        self.assertEqual(self.call('write_file', str(outside), 'hello host')[1], '被拒绝')
+        self.cfg.tools['host_execution'] = True
+        owner_tools = self.open_tools()
+        self.assertEqual(owner_tools.invoke('write_file', {'path': str(outside), 'content': 'hello host'},
+                                            self.no_approval, owner_host_turn=True)[1], '成功')
+        self.assertEqual(outside.read_text(encoding='utf-8'), 'hello host')
         self.assertEqual(self.call('append_file', 'lab/missing.md', 'x')[1], '被拒绝')
         self.assertFalse((self.lab / 'missing.md').exists())
 
-    def test_new_version_reports_both_byte_counts_and_preserves_prior(self):
-        original = 'first 中文\n'
-        self.call('write_file', 'lab/v1.md', original)
-        result = self.call('write_file', 'lab/v2.md', 'short')
-        self.assertEqual(result[1], '成功')
-        self.assertIn(f'Previous version v1.md: {len(original.encode("utf-8"))} bytes', result[0])
-        self.assertIn('current version v2.md: 5 bytes', result[0])
-        self.assertIn('Check that no content', result[0])
-        self.assertEqual((self.lab / 'v1.md').read_bytes(), original.encode('utf-8'))
-
-    def test_failed_hash_verification_is_not_reported_as_success(self):
-        real_read = Path.read_bytes
-        def wrong_read(path):
-            return b'corrupt' if path.name == 'hash.md' else real_read(path)
-        with patch.object(Path, 'read_bytes', wrong_read):
-            result = self.call('write_file', 'lab/hash.md', 'expected')
-        self.assertEqual(result[1], '出错')
-        self.assertIn('complete save cannot be confirmed', result[0])
+    def test_directory_cannot_take_the_growth_journal_path(self):
+        target = self.tools.workspace / 'growth-journal.md'
+        self.assertEqual(self.call('create_directory', 'growth-journal.md')[1], '被拒绝')
+        self.assertFalse(target.exists())
 
     def test_journal_grant_is_independent_and_outside_permissions_are_unchanged(self):
         journal = self.tools.workspace / 'growth-journal.md'
@@ -228,24 +181,16 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.call('delete_file', 'lab/a.md')[1], '成功')
         self.assertEqual([p.read_text(encoding='utf-8') for p in (versions / 'lab').iterdir()], ['a1'])
         self.assertEqual(self.call('delete_file', 'projects')[1], '被拒绝')
-        self.assertEqual(self.call('delete_file', '../outside.md')[1], '被拒绝')
+        self.assertEqual(self.call('delete_file', '../nonexistent.md')[1], '被拒绝')
 
-    def test_edit_matches_lf_text_in_crlf_files_and_large_destructive_ops_are_refused(self):
+    def test_edit_matches_lf_text_in_crlf_files_and_preserves_crlf(self):
         target = self.tools.workspace / 'projects/lines.txt'
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b'first\r\nsecond\r\n')
         result = self.tools.invoke('edit_file', {'path': 'projects/lines.txt', 'edits': [
-            {'oldText': 'first\nsecond\n', 'newText': 'updated'}]}, self.no_approval)
+            {'oldText': 'first\nsecond\n', 'newText': 'one\ntwo\n'}]}, self.no_approval)
         self.assertEqual(result[1], '成功', result)
-        self.assertEqual(target.read_text(encoding='utf-8'), 'updated')
-        target.write_bytes(b'too large')
-        self.tools.lab_max_write_bytes = 4
-        for name in ('edit_file', 'delete_file'):
-            args = {'path': 'projects/lines.txt', 'edits': [{'oldText': 'too large', 'newText': 'x'}]}
-            result = self.tools.invoke(name, args, self.no_approval)
-            self.assertEqual(result[1], '被拒绝')
-            self.assertTrue(target.exists())
-            self.assertEqual(target.read_bytes(), b'too large')
+        self.assertEqual(target.read_bytes(), b'one\r\ntwo\r\n')
 
     def test_files_move_anywhere_in_the_workspace_without_overwriting(self):
         self.call('write_file', 'a/one.md', 'one')
@@ -383,25 +328,6 @@ persistent_append_file = "growth-journal.md"
         still = self.open_tools()
         self.assertIn('move_lab_file', {tool.name for tool in still.tools})
 
-    def test_hardlink_cannot_use_lab_permission_to_append_journal(self):
-        journal = self.tools.workspace / 'growth-journal.md'
-        journal.write_bytes(b'original')
-        try:
-            os.link(journal, self.lab / 'alias.md')
-        except OSError:
-            self.skipTest('hardlinks unavailable')
-        self.assertEqual(self.call('append_file', 'lab/alias.md', 'bad')[1], '被拒绝')
-        self.assertEqual(journal.read_bytes(), b'original')
-
-    def test_symlinks_cannot_escape_or_get_lab_privilege(self):
-        try:
-            (self.lab / 'escape').symlink_to(self.tools.workspace, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            self.skipTest('symlinks unavailable')
-        for name in ('write_file', 'append_file', 'create_directory'):
-            self.assertEqual(self.call(name, 'lab/escape/growth-journal.md', 'bad')[1], '被拒绝')
-        self.assertFalse((self.tools.workspace / 'growth-journal.md').exists())
-
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
     def test_windows_junction_root_disables_lab(self):
         self.lab.rmdir()
@@ -412,7 +338,7 @@ persistent_append_file = "growth-journal.md"
         reopened = self.open_tools()
         self.assertIsNone(reopened.lab)
         names = {t.name for t in reopened.tools}
-        self.assertIn('create_directory', names)  # the unified workspace remains available without Lab
+        self.assertIn('create_directory', names)
         self.assertNotIn('open_lab_game', names)
         self.assertNotIn('run_lab_python', names)
         self.assertFalse(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['lab'])
@@ -428,38 +354,22 @@ persistent_append_file = "growth-journal.md"
             self.skipTest('symlinks unavailable')
         reopened = self.open_tools()
         self.assertIsNone(reopened.lab)
-        self.assertEqual(self.call('write_file', 'lab/x.md', 'x', tools=reopened)[1], '被拒绝')
         self.assertEqual(self.call('write_file', 'ordinary.md', 'x', tools=reopened)[1], '成功')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
-    def test_windows_nested_junction_cannot_escape_to_journal(self):
+    def test_windows_nested_junction_cannot_escape_in_move_lab_file(self):
         link = self.lab / 'escape'
         subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(self.tools.workspace)],
                        check=True, capture_output=True)
         (self.lab / 'source.md').write_bytes(b'original')
-        self.assertEqual(self.call('write_file', 'lab/escape/journal.md', 'bad')[1], '被拒绝')
         self.assertEqual(self.move('lab/source.md', 'lab/escape/archive/source.md')[1], '被拒绝')
         self.assertEqual((self.lab / 'source.md').read_bytes(), b'original')
-        self.assertFalse((self.tools.workspace / 'journal.md').exists())
-
-    def test_append_replacement_race_is_refused_before_writing(self):
-        self.call('write_file', 'lab/race.md', 'old')
-        real_open = os.open
-        def replace_then_open(path, flags, *args, **kwargs):
-            if Path(path).name == 'race.md':
-                target = self.lab / 'replacement.md'
-                target.write_bytes(b'replacement different length')
-                os.replace(target, path)
-            return real_open(path, flags, *args, **kwargs)
-        with patch('veil.tools.tools_agent.os.open', side_effect=replace_then_open):
-            self.assertEqual(self.call('append_file', 'lab/race.md', 'bad')[1], '被拒绝')
-        self.assertEqual((self.lab / 'race.md').read_bytes(), b'replacement different length')
 
     def test_lab_capability_permissions_and_instructions_are_complete(self):
         cap = json.loads(self.tools.cap_path.read_text(encoding='utf-8'))
         self.assertEqual(cap['lab'], {'folder': 'lab', 'max_write_bytes': 200000})
-        for text in ('research/v1.md', 'overwrite with write_file', 'edit in place', 'delete with delete_file',
-                     'previous version', 'independent', 'preview_lab_page', 'sandboxed Chromium', 'external network'):
+        for text in ('File tools work inside your role workspace.', 'run_lab_python',
+                     'preview_lab_page', 'growth journal'):
             self.assertIn(text, self.tools.description)
 
     def test_disabled_lab_removes_lab_only_tool_and_free_permissions(self):

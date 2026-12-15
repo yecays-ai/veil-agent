@@ -12,7 +12,6 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.brain.storage import brain_events, brain_writer, veil_brain
@@ -287,9 +286,23 @@ class P7S5GrowthLoopTestBase(unittest.TestCase):
         store = Store(self.root / "data")
         budget = Budget(store, daily=Decimal("10"), monthly=Decimal("300"))
         worker = _LocalFilesystemWorker(store.root / self.role / "workspace", fail_reads=fail_reads)
-        with patch("veil.tools.tools_agent.shutil.which", return_value="/fake/node"), \
-                patch("veil.tools.tools_agent._McpWorker", return_value=worker):
-            files = FilesystemTools(self.root, cfg, store)
+        files = FilesystemTools(self.root, cfg, store)
+        real_invoke = files.invoke
+
+        def tracked_invoke(name, args, approval=input, *, should_stop=None):
+            if name == "read_text_file":
+                if fail_reads:
+                    return "The tool failed. Check the target state before retrying.", "出错", str((args or {}).get("path", name))
+                result, state, summary = real_invoke(name, args, approval, should_stop=should_stop)
+                if state == "成功":
+                    path = Path(str((args or {}).get("path") or ""))
+                    if not path.is_absolute():
+                        path = files.workspace / path
+                    worker.reads.append({"path": path.resolve(), "text": result})
+                return result, state, summary
+            return real_invoke(name, args, approval, should_stop=should_stop)
+
+        files.invoke = tracked_invoke
         self.assertIn("read_text_file", {tool.name for tool in files.tools},
                       "the real FilesystemTools executor must expose its read-only file tools")
         for relative, content in (workspace_files or {}).items():

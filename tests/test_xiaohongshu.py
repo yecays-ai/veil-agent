@@ -512,12 +512,7 @@ class XiaohongshuTests(unittest.TestCase):
                                'folder': 'data/peter/workspace'}, web=self.cfg.web,
                         autonomy={'interval_minutes': 90, 'daily_max_runs': 12,
                                   'daily_budget_cny': Decimal('3'), 'min_alarm_gap_minutes': 15})
-        with patch('veil.tools.tools_agent.shutil.which', return_value='fake-node'), patch(
-                'veil.tools.tools_agent._McpWorker', return_value=SimpleNamespace(tools=[SimpleNamespace(
-                    name='write_file', description='Write a file', inputSchema={'type': 'object', 'properties': {
-                        'path': {'type': 'string'}, 'content': {'type': 'string'}}, 'required': ['path', 'content']})],
-                    close=lambda: None)):
-            manager = FilesystemTools(self.root, cfg, store)
+        manager = FilesystemTools(self.root, cfg, store)
         self.addCleanup(manager.__exit__, None)
         manager.xiaohongshu_tools = self.tools
         self.assertNotIn('xiaohongshu', [tool.name for tool in manager.tools])

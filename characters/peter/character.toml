@@ -97,6 +97,7 @@ enabled = true
 # weight_keyword = 0.35
 
 [tools]
+host_execution = true
 max_output_tokens = 4096
 persistent_append_file = "growth-journal.md"
 lab = "lab"

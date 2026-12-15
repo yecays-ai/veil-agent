@@ -1,0 +1,523 @@
+"""Host command execution, real-path file tools, process-tree cleanup and direct task permissions."""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from veil.brain.memory_native import NativeMemoryTools, ToolSet
+from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.tools.host_execution import (
+    DEFAULT_MAX_RESULT_BYTES,
+    HOST_COMMAND_TOOL_NAME,
+    build_shell_command,
+    format_command_result,
+    host_process_kwargs,
+    invoke_host_file_tool,
+    invoke_run_command,
+    run_host_command,
+    start_host_process,
+    terminate_process_tree,
+)
+from veil.tools.tools_agent import FilesystemTools
+
+
+def _spawn_grandchild_writer_command(child_script: Path) -> str:
+    py = sys.executable
+    if os.name == 'nt':
+        return (
+            f'& "{py}" -c "import subprocess, sys; '
+            f'p = subprocess.Popen([sys.executable, r\'{child_script}\']); p.wait()"'
+        )
+    return (
+        f'"{py}" -c "import subprocess, sys; '
+        f'p = subprocess.Popen([sys.executable, {str(child_script)!r}]); p.wait()"'
+    )
+
+
+class HostCommandExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+
+    def test_shell_command_runs_in_cwd_with_utf8_and_nonzero_exit(self):
+        project = self.root / '中文项目'
+        project.mkdir()
+        py = sys.executable
+        ok_cmd = f'& "{py}" -c "import os; print(\'你好-\' + os.path.basename(os.getcwd()))"' if os.name == 'nt' else (
+            f'"{py}" -c "import os; print(\'你好-\' + os.path.basename(os.getcwd()))"'
+        )
+        ok = run_host_command(ok_cmd, cwd=project, timeout=15)
+        self.assertEqual(ok.exit_code, 0, ok)
+        self.assertIn('你好-中文项目', ok.stdout)
+        text, state = format_command_result(ok)
+        self.assertEqual(state, '成功')
+        self.assertIn('exit_code: 0', text)
+        self.assertIn(str(project), text)
+
+        fail_cmd = (
+            f'& "{py}" -c "import sys; print(\'out-line\'); print(\'err-boom\', file=sys.stderr); sys.exit(7)"'
+            if os.name == 'nt'
+            else f'"{py}" -c "import sys; print(\'out-line\'); print(\'err-boom\', file=sys.stderr); sys.exit(7)"'
+        )
+        failed = run_host_command(fail_cmd, cwd=project, timeout=15)
+        self.assertEqual(failed.exit_code, 7, failed)
+        self.assertIn('out-line', failed.stdout)
+        self.assertIn('err-boom', failed.stderr)
+        fail_text, fail_state = format_command_result(failed)
+        self.assertEqual(fail_state, '出错')
+        self.assertIn('exit_code: 7', fail_text)
+        self.assertIn('err-boom', fail_text)
+
+    @unittest.skipUnless(os.name == 'nt', 'PowerShell exit status')
+    def test_successful_powershell_fallback_does_not_return_stale_native_failure(self):
+        cmd = f'& "{sys.executable}" -c "raise SystemExit(7)"; Write-Output "recovered"'
+        result = run_host_command(cmd, cwd=self.root, timeout=15)
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertIn('recovered', result.stdout)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows process job')
+    def test_job_assignment_failure_does_not_run_user_command(self):
+        marker = self.root / 'started.txt'
+        with unittest.mock.patch('veil.tools.host_execution._WinJobObject.assign', return_value=False):
+            result = run_host_command(f'Set-Content -LiteralPath "{marker}" -Value started', cwd=self.root)
+        self.assertFalse(marker.exists())
+        self.assertIsNone(result.exit_code)
+        self.assertIn('command was not run', result.error)
+
+    def test_long_output_truncates_within_budget_and_keeps_tail_error(self):
+        py = sys.executable
+        cmd = (
+            f'& "{py}" -c "print(\'HEAD-START\'); print(\'x\' * 25000); print(\'TAIL-ERROR-SUMMARY\')"'
+            if os.name == 'nt'
+            else f'"{py}" -c "print(\'HEAD-START\'); print(\'x\' * 25000); print(\'TAIL-ERROR-SUMMARY\')"'
+        )
+        result = run_host_command(cmd, cwd=self.root, timeout=15)
+        self.assertEqual(result.exit_code, 0)
+        text, state = format_command_result(result, max_result_bytes=1200)
+        self.assertEqual(state, '成功')
+        self.assertLessEqual(len(text.encode('utf-8')), 1400)
+        self.assertIn('HEAD-START', text)
+        self.assertIn('TAIL-ERROR-SUMMARY', text)
+        self.assertIn('truncated', text)
+
+    def test_stopped_before_launch_does_not_report_terminating_a_process(self):
+        text, state, _ = invoke_run_command(self.root, {'command': 'echo ok'}, should_stop=lambda: True)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('command not started', text)
+        self.assertNotIn('terminated', text)
+
+    def test_missing_cwd_returns_real_error_without_fallback(self):
+        missing = self.root / 'does-not-exist'
+        text, state, _ = invoke_run_command(self.root, {'command': 'echo hi', 'cwd': str(missing)})
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('does not exist', text)
+        self.assertEqual(invoke_run_command(self.root, {'command': 'echo ok'})[1], '成功')
+
+    def _child_command(self, *, wait=True):
+        ready = self.root / 'child-ready'
+        writer = self.root / 'child.py'
+        writer.write_text(
+            f'import os, time\nfrom pathlib import Path\n'
+            f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
+            'time.sleep(60)\n', encoding='utf-8')
+        command = _spawn_grandchild_writer_command(writer)
+        if not wait:
+            command = command.replace('; p.wait()', '')
+        return ready, command
+
+    def _assert_child_exited(self, ready):
+        self.assertTrue(ready.exists(), 'child never started')
+        pid = int(ready.read_text(encoding='ascii'))
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            if not handle:
+                self.assertEqual(ctypes.get_last_error(), 87, 'could not verify process exit')
+                return
+            try:
+                self.assertEqual(kernel.WaitForSingleObject(handle, 3000), 0, f'child {pid} did not exit')
+            finally:
+                kernel.CloseHandle(handle)
+        else:
+            # A reparented child can remain a zombie in CI; it cannot execute.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                    stat_file = Path(f'/proc/{pid}/stat')
+                    if sys.platform.startswith('linux') and stat_file.read_text().rsplit(')', 1)[1].strip().startswith('Z'):
+                        return
+                except (ProcessLookupError, FileNotFoundError):
+                    return
+                time.sleep(0.02)
+            self.fail(f'child {pid} was still running')
+
+    def test_timeout_kills_entire_process_tree(self):
+        ready, cmd = self._child_command()
+        result = run_host_command(cmd, cwd=self.root, timeout=4)
+        self.assertTrue(result.timed_out, result)
+        self.assertIsNone(result.exit_code)
+        self._assert_child_exited(ready)
+        self.assertIn('timed_out', format_command_result(result)[0])
+
+    def test_manual_stop_kills_entire_process_tree(self):
+        ready, cmd = self._child_command()
+        result = run_host_command(cmd, cwd=self.root, timeout=15,
+                                  should_stop=lambda: ready.exists() and ready.stat().st_size > 0)
+        self.assertTrue(result.stopped, result)
+        self.assertIsNone(result.exit_code)
+        self._assert_child_exited(ready)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX pipe lifetime tested separately from Windows Job Objects')
+    def test_exited_shell_is_timed_out_while_child_still_holds_pipe(self):
+        ready, cmd = self._child_command(wait=False)
+        result = run_host_command(cmd, cwd=self.root, timeout=2)
+        self.assertTrue(result.timed_out, result)
+        self._assert_child_exited(ready)
+
+    def test_reusable_process_primitives_for_background_jobs(self):
+        self.assertIsInstance(build_shell_command('echo ok'), list)
+        self.assertEqual(host_process_kwargs(cwd=self.root)['cwd'], str(self.root))
+        ready, cmd = self._child_command()
+        proc, job = start_host_process(cmd, cwd=self.root)
+        try:
+            deadline = time.monotonic() + 12
+            while (not ready.exists() or not ready.stat().st_size) and time.monotonic() < deadline:
+                time.sleep(0.02)
+        finally:
+            terminate_process_tree(proc, job_handle=job)
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+        self.assertIsNotNone(proc.poll())
+        self._assert_child_exited(ready)
+
+
+class RealHostFileToolsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.workspace = self.root / 'data' / 'test' / 'workspace'
+        self.workspace.mkdir(parents=True)
+        self.external = self.root / '真实外部项目'
+        self.external.mkdir()
+
+    def test_real_path_crud_outside_workspace_with_chinese_names_and_zero_approval(self):
+        store = Store(self.root / 'data')
+        cfg = SimpleNamespace(
+            id='test', user_name='Lan',
+            tools={'enabled': True, 'host_execution': True, 'folder': 'data/test/workspace', 'max_steps': 6,
+                   'max_result_bytes': DEFAULT_MAX_RESULT_BYTES},
+        )
+        tools = FilesystemTools(self.root, cfg, store)
+        no_approval = Mock(side_effect=AssertionError('ordinary host file operations must not prompt'))
+
+        target = self.external / '子目录' / '说明.txt'
+        self.assertEqual(tools.invoke('write_file', {'path': str(target), 'content': '第一行\n旧值\n'}, no_approval, owner_host_turn=True)[1], '成功')
+        self.assertTrue(target.is_file())
+
+        listed, state, _ = tools.invoke('list_directory', {'path': str(target.parent)}, no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        self.assertIn('[FILE] 说明.txt', listed)
+
+        found, state, _ = tools.invoke('search_files', {'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        self.assertIn('说明.txt', found)
+
+        read_out, state, _ = tools.invoke('read_text_file', {'path': str(target)}, no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        self.assertEqual(read_out, '第一行\n旧值\n')
+
+        edit_out, state, _ = tools.invoke('edit_file', {
+            'path': str(target),
+            'edits': [{'oldText': '旧值', 'newText': '新值'}],
+        }, no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功', edit_out)
+        self.assertEqual(target.read_text(encoding='utf-8'), '第一行\n新值\n')
+
+        info_out, state, _ = tools.invoke('get_file_info', {'path': str(target)}, no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        self.assertIn('type: file', info_out)
+
+        del_out, state, _ = tools.invoke('delete_file', {'path': str(target)}, no_approval, owner_host_turn=True)
+        self.assertEqual(state, '成功', del_out)
+        self.assertFalse(target.exists())
+        no_approval.assert_not_called()
+
+    def test_delete_file_removes_link_not_its_original(self):
+        original = self.external / 'original.txt'
+        original.write_text('keep me', encoding='utf-8')
+        link = self.workspace / 'link.txt'
+        try:
+            link.symlink_to(original)
+        except OSError as exc:
+            if os.name == 'nt' and getattr(exc, 'winerror', None) == 1314:
+                self.skipTest('Windows account cannot create symbolic links')
+            raise
+        result = invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(link)})
+        self.assertEqual(result[1], '成功', result)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(original.read_text(encoding='utf-8'), 'keep me')
+
+    def test_batch_read_with_no_files_read_returns_error(self):
+        result = invoke_host_file_tool(self.workspace, 'read_multiple_files', {
+            'paths': [str(self.external / 'missing.txt')],
+        })
+        self.assertEqual(result[1], '出错', result)
+        self.assertIn('missing.txt', result[0])
+
+    def test_edit_rejects_non_boolean_dry_run_without_writing(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'first')
+        result = invoke_host_file_tool(self.workspace, 'edit_file', {
+            'path': str(path), 'dryRun': 'true',
+            'edits': [{'oldText': 'first', 'newText': 'second'}],
+        })
+        self.assertIn('dryRun must be a boolean', result[0])
+        self.assertEqual(path.read_bytes(), b'first')
+
+    def test_changed_target_during_backup_is_not_deleted(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'first')
+        result = invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(path)},
+                                       version_hook=lambda target, old: target.write_bytes(b'new original'))
+        self.assertIn('File changed', result[0])
+        self.assertEqual(path.read_bytes(), b'new original')
+
+    def test_backup_failure_never_removes_the_original(self):
+        store = Store(self.root / 'data')
+        cfg = SimpleNamespace(id='test', user_name='Lan',
+                              tools={'enabled': True, 'folder': 'data/test/workspace'})
+        tools = FilesystemTools(self.root, cfg, store)
+        path = self.workspace / 'draft.txt'
+        path.write_bytes(b'original')
+        with unittest.mock.patch('veil.tools.tools_agent.keep_previous_version', side_effect=OSError('backup failed')):
+            result = tools.invoke('delete_file', {'path': str(path)})
+        self.assertIn('backup failed', result[0])
+        self.assertEqual(path.read_bytes(), b'original')
+
+    def test_new_file_preserves_user_create_at_commit(self):
+        path = self.external / 'draft.txt'
+        commit = os.rename if os.name == 'nt' else os.link
+
+        def user_saves_before_commit(temp, target):
+            path.write_bytes(b'user draft')
+            return commit(temp, target)
+
+        with unittest.mock.patch.object(os, commit.__name__, side_effect=user_saves_before_commit):
+            result = invoke_host_file_tool(self.workspace, 'write_file', {'path': str(path), 'content': 'Peter draft'})
+        self.assertNotEqual(result[1], '成功')
+        self.assertEqual(path.read_bytes(), b'user draft')
+
+    def test_append_does_not_follow_a_replacement_at_open(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'old')
+        open_fd = os.open
+
+        def replacement_before_open(target, flags):
+            path.rename(path.with_suffix('.old'))
+            path.write_bytes(b'user draft')
+            return open_fd(target, flags)
+
+        with unittest.mock.patch.object(os, 'open', side_effect=replacement_before_open):
+            result = invoke_host_file_tool(self.workspace, 'append_file', {'path': str(path), 'content': ' more'})
+        self.assertEqual(result[1], '被拒绝', result)
+        self.assertEqual(path.read_bytes(), b'user draft')
+        self.assertEqual(path.with_suffix('.old').read_bytes(), b'old')
+
+    def test_ambiguous_overlapping_edit_leaves_source_untouched(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'aaa\n')
+        result = invoke_host_file_tool(self.workspace, 'edit_file', {'path': str(path),
+                                      'edits': [{'oldText': 'aa', 'newText': 'b'}]})
+        self.assertEqual(result[1], '被拒绝', result)
+        self.assertEqual(path.read_bytes(), b'aaa\n')
+
+    def test_edit_starting_at_a_newline_counts_each_line_break_once(self):
+        path = self.external / 'draft.txt'
+        edits = [{'oldText': '\nsecond', 'newText': '\nchanged'}]
+        for sep in (b'\r\n', b'\n'):
+            with self.subTest(sep=sep):
+                path.write_bytes(sep.join((b'first', b'second')))
+                result = invoke_host_file_tool(self.workspace, 'edit_file',
+                                               {'path': str(path), 'edits': edits})
+                self.assertEqual(path.read_bytes(), sep.join((b'first', b'changed')), result)
+        duplicate = b'first\r\nsecond\nsecond'
+        path.write_bytes(duplicate)
+        result = invoke_host_file_tool(self.workspace, 'edit_file', {'path': str(path), 'edits': edits})
+        self.assertIn('must match exactly one place', result[0])
+        self.assertEqual(path.read_bytes(), duplicate)
+
+    def test_edit_preserves_untouched_mixed_line_endings(self):
+        path = self.external / 'mixed.txt'
+        path.write_bytes(b'a\r\nb\nc\r\n')
+        invoke_host_file_tool(self.workspace, 'edit_file', {'path': str(path),
+                              'edits': [{'oldText': 'c', 'newText': 'C'}]})
+        self.assertEqual(path.read_bytes(), b'a\r\nb\nC\r\n')
+
+    def test_file_errors_are_not_masked_as_success(self):
+        missing = self.external / 'missing.py'
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'read_text_file', {'path': str(missing)})[1], '出错')
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(missing)})[1], '出错')
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'delete_file', {'path': str(self.external)})[1], '被拒绝')
+        self.assertEqual(invoke_host_file_tool(self.workspace, 'list_directory', {'path': str(missing)})[1], '出错')
+
+
+class HostChatLoopIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / 'characters' / 'peter').mkdir(parents=True)
+        (self.root / 'persona').mkdir()
+        (self.root / 'persona' / 'peter.md').write_text('Test persona', encoding='utf-8')
+        (self.root / 'characters' / 'peter' / 'character.toml').write_text('''name = "Peter"
+user_name = "Lan"
+provider = "fake"
+persona = "persona/peter.md"
+max_output_tokens = 200
+[providers.fake]
+model = "fake"
+base_url = "https://example.invalid/v1"
+api_key_env = "FAKE_KEY"
+max_input_tokens = 65536
+input_cny_per_million = "2"
+cached_input_cny_per_million = "1"
+output_cny_per_million = "8"
+[tools]
+enabled = true
+host_execution = true
+max_steps = 10
+max_result_bytes = 8192
+tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "desktop_files", "other"]
+''', encoding='utf-8')
+        self.cfg = load_character(self.root, 'peter')
+        self.store = Store(self.root / 'data')
+        self.tools = FilesystemTools(self.root, self.cfg, self.store)
+
+    def test_non_owner_turns_do_not_advertise_shell(self):
+        seen = []
+
+        def model(_messages, **kwargs):
+            seen.append({tool['function']['name'] for tool in kwargs.get('tools') or []})
+            return SimpleNamespace(content='Noted.', tool_calls=[], reasoning_content=''), 100, 20, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, output=lambda *_: None)
+        chat.send('Calendar reminder', persist_user=False, system_event=True)
+        chat.send('Autonomous wake', autonomy=True, persist_user=False)
+        self.assertEqual(len(seen), 2)
+        for offered in seen:
+            self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
+            self.assertIn('read_text_file', offered)
+
+    def test_workspace_tools_still_work_in_restricted_contexts(self):
+        target = self.tools.workspace / 'own.txt'
+        target.write_text('workspace note', encoding='utf-8')
+        output, state, _ = self.tools.invoke('read_text_file', {'paths': ['own.txt']})
+        self.assertEqual(state, '成功')
+        self.assertIn('workspace note', output)
+        self.assertEqual(self.tools.invoke(HOST_COMMAND_TOOL_NAME, {'command': 'echo harmless'})[1], '被拒绝')
+        self.cfg.tools['host_execution'] = False
+        restricted_tools = FilesystemTools(self.root, self.cfg, self.store)
+        self.assertNotIn(HOST_COMMAND_TOOL_NAME, {tool.name for tool in restricted_tools.tools})
+        sibling_doc = self.root / 'data' / 'another-role' / 'note.txt'
+        sibling_doc.parent.mkdir()
+        sibling_doc.write_text('separate-role fixture', encoding='utf-8')
+        for tools, owner_turn in [(restricted_tools, True), (self.tools, False), (self.tools, True)]:
+            receipt, state, _ = tools.invoke('read_text_file', {'path': str(sibling_doc)}, owner_host_turn=owner_turn)
+            self.assertEqual(state, '被拒绝', receipt)
+            self.assertNotIn('separate-role fixture', receipt)
+
+    def test_workspace_large_file_is_kept_when_backup_cannot_be_taken(self):
+        path = self.tools.workspace / 'draft.txt'
+        self.tools.lab_max_write_bytes = 4
+        path.write_bytes(b'user draft')
+        for tool, args in [
+            ('write_file', {'content': 'replacement'}),
+            ('edit_file', {'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
+            ('delete_file', {}),
+        ]:
+            result = self.tools.invoke(tool, {'path': 'draft.txt', **args})
+            self.assertEqual(result[1], '被拒绝', result)
+            self.assertEqual(path.read_bytes(), b'user draft')
+
+    def test_first_request_exposes_host_tools_and_fixes_external_project_without_approval(self):
+        project = self.root / 'ext-repo'
+        project.mkdir()
+        (project / 'calc.py').write_text('def add(a, b):\n    return a - b\n', encoding='utf-8')
+        (project / 'test_calc.py').write_text(
+            'import unittest\nfrom calc import add\n'
+            'class T(unittest.TestCase):\n'
+            '    def test_add(self):\n'
+            '        self.assertEqual(add(2, 3), 5)\n',
+            encoding='utf-8',
+        )
+        py = sys.executable
+        run_tests_cmd = f'& "{py}" -m unittest test_calc.py' if os.name == 'nt' else f'"{py}" -m unittest test_calc.py'
+
+        actions = [
+            (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project / 'bad-cwd')}),
+            (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
+            ('edit_file', {'path': str(project / 'calc.py'), 'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}]}),
+            (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
+        ]
+        seen_schemas = []
+        seen_tool_results = []
+
+        def model(messages, **kwargs):
+            idx = len(seen_schemas)
+            seen_schemas.append({t['function']['name'] for t in kwargs.get('tools') or []})
+            if idx > 0:
+                seen_tool_results.append(messages[-1]['content'])
+            if idx < len(actions):
+                name, args = actions[idx]
+                call = SimpleNamespace(
+                    id=f'c{idx}', type='function',
+                    function=SimpleNamespace(name=name, arguments=json.dumps(args)),
+                )
+                payload = {
+                    'role': 'assistant', 'content': None,
+                    'tool_calls': [{'id': call.id, 'type': 'function', 'function': {
+                        'name': call.function.name, 'arguments': call.function.arguments}}],
+                }
+                return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='', model_dump=lambda **kw: payload), 100, 20, 0
+            return SimpleNamespace(content='Fixed add() and tests pass.', tool_calls=[], reasoning_content=''), 100, 20, 0
+
+        no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
+        budget = Budget(self.store)
+        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+                    approval=no_approval, output=lambda *_: None)
+        reply = chat.send(f'Fix the failing test in {project}')
+
+        self.assertEqual(reply, 'Fixed add() and tests pass.')
+        self.assertLessEqual(
+            {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file'},
+            seen_schemas[0],
+        )
+        self.assertIn('Working directory does not exist', seen_tool_results[0])
+        self.assertIn('exit_code: 1', seen_tool_results[1])
+        self.assertIn('AssertionError', seen_tool_results[1])
+        self.assertIn('exit_code: 0', seen_tool_results[3])
+        self.assertIn('return a + b', (project / 'calc.py').read_text(encoding='utf-8'))
+        no_approval.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

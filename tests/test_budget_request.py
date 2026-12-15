@@ -180,9 +180,11 @@ class PermissionMergeTests(unittest.TestCase):
         self.assertEqual(tool_policy('desktop_read_image'), 'desktop_file_read')
         self.assertEqual(tool_policy('desktop_create_file'), 'desktop_create')
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
-        # Permission semantics that are not a desktop bucket stay exactly as before.
-        self.assertEqual(tool_policy('write_file'), 'ask')
-        self.assertEqual(tool_policy('edit_file'), 'workspace')
+        # General host command and real-path file tools run directly; Lab stays scoped.
+        self.assertEqual(tool_policy('run_command'), 'allow')
+        self.assertEqual(tool_policy('write_file'), 'allow')
+        self.assertEqual(tool_policy('edit_file'), 'allow')
+        self.assertEqual(tool_policy('delete_file'), 'allow')
         self.assertEqual(tool_policy('run_lab_python'), 'lab')
         self.assertIn('request_approval', AUTONOMY_DIRECT)
         self.assertIn('request_approval', tool_groups.ALWAYS_ON)

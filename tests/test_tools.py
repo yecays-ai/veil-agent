@@ -83,31 +83,38 @@ class ToolPolicyTests(unittest.TestCase):
         names = {item['function']['name'] for item in result}
         self.assertEqual(names, (ALLOW | ASK | LAB_ONLY | OWN_WORK) - {'read_multiple_files', 'append_file'})
         self.assertEqual(tool_policy('preview_lab_page'), 'lab')
-        self.assertEqual(tool_policy('write_file'), 'ask')
-        self.assertEqual(tool_policy('edit_file'), 'workspace')
-        self.assertEqual(tool_policy('delete_file'), 'workspace')
+        self.assertEqual(tool_policy('run_command'), 'allow')
+        self.assertEqual(tool_policy('write_file'), 'allow')
+        self.assertEqual(tool_policy('edit_file'), 'allow')
+        self.assertEqual(tool_policy('delete_file'), 'allow')
+        self.assertEqual(tool_policy('move_lab_file'), 'workspace')
         self.assertEqual(tool_policy('move_file'), 'deny')
         self.assertEqual(tool_policy('unknown'), 'deny')
 
-    def test_one_read_tool_accepts_a_batch_and_rejects_out_of_scope_paths(self):
+    def test_one_read_tool_accepts_a_batch_and_reads_real_host_paths(self):
         manager = self.manager()
-        manager.client.call.return_value = 'two texts'
+        manager.cfg.tools['max_result_bytes'] = 4096
+        (self.workspace / 'one.txt').write_text('alpha', encoding='utf-8')
+        outside = self.root / 'outside.txt'
+        outside.write_text('beta', encoding='utf-8')
         names = {'read_text_file', 'read_multiple_files'}
         schemas = permitted_tools([SimpleNamespace(name=name, description='', inputSchema={
             'type': 'object', 'properties': {'path': {'type': 'string'}}})
             for name in names])
         self.assertEqual([schema['function']['name'] for schema in schemas], ['read_text_file'])
         self.assertIn('paths', schemas[0]['function']['parameters']['properties'])
-        args = {'paths': ['one.txt', 'two.txt']}
+        args = {'paths': ['one.txt', str(outside)]}
         result, state, _ = manager.invoke('read_text_file', args)
-        self.assertEqual((result, state), ('two texts', '成功'))
-        manager.client.call.assert_called_once_with('read_multiple_files', {
-            'paths': [str((self.workspace / 'one.txt').resolve()), str((self.workspace / 'two.txt').resolve())]})
-        self.assertEqual(args, {'paths': ['one.txt', 'two.txt']})
-        manager.client.call.reset_mock()
-        for args in ({'paths': ['one.txt', '../outside.txt']}, {'path': 'one.txt', 'paths': ['two.txt']}):
-            self.assertEqual(manager.invoke('read_text_file', args)[1], '被拒绝')
-        manager.client.call.assert_not_called()
+        self.assertEqual(state, '成功')
+        self.assertIn('alpha', result)
+        self.assertIn('outside workspace', result)
+        self.assertNotIn('beta', result)
+        manager.host_execution_enabled = True
+        result, state, _ = manager.invoke('read_text_file', args, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        self.assertIn('beta', result)
+        self.assertEqual(args, {'paths': ['one.txt', str(outside)]})
+        self.assertEqual(manager.invoke('read_text_file', {'path': 'one.txt', 'paths': ['one.txt']})[1], '被拒绝')
 
     def test_write_tool_appends_without_bypassing_the_journal_grant(self):
         files = self.journal_manager()
@@ -291,19 +298,17 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_journal_tools_are_offered_when_filesystem_starts(self):
         store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True,
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'host_execution': True,
             'folder': 'data/test/workspace', 'max_steps': 3,
             'max_result_bytes': 64, 'persistent_append_file': 'growth-journal.md'})
-        worker = SimpleNamespace(tools=[SimpleNamespace(name='write_file',
-            description='Write', inputSchema={})], close=Mock())
-        with patch('veil.tools.tools_agent.shutil.which', return_value='node'), \
-             patch('veil.tools.tools_agent._McpWorker', return_value=worker):
-            manager = FilesystemTools(self.root, cfg, store)
+        manager = FilesystemTools(self.root, cfg, store)
         names = {tool.name for tool in manager.tools}
-        self.assertEqual(names, {'write_file', 'append_file', 'grant_append',
-                                 'create_directory', 'move_lab_file', 'lab_file_digest', 'delete_file', 'edit_file',
-                                 'preview_lab_page', 'run_lab_python'})
-        self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)}, names - {'append_file'})
+        self.assertLessEqual({'run_command', 'list_directory', 'search_files', 'read_text_file',
+                              'write_file', 'append_file', 'grant_append', 'create_directory',
+                              'move_lab_file', 'lab_file_digest', 'delete_file', 'edit_file',
+                              'preview_lab_page', 'run_lab_python'}, names)
+        self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)},
+                         names - {'append_file', 'read_multiple_files'})
         manager.attach_game_manager(object())
         self.assertIn('open_lab_game', {tool.name for tool in manager.tools})
         self.assertEqual(manager.grant_path, self.root / 'data/test/append-grant.json')
@@ -352,17 +357,17 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertIn('target already exists', result)
         self.assertEqual(target.read_text(encoding='utf-8'), 'racing content')
 
-    def test_denied_tools_and_traversal_never_reach_server(self):
+    def test_denied_tools_are_refused_and_missing_paths_report_real_error(self):
         manager = self.manager()
         result, state, _ = manager.invoke('move_file', {'source': 'a.txt', 'destination': 'b.txt'})
         self.assertEqual(state, '被拒绝')
-        result, state, _ = manager.invoke('read_text_file', {'path': '../secret.txt'})
-        self.assertEqual(state, '被拒绝')
-        manager.client.call.assert_not_called()
+        result, state, _ = manager.invoke('read_text_file', {'path': 'missing.txt'})
+        self.assertEqual(state, '出错')
+        self.assertIn('File not found', result)
 
     def test_result_is_truncated_by_utf8_bytes(self):
         manager = self.manager()
-        manager.client.call.return_value = '你' * 40
+        (self.workspace / 'a.txt').write_text('你' * 40, encoding='utf-8')
         result, state, _ = manager.invoke('read_text_file', {'path': 'a.txt'})
         self.assertIn('已截断，共 120 字节', result)
         self.assertLessEqual(len(result.split('\n')[0].encode('utf-8')), 64)
@@ -375,29 +380,29 @@ class ToolPolicyTests(unittest.TestCase):
         manager.store = store
         manager.folder_name = 'workspace'
         manager.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-        manager._record_capabilities(['read_text_file', 'write_file'])
+        manager._record_capabilities(['run_command', 'read_text_file', 'write_file'])
         manifest = json.loads(manager.cap_path.read_text(encoding='utf-8'))
         self.assertEqual(manifest['version'], 1)
         self.assertEqual(manifest['folder'], 'workspace')
-        self.assertEqual(manifest['tools'], {'read_text_file': 'allow', 'write_file': 'ask'})
+        self.assertEqual(manifest['tools'], {'run_command': 'allow', 'read_text_file': 'allow', 'write_file': 'allow'})
         self.assertNotIn(str(self.root), json.dumps(manifest))
         self.assertIn('write_file (direct use)', FilesystemTools._description(manager, ['write_file']))
         reopened = FilesystemTools.__new__(FilesystemTools)
         reopened.cfg, reopened.store = manager.cfg, store
         reopened.folder_name, reopened.cap_path = manager.folder_name, manager.cap_path
-        reopened._record_capabilities(['read_text_file', 'write_file'])
+        reopened._record_capabilities(['run_command', 'read_text_file', 'write_file'])
         self.assertEqual(json.loads(reopened.cap_path.read_text(encoding='utf-8')), manifest)
 
-
-    def test_missing_node_disables_tools_without_blocking_chat_startup(self):
+    def test_native_host_tools_start_without_node_mcp_server(self):
         store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'folder': 'data/test/workspace',
+        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'host_execution': True, 'folder': 'data/test/workspace',
             'max_steps': 6, 'max_result_bytes': 8192})
-        with patch('veil.tools.tools_agent.shutil.which', return_value=None):
-            manager = FilesystemTools(self.root, cfg, store)
-        self.assertEqual(manager.tools, [])
+        manager = FilesystemTools(self.root, cfg, store)
+        names = {tool.name for tool in manager.tools}
+        self.assertLessEqual({'run_command', 'read_text_file', 'write_file', 'edit_file', 'delete_file', 'list_directory'}, names)
         self.assertIsNone(manager.client)
-        self.assertIn('文件工具不可用', manager.startup_notice)
+        self.assertTrue(manager.host_ready)
+        self.assertIsNone(manager.startup_notice)
         self.assertTrue((self.root / 'data' / 'test' / 'capabilities.json').exists())
 
 
