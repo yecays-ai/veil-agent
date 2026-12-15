@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.host_execution import (
     DEFAULT_MAX_RESULT_BYTES,
@@ -105,6 +106,12 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertIn('HEAD-START', text)
         self.assertIn('TAIL-ERROR-SUMMARY', text)
         self.assertIn('truncated', text)
+
+    def test_stopped_before_launch_does_not_report_terminating_a_process(self):
+        text, state, _ = invoke_run_command(self.root, {'command': 'echo ok'}, should_stop=lambda: True)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('command not started', text)
+        self.assertNotIn('terminated', text)
 
     def test_missing_cwd_returns_real_error_without_fallback(self):
         missing = self.root / 'does-not-exist'
@@ -305,6 +312,43 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertIn('backup failed', result[0])
         self.assertEqual(path.read_bytes(), b'original')
 
+    def test_new_file_preserves_user_create_at_commit(self):
+        path = self.external / 'draft.txt'
+        commit = os.rename if os.name == 'nt' else os.link
+
+        def user_saves_before_commit(temp, target):
+            path.write_bytes(b'user draft')
+            return commit(temp, target)
+
+        with unittest.mock.patch.object(os, commit.__name__, side_effect=user_saves_before_commit):
+            result = invoke_host_file_tool(self.workspace, 'write_file', {'path': str(path), 'content': 'Peter draft'})
+        self.assertNotEqual(result[1], '成功')
+        self.assertEqual(path.read_bytes(), b'user draft')
+
+    def test_append_does_not_follow_a_replacement_at_open(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'old')
+        open_fd = os.open
+
+        def replacement_before_open(target, flags):
+            path.rename(path.with_suffix('.old'))
+            path.write_bytes(b'user draft')
+            return open_fd(target, flags)
+
+        with unittest.mock.patch.object(os, 'open', side_effect=replacement_before_open):
+            result = invoke_host_file_tool(self.workspace, 'append_file', {'path': str(path), 'content': ' more'})
+        self.assertEqual(result[1], '被拒绝', result)
+        self.assertEqual(path.read_bytes(), b'user draft')
+        self.assertEqual(path.with_suffix('.old').read_bytes(), b'old')
+
+    def test_ambiguous_overlapping_edit_leaves_source_untouched(self):
+        path = self.external / 'draft.txt'
+        path.write_bytes(b'aaa\n')
+        result = invoke_host_file_tool(self.workspace, 'edit_file', {'path': str(path),
+                                      'edits': [{'oldText': 'aa', 'newText': 'b'}]})
+        self.assertEqual(result[1], '被拒绝', result)
+        self.assertEqual(path.read_bytes(), b'aaa\n')
+
     def test_edit_preserves_untouched_mixed_line_endings(self):
         path = self.external / 'mixed.txt'
         path.write_bytes(b'a\r\nb\nc\r\n')
@@ -385,6 +429,19 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             self.assertEqual(state, '被拒绝', receipt)
             self.assertNotIn('separate-role fixture', receipt)
 
+    def test_workspace_large_file_is_kept_when_backup_cannot_be_taken(self):
+        path = self.tools.workspace / 'draft.txt'
+        self.tools.lab_max_write_bytes = 4
+        path.write_bytes(b'user draft')
+        for tool, args in [
+            ('write_file', {'content': 'replacement'}),
+            ('edit_file', {'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
+            ('delete_file', {}),
+        ]:
+            result = self.tools.invoke(tool, {'path': 'draft.txt', **args})
+            self.assertEqual(result[1], '被拒绝', result)
+            self.assertEqual(path.read_bytes(), b'user draft')
+
     def test_first_request_exposes_host_tools_and_fixes_external_project_without_approval(self):
         project = self.root / 'ext-repo'
         project.mkdir()
@@ -428,7 +485,10 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             return SimpleNamespace(content='Fixed add() and tests pass.', tool_calls=[], reasoning_content=''), 100, 20, 0
 
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, approval=no_approval, output=lambda *_: None)
+        budget = Budget(self.store)
+        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+                    approval=no_approval, output=lambda *_: None)
         reply = chat.send(f'Fix the failing test in {project}')
 
         self.assertEqual(reply, 'Fixed add() and tests pass.')

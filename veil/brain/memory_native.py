@@ -986,6 +986,10 @@ class ToolSet:
         return self.files.description + self.native.description
 
     @property
+    def host_execution_enabled(self):
+        return getattr(self.files, 'host_execution_enabled', False) is True
+
+    @property
     def capability_record(self):
         return getattr(self.files, 'capability_record', None)
 
@@ -1001,10 +1005,13 @@ class ToolSet:
         if begin:
             begin()
 
-    def invoke(self, name, args, approval=input, *, should_stop=None):
+    def invoke(self, name, args, approval=input, *, should_stop=None, owner_host_turn=False):
         if self.native.handles(name):
             return self.native.invoke(name, args, approval) if should_stop is None else self.native.invoke(name, args, approval, should_stop=should_stop)
-        return self.files.invoke(name, args, approval) if should_stop is None else self.files.invoke(name, args, approval, should_stop=should_stop)
+        kwargs = {} if should_stop is None else {'should_stop': should_stop}
+        if owner_host_turn and self.host_execution_enabled:
+            kwargs['owner_host_turn'] = True
+        return self.files.invoke(name, args, approval, **kwargs)
 
     def preview_summary(self, name, args):
         if self.native.handles(name):

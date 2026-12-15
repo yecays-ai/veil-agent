@@ -628,6 +628,7 @@ def request_reply(chat, queued, output):
         reply = chat.send(
             'continue investigation' if resume else identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True, allow_auto_resume=False,
+            owner_resume=bool(current_request and (resume or failed_batch)),
             retry_of_request_id=failed_batch.get('request_id') if failed_batch else None,
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))

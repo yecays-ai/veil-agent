@@ -560,6 +560,7 @@ class UserNoticeTests(NoticeFixture):
         with patch.object(self.chat, 'send', return_value='') as retry, patch.object(self.chat, 'emit_reply_bubbles'):
             run_chat(self.chat, lambda _: next(commands), Mock(), activity=self.activity, start_notes=False)
         self.assertEqual(retry.call_args.kwargs['retry_of_request_id'], 'r1')
+        self.assertTrue(retry.call_args.kwargs['owner_resume'])
 
     def test_receipt_survives_noisy_tools_and_orders_by_instant(self):
         self.store.append(self.chat.path, dict(role='user', content='before', message_id='u1',

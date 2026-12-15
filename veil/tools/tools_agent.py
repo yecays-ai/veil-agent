@@ -699,12 +699,14 @@ class FilesystemTools:
             return self._invoke_append(name, target, summary, args, approval, should_stop=should_stop)
         if name in HOST_FILE_TOOL_NAMES:
             path_for = self._file_path if host else self._workspace_file_path
-            if name in ('write_file', 'append_file', 'edit_file', 'delete_file') and isinstance(args, dict) and isinstance(args.get('path'), str):
+            if name in ('write_file', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
                     candidate = path_for(self.workspace, args['path'])
                 except ValueError:
                     candidate = None
                 if candidate is not None and self._is_journal(candidate):
+                    if name == 'create_directory':
+                        return 'The growth journal needs a file, not a directory.', '被拒绝', name
                     return self._invoke_journal_guard(name, args, approval, should_stop=should_stop)
             lock = getattr(self, 'workspace_operation_lock', None)
             if lock is not None:
@@ -770,7 +772,9 @@ class FilesystemTools:
 
     def _maybe_keep_version(self, target, old_bytes):
         resolved = Path(target)
-        if resolved.is_relative_to(self.workspace) and len(old_bytes) <= getattr(self, 'lab_max_write_bytes', 200000):
+        if resolved.is_relative_to(self.workspace):
+            if len(old_bytes) > getattr(self, 'lab_max_write_bytes', 200000):
+                raise ValueError('This workspace file is too large to keep a previous version. Nothing was changed.')
             root, relative = self._version_store(resolved)
             keep_previous_version(root, relative, old_bytes)
 

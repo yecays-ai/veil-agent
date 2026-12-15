@@ -130,6 +130,11 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.call('append_file', 'lab/missing.md', 'x')[1], '被拒绝')
         self.assertFalse((self.lab / 'missing.md').exists())
 
+    def test_directory_cannot_take_the_growth_journal_path(self):
+        target = self.tools.workspace / 'growth-journal.md'
+        self.assertEqual(self.call('create_directory', 'growth-journal.md')[1], '被拒绝')
+        self.assertFalse(target.exists())
+
     def test_journal_grant_is_independent_and_outside_permissions_are_unchanged(self):
         journal = self.tools.workspace / 'growth-journal.md'
         journal.write_bytes(b'original journal')

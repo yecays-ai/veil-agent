@@ -677,6 +677,8 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     if result.error:
         return f'cwd: {result.cwd}\nerror: {result.error}', '出错'
 
+    if result.stopped and not result.started:
+        return f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)', '被拒绝'
     header_lines = [f'cwd: {result.cwd}']
     if result.stopped:
         header_lines.append(f'status: stopped after {result.duration_seconds:.2f}s (process tree terminated)')
@@ -771,7 +773,7 @@ def _atomic_write_bytes(target, data, *, expected=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(f'.{target.name}.{uuid.uuid4().hex}.tmp')
     try:
-        with temp.open('wb') as handle:
+        with temp.open('xb') as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -779,7 +781,12 @@ def _atomic_write_bytes(target, data, *, expected=None):
             if os.name != 'nt':
                 temp.chmod(stat.S_IMODE(expected.st_mode))
             _check_unchanged(target, expected)
-        os.replace(temp, target)
+            os.replace(temp, target)
+        elif os.name == 'nt':
+            os.rename(temp, target)  # Windows rename refuses an existing destination.
+        else:
+            os.link(temp, target)
+            temp.unlink()
     except BaseException:
         try:
             if temp.exists():
@@ -789,11 +796,12 @@ def _atomic_write_bytes(target, data, *, expected=None):
         raise
 
 
+def _file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _check_unchanged(target, expected):
-    current = target.lstat()
-    def identity(info):
-        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    if identity(current) != identity(expected):
+    if _file_identity(target.lstat()) != _file_identity(expected):
         raise OSError(f'File changed during the operation; read it again: {target}')
 
 
@@ -1082,12 +1090,17 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 data = content.encode('utf-8')
             except UnicodeEncodeError:
                 return 'The text cannot be encoded as UTF-8. No content was written; resend valid text.', '被拒绝', summary
-            if not target.exists() or not target.is_file():
-                return f'The append target must be an existing regular file: {target}', '被拒绝', summary
-            fd = os.open(target, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
+            expected = target.lstat() if target.exists() else None
+            if expected is None or not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
+                return f'The append target must be an existing ordinary, unlinked file: {target}', '被拒绝', summary
+            flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+            fd = os.open(target, flags | getattr(os, 'O_NOFOLLOW', 0))
             with os.fdopen(fd, 'ab') as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    raise ValueError(f'Path is not a regular file: {target}')
+                opened = os.fstat(handle.fileno())
+                # Windows fstat timestamps need not match the pathname's nanosecond timestamps.
+                if (opened.st_nlink != 1 or _file_identity(opened)[:3] != _file_identity(expected)[:3]
+                        or _file_identity(target.lstat()) != _file_identity(expected)):
+                    raise ValueError(f'Append target changed; read it again before retrying: {target}')
                 try:
                     handle.write(data)
                     handle.flush()
@@ -1120,9 +1133,9 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 if not old:
                     raise ValueError('Each oldText must match exactly one place in the file.')
                 pattern = r'\r?\n'.join(re.escape(part) for part in old.split('\n'))
-                matches = re.finditer(pattern, updated)
-                match = next(matches, None)
-                if match is None or next(matches, None) is not None:
+                needle = re.compile(pattern)
+                match = needle.search(updated)
+                if match is None or needle.search(updated, match.start() + 1) is not None:
                     return ('Each oldText must match exactly one place in the file. Nothing was changed; '
                             'read the file again and retry.'), '被拒绝', summary
                 newline = re.search(r'\r?\n', match[0]) or re.search(r'\r?\n', updated[match.end():]) or re.search(r'\r?\n', updated)
