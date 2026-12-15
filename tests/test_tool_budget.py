@@ -17,9 +17,9 @@ PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'build', 'la
 # Modules whose tool definitions are plain values in the repository (MCP services define theirs at run time).
 SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.integrations.browser_tools', 'veil.life.life_records',
                   'veil.tools.desktop_files', 'veil.tools.desktop_tidy', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
-                  'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards', 'veil.system.maintenance',
-                  'veil.tools.executor_opencode', 'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
-                  'veil.life.lab_sandbox')
+                  'veil.chat.chat_search', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
+                  'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
+                  )
 
 
 def tool(name, text=''):
@@ -65,6 +65,10 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(grouped), len(set(grouped)))
         self.assertEqual(ALWAYS_ON & set(grouped), set())
 
+    def test_retired_agent_runtimes_are_not_registered(self):
+        grouped = {name for names in GROUP_TOOL_NAMES.values() for name in names}
+        self.assertTrue({'workbench', 'maintenance', 'run_lab_python'}.isdisjoint(ALWAYS_ON | grouped))
+
     def test_new_tools_and_new_services_are_not_carried_on_every_request(self):
         self.assertEqual(effective_group('brand_new_tool', PETER_GROUPS), 'other')
         self.assertEqual(effective_group('mcp__weather__today', PETER_GROUPS), 'mcp_weather')
@@ -74,7 +78,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_the_earlier_grouping_is_one_config_line_away(self):
         before = ('web', 'github', 'social', 'desktop_control')
-        for name in ('trace', 'workbench', 'desktop_list', 'brand_new_tool', 'mcp__weather__today'):
+        for name in ('trace', 'desktop_list', 'brand_new_tool', 'mcp__weather__today'):
             self.assertIsNone(effective_group(name, before), name)
         for name in ('xiaohongshu', 'mcp__nowhere__walk', 'mcp__galatea_garden__get_thread'):
             self.assertEqual(effective_group(name, before), 'social')
@@ -155,15 +159,13 @@ tool_groups = [{groups}]
         return {item['function']['name'] for item in self.chat.tool_schemas()}
 
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
-        from veil.life.lab_job import python_tool
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
-        self.chat.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
                   'desktop_list', 'windows_observe', 'web_search', 'web_fetch'}
         extra = {'browser', 'web_research', 'desktop_icons_read', 'desktop_find_file',
                  'append_file', 'create_directory', 'preview_lab_page', 'desktop_tidy_apply', 'desktop_tidy_revert'}
-        self.tools.tools = [tool(n) for n in sorted(direct | extra)] + [python_tool()]
+        self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         seen = []
         def model(messages, **kwargs):
             seen.append([x['function']['name'] for x in kwargs['tools']])
@@ -173,9 +175,7 @@ tool_groups = [{groups}]
             self.chat.send(request)
         self.assertEqual(len(seen), 2)
         for names in seen:
-            self.assertEqual(set(names) & (direct | extra | {'tinker_in_lab', 'run_lab_python'}),
-                             direct | {'tinker_in_lab'})
-            self.assertEqual(names.count('tinker_in_lab'), 1)
+            self.assertEqual(set(names) & (direct | extra), direct)
             self.assertIn('send_message', names)
         self.chat.expand_capability(json.dumps({'groups': ['web', 'lab', 'desktop_files', 'desktop_control']}))
         self.assertLessEqual(extra - {'append_file'}, self.names())
@@ -213,15 +213,6 @@ tool_groups = [{groups}]
         _, state, _ = self.chat.expand_capability(json.dumps({'groups': ['mcp_weather']}))
         self.assertEqual(state, '成功')
         self.assertIn('mcp__weather__today', self.names())
-
-    def test_running_maintenance_stays_offered_while_build_is_closed(self):
-        from veil.system.maintenance import TOOL_SCHEMA
-        self.assertEqual(group_of(TOOL_SCHEMA['function']['name']), 'build')
-        self.chat.maintenance = Mock()
-        self.chat.maintenance.active_summary.return_value = ''
-        self.assertNotIn('maintenance', self.names())
-        self.chat.maintenance.active_summary.return_value = 'A maintenance task is in progress.'
-        self.assertIn('maintenance', self.names())
 
     def test_inventory_lists_every_tool_whether_open_or_closed(self):
         report = self.chat.tool_schemas(inventory=True)

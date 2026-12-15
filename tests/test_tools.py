@@ -306,7 +306,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertLessEqual({'run_command', 'list_directory', 'search_files', 'read_text_file',
                               'write_file', 'append_file', 'grant_append', 'create_directory',
                               'move_lab_file', 'lab_file_digest', 'delete_file', 'edit_file',
-                              'preview_lab_page', 'run_lab_python'}, names)
+                              'preview_lab_page'}, names)
         self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)},
                          names - {'append_file', 'read_multiple_files'})
         manager.attach_game_manager(object())

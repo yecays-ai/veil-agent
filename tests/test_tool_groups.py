@@ -74,7 +74,7 @@ tool_groups = ["web", "github"]
             self.assertEqual(group_of(name), 'self', name)
         # Kept always-on on purpose (including core tangible gestures).
         self.assertEqual(group_of('desktop_create_file'), 'desktop_files')
-        for name in ('run_lab_python', 'mcp__printer__print_note'):
+        for name in ('mcp__printer__print_note',):
             self.assertIsNone(group_of(name), name)
         self.assertEqual(group_of('mcp__printer__preview_image'), 'mcp_printer')
         self.assertEqual(group_of('desktop_icons_read'), 'desktop_control')

@@ -1081,7 +1081,6 @@ async function poll(){
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
     $('activity-status').textContent=state;
-    renderLabJob(s.lab_job);
     renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[],s.desktop_tidy_runs||[]);
     void approvalList.load();
     renderLiveContext(s.live_context);
@@ -1517,50 +1516,6 @@ $('choose-background').onclick=async()=>{
   finally{button.disabled=false}
 };
 $('clear-background').onclick=async()=>{if(await window.veilDesktop.clearBackground()){setBackground(null,'');notify('背景图已移除')}};
-const workbench={state:null,changed:false};
-function workbenchNote(text){const note=$('workbench-note');note.textContent=text||'';note.hidden=!text}
-function renderWorkbench(){
-  const s=workbench.state;if(!s)return;
-  $('workbench-toggle').checked=Boolean(s.enabled);$('workbench-toggle').disabled=false;
-  const list=$('workbench-folders');list.textContent='';
-  for(const folder of s.project_roots){
-    const row=document.createElement('div');row.className='wb-folder';
-    const name=document.createElement('span');name.textContent=folder;name.title=folder;
-    const remove=document.createElement('button');remove.type='button';remove.textContent='移除';remove.onclick=()=>saveWorkbench({remove:folder});
-    row.append(name,remove);list.append(row);
-  }
-  const hosts=$('workbench-hosts');hosts.textContent='';
-  for(const host of s.web_hosts||[]){
-    const row=document.createElement('div');row.className='wb-folder';
-    const name=document.createElement('span');name.textContent=host;
-    const remove=document.createElement('button');remove.type='button';remove.textContent='移除';remove.onclick=()=>saveWorkbench({remove_host:host});
-    row.append(name,remove);hosts.append(row);
-  }
-  workbenchNote(s.enabled&&!s.image_ready?'还没有运行环境，双击 scripts/windows/workbench-switch.cmd':workbench.changed?'重启后生效':'');
-}
-let workbenchBusy=Promise.resolve();
-function saveWorkbench(change){workbenchBusy=workbenchBusy.then(()=>saveWorkbenchNow(change));return workbenchBusy}
-async function saveWorkbenchNow(change){
-  try{
-    const r=await api('/api/workbench',change);const data=await r.json();
-    if(!r.ok){notify(data.error||'没保存成功','error');return}
-    workbench.state=data;workbench.changed=true;renderWorkbench();
-  }catch(error){notify(error.message||'没保存成功','error')}
-}
-async function loadWorkbench(){
-  try{const r=await api('/api/workbench');const data=await r.json();if(r.ok){workbench.state=data;renderWorkbench()}else workbenchNote(data.error||'读不到工作台设置，查 workbench.json')}catch(error){workbenchNote('读不到工作台设置。')}
-}
-$('workbench-host-form').onsubmit=async event=>{event.preventDefault();const input=$('workbench-host-input');const value=input.value.trim();if(!value)return;await saveWorkbench({add_host:value});input.value=''};
-$('workbench-toggle').onchange=async event=>{
-  const toggle=event.currentTarget;toggle.disabled=true;
-  try{await saveWorkbench({enabled:toggle.checked})}
-  finally{toggle.checked=Boolean(workbench.state?.enabled);toggle.disabled=false}
-};
-$('workbench-add').onclick=async()=>{
-  try{const folder=await window.veilDesktop.chooseFolder();if(folder)await saveWorkbench({add:folder})}
-  catch(error){notify(error.message||'没选上','error')}
-};
-workbenchBusy=workbenchBusy.then(loadWorkbench);
 let windowsAppsSeq=0,windowsAppsChanges=Promise.resolve();
 function changeWindowsApp(change){
   windowsAppsChanges=windowsAppsChanges.then(async()=>{

@@ -156,12 +156,6 @@
         <div class="activity-filters" role="group" aria-label="筛选活动记录">
           <button class="active" data-activity-filter="all">全部</button><button data-activity-filter="tool">工具调用</button><button data-activity-filter="memory">记忆活动</button><button data-activity-filter="autonomy">自主活动</button><button data-activity-filter="glance">瞄一眼</button><button data-activity-filter="long_task">长期任务</button>
         </div>
-        <section id="lab-job" class="nowhere-readable desktop-tidy-card" hidden>
-          <strong id="lab-job-title"></strong>
-          <button id="lab-job-stop" class="ghost-btn" type="button">停止任务</button>
-          <pre id="lab-job-output"></pre>
-          <div id="lab-job-files"></div>
-        </section>
         <section id="activity-timeline" class="activity-timeline" aria-live="polite"><p class="muted">还没有记录</p></section>
       </article>
     </div>
@@ -344,15 +338,7 @@
       <div class="model-preset-row" data-desktop-model-settings><label for="model-advanced-preset-name">新预设名称</label><input id="model-advanced-preset-name" maxlength="40" placeholder="例如 深度研究"><div class="tool-row"><button id="model-advanced-preset-save" type="button">保存当前参数为预设</button></div></div>
       </details>
     </article>
-    <article class="surface settings-group desktop-settings-group" aria-label="工具与权限"><section class="models-card settings-group-item workbench-card" id="workbench-card"><div class="section-heading"><div><h3>工作台</h3></div>
-      <label class="mcp-switch"><input id="workbench-toggle" type="checkbox" role="switch" aria-label="工作台" disabled><span class="mcp-switch-track" aria-hidden="true"></span></label></div>
-      <div id="workbench-folders" class="model-list"></div>
-      <button id="workbench-add" type="button">添加项目文件夹</button>
-      <h4>工作台里能上的网站</h4>
-      <div id="workbench-hosts" class="model-list"></div>
-      <form id="workbench-host-form" class="tool-row"><input id="workbench-host-input" type="text" placeholder="例如 github.com" aria-label="网站地址"><button type="submit">添加网站</button></form>
-      <p id="workbench-note" class="wb-note" role="status" hidden></p>
-    </section>
+    <article class="surface settings-group desktop-settings-group" aria-label="工具与权限">
     <section class="models-card settings-group-item" id="windows-apps-card"><div class="section-heading"><div><h3>可操作的软件</h3></div></div>
       <div id="windows-apps-list" class="model-list"></div>
       <h4>现在打开的软件</h4>

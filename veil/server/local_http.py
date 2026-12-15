@@ -9,12 +9,9 @@ import threading
 
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES
 from veil.core.agent_types import identity_text, UserError
-from veil.paths import PROJECT_ROOT as ROOT
 from veil.server.http_routes import ApiRoutes, MEDIA_ID_PATTERN
-from veil.tools import workbench_switch
 
 
-workbench_lock = threading.Lock()
 profile_page_write_lock = threading.Lock()
 
 MAX_MEDIA_BYTES = MAX_PHOTO_BYTES
@@ -690,23 +687,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(400, {'error': str(exc)})
         except OSError as exc:
             self._send(500, {'error': f'保存失败：{exc}'})
-
-    def _get_workbench(self):
-        if not self._header_guard():
-            return
-        try:
-            self._send(200, workbench_switch.status(ROOT, self.hub.chat.cfg.id))
-        except (OSError, ValueError) as exc:
-            self._send(500, {'error': str(exc)})
-
-    def _post_workbench(self, body):
-        if not self._header_guard():
-            return
-        try:
-            with workbench_lock:
-                self._send(*workbench_switch.update_from_desktop(ROOT, body, self.hub.chat.cfg.id))
-        except (OSError, ValueError) as exc:
-            self._send(500, {'error': str(exc)})
 
 
     def _post_quiet_hours(self, body):

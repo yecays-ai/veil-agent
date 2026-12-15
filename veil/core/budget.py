@@ -13,7 +13,7 @@ from veil.chat.request_context import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio,
 )
 from veil.core.facts import estimate_request_tokens, image_tokens_for_provider
-from veil.core.agent_types import identity_text, BudgetExceeded, UserError, format_cny, now
+from veil.core.agent_types import BudgetExceeded, UserError, format_cny, now
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import synchronized
@@ -152,7 +152,7 @@ class ActivityState:
 # an interruption keeps their full conservative charge. Every other kind of reservation is
 # charged in full only when mark_dispatched() recorded that its request was about to be sent.
 ESTIMATE_ACCOUNTINGS = frozenset({'embedding-estimate', 'ombre-model-estimate', 'memory-extraction',
-                                  'short-term-notes-extraction', 'workbench-estimate'})
+                                  'short-term-notes-extraction'})
 
 MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real limit is Lan's yes on the card
 
@@ -963,37 +963,3 @@ class Budget:
                 'pending_cny': format_cny(bucket['pending_cny']),
             })
         return rows
-
-    def approve_workbench_run(self, task, limits, requested, ask, *, authorize, should_stop=None):
-        """Peter asked for a bigger cost limit for this one job. Lan decides via unified approval;
-        a yes raises this run's limit, plus today's day/month limit by whatever the job would not fit in.
-        Returns a refusal text, or None when the limit was raised.
-
-        The caller supplies the existing approval function so budget does not import the tools layer."""
-        try:
-            wanted = Decimal(str(requested))
-        except (ArithmeticError, ValueError):
-            return 'budget_cny must be a number of yuan.'
-        if not wanted.is_finite() or wanted <= 0 or wanted > MAX_RUN_BUDGET_REQUEST:
-            return f'budget_cny must be more than 0 and at most {MAX_RUN_BUDGET_REQUEST} yuan.'
-        wanted = wanted.quantize(Decimal('0.01'))
-        current = Decimal(limits['run_budget_cny'])
-        if wanted <= current:
-            return None
-        day_room, month_room = self.headroom()
-        shortfall = max(wanted - day_room, wanted - month_room, Decimal(0))
-        extra = (f'，并把今天的总上限（¥{self.daily_limit()}/天、¥{self.monthly_limit()}/月）'
-                 f'临时提高 ¥{shortfall.quantize(Decimal("0.01"))}，仅限今天' if shortfall > 0 else '')
-        shown = ' '.join(str(task).split())[:120]
-        scope = {'op': 'workbench_budget', 'task': shown, 'wanted': str(wanted)}
-        prompt = identity_text(f'{{character_name}} 想把这次工作台任务的费用上限从 ¥{current} 提到 ¥{wanted}（只管这一次任务，'
-                               f'用多少花多少){extra}。任务：{shown}。同意吗？y/N ', self.cfg)
-        detail = authorize(ask, kind='budget', summary=shown, scope=scope, prompt=prompt,
-                           amount_cny=str(wanted), should_stop=should_stop)
-        if detail is not None:
-            return identity_text(f'{{user_name}} did not approve the higher cost limit ({detail}). The job was not run. '
-                                 f'You can run it again within ¥{current}, or split it.', self.cfg)
-        if shortfall > 0:
-            self.raise_today(shortfall)
-        limits['run_budget_cny'] = str(wanted)
-        return None

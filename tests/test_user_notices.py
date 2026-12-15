@@ -83,8 +83,8 @@ class NoticeFixture(unittest.TestCase):
 class UserNoticeTests(NoticeFixture):
     def test_background_notices_from_distinct_tasks_are_not_merged(self):
         notices = self.chat.user_notices
-        first = notices.add('first completed', kind='lab_job', execution_task_id='first')
-        second = notices.add('second completed', kind='lab_job', execution_task_id='second')
+        first = notices.add('first completed', kind='host_job', execution_task_id='first')
+        second = notices.add('second completed', kind='host_job', execution_task_id='second')
         self.assertEqual(notices.claim_wake()[1], (first['id'],))
         self.assertEqual(notices.execution_task_for_batch((first['id'],)), 'first')
         notices.mark_wake_delivered((first['id'],))
@@ -526,8 +526,8 @@ class UserNoticeTests(NoticeFixture):
 
     def test_batched_job_notice_is_not_reinjected_while_timeline_is_publishing(self):
         notices = self.chat.user_notices
-        first = notices.add('First job finished', kind='lab_job')
-        second = notices.add('Second job finished', kind='lab_job')
+        first = notices.add('First job finished', kind='host_job')
+        second = notices.add('Second job finished', kind='host_job')
         ids = (first['id'], second['id'])
         visible = notices.publish_batch(ids)
         self.assertIn('First job finished', visible['content'])

@@ -750,9 +750,7 @@ def stop_turn(hub):
             return False
         cancel_delivery = getattr(hub.chat, 'cancel_autonomy_messages', None)
         cancelled_delivery = cancel_delivery() if cancel_delivery else False
-        job = getattr(hub.chat, 'lab_job', None)
-        current = job.snapshot() if job else {}
-        stopped_job = current.get('status') == 'running' and job.stop(current['job_id'])
+        stopped_job = False
         active = hub.busy or hub.autonomy_busy
         if hub.autonomy_busy:
             hub.autonomy_interrupted.set()

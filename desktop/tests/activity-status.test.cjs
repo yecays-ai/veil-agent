@@ -41,29 +41,3 @@ test('desktop tidy card posts the exact run ID and shows partial undo', async ()
   ]);
   assert.equal(rerenders,1);
 });
-
-test('background Python shows output as text and stops the displayed job only', async () => {
-  const nodes={};
-  const calls=[];
-  const $=key=>nodes[key]??={dataset:{}};
-  const source=await read('chat-tool-activity.js');
-  const render=Function('$','api',source+';return renderLabJob')($,async (...args)=>{
-    calls.push(args);
-    return {ok:true};
-  });
-  render(null);
-  assert.equal($('lab-job').hidden,true);
-  const job={goal:'汇总',job_id:'a1',status:'running',tail:'<b>step 1</b>',seconds:2};
-  render(job);
-  assert.equal($('lab-job-output').textContent,job.tail);
-  assert.equal($('lab-job-stop').hidden,false);
-  await $('lab-job-stop').onclick();
-  assert.deepEqual(calls,[['/api/lab/stop',{job_id:'a1'}]]);
-  render({...job,status:'done',paths:['lab/job-a1/result.csv']});
-  assert.equal($('lab-job-stop').hidden,true);
-  assert.match($('lab-job-files').textContent,/result.csv/);
-  render({...job,job_id:'a2',status:'done',can_retry:true});
-  assert.equal($('lab-job-stop').textContent,'结束本次授权');
-  await $('lab-job-stop').onclick();
-  assert.deepEqual(calls[1],['/api/lab/stop',{job_id:'a2'}]);
-});

@@ -293,8 +293,7 @@ class MobileLanTest(TestCase):
             count = len(calls)
             self.assertEqual(self.request(port, path, {'action': 'migrate_learned', 'apply': True})[0], 400)
             self.assertEqual(self.request(port, '/api/models', {'endpoints': []})[0], 400)
-            for path in ('/api/exit', '/api/models/fetch', '/api/windows-apps', '/api/workbench',
-                         '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
+            for path in ('/api/exit', '/api/models/fetch', '/api/windows-apps', '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
                 self.assertEqual(self.request(port, path, {})[0], 404)
             self.assertEqual(len(calls), count)
 

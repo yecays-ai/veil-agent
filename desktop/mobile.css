@@ -285,7 +285,7 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   }
   html.mobile .workspace-chat-jump { bottom: 82px; }
 
-  html.mobile :is(#exit-service, #workbench-card, #windows-apps-card) { display: none !important; }
+  html.mobile :is(#exit-service, #windows-apps-card) { display: none !important; }
   html.mobile .page:not([data-page-view="chat"]) { padding: 15px 12px; }
   html.mobile .workspace-content, html.mobile .setting-row { min-width: 0; }
   html.mobile .setting-row { display: flex; flex-wrap: wrap; }

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError, timeline_time
 
-JOB_NOTICE_KINDS = frozenset({'lab_job', 'host_job'})
+JOB_NOTICE_KINDS = frozenset({'host_job'})
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
 MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget',
@@ -50,13 +50,11 @@ class UserNotices:
         self._attention_cache = None
 
     def bind_background_jobs(self, tools):
-        from veil.life.lab_job import bind_jobs
-        self.job = bind_jobs(tools, self)
         files = getattr(tools, 'files', tools)
         if getattr(files, 'host_execution_enabled', False):
             from veil.tools.host_jobs import HostJobs
             self.host_jobs = files.host_jobs = HostJobs(self)
-        return self.job
+        return None
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -299,8 +297,7 @@ class UserNotices:
 
     def chat_context(self, *, jobs_only=False):
         """Deliver completion on the next available model step or a single idle wake."""
-        job = getattr(self, 'job', None)
-        active = job.active_context() if job and not jobs_only else ''
+        active = ''
         host = getattr(self, 'host_jobs', None)
         if host and not jobs_only:
             active = '\n'.join(filter(None, (active, host.active_context())))

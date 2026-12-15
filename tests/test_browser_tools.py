@@ -4,14 +4,12 @@ import json
 import os
 import threading
 import time
-import urllib.request
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from veil.integrations import browser_tools
-from veil.integrations.browser_tools import (BrowserTools, BrowserWorkbenchGateway, PublicProxy, public_addresses, public_url,
-                           MAX_BYTES, MAX_MCP_REQUEST_BYTES)
+from veil.integrations.browser_tools import (BrowserTools, PublicProxy, public_addresses, public_url, MAX_BYTES)
 from veil.chat.request_context import model_tool_result
 
 
@@ -22,159 +20,6 @@ class Idle:
     def snapshot(self): return 1
     def changed_since(self, snapshot): return False
     def require_idle(self, minimum): pass
-
-
-class BrowserWorkbenchGatewayTests(unittest.TestCase):
-    def request(self, gateway, body, token=True):
-        request = urllib.request.Request(
-            gateway.url.replace('host.docker.internal', '127.0.0.1'), method='POST',
-            data=json.dumps(body).encode(), headers={'Content-Type': 'application/json',
-                **({'Authorization': 'Bearer ' + gateway.token} if token else {})})
-        try:
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request) as response:
-                return response.status, json.loads(response.read())
-        except urllib.error.URLError as exc:
-            if getattr(exc.reason, 'winerror', None) == 10013:
-                self.skipTest('the restricted test environment blocks loopback client connections')
-            raise
-
-    def test_gateway_only_exposes_the_task_local_public_browser_tool(self):
-        calls = []
-        def invoke(*args, **kwargs):
-            calls.append((args, kwargs))
-            return 'snapshot', '成功', 'browser'
-        browser = SimpleNamespace(invoke=invoke, monitor=Idle())
-        with BrowserWorkbenchGateway(browser, lambda: False) as gateway:
-            status, initialized = self.request(gateway, {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
-                                                           'params': {'protocolVersion': '2025-03-26'}})
-            self.assertEqual((status, initialized['result']['serverInfo']['name']), (200, 'veil-browser'))
-            _status, tools = self.request(gateway, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'})
-            self.assertEqual([tool['name'] for tool in tools['result']['tools']], ['public_browser'])
-            _status, result = self.request(gateway, {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
-                'name': 'public_browser', 'arguments': {'action': 'open', 'url': 'https://example.com/'}}})
-            self.assertEqual(result['result']['content'][0]['text'], 'snapshot')
-            self.assertEqual(calls[0][0], ('browser', {'action': 'open', 'url': 'https://example.com/'}))
-            self.assertFalse(calls[0][1]['should_stop']())
-        self.assertTrue(gateway.stopped(), 'closing the gateway must revoke later MCP calls')
-
-    def test_gateway_rejects_missing_task_token(self):
-        browser = SimpleNamespace(invoke=lambda *_args, **_kwargs: ('', '成功', ''), monitor=Idle())
-        with BrowserWorkbenchGateway(browser, lambda: False) as gateway:
-            request = urllib.request.Request(gateway.url.replace('host.docker.internal', '127.0.0.1'), method='POST',
-                data=b'{}', headers={'Content-Type': 'application/json'})
-            try:
-                with self.assertRaises(urllib.error.HTTPError) as denied:
-                    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request)
-            except urllib.error.URLError as exc:
-                if getattr(exc.reason, 'winerror', None) == 10013:
-                    self.skipTest('the restricted test environment blocks loopback client connections')
-                raise
-        self.assertEqual(denied.exception.code, 401)
-
-    def test_gateway_rejects_oversized_request_before_parsing_it(self):
-        browser = SimpleNamespace(invoke=lambda *_args, **_kwargs: ('', '成功', ''), monitor=Idle())
-        with BrowserWorkbenchGateway(browser, lambda: False) as gateway:
-            request = urllib.request.Request(gateway.url.replace('host.docker.internal', '127.0.0.1'), method='POST',
-                data=b'x' * (MAX_MCP_REQUEST_BYTES + 1), headers={'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + gateway.token})
-            try:
-                with self.assertRaises(urllib.error.HTTPError) as rejected:
-                    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request)
-            except urllib.error.URLError as exc:
-                if getattr(exc.reason, 'winerror', None) == 10013:
-                    self.skipTest('the restricted test environment blocks loopback client connections')
-                raise
-        self.assertEqual(rejected.exception.code, 413)
-
-    def test_only_a_stop_revokes_the_background_gateway_and_request_size_is_bounded(self):
-        changed = [False]
-        monitor = SimpleNamespace(snapshot=lambda: 'before', changed_since=lambda _snapshot: changed[0])
-        browser = SimpleNamespace(invoke=lambda *_args, **_kwargs: ('', '成功', ''),
-                                  monitor=monitor, visible=True)
-        with BrowserWorkbenchGateway(browser, lambda: False) as gateway:
-            # The workbench browses in the background: Lan using her computer does not stop it,
-            # even while the chat has a page shown on her screen.
-            changed[0] = True
-            self.assertFalse(gateway.stopped())
-            browser.visible = True
-            self.assertFalse(gateway.stopped())
-            gateway.stop()
-            self.assertTrue(gateway.stopped())
-            changed[0] = False
-            self.assertTrue(gateway.stopped(), 'a stop must not be cleared between MCP calls')
-        self.assertEqual(BrowserWorkbenchGateway.request_size(str(MAX_MCP_REQUEST_BYTES)), MAX_MCP_REQUEST_BYTES)
-        with self.assertRaises(OverflowError):
-            BrowserWorkbenchGateway.request_size(str(MAX_MCP_REQUEST_BYTES + 1))
-        with self.assertRaises(ValueError):
-            BrowserWorkbenchGateway.request_size('not-a-size')
-
-    def test_failed_serve_thread_start_closes_the_server_without_hanging(self):
-        browser = SimpleNamespace(invoke=lambda *_args, **_kwargs: ('', '成功', ''),
-                                  monitor=Idle())
-        gateway = BrowserWorkbenchGateway(browser, lambda: False)
-        closed = []
-        original_close = browser_tools.ThreadingHTTPServer.server_close
-
-        def close(server):
-            closed.append(True)
-            original_close(server)
-
-        outcome = {}
-
-        def worker():
-            with patch.object(threading.Thread, 'start', side_effect=RuntimeError('no thread')), \
-                    patch.object(browser_tools.ThreadingHTTPServer, 'server_close', close):
-                try:
-                    gateway.__enter__()
-                except RuntimeError as exc:
-                    outcome['error'] = exc
-
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
-        thread.join(5)
-        self.assertFalse(thread.is_alive(), 'a failed serve-thread start must not hang')
-        self.assertIn('error', outcome)
-        self.assertEqual(closed, [True])
-        self.assertIsNone(gateway.thread)
-        self.assertIsNone(gateway.server)
-
-    def test_gateway_rejects_non_object_params_with_400(self):
-        browser = SimpleNamespace(invoke=lambda *_args, **_kwargs: ('', '成功', ''),
-                                  monitor=Idle())
-        with BrowserWorkbenchGateway(browser, lambda: False) as gateway:
-            with self.assertRaises(urllib.error.HTTPError) as rejected:
-                self.request(gateway, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                                       'params': ['public_browser']})
-        self.assertEqual(rejected.exception.code, 400)
-
-    def test_a_new_gateway_closes_the_previous_tasks_idle_page(self):
-        closed = []
-        browser = SimpleNamespace(page=object(), close=lambda: closed.append(True), 
-                                  invoke=lambda *_args, **_kwargs: ('', '成功', ''), monitor=Idle())
-        with BrowserWorkbenchGateway(browser, lambda: False):
-            pass
-        self.assertEqual(closed, [True])
-
-    def test_gateway_does_not_close_a_browser_action_in_progress(self):
-        browser = SimpleNamespace(page=object(), close=Mock(), gate=threading.Lock())
-        browser.gate.acquire()
-        self.addCleanup(browser.gate.release)
-        with self.assertRaisesRegex(RuntimeError, 'Browser is busy'):
-            BrowserWorkbenchGateway(browser, lambda: False).__enter__()
-        browser.close.assert_not_called()
-
-    def test_gateway_refuses_actions_outside_the_advertised_enum(self):
-        calls = []
-        def invoke(*args, **kwargs):
-            calls.append(args)
-            return '', '成功', ''
-        browser = SimpleNamespace(invoke=invoke, monitor=Idle())
-        with BrowserWorkbenchGateway(browser, lambda: False) as gateway:
-            with self.assertRaises(urllib.error.HTTPError) as rejected:
-                self.request(gateway, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
-                    'name': 'public_browser', 'arguments': {'action': 'close'}}})
-        self.assertEqual(rejected.exception.code, 400)
-        self.assertEqual(calls, [])
 
 
 class BrowserSafetyTests(unittest.TestCase):

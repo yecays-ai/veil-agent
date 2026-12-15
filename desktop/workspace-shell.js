@@ -4,7 +4,7 @@
    - Nocturne curved Level-2 subnav with smooth indicator animation
    - 4-theme switcher (rose / gold / blue / night) + detach view trigger
    - Activity control cards + timeline layout + scroll jump helpers
-   - Budget, #446 Inventory, Workbench & Safety workspaces (strictly safe DOM)
+   - Budget, #446 Inventory & Safety workspaces (strictly safe DOM)
    ========================================================================== */
 (() => {
   'use strict';

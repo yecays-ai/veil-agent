@@ -24,7 +24,6 @@ output_cny_per_million = "8"
 
 [providers.gpt]
 model = "gpt-4.1-mini"
-# The workbench declares this only when Lan selects this existing visual profile.
 input_modalities = ["text", "image"]
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
@@ -225,7 +224,6 @@ edit_file = "rework_in_place"
 delete_file = "toss_it"
 lab_file_digest = "fingerprint_file"
 preview_lab_page = "test_drive"
-run_lab_python = "tinker_in_lab"
 send_message = "bubble_up"
 recall_message = "take_it_back"
 stay_silent = "ghost_mode"

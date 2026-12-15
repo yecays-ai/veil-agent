@@ -99,58 +99,6 @@ daily_budget_cny = "2"
             self.assertIn('Pack orders [today]', json.dumps(self.model.call_args.args[0], ensure_ascii=False))
             self.assertEqual(records.daily_checks()['days']['2026-11-13'][pack['id']]['state'], 'completed')
 
-    def test_deferred_workbench_approval_returns_on_one_successful_wake(self):
-        from veil.core.agent_types import RequestNotSent
-        from veil.tools import executor_opencode as executor
-        from veil.tools.executor_opencode import decide
-
-        live_ask, open_network, reveal = Mock(return_value='y'), Mock(), Mock()
-        def fake_executor(_task, **opts):
-            reply, reason = decide('read', ['synthetic-private.txt'], {}, opts['workdir'],
-                                   autonomy=opts['autonomy'], ask=opts['ask'],
-                                   defer_approval=opts['defer_approval'],
-                                   allow_network=open_network, reveal=reveal)
-            self.assertEqual(reply, 'reject')
-            return executor.ExecutorResult(reason, 'blocked')
-
-        self.chat.cfg = replace(self.chat.cfg, tools={'folder': 'sample'},
-                                executor={'max_seconds': 1, 'repeat_limit': 1, 'run_budget_cny': '0.2'})
-        self.chat.approval = live_ask
-        self.chat.autonomy_run_id = 'fixture-wake'
-        with patch('veil.core.veil_agent.ROOT', self.root), patch('dotenv.dotenv_values', return_value={'FAKE_KEY': 'fake'}), \
-                patch.object(executor, 'find_command', return_value='offline-fixture'), \
-                patch.object(executor, 'run', side_effect=fake_executor) as runner:
-            self.chat._run_workbench('synthetic approval', 'fixture-request', autonomy=True)
-        runner.assert_called_once()
-        self.chat.autonomy_run_id = None
-        live_ask.assert_not_called()
-        open_network.assert_not_called()
-        reveal.assert_not_called()
-        pending = self.chat.pending_approvals
-        item = pending.list(include_decided=False)['items'][0]
-        self.assertIn('sample', item['prompt'])
-        self.assertNotIn('synthetic-private.txt', item['prompt'])
-        pending.decide(item['id'], 'approved')
-        other = pending.add('synthetic operation B')
-        pending.decide(other['id'], 'denied')
-
-        self.model.side_effect = RequestNotSent('offline fixture')
-        with self.assertRaises(RequestNotSent):
-            self.controller.run()
-        self.assertEqual(len(pending.wake_offer()[1]), 2)
-
-        self.model.side_effect = None
-        self.controller.run()
-        messages = self.model.call_args.args[0]
-        payload = str(messages)
-        self.assertIn('Lan approved', payload)
-        self.assertIn('Lan denied', payload)
-        self.assertEqual(pending.wake_offer(), ('', ()))
-        self.assertEqual(decide('read', ['synthetic-private.txt'], {}, self.root / 'sample',
-                                autonomy=True, ask=live_ask, reveal=reveal)[0], 'reject')
-        live_ask.assert_not_called()
-        reveal.assert_not_called()
-
     def test_peter_config_has_the_selected_autonomy_limits(self):
         path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
         with path.open('rb') as handle:
@@ -1318,17 +1266,6 @@ daily_budget_cny = "2"
         self.assertEqual(row['result'], '部分完成')
         self.assertIn('先核实所有“结果未确认”', row['next_step'])
         self.assertIn('lab/progress.md', recovered._context())
-
-    def test_crash_recovery_keeps_saved_lab_artifacts_when_script_partly_completed(self):
-        run_id = self.budget.clock()
-        self.store.replace('test/autonomy-active.json', {'started_at': run_id})
-        self.store.append('test/tools.jsonl', {'request_id': 'r1', 'call_id': 'r1:lab',
-            'autonomy_run_id': run_id, 'tool': 'old_lab_alias', 'canonical_name': 'run_lab_python',
-            'path': 'report.py', 'state': '部分完成',
-            'lab_outputs': ['lab/summary.txt']})
-        row = AutonomyController(self.chat, self.hub).rows[-1]
-        self.assertEqual(row['result'], '部分完成')
-        self.assertEqual(row['lab_files_changed'], ['lab/summary.txt'])
 
     def test_failed_tools_only_are_not_reported_as_a_completed_activity(self):
         final = SimpleNamespace(tool_calls=[], content='决定：结束\n原因：工具不可用')

@@ -185,7 +185,6 @@ class PermissionMergeTests(unittest.TestCase):
         self.assertEqual(tool_policy('write_file'), 'allow')
         self.assertEqual(tool_policy('edit_file'), 'allow')
         self.assertEqual(tool_policy('delete_file'), 'allow')
-        self.assertEqual(tool_policy('run_lab_python'), 'lab')
         self.assertIn('request_approval', AUTONOMY_DIRECT)
         self.assertIn('request_approval', tool_groups.ALWAYS_ON)
         self.assertNotIn('request_approval', tool_groups.GROUP_TOOL_NAMES['self'])

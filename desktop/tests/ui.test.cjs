@@ -252,19 +252,6 @@ test('pending decisions can be approved directly above the composer', async () =
   assert.match(await read('chat.html'), /<footer id="composer-footer">\s*<section id="chat-pending-approvals"/);
 });
 
-test('settings page has a workbench switch with folder picker, and the chat log shows no scrollbar', async () => {
-  const [html, js, main, preload, css] = await Promise.all([read('chat.html'), read('chat.js'), read('main.cjs'), read('desktop-preload.cjs'), read('desktop-visual-system.css')]);
-  assert.match(html, /id="workbench-card"[\s\S]*?id="workbench-toggle" type="checkbox" role="switch"[\s\S]*?id="workbench-add"/);
-  assert.match(js, /api\('\/api\/workbench'/);
-  assert.match(js, /window\.veilDesktop\.chooseFolder\(\)/);
-  assert.match(preload, /chooseFolder: \(\) => ipcRenderer\.invoke\('chat:choose-folder'\)/);
-  assert.match(main, /ipcMain\.handle\('chat:choose-folder'[\s\S]*?openDirectory/);
-  assert.match(main, /url\.pathname === '\/api\/workbench'/);
-  assert.match(main, /'\/api\/mcp', '\/api\/workbench'/);
-  assert.match(css, /#log,\.page\{scrollbar-width:none\}/);
-  assert.match(css, /#log::-webkit-scrollbar,\.page::-webkit-scrollbar\{display:none/);
-});
-
 test('life calendar shares records, shows two moods a day, and keeps daily todos in one fixed section (ticket 385)', async () => {
   const [html, js, css] = await Promise.all([read('chat.html'), read('chat-life.js'), read('desktop-visual-system.css')]);
   const emoji = await read('emoji-data.js');

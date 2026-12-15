@@ -874,12 +874,12 @@ class ToolTurn:
             if checkpoint_name == 'windows_files' and isinstance(args, dict):
                 classified_side_effect = bool({'create', 'publish', 'moves', 'undo', 'scan'} & args.keys())
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
-            lab_job = (checkpoint_name == 'run_lab_python' and isinstance(args, dict) and bool({'code', 'task_id', 'outputs'} & args.keys())
-                       or checkpoint_name == 'long_task_status' and isinstance(args, dict) and ('job_id' in args or args.get('action') == 'list'))
-            if lab_job and checkpoint_name == 'long_task_status':
+            background_job = (checkpoint_name == 'long_task_status' and isinstance(args, dict)
+                              and ('job_id' in args or args.get('action') == 'list'))
+            if background_job:
                 classified_side_effect = args.get('action') == 'stop'
             native_files = checkpoint_name == 'windows_files'
-            record_investigation = not (self.autonomy or private_print or lab_job or native_files)
+            record_investigation = not (self.autonomy or private_print or background_job or native_files)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
             # Sticker saves match by exact arguments, not a shared tool summary.
@@ -1005,11 +1005,11 @@ class ToolTurn:
                 # Ticket 415: the funnel already wrote the real reason, the
                 # arguments received and, only when known, the correction.
                 log_detail = execution.failure_detail
-            if private_print or lab_job or native_files:
+            if private_print or background_job or native_files:
                 log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
             activity_metadata = tool_activity_metadata(
                 checkpoint_name, call.function.name, args, raw_execution_result, state,
-                private=private_print or lab_job or native_files, lab_outputs=execution.lab_outputs)
+                private=private_print or background_job or native_files, lab_outputs=execution.lab_outputs)
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,
@@ -1023,12 +1023,6 @@ class ToolTurn:
                 self.summaries[-1]['lab_outputs'] = activity_metadata['lab_outputs']
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id
-            if (not self.autonomy and lab_job and state == '成功' and len(message.tool_calls) == 1
-                    and 'job_id' in args and args.get('action', 'status') == 'status'
-                    and (job := getattr(chat, 'lab_job', None)) and (current := job.snapshot()).get('job_id') == args['job_id']
-                    and current['status'] in ('running', 'stopping')):
-                # Completion arrives through the job notice; don't buy repeated status checks in this turn.
-                self.waiting_for_job = self.force_text_only_reply = True
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
                 chat.autonomy_interrupted = True
                 chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
