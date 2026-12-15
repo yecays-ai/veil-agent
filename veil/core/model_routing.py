@@ -18,6 +18,7 @@ from veil.core.agent_types import (
 from veil.core.model_settings import BUILTIN_PREFIX
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
+from veil.tools.tool_access import HostWork, current_host_work, host_work_scope
 
 MAX_TOTAL_ATTEMPTS = 3
 TRANSIENT_COOLDOWN_BASE_SECONDS = 60
@@ -250,24 +251,41 @@ class ModelRouter:
     def send_with_input_limit(self, chat, text, *, autonomy=False, input_ceiling=None,
                               owner_resume=False, **kwargs):
         turn = self.turn
-        # Only the incoming owner-chat path opens host access. Never inherit it from tool text or a wake.
-        turn.owner_host_turn = bool(not autonomy and not chat.glance_mode and
-                                    (owner_resume or kwargs.get('persist_user', True)) and not kwargs.get('system_event') and
-                                    not kwargs.get('reaction_notice'))
+        system_event = kwargs.get('system_event')
+        work = current_host_work() if system_event else None
+        eligible = not (autonomy or chat.glance_mode or kwargs.get('reaction_notice'))
+        turn.owner_host_turn = bool(eligible and (
+            (work and work.valid(chat.cfg.id)) if system_event else (owner_resume or kwargs.get('persist_user', True))))
+        turn.host_work_followup = bool(system_event and turn.owner_host_turn)
+        if turn.owner_host_turn and not system_event and getattr(getattr(chat, 'user_notices', None), 'host_jobs', None):
+            work = HostWork(chat.cfg.id, text)
         try:
-            limit = (chat.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
-            if input_ceiling is not None:
-                limit = min(limit or input_ceiling, input_ceiling)
-            if not limit or limit == chat.cfg.provider['max_input_tokens']:
-                return chat._send(text, autonomy=autonomy, **kwargs)
-            original = chat.cfg
-            chat.cfg = replace(original, provider={**original.provider, 'max_input_tokens': limit})
-            try:
-                return chat._send(text, autonomy=autonomy, **kwargs)
-            finally:
-                chat.cfg = original
+            with host_work_scope(work if turn.owner_host_turn else None):
+                limit = (chat.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
+                if input_ceiling is not None:
+                    limit = min(limit or input_ceiling, input_ceiling)
+                if not limit or limit == chat.cfg.provider['max_input_tokens']:
+                    return chat._send(text, autonomy=autonomy, **kwargs)
+                original = chat.cfg
+                chat.cfg = replace(original, provider={**original.provider, 'max_input_tokens': limit})
+                try:
+                    return chat._send(text, autonomy=autonomy, **kwargs)
+                finally:
+                    chat.cfg = original
         finally:
             vars(turn).pop('owner_host_turn', None)
+            vars(turn).pop('host_work_followup', None)
+
+    def host_access(self):
+        if not getattr(self.turn, 'owner_host_turn', False):
+            return False
+        if not getattr(self.turn, 'host_work_followup', False):
+            return True
+        work = current_host_work()
+        return bool(work and work.valid(self.character_id))
+
+    def owner_job_controls(self):
+        return self.host_access() and not getattr(self.turn, 'host_work_followup', False)
 
     def _now(self):
         return _now_dt(self.clock)

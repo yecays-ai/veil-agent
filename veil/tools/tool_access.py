@@ -10,9 +10,39 @@ and in each tool.
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+import threading
+import time
 
 
 _execution_task = ContextVar('execution_task', default='')
+_host_work = ContextVar('host_work', default=None)
+
+
+@dataclass(frozen=True)
+class HostWork:
+    """Provenance for an active owner request, held only in this process."""
+
+    role: str
+    request: str
+    deadline: float = field(default_factory=lambda: time.monotonic() + 1800)
+    cancelled: threading.Event = field(default_factory=threading.Event)
+
+    def valid(self, role):
+        return self.role == role and time.monotonic() < self.deadline and not self.cancelled.is_set()
+
+
+def current_host_work():
+    return _host_work.get()
+
+
+@contextmanager
+def host_work_scope(work):
+    token = _host_work.set(work)
+    try:
+        yield
+    finally:
+        _host_work.reset(token)
 
 
 def current_execution_task():

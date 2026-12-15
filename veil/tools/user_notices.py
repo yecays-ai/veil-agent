@@ -198,7 +198,7 @@ class UserNotices:
             jobs = [item for item in waiting if item.get('kind') in JOB_NOTICE_KINDS]
             if jobs:
                 task_id = jobs[0].get('execution_task_id')
-                return [item for item in jobs if item.get('execution_task_id') == task_id]
+                return [item for item in jobs if item.get('execution_task_id') == task_id and item['kind'] == jobs[0]['kind']]
             if not waiting:
                 return []
             start = datetime.fromisoformat(waiting[0]['at'])
@@ -221,6 +221,17 @@ class UserNotices:
             matched = {item.get('execution_task_id') for item in self._read()['items']
                        if item['id'] in ids and item.get('kind') in JOB_NOTICE_KINDS}
         return (matched.pop() or '') if len(matched) == 1 else ''
+
+    def take_host_resume(self, ids, task_id):
+        host = getattr(self, 'host_jobs', None)
+        if not host or not task_id:
+            return None
+        with self.lock:
+            items = [item for item in self._read()['items'] if item['id'] in ids]
+        if len(items) != len(ids) or not all(item['kind'] == 'host_job' and item.get('execution_task_id') == task_id
+                                            for item in items):
+            return None
+        return host.take_resume(ids, task_id)
 
     def publish_batch(self, ids):
         """Record the visible timeline entry once, independently of provider success."""
@@ -299,7 +310,8 @@ class UserNotices:
                        if (item.get('kind') in JOB_NOTICE_KINDS and not item.get('timeline'))
                        or (not jobs_only and item.get('wake_attempted'))]
             self._job_pending = any(item.get('kind') in JOB_NOTICE_KINDS for item in pending)
-            pending = [item for item in pending if item.get('id') not in self._publishing]
+            pending = [item for item in pending if item['id'] not in self._publishing
+                       and not (host and item['kind'] == 'host_job' and host.has_resume(item['id']))]
             if not pending:
                 return active
             lines = [BLOCK_TITLE]

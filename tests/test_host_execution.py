@@ -581,7 +581,8 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         project.joinpath('b.py').write_text(
             "import time\nfrom pathlib import Path\nprint('second is live', flush=True)\n"
             "while not Path('release').exists():\n    time.sleep(.05)\n"
-            "Path('result.txt').write_text('42')\nprint('result = 42', flush=True)\n",
+            "Path('result.txt').write_text('42')\nprint('result = 42', flush=True)\n"
+            "if not Path('final.txt').exists():\n    raise SystemExit('final.txt is missing')\n",
             encoding='utf-8')
         jobs, planned, results, schemas, status_actions = [], [], [], [], []
         seq = 0
@@ -633,7 +634,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
                 planned.append(('run_command', {'command': f'& "{sys.executable}" {name}',
                                                 'cwd': str(project), 'background': True, 'timeout': 45}))
             launched = time.monotonic()
-            chat.send('Start the two scripts in the background.')
+            chat.send('Run both project scripts in the background, then write final.txt from the result.')
             self.assertEqual(len(set(jobs)), 2, results)
             wait(lambda: project.joinpath('beat').exists())
             self.assertEqual(chat.send('Can we talk about dinner?'), 'I can still chat.')
@@ -662,19 +663,35 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             time.sleep(.4)
             self.assertEqual(project.joinpath('beat').read_bytes(), before)
             self.assertEqual(by_id()[jobs[1]], 'running')
+            wait(lambda: len(chat.user_notices.pending()) == 1)
+            stopped_notice, stopped_ids = chat.user_notices.claim_wake()
+            cursor = len(schemas)
+            deliver(chat, (stopped_notice, stopped_ids), lambda *_: None)
+            self.assertTrue(schemas[cursor:])
+            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
             project.joinpath('release').touch()
-            wait(lambda: len(chat.user_notices.pending()) == 2)
-            self.assertEqual(by_id()[jobs[1]], 'done')
+            wait(lambda: len(chat.user_notices.pending()) == 1)
+            self.assertNotIn(jobs[1], chat.user_notices.chat_context(jobs_only=True))
+            self.assertEqual(by_id()[jobs[1]], 'failed')
             self.assertEqual(project.joinpath('result.txt').read_text(), '42')
             notice, ids = chat.user_notices.claim_wake()
-            self.assertEqual(len(ids), 2)
-            self.assertTrue(all(job in notice for job in jobs))
-            planned.append(('long_task_status', {'action': 'output', 'job_id': jobs[1]}))
+            self.assertEqual(len(ids), 1)
+            self.assertIn(jobs[1], notice)
+            planned.extend([
+                ('long_task_status', {'action': 'output', 'job_id': jobs[1]}),
+                ('run_command', {'command': 'Get-Content result.txt | Set-Content final.txt', 'cwd': str(project)}),
+                ('run_command', {'command': f'& "{sys.executable}" b.py', 'cwd': str(project)}),
+            ])
             cursor = len(schemas)
             status_actions.clear()
             deliver(chat, (notice, ids), lambda *_: None)
-            self.assertIn('result = 42', results[-1])
-            self.assertTrue(all('run_command' not in offered for offered in schemas[cursor:]))
+            self.assertIn('result = 42', results[-3])
+            self.assertIn('exit_code: 0', results[-1])
+            self.assertTrue(any('run_command' in offered for offered in schemas[cursor:]))
+            self.assertEqual(project.joinpath('final.txt').read_text().strip(), '42')
+            cursor = len(schemas)
+            deliver(chat, (notice, ids), lambda *_: None)
+            self.assertEqual(len(schemas), cursor)
             self.assertTrue(status_actions)
             self.assertTrue(all('output' in actions and 'list' not in actions for actions in status_actions))
             self.assertEqual(chat.user_notices.claim_wake(), ('', ()))

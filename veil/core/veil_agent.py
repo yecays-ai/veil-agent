@@ -474,10 +474,10 @@ class Chat(MessageDelivery):
 
     def tool_schemas(self, inventory=False, full=False):
         from veil.tools.tools_agent import permitted_tools
-        owner = bool(inventory or getattr(self.model_router.turn, 'owner_host_turn', False))
+        owner = bool(inventory or self.model_router.host_access())
         task_tools = [{'type': 'function', 'function': {
             'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema}}
-            for tool in self.long_tasks.offered_tools(owner=owner)] if self.task_tools_enabled else []
+            for tool in self.long_tasks.offered_tools(owner=inventory or self.model_router.owner_job_controls())] if self.task_tools_enabled else []
         existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=owner)
         if self.autonomy_mode and self.tools and getattr(self.tools, 'lab_sandbox', None):
             try:
@@ -1997,7 +1997,7 @@ class Chat(MessageDelivery):
                     result, state, summary = invoke_mcp(self, call.function.name, args, request_id, tool_call_id, autonomy)
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
-                                                                    self.approval, files=self.tools, owner=not (autonomy or delegated) and getattr(self.model_router.turn, 'owner_host_turn', False))
+                                                                    self.approval, files=self.tools, owner=not (autonomy or delegated) and self.model_router.owner_job_controls())
                     checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)
@@ -2023,7 +2023,7 @@ class Chat(MessageDelivery):
                             kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
                             if getattr(self.tools, 'host_execution_enabled', False) is True:
                                 kwargs['owner_host_turn'] = (not autonomy and not delegated and
-                                                             getattr(self.model_router.turn, 'owner_host_turn', False))
+                                                             self.model_router.host_access())
                             result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                         if checkpoint is not None:
                             self.long_tasks.finish_tool(call.function.name, checkpoint, state, result)
