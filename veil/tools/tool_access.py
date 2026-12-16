@@ -11,6 +11,7 @@ and in each tool.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import json
 import threading
 import time
 
@@ -198,6 +199,18 @@ def task_jobs(files, task_id):
             for record in data if record.get('execution_task_id') == task_id]
 
 
+def is_live_job_poll(name, args, result):
+    if (name != 'long_task_status' or not isinstance(args, dict) or not args.get('job_id')
+            or args.get('action', 'status') not in ('status', 'output') or not isinstance(result, str)):
+        return False
+    try:
+        row = json.loads(result)
+    except ValueError:
+        return False
+    return (isinstance(row, dict) and args['job_id'] in (row.get('job_id'), row.get('subagent_id'))
+            and row.get('status') in ('running', 'stopping'))
+
+
 def job_control(files, args, *, owner=False):
     target = getattr(files, 'files', files)
     host = getattr(target, 'host_jobs', None)
@@ -207,7 +220,6 @@ def job_control(files, args, *, owner=False):
         return subs.control({**args, 'action': args.get('action', 'status')}, owner=owner)
     if args.get('action') == 'list' and set(args) == {'action'} and owner:
         if host and subs:
-            import json
             rows = [
                 *({k: row.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')} for row in host.snapshot()),
                 *({k: row.get(k) for k in ('job_id', 'subagent_id', 'label', 'status', 'started_at')}

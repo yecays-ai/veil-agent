@@ -81,7 +81,7 @@ def preview_args(args, reader):
 
 
 def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
-    if not (self.cfg.tools or {}).get('enabled', True) or (self.cfg.tools or {}).get('max_steps', 1) <= 1:
+    if not (self.cfg.tools or {}).get('enabled', True) or (self.cfg.tools or {}).get('max_steps', 1) == 1:
         return 'MCP tools are unavailable for this role.', '被拒绝', name
     target = self.long_tasks.checkpoint_target(name, args, name)
     checkpoint_needed = self.mcp_services.needs_checkpoint(name)

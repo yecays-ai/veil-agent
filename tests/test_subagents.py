@@ -122,6 +122,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
     def test_parallel_subagents_chat_midway_stop_one_and_collect_real_project_result(self):
         cfg, store = _make_role(self.root, host_execution=True)
+        cfg.provider['provider_output_tokens'] = 16000
         project = self.root / 'win-proj'
         project.mkdir()
         (project / 'calc.py').write_text('def add(a, b):\n    return a - b\n', encoding='utf-8')
@@ -168,6 +169,7 @@ class ParallelSubagentTests(unittest.TestCase):
             if 'background subagent' in sys_text:
                 user_text = messages[1].get('content', '')
                 offered_names = {t['function']['name'] for t in kwargs.get('tools') or []}
+                self.assertEqual(kwargs['max_tokens'], 16000)
                 self.assertNotIn('subagent', offered_names)
                 self.assertNotIn('send_message', offered_names)
                 self.assertNotIn('model_routing', offered_names)
@@ -443,6 +445,7 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertNotIn('write_file', ro_offered[0])
         self.assertFalse(target_file.exists())
         self.assertTrue(all('not available' in r.lower() for r in ro_results))
+        _wait(lambda: not subs2.active and not subs_ro.active)  # Let completion receipts finish writing.
 
     def test_budget_cap_blocks_subagent_and_request_not_sent_releases_reservation(self):
         cfg, store = _make_role(self.root, host_execution=True)
@@ -639,7 +642,13 @@ class ParallelSubagentTests(unittest.TestCase):
                     return _tool_msg([_call('long_task_status', {
                         'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
                     }, 'bg2')]), 50, 10, 0
-                if stage['n'] == 3:
+                if 3 <= stage['n'] <= 5:
+                    self.assertIn('child-bg-ready', messages[-1]['content'])
+                    self.assertIn('"status": "running"', messages[-1]['content'])
+                    return _tool_msg([_call('long_task_status', {
+                        'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
+                    }, f"poll-{stage['n']}")]), 50, 10, 0
+                if stage['n'] == 6:
                     self.assertIn('child-bg-ready', messages[-1]['content'])
                     return _tool_msg([_call('long_task_status', {
                         'action': 'stop', 'job_id': child_job_id['id'],
