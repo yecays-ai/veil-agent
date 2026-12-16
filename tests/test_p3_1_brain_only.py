@@ -209,9 +209,18 @@ class BrainInitializationTests(unittest.TestCase):
         self.assertIn('events', tables)
         self.assertEqual(memory.call('breath', {}), '')
 
+    def test_fresh_role_can_start_after_tool_and_model_setup(self):
+        role_dir = self.make()
+        role_dir.mkdir(parents=True)
+        (role_dir / 'models.json.lock').touch()
+        (role_dir / 'capabilities.json').write_text('{"version": 1, "tools": []}', encoding='utf-8')
+        with Memory(self.cfg, self.store, Budget(self.store), Mock()):
+            self.assertTrue((role_dir / 'brain.db').is_file())
+
     def test_existing_role_without_brain_does_not_get_an_empty_database(self):
         role_dir = self.make('existing')
         role_dir.mkdir(parents=True)
+        (role_dir / 'capabilities.json').write_text('{}', encoding='utf-8')
         (role_dir / 'chat.jsonl').write_text('{"text": "old"}\n', encoding='utf-8')
         with self.assertRaises(UserError):
             Memory(self.cfg, self.store, Budget(self.store), Mock())
