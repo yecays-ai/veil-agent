@@ -652,6 +652,20 @@ class ModelRouter:
         values = [value for value in (explicit, provider_cap, request_cap) if value]
         return (min(values) if values else None), (1_048_576 if official_deepseek else None)
 
+    @staticmethod
+    def _foreground_work_ceiling(chat, cfg, ceiling, with_tools):
+        key = 'tools' if with_tools else 'chat'
+        if cfg.models.data['output_limits'].get(key):
+            return ceiling
+        notices = getattr(chat, 'user_notices', None)
+        if any(manager and manager.active_context()
+               for manager in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None))):
+            usual = chat.cfg.max_output_tokens
+            if with_tools:
+                usual = (chat.cfg.tools or {}).get('max_output_tokens') or usual
+            return min(ceiling, usual)
+        return ceiling
+
     def planning_output(self, cfg, role, *, tool_turn):
         # Reserve this provisional minimum before fitting the finalized request.
         ceiling, _ = self._output_capacity(cfg, role, tool_turn)
@@ -667,6 +681,8 @@ class ModelRouter:
         if role == 'autonomy' and run_budget is not None and start:
             today, spent = chat.budget.clock()[:10], chat.budget.category_totals(cfg.id)[0]
             wake_room = run_budget - (spent - (start[1] if start[0] == today else 0))
+        if role == 'peter' and window is not None:
+            ceiling = self._foreground_work_ceiling(chat, cfg, ceiling, tool_turn or tools is not None)
         reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
                          if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
         tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools,

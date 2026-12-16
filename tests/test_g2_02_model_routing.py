@@ -205,6 +205,55 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
+    def test_deepseek_relay_system_notice_begins_a_new_protocol_turn(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        for model_id, expects_boundary in (('deepseek-flash', True), ('fake-primary', False)):
+            with self.subTest(model_id=model_id):
+                config.write_text(CHARACTER_TOML.replace('model = "fake-primary"',
+                                                       f'model = "{model_id}"'), encoding='utf-8')
+                harness = FakeProviderHarness({
+                    model_id: lambda _: httpx.Response(200, json=_completion_json(model_id, 'Done.')),
+                })
+                _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+                marker = 'Background execution has completed.'
+                with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                    chat.send('Start the job.')
+                    chat.send(marker, system_event=True, persist_user=False)
+                messages = harness.calls[-1]['messages']
+                self.assertTrue(any(m['role'] == 'system' and marker in m['content'] for m in messages))
+                self.assertEqual(messages[-1]['role'], 'user' if expects_boundary else 'system')
+                if expects_boundary:
+                    self.assertIn('not a user message', messages[-1]['content'])
+                self.assertFalse(chat.model_router.host_access())
+
+    def test_foreground_deepseek_leaves_budget_for_active_work(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('model = "fake-primary"', 'model = "deepseek-flash"')
+                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com/v1'),
+                          encoding='utf-8')
+
+        observed = []
+        def reply(_request):
+            observed.append(min(budget.headroom()))
+            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Done.'))
+
+        harness = FakeProviderHarness({'deepseek-flash': reply})
+        _, _, budget, chat, _ = self._make_chat(harness, authorized=[], daily=Decimal('0.05'))
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            chat.send('Work alone.')
+            for slot in ('subagents', 'host_jobs'):
+                setattr(chat.user_notices, slot, SimpleNamespace(active_context=lambda: 'Active job.'))
+                try:
+                    chat.send('How is the work going?')
+                finally:
+                    delattr(chat.user_notices, slot)
+        normal, during_child, during_job = [call['max_tokens'] for call in harness.calls]
+        self.assertGreater(normal, 128)
+        self.assertEqual((during_child, during_job), (128, 128))
+        self.assertLess(observed[0], Decimal('0.001'))
+        self.assertGreater(min(observed[1:]), Decimal('0.01'))
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
     def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
         config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 2')

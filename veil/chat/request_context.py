@@ -898,7 +898,9 @@ class InitialRequest:
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
         if system_event:
             self.labels[id(self.user)] = 'system_notice'
-            if urlsplit(chat.cfg.provider.get('base_url') or '').hostname == 'api.deepseek.com':
+            provider = chat.cfg.provider
+            if (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro', 'deepseek-reasoner')
+                    or urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
                 # Mark a fresh generation after historical replies. The event itself stays system.
                 from veil.life.life_state import local_time_label
                 self.runtime_required.append(self.user)
