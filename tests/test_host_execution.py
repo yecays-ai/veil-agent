@@ -259,6 +259,7 @@ class HostCommandExecutionTests(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        self._assert_child_exited(ready)
 
     def _wait_ready(self, ready):
         deadline = time.monotonic() + 6
