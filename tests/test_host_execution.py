@@ -141,7 +141,12 @@ class HostCommandExecutionTests(unittest.TestCase):
             f'import os, time\nfrom pathlib import Path\n'
             f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
             'time.sleep(60)\n', encoding='utf-8')
-        return ready, f'Start-Process -FilePath "{sys.executable}" -ArgumentList "{writer}" -WindowStyle Hidden'
+        marker = str(ready).replace("'", "''")
+        return ready, (
+            f'Start-Process -FilePath "{sys.executable}" -ArgumentList "{writer}" -WindowStyle Hidden; '
+            f"while (!(Test-Path -LiteralPath '{marker}') -or "
+            f"(Get-Item -LiteralPath '{marker}').Length -eq 0) {{ Start-Sleep -Milliseconds 20 }}"
+        )
 
     def _assert_child_exited(self, ready):
         self.assertTrue(ready.exists(), 'child never started')
@@ -286,6 +291,37 @@ class HostCommandExecutionTests(unittest.TestCase):
             self.assertTrue(result.cleanup_confirmed, result)
             self._wait_ready(ready)
             self._assert_child_alive(ready)
+        finally:
+            self._stop_child(ready)
+
+    def test_detach_returns_while_child_still_holds_output_pipes(self):
+        ready, command = self._child_command(wait=False)
+        try:
+            result = run_host_command(command, cwd=self.root, timeout=5, detach=True)
+            self.assertEqual(result.exit_code, 0, result)
+            self.assertLess(result.duration_seconds, 4, result)
+            self.assertTrue(result.cleanup_confirmed, result)
+            self._wait_ready(ready)
+            self._assert_child_alive(ready)
+        finally:
+            self._stop_child(ready)
+
+    def test_detach_does_not_release_children_after_a_failed_launcher(self):
+        ready, _ = self._child_command()
+        launcher = self.root / 'failed-launch.py'
+        launcher.write_text(
+            "import subprocess, sys, time\nfrom pathlib import Path\n"
+            "subprocess.Popen([sys.executable, 'child.py'])\n"
+            "while not Path('child-ready').exists(): time.sleep(0.02)\n"
+            "print('fixture failed', flush=True)\nsys.exit(7)\n", encoding='utf-8')
+        command = f'"{sys.executable}" failed-launch.py'
+        if os.name == 'nt':
+            command = '& ' + command
+        try:
+            result = run_host_command(command, cwd=self.root, timeout=5, detach=True)
+            self.assertEqual(result.exit_code, 7, result)
+            self.assertIn('fixture failed', result.stdout)
+            self._assert_child_exited(ready)
         finally:
             self._stop_child(ready)
 
