@@ -16,6 +16,7 @@ import uuid
 from zipfile import BadZipFile, ZipFile
 
 from veil.tools.host_output import DEFAULT_MAX_RESULT_BYTES
+from veil.tools.tool_failures import ArgumentError
 
 MAX_TREE_ENTRIES = 1000
 MAX_SEARCH_RESULTS = 500
@@ -32,101 +33,51 @@ _IMAGE_MIMES = {
     'GIF': 'image/gif',
 }
 
-HOST_FILE_TOOL_NAMES = frozenset({
-    'list_directory',
-    'list_directory_with_sizes',
-    'directory_tree',
-    'search_files',
-    'get_file_info',
-    'read_text_file',
-    'read_multiple_files',
-    'read_image',
-    'write_file',
-    'append_file',
-    'edit_file',
-    'delete_file',
-    'create_directory',
-})
+BROWSE_OPERATIONS = {
+    'list': 'list_directory',
+    'sizes': 'list_directory_with_sizes',
+    'tree': 'directory_tree',
+    'find': 'search_files',
+    'info': 'get_file_info',
+}
+WRITE_OPERATIONS = {
+    'write': 'write_file',
+    'append': 'append_file',
+    'edit': 'edit_file',
+    'delete': 'delete_file',
+    'mkdir': 'create_directory',
+}
 
 HOST_FILE_TOOLS = (
     SimpleNamespace(
         name='list_directory',
-        description='List a folder at any host path (absolute path or relative to workspace); entries show [DIR] or [FILE].',
-        inputSchema={
-            'type': 'object',
-            'properties': {'path': {'type': 'string', 'description': 'Folder path (defaults to workspace).'}},
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='list_directory_with_sizes',
-        description='List a folder at any host path with byte sizes; sort by name or size.',
+        description=('Browse any host path. Use list (default), sizes (sortBy: name/size), tree, '
+                     'find (glob pattern), or info (one file/folder). tree and find accept excludePatterns.'),
         inputSchema={
             'type': 'object',
             'properties': {
-                'path': {'type': 'string'},
+                'operation': {'type': 'string', 'enum': list(BROWSE_OPERATIONS)},
+                'path': {'type': 'string', 'description': 'Absolute path or relative to workspace. Defaults to workspace except info.'},
                 'sortBy': {'type': 'string', 'enum': ['name', 'size']},
-            },
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='directory_tree',
-        description='Show a folder and its contents as a tree at any host path.',
-        inputSchema={
-            'type': 'object',
-            'properties': {
-                'path': {'type': 'string'},
+                'pattern': {'type': 'string', 'description': 'Glob for find, e.g. **/*.md.'},
                 'excludePatterns': {'type': 'array', 'items': {'type': 'string'}},
             },
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='search_files',
-        description='Find files and folders under any host folder by glob pattern, e.g. "*.py" or "**/*.md".',
-        inputSchema={
-            'type': 'object',
-            'properties': {
-                'path': {'type': 'string', 'description': 'Root folder to search (defaults to workspace).'},
-                'pattern': {'type': 'string', 'description': 'Glob pattern to match file names or relative paths.'},
-                'excludePatterns': {'type': 'array', 'items': {'type': 'string'}},
-            },
-            'required': ['pattern'],
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='get_file_info',
-        description="Show a file or folder's size, timestamps and type at any host path without reading it.",
-        inputSchema={
-            'type': 'object',
-            'properties': {'path': {'type': 'string'}},
-            'required': ['path'],
             'additionalProperties': False,
         },
     ),
     SimpleNamespace(
         name='read_text_file',
-        description='Read UTF-8 text, DOCX, or a text-based PDF at any host path. Use head/tail for lines or offset to continue a long result.',
+        description=('Read UTF-8 text, DOCX, or a text-based PDF at any host path. Use path with optional '
+                     'head/tail/offset, or paths alone for a batch.'),
         inputSchema={
             'type': 'object',
             'properties': {
                 'path': {'type': 'string'},
+                'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
                 'head': {'type': 'integer', 'minimum': 1},
                 'tail': {'type': 'integer', 'minimum': 1},
                 'offset': {'type': 'integer', 'minimum': 0, 'description': 'Character offset in the selected text.'},
             },
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='read_multiple_files',
-        description='Read several text, DOCX, or text-based PDF files at once; one failure does not stop the rest.',
-        inputSchema={
-            'type': 'object',
-            'properties': {'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1}},
-            'required': ['paths'],
             'additionalProperties': False,
         },
     ),
@@ -146,37 +97,15 @@ HOST_FILE_TOOLS = (
     ),
     SimpleNamespace(
         name='write_file',
-        description='Create or overwrite a UTF-8 text file at any host path (absolute or relative to workspace). Missing parent folders are created automatically. Runs directly.',
+        description=('Change a file or folder at any host path. write (default) and append take content; '
+                     'edit takes exact replacements, with dryRun to preview. delete removes one file, '
+                     'not a folder; mkdir creates a folder. For a journal, use its existing append permission.'),
         inputSchema={
             'type': 'object',
             'properties': {
-                'path': {'type': 'string'},
+                'operation': {'type': 'string', 'enum': list(WRITE_OPERATIONS)},
+                'path': {'type': 'string', 'description': 'Absolute path or relative to workspace.'},
                 'content': {'type': 'string'},
-            },
-            'required': ['path', 'content'],
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='append_file',
-        description='Append UTF-8 text to an existing file at any host path without altering existing bytes. Runs directly.',
-        inputSchema={
-            'type': 'object',
-            'properties': {
-                'path': {'type': 'string'},
-                'content': {'type': 'string'},
-            },
-            'required': ['path', 'content'],
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='edit_file',
-        description='Edit a UTF-8 text file in place at any host path: edits is [{oldText, newText}]. Runs directly; dryRun: true previews changes.',
-        inputSchema={
-            'type': 'object',
-            'properties': {
-                'path': {'type': 'string'},
                 'edits': {
                     'type': 'array',
                     'items': {
@@ -192,31 +121,37 @@ HOST_FILE_TOOLS = (
                 },
                 'dryRun': {'type': 'boolean'},
             },
-            'required': ['path', 'edits'],
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='delete_file',
-        description='Delete a file at any host path (absolute or relative to workspace). Runs directly.',
-        inputSchema={
-            'type': 'object',
-            'properties': {'path': {'type': 'string'}},
-            'required': ['path'],
-            'additionalProperties': False,
-        },
-    ),
-    SimpleNamespace(
-        name='create_directory',
-        description='Create a folder (and missing parent folders) at any host path. Runs directly.',
-        inputSchema={
-            'type': 'object',
-            'properties': {'path': {'type': 'string'}},
             'required': ['path'],
             'additionalProperties': False,
         },
     ),
 )
+HOST_FILE_TOOL_NAMES = frozenset(tool.name for tool in HOST_FILE_TOOLS)
+
+
+def host_file_operation(name, args):
+    """Decode the public file arguments before choosing the existing path/journal policy."""
+    if not isinstance(args, dict):
+        raise ArgumentError('Arguments must be a JSON object.')
+    if name == 'read_text_file' and 'paths' in args:
+        if set(args) != {'paths'}:
+            raise ArgumentError('Use paths alone for batch reading; use path for head, tail or offset.')
+        return 'read_multiple_files', args
+    if name == 'list_directory':
+        modes, default = BROWSE_OPERATIONS, 'list'
+    elif name == 'write_file':
+        modes, default = WRITE_OPERATIONS, 'write'
+    else:
+        return name, args
+    mode = args.get('operation', default)
+    if not isinstance(mode, str) or mode not in modes:
+        raise ArgumentError('Choose operation: ' + ', '.join(modes) + '.')
+    effect = modes[mode]
+    payload = {key: value for key, value in args.items() if key != 'operation'}
+    if unknown := payload.keys() - _ALLOWED_FILE_TOOL_KEYS[effect]:
+        raise ArgumentError(f'Arguments not supported for {mode}: {", ".join(sorted(unknown))}.')
+    return effect, payload
+
 
 _ALLOWED_FILE_TOOL_KEYS = {
     'list_directory': frozenset({'path'}),

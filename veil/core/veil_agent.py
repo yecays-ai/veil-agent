@@ -1764,6 +1764,7 @@ class Chat(MessageDelivery):
 
     def _execute_tool_call(self, call, request_id, tool_call_id, autonomy,
                            offered=_UNSET_TOOL_SCHEMAS):
+        from veil.tools.host_files import host_file_operation
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from types import SimpleNamespace
         model_name = call.function.name
@@ -1895,13 +1896,11 @@ class Chat(MessageDelivery):
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)
                                if hasattr(self.tools, 'preview_summary') else call.function.name)
-                    checkpoint = None
-                    blocked = None
-                    if self.long_tasks.is_side_effect(call.function.name):
-                        checkpoint_target = self.long_tasks.checkpoint_target(
-                            call.function.name, args, summary)
-                        blocked, checkpoint_started = self.long_tasks.before_tool(
-                            call.function.name, checkpoint_target, autonomy, args)
+                    checkpoint = blocked = None
+                    effect, effect_args = host_file_operation(call.function.name, args)
+                    if self.long_tasks.is_side_effect(effect):
+                        checkpoint_target = self.long_tasks.checkpoint_target(effect, effect_args, summary)
+                        blocked, checkpoint_started = self.long_tasks.before_tool(effect, checkpoint_target, autonomy, effect_args)
                         if checkpoint_started:
                             checkpoint = checkpoint_target
                     if blocked:
@@ -1918,10 +1917,9 @@ class Chat(MessageDelivery):
                                 kwargs['owner_host_turn'] = (not autonomy and self.model_router.host_access())
                             result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                         if checkpoint is not None:
-                            self.long_tasks.finish_tool(call.function.name, checkpoint, state, result)
-                    result_target = self.long_tasks.checkpoint_target(
-                        call.function.name, args, summary)
-                    self.long_tasks.observe_tool_result(call.function.name, result_target, state, result)
+                            self.long_tasks.finish_tool(effect, checkpoint, state, result)
+                    result_target = self.long_tasks.checkpoint_target(effect, effect_args, summary)
+                    self.long_tasks.observe_tool_result(effect, result_target, state, result)
                 else:
                     result, state, summary = 'The program rejected this call because the tool is unavailable.', '被拒绝', call.function.name
         except (json.JSONDecodeError, tool_failures.ArgumentError):

@@ -330,13 +330,13 @@ max_result_bytes = 4096
 ''', encoding='utf-8')
         cfg = load_character(self.store.root.parent, 'peter')
         fake_tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='append_file', description='append in lab', inputSchema={
+            tools=[SimpleNamespace(name='write_file', description='write in lab', inputSchema={
                 'type': 'object', 'properties': {'path': {'type': 'string'}, 'content': {'type': 'string'}}})],
             capability_event=None,
             preview_summary=lambda name, args: args['path'],
             invoke=lambda name, args, approval: ('Append completed.', '成功', args['path']))
         calls = [SimpleNamespace(id='call-one', function=SimpleNamespace(
-            name='append_file', arguments=json.dumps({'path': 'lab/part-one.md', 'content': 'Fictional first section.'}))),]
+            name='write_file', arguments=json.dumps({'operation': 'append', 'path': 'lab/part-one.md', 'content': 'Fictional first section.'}))),]
         class FakeMessage:
             def __init__(self, tool_calls, content):
                 self.tool_calls, self.content = tool_calls, content

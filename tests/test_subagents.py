@@ -186,7 +186,7 @@ class ParallelSubagentTests(unittest.TestCase):
                     if fix_stage['n'] == 2:
                         fix_step1_done.set()
                         release_fix.wait(timeout=10)
-                        return _tool_msg([_call('edit_file', {
+                        return _tool_msg([_call('write_file', {'operation': 'edit',
                             'path': 'calc.py',
                             'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}],
                         }, 'f2')]), 60, 15, 0

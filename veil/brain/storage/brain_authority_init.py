@@ -22,7 +22,9 @@ def _role_has_files(store, role):
     if not root.exists():
         return False
     try:
-        return any(path.is_file() and path.name != 'brain-write.lock' for path in root.rglob('*'))
+        # Startup writes capability metadata and opens the model lock before Memory attaches.
+        startup = {root / name for name in ('brain-write.lock', 'models.json.lock', 'capabilities.json')}
+        return any(path.is_file() and path not in startup for path in root.rglob('*'))
     except OSError:
         # A listing failure must not be treated as "fresh": fail closed.
         return True

@@ -257,7 +257,7 @@ class PermissionMergeTests(unittest.TestCase):
             self.assertEqual(tool_policy(retired), 'deny', retired)
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
         # General host command and real-path file/image tools run directly; Lab stays scoped.
-        for direct in ('run_command', 'read_image', 'write_file', 'edit_file', 'delete_file'):
+        for direct in ('run_command', 'read_image', 'write_file'):
             self.assertEqual(tool_policy(direct), 'allow', direct)
         self.assertIn('request_approval', AUTONOMY_DIRECT)
         self.assertIn('request_approval', tool_groups.ALWAYS_ON)

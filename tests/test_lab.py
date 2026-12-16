@@ -53,6 +53,10 @@ persistent_append_file = "growth-journal.md"
 
     def call(self, name, path, content=None, approval=None, tools=None):
         args = {'path': path}
+        operation = {'append_file': 'append', 'create_directory': 'mkdir', 'delete_file': 'delete'}.get(name)
+        if operation:
+            args['operation'] = operation
+            name = 'write_file'
         if content is not None:
             args['content'] = content
         return (tools or self.tools).invoke(name, args,
@@ -163,11 +167,11 @@ persistent_append_file = "growth-journal.md"
         versions = self.root / 'data/test/own-work-versions'
         self.assertEqual(self.call('write_file', 'projects/page.html', '<p>one</p>')[1], '成功')
         self.assertEqual(self.call('write_file', 'projects/page.html', '<p>two</p>')[1], '成功')
-        edited = self.tools.invoke('edit_file', {'path': 'projects/page.html', 'edits': [
+        edited = self.tools.invoke('write_file', {'operation': 'edit', 'path': 'projects/page.html', 'edits': [
             {'oldText': 'two', 'newText': 'three'}]}, self.no_approval)
         self.assertEqual(edited[1], '成功', edited)
         self.assertEqual((self.tools.workspace / 'projects/page.html').read_text(encoding='utf-8'), '<p>three</p>')
-        self.assertEqual(self.tools.invoke('edit_file', {'path': 'projects/page.html', 'edits': [
+        self.assertEqual(self.tools.invoke('write_file', {'operation': 'edit', 'path': 'projects/page.html', 'edits': [
             {'oldText': 'missing', 'newText': 'x'}]}, self.no_approval)[1], '被拒绝')
         self.assertEqual(self.call('delete_file', 'projects/page.html')[1], '成功')
         self.assertFalse((self.tools.workspace / 'projects/page.html').exists())
@@ -187,7 +191,7 @@ persistent_append_file = "growth-journal.md"
         target = self.tools.workspace / 'projects/lines.txt'
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b'first\r\nsecond\r\n')
-        result = self.tools.invoke('edit_file', {'path': 'projects/lines.txt', 'edits': [
+        result = self.tools.invoke('write_file', {'operation': 'edit', 'path': 'projects/lines.txt', 'edits': [
             {'oldText': 'first\nsecond\n', 'newText': 'one\ntwo\n'}]}, self.no_approval)
         self.assertEqual(result[1], '成功', result)
         self.assertEqual(target.read_bytes(), b'one\r\ntwo\r\n')
@@ -338,7 +342,8 @@ persistent_append_file = "growth-journal.md"
         reopened = self.open_tools()
         self.assertIsNone(reopened.lab)
         names = {t.name for t in reopened.tools}
-        self.assertIn('create_directory', names)
+        self.assertIn('write_file', names)
+        self.assertNotIn('create_directory', names)
         self.assertNotIn('open_lab_game', names)
         self.assertFalse(json.loads(reopened.cap_path.read_text(encoding='utf-8'))['lab'])
         self.assertIn('实验室不可用', reopened.startup_notice)
@@ -399,9 +404,9 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.call('write_file', 'atelier/v1.md', 'notes', tools=reopened)[1], '成功')
 
     def test_real_chat_initialization_offers_lab_and_executes_without_approval(self):
-        actions = [('create_directory', {'path': 'lab/research'}),
+        actions = [('write_file', {'operation': 'mkdir', 'path': 'lab/research'}),
                    ('write_file', {'path': 'lab/research/v1.md', 'content': 'original'}),
-                   ('write_file', {'path': 'lab/research/v1.md', 'content': '\naddition', 'append': True})]
+                   ('write_file', {'path': 'lab/research/v1.md', 'content': '\naddition', 'operation': 'append'})]
         offered = []
         def model(messages, **kwargs):
             offered.append({t['function']['name'] for t in kwargs.get('tools') or []})
@@ -418,7 +423,7 @@ persistent_append_file = "growth-journal.md"
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
                     approval=self.no_approval, output=lambda text: None)
         self.assertEqual(chat.send('The lab is open; choose what to create.'), 'Saved.')
-        self.assertTrue({'write_file', 'grant_append', 'create_directory',
+        self.assertTrue({'write_file', 'grant_append',
                          'preview_lab_page'} <= offered[0])
         self.assertEqual((self.lab / 'research/v1.md').read_bytes(), b'original\naddition')
         self.no_approval.assert_not_called()
