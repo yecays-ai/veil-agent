@@ -304,6 +304,9 @@ class ToolTurn:
             self.take_steer(steered)
         self.offered = (None if step >= self.max_steps - 1 or autonomy_limit_reached or self.continuation_prefix or self.text_only_recovery
                    else chat.tool_schemas())
+        if not self.autonomy and step == self.max_steps - 1 and self.summaries and not self.continuation_prefix:
+            self.loop_messages.append({'role': 'system', 'content':
+                'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.'})
         return True
 
     def _request_step(self, step):

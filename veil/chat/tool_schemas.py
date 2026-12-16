@@ -64,7 +64,7 @@ REQUEST_APPROVAL = {'type': 'function', 'function': {
                     'manually). Use kind "enable" (setting="mcp:<id>", "glance", or "autonomy") to ask to turn a '
                     'disabled tool or feature back on; "extra_wake" when today’s autonomous wakes are used up or '
                     'low and you want to come back; "budget" with amount_cny for a one-off allowance; or "action" '
-                    'for a decision only. Tools that already ask for approval (such as desktop tidy) issue their own card.')),
+                    'for a decision only. A tool with its own approval card does not need a second request.')),
     'parameters': {'type': 'object', 'properties': {
         'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
         'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50,
