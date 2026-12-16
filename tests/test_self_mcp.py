@@ -305,6 +305,13 @@ class LocalMCPTest(unittest.TestCase):
                     f'    with Path({str(mark)!r}).open("a") as f: f.write("x")\n'
                     f'    {tail}\n    return "ok"\nserver.run(transport="stdio")\n', encoding='utf-8')
                 change_local(manager, dict(action='install', id=sid, revision=manager.revision), chat.user_stop)
+                if reason == 'timeout':
+                    chat.user_stop.set()
+                    with chat.host_turn.scope(chat, 'Authorized but already stopped', False, {}):
+                        refused = invoke_mcp(chat, f'mcp__{sid}__add', {}, 'test', 'stopped-before-queue', False)
+                    chat.user_stop.clear()
+                    self.assertEqual(refused[1], '被拒绝')
+                    self.assertFalse(mark.exists())
                 timeout = 1 if reason == 'timeout' else 10
                 with patch('veil.integrations.mcp_services.CALL_TIMEOUT', timeout):
                     if reason == 'stop':

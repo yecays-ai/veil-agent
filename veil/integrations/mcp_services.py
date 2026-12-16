@@ -319,6 +319,8 @@ class _Worker:
                 pass
 
     def call(self, name, args, should_stop=None):
+        if should_stop and should_stop():
+            raise RequestNotSent('任务已停止，MCP 调用未发出。')
         if not self.thread.is_alive() or self.loop is None or self.closing.is_set():
             raise RequestNotSent('MCP 服务已断开，调用未发出。')
         reply = Future()
