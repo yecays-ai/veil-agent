@@ -505,7 +505,8 @@ class ParallelSubagentTests(unittest.TestCase):
         chat.expand_capability('{"groups":["lab"]}')
         chat.send('Have a subagent check sample.png.')
         subs = chat.user_notices.subagents
-        _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'done')
+        _wait(lambda: not subs.active)  # Notification writes finish after the terminal status is saved.
+        self.assertEqual(subs.snapshot()[0]['status'], 'done')
         self.assertEqual(len(seen), 1)
         self.assertEqual(base64.b64decode(seen[0].partition(',')[2]), image.read_bytes())
 
