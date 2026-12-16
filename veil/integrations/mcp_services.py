@@ -1,5 +1,6 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
 from veil.core.character_config import identity_text
+from veil.integrations.mcp_local import local_script, local_source, wait_for_local_worker
 import asyncio
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
 from datetime import datetime
@@ -369,29 +370,22 @@ class _Worker:
 
 
 def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_timeout=None,
-                      call_timeout=None, survive_timeout=False, result_limit=None):
+                      call_timeout=None, survive_timeout=False, result_limit=None, should_stop=None):
     """Start one MCP server for a built-in feature (web fetch, filesystem) and wait until it is ready.
 
     Built-in features share the worker used for user-added MCP services, so process start, hidden
     cmd.exe handling, shutdown and error text live in one place."""
+    if should_stop and should_stop():
+        raise MCPConfigError('Task stopped.')
     worker = _Worker({'id': name, 'command': command, 'args': list(args), 'cwd': cwd}, environment,
                      start_timeout=start_timeout, call_timeout=call_timeout,
                      survive_timeout=survive_timeout, result_limit=result_limit)
     try:
-        worker.ready.result(timeout=(start_timeout or START_TIMEOUT) + 5)
+        wait_for_local_worker(worker, (start_timeout or START_TIMEOUT) + 5, should_stop)
     except BaseException:
         worker.close()
         raise
     return worker
-
-
-def local_script(service):
-    """Self-written scripts travel with role data. Leave other stdio commands untouched."""
-    sid = service['id']
-    script = f'workspace/mcp-local/{sid}.py'
-    if (sid.startswith('self_') and service.get('command') == 'python'
-            and service.get('args') == ['-u', script] and not service.get('cwd')):
-        return script
 
 
 class MCPServices:
@@ -683,7 +677,14 @@ class MCPServices:
                     return None
                 self.workers.pop(service['id'], None)
             if local_script(service):
-                service = {**service, 'command': sys.executable, 'cwd': str(self.path.parent.resolve())}
+                try:
+                    source = local_source(self.path.parent.resolve(), service)
+                except ValueError as exc:
+                    self._record_error(service['id'], str(exc))
+                    self.failed.add(service['id'])
+                    return None
+                service = {**service, 'command': sys.executable, 'args': ['-u', str(source)],
+                           'cwd': str(self.path.parent.resolve())}
             worker = _Worker(service, environment=self.managed_env.get(service.get('managed')))
             self.workers[service['id']] = worker
             self._clear_error(service['id'])
@@ -1105,11 +1106,11 @@ class MCPServices:
                 return self._attach_garden_capture(result, name, capture_floor)
             return result, '成功', name
         except Exception as exc:
+            detail = 'Local tool failed. Check its arguments or script.' if local_script(service) else str(exc)[:300]
             with self.lock:
-                self._record_error(service_id, str(exc))
                 if worker.closing.is_set() or not worker.thread.is_alive():
                     self.failed.add(service_id)
-            detail = 'Local tool failed. Check its arguments or script.' if local_script(service) else str(exc)[:300]
+                self._record_error(service_id, detail)
             return 'MCP 服务调用失败：' + detail, '出错', name
 
     def _attach_garden_capture(self, result, name, capture_floor):

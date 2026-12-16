@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from veil.core.agent_types import UserError
+from veil.integrations.mcp_local import change_local
 
 
 PRIVATE_PRINT_TOOLS = frozenset('mcp__printer__' + name for name in (
@@ -121,7 +122,7 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
 
 
 def _can_manage(chat, inventory=False):
-    return ((inventory or chat.model_router.owner_job_controls())
+    return ('lab' in chat.tool_groups and (inventory or chat.model_router.owner_job_controls())
             and getattr(chat.tools, 'host_execution_enabled', False) is True
             and (chat.cfg.tools or {}).get('enabled', True))
 
@@ -165,66 +166,15 @@ def connection_tool(chat, function, autonomy):
         args = json.loads(function.arguments or '{}')
         if not isinstance(args, dict):
             raise MCPConfigError('Expected a JSON object.')
+        files = getattr(chat.tools, 'files', chat.tools)
+        folder = Path(files.workspace).resolve() / 'mcp-local'
         if not args:
             with services.lock:
-                folder = services.path.parent.resolve() / 'workspace' / 'mcp-local'
                 result = f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}'
         else:
-            result = _change_local(services, args, chat.user_stop)
+            result = change_local(services, args, chat.user_stop, folder=folder)
         return result, '成功', function.name
     except ValueError as exc:
         return str(exc), '被拒绝', function.name
     except OSError:
         return 'Local MCP file operation failed.', '出错', function.name
-
-
-def _change_local(services, args, stop):
-    from veil.integrations.mcp_services import MCPConfigError, NAME, local_script, open_stdio_client
-
-    sid = args.get('id')
-    action = args.get('action')
-    if (set(args) != {'id', 'revision', 'action'} or type(args['revision']) is not int
-            or not isinstance(sid, str) or not NAME.fullmatch(sid) or not sid.startswith('self_')
-            or '__' in sid or sid.endswith('_') or action not in ('install', 'enable', 'disable', 'remove')):
-        raise MCPConfigError('Use action, revision and a valid self_ service id.')
-    with services.lock:
-        if '_config' in services.errors or services.revision != args['revision']:
-            raise MCPConfigError('Invalid or stale configuration. Read mcp_local again.')
-        config = services.config
-        rows = list(config['services'])
-        old = next((r for r in rows if r['id'] == sid), None)
-        if action == 'install':
-            if old:
-                raise MCPConfigError('Id in use. Disable then enable to reload your own script.')
-            row = dict(id=sid, command='python', args=['-u', f'workspace/mcp-local/{sid}.py'],
-                       cwd=None, enabled=True, permission='direct')
-            rows.append(row)
-        else:
-            if not old or not local_script(old):
-                raise MCPConfigError('Unknown self-written service.')
-            row = {**old, 'enabled': action == 'enable'}
-            if action == 'remove':
-                rows.remove(old)
-            else:
-                rows[rows.index(old)] = row
-        if row['enabled'] and not config['enabled'] and any(r['enabled'] for r in config['services']):
-            raise MCPConfigError('Master switch off. Cannot also start unrelated services.')
-        updated = {**config, 'enabled': config['enabled'] or row['enabled'], 'services': rows}
-        if stop.is_set():
-            raise MCPConfigError('Task stopped.')
-    if not row['enabled']:
-        services.save(updated, expected_revision=args['revision'])
-        return f'{sid}: {action} complete. Script retained locally.'
-    if old and old['enabled']:
-        raise MCPConfigError('Already enabled. Use retry or disable first.')
-    try:
-        worker = open_stdio_client(sid, sys.executable, row['args'], cwd=str(services.path.parent.resolve()))
-    except Exception:
-        raise MCPConfigError('Local MCP startup or tools/list failed. Check script and retry.') from None
-    try:
-        names = services.connect_local(updated, row, worker, args['revision'], stop)
-        worker = None  # ownership passed to MCPServices
-        return f'Connected {sid}. Expand mcp_{sid} if hidden, then call: ' + ', '.join(names)
-    finally:
-        if worker:
-            worker.close()

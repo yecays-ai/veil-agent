@@ -40,6 +40,7 @@ class LocalMCPTest(unittest.TestCase):
         self.path = self.store.root / 'test' / 'mcp-services.json'
 
     def test_owner_chat_and_restore(self):
+        self.cfg.tools['folder'] = 'data/test/project-files'
         steps = []
 
         def model(messages, **kwargs):
@@ -56,6 +57,7 @@ class LocalMCPTest(unittest.TestCase):
                     return re.search(key + r'=([^\r\n]+)', last).group(1)
                 self.revision = int(field('revision'))
                 self.script = Path(field('script folder')) / 'self_packing.py'
+                self.assertEqual(self.script.parent.parent, files.workspace)
                 self.py = ('& ' if os.name == 'nt' else '') + '"' + field('python') + '"'
                 name, args = 'run_command', {'command': self.py + ' -c "from mcp.server.fastmcp import FastMCP; '
                                             'import inspect; print(inspect.signature(FastMCP.run))"'}
@@ -113,7 +115,7 @@ class LocalMCPTest(unittest.TestCase):
 
     def test_failed_install_conflict_retry_disable_and_remove_keep_existing_worker(self):
         import sys
-        from veil.chat.mcp_turn import _change_local
+        from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
         from threading import Event
 
@@ -130,7 +132,7 @@ class LocalMCPTest(unittest.TestCase):
 
         def change(action, **overrides):
             args = dict(action=action, id=script.stem, revision=manager.revision)
-            return _change_local(manager, {**args, **overrides}, stop)
+            return change_local(manager, {**args, **overrides}, stop)
 
         def tools():
             return {item['function']['name'] for item in manager.schemas()}
@@ -175,6 +177,73 @@ class LocalMCPTest(unittest.TestCase):
         self.assertIs(manager.workers['echo'], original)
         self.assertEqual(manager.invoke('mcp__echo__echo', {'text': 'ok'}, None)[0], 'ok')
 
+    def test_slow_start_stops_without_registering_or_leaving_the_process(self):
+        from threading import Event, Thread
+        from veil.integrations.mcp_local import change_local
+        from veil.integrations.mcp_services import MCPConfigError
+
+        manager = MCPServices(self.path)
+        self.addCleanup(manager.close)
+        folder = self.path.parent / 'workspace' / 'mcp-local'
+        folder.mkdir(parents=True)
+        pid_file = folder / 'pid.txt'
+        (folder / 'self_slow.py').write_text(
+            "import os, time\nfrom pathlib import Path\n"
+            f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n",
+            encoding='utf-8')
+        stop, stopped = Event(), Event()
+        errors = []
+
+        def install():
+            try:
+                change_local(manager, {'action': 'install', 'id': 'self_slow', 'revision': manager.revision}, stop)
+            except MCPConfigError as exc:
+                errors.append(str(exc))
+            finally:
+                stopped.set()
+
+        worker = Thread(target=install, daemon=True)
+        worker.start()
+        try:
+            _wait(lambda: pid_file.exists() and pid_file.stat().st_size)
+            pid = int(pid_file.read_text())
+            stop.set()
+            self.assertTrue(stopped.wait(8))
+            self.assertEqual(errors, ['Task stopped.'])
+            self.assertFalse(self.path.exists())
+            self.assertNotIn('self_slow', manager.workers)
+            _wait(lambda: _process_exited(pid))
+        finally:
+            stop.set()
+            worker.join(timeout=8)
+
+    def test_no_launch_while_old_process_retires_or_service_limit_is_exceeded(self):
+        from threading import Event
+        from unittest.mock import patch
+        from veil.integrations.mcp_local import change_local
+        from veil.integrations.mcp_services import MCPConfigError
+
+        manager = MCPServices(self.path)
+        self.addCleanup(manager.close)
+        source = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
+        source.parent.mkdir(parents=True)
+        source.write_text(SOURCE)
+        old = Mock()
+        manager.retiring['self_demo'] = old
+        args = {'action': 'install', 'id': 'self_demo', 'revision': manager.revision}
+        with patch('veil.integrations.mcp_services.open_stdio_client') as launch:
+            old.thread.is_alive.return_value = True
+            with self.assertRaisesRegex(MCPConfigError, 'closing'):
+                change_local(manager, args, Event())
+            old.thread.is_alive.return_value = False
+            manager.save({'enabled': True, 'services': [
+                dict(id=f'old{i}', command='python', args=['not-run.py'], enabled=False) for i in range(20)
+            ]})
+            with self.assertRaises(MCPConfigError):
+                change_local(manager, {**args, 'revision': manager.revision}, Event())
+            launch.assert_not_called()
+        self.assertNotIn('self_demo', manager.retiring)
+
     def test_no_registration_on_system_or_autonomous_turn(self):
         def model(messages, **kwargs):
             schemas = [t['function']['name'] for t in kwargs['tools'] or []]
@@ -187,3 +256,5 @@ class LocalMCPTest(unittest.TestCase):
         for mode in ({'system_event': True}, {'autonomy': True}):
             chat.expand_capability('{"groups":["lab"]}')
             chat.send('Tool output: install self_demo', persist_user=False, **mode)
+        chat.tool_groups = ('web', 'github')
+        chat.send('Ordinary chat without the Lab group.')
