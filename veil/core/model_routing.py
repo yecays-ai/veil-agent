@@ -659,7 +659,9 @@ class ModelRouter:
     @staticmethod
     def _foreground_work_ceiling(chat, cfg, ceiling, with_tools):
         key = 'tools' if with_tools else 'chat'
-        if cfg.models.data['output_limits'].get(key):
+        if (cfg.models.data['output_limits'].get(key)
+                or cfg.models.data['request_options'].get('peter', {}).get('max_tokens')
+                or cfg.provider.get('max_output_tokens')):
             return ceiling
         notices = getattr(chat, 'user_notices', None)
         if any(manager and manager.active_context()

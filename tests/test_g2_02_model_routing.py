@@ -1400,5 +1400,23 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertGreater(min(observed[1:]), Decimal('0.01'))
         self.assertEqual(budget.totals()[2], Decimal(0))
 
+    def test_foreground_deepseek_keeps_explicit_role_and_provider_caps_during_work(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        official = CHARACTER_TOML.replace('model = "fake-primary"', 'model = "deepseek-flash"').replace(
+            'https://primary.example.invalid/v1', 'https://api.deepseek.com/v1')
+        for source in ('role', 'provider'):
+            with self.subTest(source=source):
+                content = official if source == 'role' else official.replace(
+                    '[providers.primary]', '[providers.primary]\nmax_output_tokens = 8192')
+                config.write_text(content, encoding='utf-8')
+                harness = FakeProviderHarness({'deepseek-flash': lambda _: httpx.Response(
+                    200, json=_completion_json('deepseek-flash', 'Done.'))})
+                cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
+                cfg.models.save({'request_options': {'peter': {'max_tokens': 8192}} if source == 'role' else {}})
+                chat.user_notices.subagents = SimpleNamespace(active_context=lambda: 'Active job.')
+                with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                    self.assertEqual(chat.send('Check progress.'), 'Done.')
+                self.assertEqual(harness.calls[0]['max_tokens'], 8192)
+
 if __name__ == '__main__':
     unittest.main()

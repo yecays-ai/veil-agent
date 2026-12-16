@@ -1134,6 +1134,41 @@ max_result_bytes = 200
         self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
         tools.invoke.assert_called_once()
 
+    def test_truncated_tool_retry_preserves_checkpoint_and_does_not_write(self):
+        self.cfg.tools['max_steps'] = 5
+        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
+        partial = self.message([self.tool_call('write_file', '{"path":"two.txt"', 'broken')])
+        model = Mock(side_effect=[(first, 100, 20, 0), (partial, 130, 20, 0, 'length'),
+                                 (partial, 130, 20, 0, 'length')])
+        tools = Mock(tools=[SimpleNamespace(name=name, description=name, inputSchema={})
+                            for name in ('read_text_file', 'write_file')], capability_event=None)
+        tools.invoke.return_value = ('hello', '成功', 'one.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+
+        self.assertIn('this step did not run', chat.send('Read then write.'))
+        checkpoint = chat.investigation.read()
+        self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'output_limit'))
+        self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
+        self.assertIsNotNone(model.call_args.kwargs['tools'])
+        tools.invoke.assert_called_once()
+
+    def test_failed_truncated_text_continuation_preserves_checkpoint_and_prefix(self):
+        self.cfg.tools['max_steps'] = 5
+        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
+        partial = self.message(content='The file says')
+        model = Mock(side_effect=[(first, 100, 20, 0), (partial, 130, 20, 0, 'length'),
+                                 ConnectionError('Provider unreachable')])
+        tools = Mock(tools=[SimpleNamespace(name='read_text_file', description='Read', inputSchema={})],
+                     capability_event=None)
+        tools.invoke.return_value = ('hello', '成功', 'one.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+
+        self.assertEqual(chat.send('Read it.'), 'The file says')
+        checkpoint = chat.investigation.read()
+        self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'output_limit'))
+        self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
+        tools.invoke.assert_called_once()
+
     def test_budget_exhaustion_refuses_tool_before_side_effect(self):
         self.cfg.name = 'Mira'
         self.cfg.provider['cny_per_call'] = Decimal('0.006')
