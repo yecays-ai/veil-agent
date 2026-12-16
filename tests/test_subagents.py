@@ -445,6 +445,7 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertNotIn('write_file', ro_offered[0])
         self.assertFalse(target_file.exists())
         self.assertTrue(all('not available' in r.lower() for r in ro_results))
+        _wait(lambda: not subs2.active and not subs_ro.active)  # Let completion receipts finish writing.
 
     def test_budget_cap_blocks_subagent_and_request_not_sent_releases_reservation(self):
         cfg, store = _make_role(self.root, host_execution=True)
