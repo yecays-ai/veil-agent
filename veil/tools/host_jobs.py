@@ -6,6 +6,8 @@ import os
 import re
 import threading
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from time import monotonic
 from uuid import uuid4
 
 from veil.core.agent_types import UserError, now
@@ -17,6 +19,14 @@ RESUME_STATES = ('done', 'failed', 'launch_failed', 'timed_out')
 LOG_LIMIT = 8 * 1024 * 1024
 PAGE_BYTES = 1000
 LOG = logging.getLogger(__name__)
+
+
+@dataclass
+class ActiveJob:
+    subagent_id: str
+    cancel: threading.Event = field(default_factory=threading.Event)
+    done: threading.Event = field(default_factory=threading.Event)
+    status: str = 'running'
 
 
 class HostJobs:
@@ -87,17 +97,18 @@ class HostJobs:
                     status='running', exit_code=None)
         if sub_id:
             data['subagent_id'] = sub_id
-        cancel = threading.Event()
+        active = ActiveJob(sub_id)
         with self.lock:
             if should_stop and should_stop():
                 raise ValueError('Background execution needs an active owner chat task.')
             self.root.mkdir(parents=True, exist_ok=True)
             self._save(data)
-            self.active[job] = cancel
+            self.active[job] = active
             self.resumable = {key: pair for key, pair in self.resumable.items() if pair[1].valid(self.root.parent.name)}
             if not sub_id and (work := current_host_work()) and work.valid(self.root.parent.name):
                 self.resumable[job] = (task, work)
-            thread = threading.Thread(target=self._run, args=(dict(data), command, cwd, timeout, cancel),
+            thread = threading.Thread(target=self._run,
+                                      args=(dict(data), command, cwd, timeout, active, should_stop if sub_id else None),
                                       daemon=True, name=job)
             try:
                 thread.start()
@@ -108,7 +119,7 @@ class HostJobs:
                 raise ValueError('The background worker did not start.') from exc
         return json.dumps({'job_id': job, 'status': 'submitted', 'cwd': str(cwd)})
 
-    def _run(self, data, command, cwd, timeout, cancel):
+    def _run(self, data, command, cwd, timeout, active, should_stop):
         job = data['job_id']
         try:
             with self._log(job, 'stdout').open('xb') as out, self._log(job, 'stderr').open('xb') as err:
@@ -125,8 +136,11 @@ class HostJobs:
                             handle.flush()
                     except OSError:
                         log_errors.add(stream)
-                result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=cancel.is_set,
-                                          output_chunk=capture)
+                result = run_host_command(
+                    command, cwd=cwd, timeout=timeout,
+                    should_stop=lambda: active.cancel.is_set() or bool(should_stop and should_stop()),
+                    output_chunk=capture,
+                )
             if result.error:
                 status = 'unknown' if result.started else 'launch_failed'
             elif not result.cleanup_confirmed:
@@ -144,6 +158,7 @@ class HostJobs:
             LOG.exception('Could not report host job %s', job)
             data.update(status='unknown')
         with self.lock:
+            active.status = data['status']
             self.active.pop(job)
             if data['status'] not in RESUME_STATES:
                 self.resumable.pop(job, None)
@@ -154,7 +169,10 @@ class HostJobs:
                 data['record_error'] = True
                 self.last_results[job] = dict(data)
                 LOG.exception('Could not save host job %s; keeping result in memory', job)
-        self._notify(data)
+        try:
+            self._notify(data)
+        finally:
+            active.done.set()
 
     def _notify(self, data):
         job = data['job_id']
@@ -198,22 +216,15 @@ class HostJobs:
                 with self.lock:
                     self.claimed_resumes.pop(claim)
 
-    def stop_for_subagent(self, sub_id):
-        if not sub_id:
-            return False
-        stopped = False
+    def stop_for_subagent(self, sub_id, *, wait=False):
         with self.lock:
-            for job, cancel in list(self.active.items()):
-                data = self._record(job)
-                if data and data.get('subagent_id') == sub_id:
-                    cancel.set()
-                    data.update(status='stopping')
-                    try:
-                        self._save(data)
-                    except OSError:
-                        pass
-                    stopped = True
-        return stopped
+            jobs = [job for job in self.active.values() if job.subagent_id == sub_id]
+            for job in jobs:
+                job.cancel.set()
+        if not wait:
+            return bool(jobs)
+        deadline = monotonic() + 5
+        return all([job.done.wait(max(0, deadline - monotonic())) and job.status != 'unknown' for job in jobs])
 
     def stop_all(self):
         with self.lock:
@@ -223,8 +234,8 @@ class HostJobs:
                 work.cancelled.set()
             stopped = bool(self.active or self.resumable or self.claimed_resumes)
             self.resumable.clear()
-            for cancel in self.active.values():
-                cancel.set()
+            for job in self.active.values():
+                job.cancel.set()
             return stopped
 
     def _read_output(self, job, stream, offset, status):
@@ -254,15 +265,17 @@ class HostJobs:
             return 'Use a host job ID with status, output, or stop.', '被拒绝', 'host jobs'
         with self.lock:
             data = self._record(job)
-            same_task = bool(current_execution_task() and data and
+            same_task = bool(not subagent_id and current_execution_task() and data and
                              data['execution_task_id'] == current_execution_task())
             same_sub = bool(subagent_id and data and data.get('subagent_id') == subagent_id)
             if not data or not (owner or same_sub or (same_task and action != 'stop')):
                 return 'Unknown or unavailable job.', '被拒绝', job
+            if job in self.active and self.active[job].cancel.is_set():
+                data['status'] = 'stopping'
             if action == 'stop':
                 self.resumable.pop(job, None)
             if action == 'stop' and job in self.active:
-                self.active[job].set()
+                self.active[job].cancel.set()
                 data.update(status='stopping')
                 self._save(data)
         if action == 'output':

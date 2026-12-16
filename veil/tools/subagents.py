@@ -72,7 +72,7 @@ SUBAGENT_TOOL = {
                          'description': 'For start: self-contained task, paths, and expected evidence.'},
                 'label': {'type': 'string', 'maxLength': MAX_LABEL_CHARS,
                           'description': 'For start: short name to identify this subagent.'},
-                'cwd': {'type': 'string', 'description': 'For start: optional working directory path.'},
+                'cwd': {'type': 'string', 'description': 'For start: optional working directory for commands and file tools.'},
                 'mode': {'type': 'string', 'enum': ['full', 'readonly'],
                          'description': 'For start: full (default, inherits task tools) or readonly.'},
                 'subagent_id': {'type': 'string', 'description': 'For status or stop: subagent ID.'},
@@ -161,6 +161,8 @@ def _call_model_cancellable(model_fn, messages, *, tools, max_tokens, provider, 
 
     def _worker():
         try:
+            if stopped():
+                raise RequestNotSent('Stopped before the model request was sent.')
             box['result'] = fn(messages, **kwargs)
         except BaseException as exc:
             box['error'] = exc
@@ -215,6 +217,7 @@ class Subagents:
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         os.replace(tmp, path)
+        self.last_results.pop(data['subagent_id'], None)
 
     def _record(self, sub_id):
         with self.lock:
@@ -337,15 +340,21 @@ class Subagents:
                 status, result_text, error_text = self._run_loop(
                     data, task, offered, deps, step_cfg, budget, host_access, max_steps, deadline, stopped)
             data.update(status=status, result=result_text[:MAX_RESULT_CHARS],
-                        summary=(result_text or error_text or status)[:300], error=error_text)
+                        summary=(error_text or result_text or status)[:300], error=error_text)
         except Exception:
             LOG.exception('Subagent %s failed unexpectedly', sub_id)
             data.update(status='failed', error='Subagent stopped due to an internal error.',
                         summary='Subagent failed.')
         finally:
-            if self.host_jobs is not None:
-                self.host_jobs.stop_for_subagent(sub_id)
+            cleanup_ok = self.host_jobs is None or self.host_jobs.stop_for_subagent(sub_id, wait=True)
             with self.lock:
+                if stopped():
+                    data.update(status='stopped', result='', summary='Stopped.', error='Stopped.')
+                if not cleanup_ok:
+                    data.update(status='unknown', summary='Command exit could not be confirmed.',
+                                error='Command exit could not be confirmed.')
+                if work is not None and work.cancelled.is_set():
+                    data['notify_only'] = True
                 if data['status'] not in RESUME_STATES:
                     self.resumable.pop(sub_id, None)
                 data['ended_at'] = now()
@@ -370,6 +379,15 @@ class Subagents:
         ]
         allowed_names = {schema['function']['name'] for schema in offered}
         max_in = int(step_cfg.provider.get('max_input_tokens') or 32768)
+        def expired():
+            return time.monotonic() >= deadline
+
+        def interrupted():
+            return stopped() or expired()
+
+        def interruption_result():
+            return ('stopped', '', 'Stopped.') if stopped() else ('timed_out', '', 'Time limit reached.')
+
         for step in range(max_steps):
             if stopped():
                 return 'stopped', '', 'Stopped.'
@@ -390,30 +408,36 @@ class Subagents:
             except Exception as exc:
                 return 'failed', '', 'Budget reservation failed: ' + str(exc)[:240]
             try:
-                budget.mark_dispatched(reservation)
+                with self.lock:
+                    if interrupted():
+                        budget.release_not_sent(reservation)
+                        return interruption_result()
+                    budget.mark_dispatched(reservation)
                 response = _call_model_cancellable(
                     deps['model'], messages, tools=step_tools,
                     max_tokens=step_cfg.max_output_tokens, provider=step_cfg.provider,
-                    purpose=deps.get('purpose', 'delegate'), stopped=stopped,
+                    purpose=deps.get('purpose', 'delegate'), stopped=interrupted,
                     timeout=min(MODEL_REQUEST_TIMEOUT, remaining),
                 )
             except RequestNotSent as exc:
                 budget.release_not_sent(reservation)
-                return 'failed', '', 'Model request not sent: ' + str(exc)[:240]
+                return interruption_result() if interrupted() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:
                 budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
-                return 'failed', '', 'Model request failed: ' + str(exc)[:240]
+                return interruption_result() if interrupted() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
             if response is None:
                 budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
-                return 'stopped', '', 'Stopped.'
-            message, prompt, completion, cached, _finish = _unpack_model_response(response)
+                return interruption_result()
+            message, prompt, completion, cached, finish = _unpack_model_response(response)
             try:
                 budget.settle(reservation, step_cfg, prompt, completion, cached,
                               accounting='subagent', category='delegate', tolerate_over_bound=True)
             except Exception as exc:
                 return 'failed', '', 'Cost settlement failed: ' + str(exc)[:240]
-            if stopped():
-                return 'stopped', '', 'Stopped.'
+            if interrupted():
+                return interruption_result()
+            if finish == 'length':
+                return 'failed', (getattr(message, 'content', None) or '').strip(), 'Model reply was truncated; task incomplete.'
             data['steps'] = step + 1
             self._checkpoint(data)
             calls = getattr(message, 'tool_calls', None) or []
@@ -434,7 +458,7 @@ class Subagents:
                     return 'timed_out', '', 'Time limit reached.'
                 data['tool_calls'] += 1
                 result_text, state, summary, images = self._invoke_tool(
-                    call, allowed_names, deps, host_access, stopped, data, step, index)
+                    call, allowed_names, deps, host_access, interrupted, data, step, index)
                 data['recent_tools'] = [*data['recent_tools'][-(MAX_RECENT_TOOLS - 1):],
                                         {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}]
                 self._checkpoint(data)
@@ -459,8 +483,21 @@ class Subagents:
         except Exception:
             return 'Arguments must be a JSON object.', '被拒绝', name, []
         summary = name
-        if name == 'run_command' and data['cwd']:
+        if data['cwd'] and name == 'run_command':
             args.setdefault('cwd', data['cwd'])
+        if data['cwd'] and name in HOST_FILE_TOOL_NAMES:
+            base = Path(data['cwd'])
+            def from_cwd(value):
+                if not isinstance(value, str) or not value.strip() or Path(value).is_absolute():
+                    return value
+                target = base / value
+                return str(target if host_access else target.relative_to(deps['workspace']))
+            if 'path' in args:
+                args['path'] = from_cwd(args['path'])
+            elif isinstance(args.get('paths'), list):
+                args['paths'] = [from_cwd(value) for value in args['paths']]
+            elif name in ('list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files'):
+                args['path'] = from_cwd('.')
         try:
             if name == 'long_task_status':
                 if self.host_jobs is None:
@@ -509,10 +546,11 @@ class Subagents:
         sub_id = data['subagent_id']
         label = data.get('label') or sub_id
         try:
-            self.notices.add(
-                f"Subagent {sub_id} ({label}) {data['status']}. Use long_task_status with job_id for the result.",
-                kind='subagent', execution_task_id=data['execution_task_id'], notice_id=sub_id,
-            )
+            text = f"Subagent {sub_id} ({label}) {data['status']}. Use long_task_status with job_id for the result."
+            if data.get('notify_only'):
+                self.notices.record_timeline(text, kind='subagent', event_id=sub_id)
+            else:
+                self.notices.add(text, kind='subagent', execution_task_id=data['execution_task_id'], notice_id=sub_id)
             with self.lock:
                 self._save(dict(data, notified=True))
                 self.last_results.pop(sub_id, None)

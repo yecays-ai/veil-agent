@@ -503,7 +503,8 @@ class Chat(MessageDelivery):
         schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *approval_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
         if (self.tool_mode and not self.autonomy_mode and not self.glance_mode
-                and getattr(self.user_notices, 'subagents', None) is not None and (inventory or owner)):
+                and getattr(self.user_notices, 'subagents', None) is not None
+                and (inventory or (owner and 'lab' in self.tool_groups and (self.cfg.tools or {}).get('enabled')))):
             schemas.append({'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])})
         if self.tool_mode and not self.glance_mode and getattr(self.cfg, 'models', None) is not None and (self.tool_groups or self.cfg.models.data.get('authorized_models') or inventory or full):
             schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
@@ -2038,7 +2039,9 @@ class Chat(MessageDelivery):
             deps = {
                 'model': self.model, 'step_cfg': step_cfg, 'purpose': purpose,
                 'budget': self.budget, 'store': self.store,
-                'tools': self.tools, 'mcp_services': self.mcp_services, 'workspace': workspace,
+                'tools': self.tools,
+                'mcp_services': self.mcp_services if (self.cfg.tools or {}).get('enabled') else None,
+                'workspace': workspace,
                 'host_access': bool(host_access and getattr(files, 'host_execution_enabled', False) is True),
                 'max_steps': (self.cfg.tools or {}).get('max_steps', 20),
                 'parse_args': self.tool_arguments,
@@ -2050,7 +2053,8 @@ class Chat(MessageDelivery):
             )
 
         return subagents.control(
-            args, owner=owner_controls, allow_start=owner_controls,
+            args, owner=owner_controls,
+            allow_start=owner_controls and 'lab' in self.tool_groups and (self.cfg.tools or {}).get('enabled'),
             task_control=host_access, start_fn=start_fn, should_stop=should_stop,
         )
 

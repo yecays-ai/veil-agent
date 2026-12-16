@@ -401,7 +401,7 @@ class ToolRequestContext:
             content = message['content']
             prefix = content[:600]
             match = re.search(
-                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|web_history)'
+                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|web_history|subagent)'
                 r'(?:_[1-9][0-9]*)?>\s*$', content)
             closing_tag = match.group().strip() if match and match.group() not in prefix else None
             shortened = prefix + notice + (f'\n{closing_tag}' if closing_tag else '')
@@ -437,12 +437,13 @@ class ToolRequestContext:
                 '{character_name} has not seen the page.', self.cfg),
             )
         marker = '\n[结果已截断，完整内容未提供。]'
+        result_type = SubagentResult if isinstance(execution.result, SubagentResult) else str
         low, high = 0, len(raw)
         best = None
         while low <= high:
             mid = (low + high) // 2
             candidate = self.render_result(name,
-                                          raw[:mid] + marker, execution.state)
+                                          result_type(raw[:mid] + marker), execution.state)
             message['content'] = candidate
             if self.request_size(offered) <= self.limit:
                 best = mid
@@ -453,7 +454,7 @@ class ToolRequestContext:
             return None
         prefix = raw[:best]
         message['content'] = self.render_result(name,
-                                               prefix + marker, execution.state)
+                                               result_type(prefix + marker), execution.state)
         return prefix + marker
 
     def append_tool_result(self, call, execution, name, next_offered, *, reply_note=""):

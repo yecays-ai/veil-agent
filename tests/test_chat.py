@@ -1110,13 +1110,14 @@ output_cny_per_million = "8"
         self.assertIn('委派', self.budget.cache_display())
 
     def test_api_tool_loop_offers_subagent_and_retires_old_delegate(self):
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2},
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'tool_groups': ('lab',)},
                       provider={**self.cfg.provider, 'max_input_tokens': 12000})
         from veil.tools.tools_agent import FilesystemTools
         tools = FilesystemTools(self.root, cfg, self.store)
         chat = Chat(cfg, self.store, self.budget, Mock(return_value=(
             SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **kw: {'role': 'assistant', 'content': 'ok'}),
             100, 20, 0)), tools=tools, output=lambda _: None)
+        chat.expand_capability('{"groups":["lab"]}')
         chat.send('Check tools.')
         offered = {item['function']['name'] for item in chat.model.call_args_list[0].kwargs['tools']}
         self.assertIn('subagent', offered)

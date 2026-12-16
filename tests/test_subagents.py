@@ -92,6 +92,28 @@ def _wait(check, timeout=12.0):
         time.sleep(0.05)
 
 
+def _process_exited(pid):
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x100000, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == 87
+        try:
+            return kernel.WaitForSingleObject(handle, 0) == 0
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 class ParallelSubagentTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -110,13 +132,7 @@ class ParallelSubagentTests(unittest.TestCase):
             '        self.assertEqual(add(2, 3), 5)\n',
             encoding='utf-8',
         )
-        (project / 'research_loop.py').write_text(
-            "import time\nfrom pathlib import Path\n"
-            "while True:\n"
-            "    Path('research_beat').write_text(str(time.time_ns()), encoding='utf-8')\n"
-            "    time.sleep(0.1)\n",
-            encoding='utf-8',
-        )
+        (project / 'research_loop.py').write_text("import os, time\nfrom pathlib import Path\nPath('research.pid').write_text(str(os.getpid()), encoding='utf-8')\nwhile True:\n    time.sleep(0.1)\n", encoding='utf-8')
         release_fix = threading.Event()
         research_started = threading.Event()
         fix_step1_done = threading.Event()
@@ -169,7 +185,7 @@ class ParallelSubagentTests(unittest.TestCase):
                         fix_step1_done.set()
                         release_fix.wait(timeout=10)
                         return _tool_msg([_call('edit_file', {
-                            'path': str(project / 'calc.py'),
+                            'path': 'calc.py',
                             'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}],
                         }, 'f2')]), 60, 15, 0
                     if fix_stage['n'] == 3:
@@ -217,7 +233,7 @@ class ParallelSubagentTests(unittest.TestCase):
             # Wait until both subagents are genuinely running concurrently.
             self.assertTrue(research_started.wait(timeout=8))
             self.assertTrue(fix_step1_done.wait(timeout=8))
-            _wait(lambda: (project / 'research_beat').exists())
+            _wait(lambda: (project / 'research.pid').exists() and (project / 'research.pid').stat().st_size)
 
             # 2. Lan chats midway -> Peter answers immediately; both subagents keep running untouched.
             mid_reply = chat.send('Hey Peter, what should we eat tonight?')
@@ -230,9 +246,7 @@ class ParallelSubagentTests(unittest.TestCase):
             main_planned.append([_call('subagent', {'action': 'stop', 'subagent_id': sub_ids['research']}, 'm3')])
             chat.send('Stop the research subagent.')
             _wait(lambda: subs._record(sub_ids['research'])['status'] == 'stopped')
-            beat_before = (project / 'research_beat').read_bytes()
-            time.sleep(0.35)
-            self.assertEqual((project / 'research_beat').read_bytes(), beat_before)
+            _wait(lambda: _process_exited(int((project / 'research.pid').read_text(encoding='utf-8'))))
             self.assertEqual(subs._record(sub_ids['fix'])['status'], 'running')
 
             # Stopped subagent notice does NOT grant host execution.
@@ -286,7 +300,7 @@ class ParallelSubagentTests(unittest.TestCase):
         project.mkdir()
         (project / 'spin.py').write_text(
             "import time\nfrom pathlib import Path\n"
-            "while True:\n    Path('tick').write_text(str(time.time_ns()), encoding='utf-8')\n    time.sleep(0.1)\n",
+            "import os, sys\nPath(sys.argv[1] + '.pid').write_text(str(os.getpid()), encoding='utf-8')\nwhile True:\n    time.sleep(0.1)\n",
             encoding='utf-8',
         )
         files = FilesystemTools(self.root, cfg, store)
@@ -297,12 +311,12 @@ class ParallelSubagentTests(unittest.TestCase):
 
         def model(messages, **kwargs):
             if messages and 'background subagent' in messages[0].get('content', ''):
-                return _tool_msg([_call('run_command', {'command': cmd, 'cwd': str(project), 'timeout': 60}, 's1')]), 50, 10, 0
+                return _tool_msg([_call('run_command', {'command': f"{cmd} {messages[1]['content']}", 'cwd': str(project), 'timeout': 60}, 's1')]), 50, 10, 0
             if not launched:
                 launched.append(True)
                 return _tool_msg([
-                    _call('subagent', {'action': 'start', 'label': 'worker-1', 'task': 'Run spin'}, 'm1'),
-                    _call('subagent', {'action': 'start', 'label': 'worker-2', 'task': 'Run spin'}, 'm2'),
+                    _call('subagent', {'action': 'start', 'label': 'worker-1', 'task': 'worker-1'}, 'm1'),
+                    _call('subagent', {'action': 'start', 'label': 'worker-2', 'task': 'worker-2'}, 'm2'),
                 ]), 80, 20, 0
             return _text_msg('Launched both.'), 60, 10, 0
 
@@ -311,16 +325,20 @@ class ParallelSubagentTests(unittest.TestCase):
         try:
             chat.expand_capability('{"groups":["lab"]}')
             chat.send('Launch two workers.')
-            _wait(lambda: (project / 'tick').exists())
+            paths = [project / f'worker-{index}.pid' for index in (1, 2)]
+            _wait(lambda: all(path.exists() and path.stat().st_size for path in paths))
+            pids = [int(path.read_text(encoding='utf-8')) for path in paths]
+            self.assertEqual(len(set(pids)), 2)
+            self.assertTrue(all(not _process_exited(pid) for pid in pids))
             self.assertEqual(len(subs.active), 2)
 
             hub = Hub(cfg.name, ActivityState(self.root / 'activity.json'), media_root=self.root / 'media')
             hub.chat = chat
             self.assertTrue(stop_turn(hub))
             _wait(lambda: not subs.active)
-            before = (project / 'tick').read_bytes()
-            time.sleep(0.35)
-            self.assertEqual((project / 'tick').read_bytes(), before)
+            _wait(lambda: all(_process_exited(pid) for pid in pids))
+            self.assertEqual(chat.user_notices.claim_wake(), ('', ()))
+            self.assertEqual(len(chat.user_notices.with_history([])), 2)
             self.assertEqual({row['status'] for row in subs.snapshot()}, {'stopped'})
             self.assertFalse(subs.resumable)
         finally:
@@ -519,6 +537,40 @@ class ParallelSubagentTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_stop_while_reserving_does_not_start_a_paid_model_call(self):
+        from unittest.mock import patch
+
+        cfg, store = _make_role(self.root)
+        files, budget = FilesystemTools(self.root, cfg, store), Budget(store)
+        entered, unblock = threading.Event(), threading.Event()
+        model = Mock()
+        reserve = budget.reserve
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            unblock.wait(5)
+            return reserve(*args, **kwargs)
+
+        subs = Subagents(UserNotices(self.root / 'notices', 'test'))
+        with patch.object(budget, 'reserve', side_effect=delayed):
+            try:
+                with execution_task('stop-before-dispatch'):
+                    submission = subs.start('Read a file', deps={
+                        'model': model, 'step_cfg': cfg, 'budget': budget, 'store': store,
+                        'tools': files, 'mcp_services': None, 'workspace': files.workspace,
+                        'host_access': False, 'parse_args': json.loads,
+                    })
+                job = json.loads(submission)['subagent_id']
+                self.assertTrue(entered.wait(5))
+                subs.stop_one(job)
+                unblock.set()
+                _wait(lambda: not subs.active)
+                model.assert_not_called()
+                self.assertEqual(subs._record(job)['status'], 'stopped')
+                self.assertEqual(budget.category_totals('test', category='delegate'), (Decimal(0), Decimal(0)))
+            finally:
+                unblock.set()
+
     def test_restart_marks_running_subagents_interrupted_once_without_replay(self):
         notices = UserNotices(self.root / 'restart-data', 'test')
         sub_dir = notices.path.with_name('subagents')
@@ -557,6 +609,7 @@ class ParallelSubagentTests(unittest.TestCase):
         py = sys.executable
         cmd = f'& "{py}" bg.py' if os.name == 'nt' else f'"{py}" bg.py'
         child_job_id = {}
+        submitted = []
         stage = {'n': 0}
 
         def model(messages, **kwargs):
@@ -579,9 +632,11 @@ class ParallelSubagentTests(unittest.TestCase):
                         'action': 'stop', 'job_id': child_job_id['id'],
                     }, 'bg3')]), 50, 10, 0
                 return _text_msg(f"Child job {child_job_id['id']} verified and stopped."), 50, 10, 0
-            if stage['n'] == 0:
+            if not any(msg.get('role') == 'tool' for msg in messages):
                 return _tool_msg([_call('subagent', {'action': 'start', 'label': 'bg-worker',
                                                      'task': 'Start and inspect child host job'}, 'm1')]), 60, 15, 0
+            receipt = next(msg['content'] for msg in reversed(messages) if msg.get('role') == 'tool')
+            submitted.append(re.search(r'sub-[0-9a-f]{16}', receipt).group(0))
             return _text_msg('Dispatched bg-worker.'), 50, 10, 0
 
         chat = Chat(cfg, store, budget, model, tools=files, output=lambda *_: None)
@@ -590,7 +645,8 @@ class ParallelSubagentTests(unittest.TestCase):
         try:
             chat.expand_capability('{"groups":["lab"]}')
             chat.send('Run bg-worker subagent.')
-            sub_id = subs.snapshot()[0]['subagent_id']
+            sub_id, = submitted
+            self.assertEqual([row['subagent_id'] for row in subs.snapshot()], [sub_id])
             # wait_seconds returns promptly once subagent completes.
             raw, state, _ = subs.control({'action': 'status', 'subagent_id': sub_id, 'wait_seconds': 10}, owner=True)
             self.assertEqual(state, '成功')

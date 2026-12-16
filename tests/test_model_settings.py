@@ -156,13 +156,14 @@ class ModelSettingsTests(unittest.TestCase):
     def test_subagent_follows_chat_model_by_default_and_uses_selected_delegate_model(self):
         from dataclasses import replace
         cfg, model_id = self.add_relay()
-        chat_cfg = replace(cfg, tools={'enabled': True, 'max_steps': 2})
+        chat_cfg = replace(cfg, tools={'enabled': True, 'max_steps': 2, 'tool_groups': ('lab',)})
         from veil.tools.tools_agent import FilesystemTools
         store = Store(self.root / 'data')
         tools = FilesystemTools(self.root, chat_cfg, store)
         chat = Chat(chat_cfg, store, Budget(store), Mock(), tools=tools)
         chat.model_router.turn.owner_host_turn = True
         try:
+            chat.expand_capability('{"groups":["lab"]}')
             names = {schema['function']['name'] for schema in chat.tool_schemas()}
             self.assertNotIn('delegate', names)
             self.assertIn('subagent', names)

@@ -123,6 +123,13 @@ tool_groups = ["web", "github"]
         self.assertIn('subagent', chat.expand_capability('{"groups":["lab"]}')[0])
         self.assertIn('subagent', names())
         self.assertNotIn('delegate', names())
+        chat.tool_groups = ('web', 'github')
+        self.assertNotIn('subagent', names())
+        chat.tool_groups = ('lab',)
+        chat.cfg.tools['enabled'] = False
+        self.assertNotIn('subagent', names())
+        _, state, _ = chat._invoke_subagent_tool({'action': 'start', 'task': 'Inspect'}, autonomy=False)
+        self.assertEqual(state, '被拒绝')
 
     def test_opening_a_group_offers_its_tools_and_keeps_permissions(self):
         result, state, _ = self.chat.expand_capability(json.dumps({'groups': ['web'], 'reason': 'look up'}))
