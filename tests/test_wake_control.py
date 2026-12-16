@@ -101,6 +101,39 @@ class WakeControlTests(unittest.TestCase):
         self.assertTrue(self.controller.claim_due())
         self.assertEqual(self.controller.claimed_wake_reason, 'Finish the sentence I left.')
 
+    def test_route_cooldown_keeps_due_alarm_pending_without_spending_a_wake(self):
+        alarm = self.past_alarm('a1', 1, 'Pick up a thread.')
+        self.controller._save_alarm(alarm)
+        router = self.chat.model_router
+        now = router._now()
+        with patch.object(router, '_now', return_value=now), patch.object(
+                router, '_candidates_for_role', return_value=[
+                    {'id': 'primary', 'key_set': True}, {'id': 'backup', 'key_set': False}]):
+            router.record_failure('primary', 'timeout', TimeoutError())
+            self.assertFalse(self.controller.due())
+            self.assertFalse(self.controller.claim_due())
+            self.assertEqual(self.controller._pending_alarms(), [alarm])
+            self.assertEqual(self.controller._eligible_count(), 0)
+        with patch.object(router, '_now', return_value=now + timedelta(minutes=3)), patch.object(
+                router, '_candidates_for_role', return_value=[{'id': 'primary', 'key_set': True}]):
+            self.assertTrue(self.controller.due())
+            self.assertTrue(self.controller.claim_due())
+            self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
+
+    def test_unreadable_model_routing_pauses_wake_without_losing_alarm(self):
+        alarm = self.past_alarm('a1', 1, 'Save this thought.')
+        self.controller._save_alarm(alarm)
+        router = self.chat.model_router
+        router.path.parent.mkdir(parents=True, exist_ok=True)
+        router.path.write_text('{', encoding='utf-8')
+        with patch.object(router, '_candidates_for_role', return_value=[{'id': 'primary', 'key_set': True}]):
+            self.assertFalse(self.controller.due())
+            self.assertFalse(self.controller.claim_due())
+            self.assertEqual(self.controller._pending_alarms(), [alarm])
+            self.assertEqual(router.path.read_text(encoding='utf-8'), '{')
+            router.path.write_text('{}', encoding='utf-8')
+            self.assertTrue(self.controller.claim_due())
+
     def test_two_due_alarms_ring_as_one_wake_with_both_notes(self):
         self.controller._save_alarm(self.past_alarm('a1', 3, 'Check the poem.'))
         self.controller._save_alarm(self.past_alarm('a2', 1, 'Tell Lan good morning.'))

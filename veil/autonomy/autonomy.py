@@ -14,6 +14,7 @@ import uuid
 from veil import prompts
 from veil.chat.chat_search import completed_autonomy_evidence, lab_files_changed
 from veil.autonomy import wake_context
+from veil.autonomy.wake_record import finish_result
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.facts import (
@@ -637,6 +638,11 @@ class AutonomyController:
         if any(row.get('started_at') == active['started_at'] for row in self.rows):
             self.active_path.unlink(missing_ok=True)
             return
+        pending = getattr(self.chat, 'pending_approvals', None)
+        wake_id = active['started_at']
+        if (pending is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id)
+                and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id)):
+            pending.release_unsent_autonomy_grant(wake_id)
         projected_tools = {}
         for index, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
             if row.get('autonomy_run_id') != active['started_at']:
@@ -755,7 +761,7 @@ class AutonomyController:
     def _due_alarms(self, current_time):
         return [alarm for alarm in self._pending_alarms() if self._local_time(alarm['at']) <= current_time]
 
-    def _blocked_by_lan(self, current_time, due_alarms):
+    def _wake_blocked(self, current_time, due_alarms):
         """Lan's limits come first; alarms caught by them become missed, never replayed."""
         if self._eligible_count() >= self.daily_max_runs:
             if due_alarms:
@@ -772,7 +778,7 @@ class AutonomyController:
         if quiet_ids:
             self._transition_alarms(quiet_ids, 'missed', 'night quiet hours')
             due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
-        return False
+        return wake_context.routes_cooling(self.chat)
 
     def due(self, *, allow_periodic=True):
         state = self.activity.snapshot()
@@ -780,7 +786,7 @@ class AutonomyController:
             return False
         current_time = datetime.now().astimezone()
         due_alarms = self._due_alarms(current_time)
-        if self._blocked_by_lan(current_time, due_alarms):
+        if self._wake_blocked(current_time, due_alarms):
             return False
         if due_alarms:
             return True
@@ -796,7 +802,7 @@ class AutonomyController:
             return False
         current_time = datetime.now().astimezone()
         due_alarms = self._due_alarms(current_time)
-        if self._blocked_by_lan(current_time, due_alarms):
+        if self._wake_blocked(current_time, due_alarms):
             return False
         if due_alarms:
             # Consume before returning to the chat loop. A crash between this
@@ -1074,7 +1080,6 @@ class AutonomyController:
         self.chat.last_tool_summaries = []
         self.chat.tool_stop_reason = ''
         self.active = True
-        before = None
         record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '',
                   'tools': [], 'lab_files_changed': [], 'result': '失败', 'result_reason': '',
                   'current_focus': '', 'next_step': '', 'cost_cny': '0'}
@@ -1086,20 +1091,24 @@ class AutonomyController:
             os.fsync(handle.fileno())
         os.replace(temporary, self.active_path)
         old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
-        old_run_start = getattr(self.chat, 'autonomy_run_spend_start', None)
         delivery = ExitStack()
         deferred = []
+        grant = Decimal(0)
+        budget_exhausted = False
         try:
             deferred = delivery.enter_context(self.chat.background_turn(
                 started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
                 should_yield=self.should_yield, approval=self._capture_approval))
-            spent, pending = self.chat.budget.category_totals(self.chat.cfg.id)
-            before = spent + pending
+            pending_approvals = getattr(self.chat, 'pending_approvals', None)
+            if pending_approvals is not None and not self.should_yield():
+                grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield, wake_id=started_at)
+            if grant:
+                delivery.enter_context(self.chat.budget.granted(grant))
             self.chat.autonomy_run_budget = self.activity.wake_budget(
-                self.chat.cfg, self.chat.budget)['next_run_budget_cny']
-            self.chat.autonomy_run_spend_start = (self.chat.budget.clock()[:10], spent)
+                self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
+            record['allocated_cny'] = str(self.chat.autonomy_run_budget)
             wake_situation = self._wake_situation(wake_reason)
-            with self.chat.budget.autonomous(self.chat.cfg.id):
+            with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
                 self.chat.long_tasks.begin_tool_run()
                 import inspect
                 send_kwargs = {'autonomy': True, 'memory_query': self._recall_query()}
@@ -1119,7 +1128,7 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
-            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny')
+            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny', record['allocated_cny'])
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300] or (
@@ -1129,6 +1138,7 @@ class AutonomyController:
                 record['result'] = '被打断'
                 record['result_reason'] = '在当前工具步骤后让位给聊天、暂停或服务退出。'
             elif self.chat.autonomy_budget_limited:
+                budget_exhausted = True
                 record['result'] = '搁置'
                 record['result_reason'] = self.chat.autonomy_budget_reason or '后台预算池或程序总预算已到上限。'
             elif self.chat.autonomy_cost_limited and not self.chat.autonomy_step_limited:
@@ -1150,7 +1160,9 @@ class AutonomyController:
             record['result'] = '搁置'
             record['result_reason'] = str(exc)
             record['decision'] = '后台预算不足，本次没有继续调用。'
-            self._request_budget_approval()
+            budget_exhausted = True
+            if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
+                self._request_budget_approval()
         except (RequestFailed, TooLong) as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
@@ -1169,26 +1181,12 @@ class AutonomyController:
                 if isinstance(run_snap, dict):
                     record['tools'] = list(run_snap.get('tools') or [])
                 record['lab_files_changed'] = lab_files_changed(record['tools'], self.chat.canonical_tool_name)
-                successful = any(item.get('state') in ('成功', '部分完成') for item in record['tools'])
-                failures = [item for item in record['tools'] if tool_failed(item)]
-                stop = self.chat.tool_stop_reason
-                if stop and record['result'] not in ('被打断',):
-                    record['result'] = '部分完成' if successful else '失败'
-                    record['result_reason'] = stop
-                    record['decision'] = '本次因程序限制中断。'
-                    record['program_stop_reason'] = stop
-                elif record['result'] == '完成' and any(item.get('state') == '已降级' for item in record['tools']) and not failures:
-                    record['result'] = '部分完成' if successful else '搁置'
-                    record['result_reason'] = '有窗口未读取，详见工具记录。'
-                elif record['result'] == '失败' and successful:
-                    record['result'] = '部分完成'
-                elif record['result'] in ('完成', '搁置') and failures:
-                    record['result'] = '部分完成' if successful else '失败'
-                    record['result_reason'] = '未成功或结果不可用的工具操作：' + '、'.join(
-                        item['tool'] + '（' + tool_state(item) + '）' for item in failures)
-                after = sum(self.chat.budget.category_totals(self.chat.cfg.id))
+                finish_result(record, self.chat.tool_stop_reason, budget_exhausted)
                 record['finished_at'] = now()
-                record['cost_cny'] = str(max(after - before, 0)) if before is not None else '0'
+                cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
+                record['cost_cny'] = str(cost)
+                if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
+                    pending_approvals.release_unsent_autonomy_grant(started_at)
                 # Ticket 152: which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
@@ -1198,7 +1196,6 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.chat.autonomy_run_budget = old_run_budget
-                self.chat.autonomy_run_spend_start = old_run_start
                 self.active = False
                 self.hub.autonomy_busy = False
                 self.hub.autonomy_interrupted.clear()

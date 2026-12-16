@@ -127,7 +127,7 @@ class FakeProviderHarness:
         body = json.loads(request.content.decode('utf-8'))
         model = body['model']
         entry = {'url': str(request.url), 'model': model, 'messages': body['messages'],
-                 'tools': body.get('tools'), 'max_tokens': body['max_tokens'],
+                 'tools': body.get('tools'), 'max_tokens': body['max_tokens'], 'thinking': body.get('thinking'),
                  'auth': request.headers.get('authorization', '')}
         self.calls.append(entry)
         handler = self.handlers[model]
@@ -204,6 +204,105 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat = Chat(cfg, store, budget, model, tools=None if plain else tools or FakeTools(), output=lambda *_: None)
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
+
+    def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
+                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com'),
+                          encoding='utf-8')
+
+        def primary(request):
+            if len(harness.calls) == 1:
+                cut = _completion_json('deepseek-flash', completion_tokens=128)
+                cut['choices'][0]['finish_reason'] = 'length'
+                cut['choices'][0]['message']['reasoning_content'] = 'fixture reasoning, no visible reply'
+                return httpx.Response(200, json=cut)
+            self.assertIsNone(request['tools'])
+            self.assertEqual(request['thinking'], {'type': 'disabled'})
+            self.assertLessEqual(request['max_tokens'], 512)
+            return httpx.Response(200, json=_completion_json('deepseek-flash', 'No files changed.'))
+
+        harness = FakeProviderHarness({'deepseek-flash': primary})
+        _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
+        self.assertEqual(len(harness.calls), 2)
+        self.assertTrue(harness.calls[0]['tools'])
+        self.assertFalse(chat.tool_stop_reason)
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_tight_deepseek_wake_can_run_a_tool_before_closing(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
+                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com'),
+                          encoding='utf-8')
+        tools = FakeTools()
+
+        def primary(request):
+            self.assertEqual(request['thinking'], {'type': 'disabled'})
+            if request['tools']:
+                step = len(harness.calls)
+                self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
+                cfg.models.data['output_limits']['tools'] = 8192
+                return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
+                    _tool_call(f'save-{step}', 'write_file', {'path': f'note-{step}.txt', 'content': 'done'}),
+                ]))
+            self.assertLessEqual(request['max_tokens'], 512)
+            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Saved the notes.'))
+
+        harness = FakeProviderHarness({'deepseek-flash': primary})
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        cfg.models.data['output_limits']['tools'] = 4096
+        cfg.autonomy['max_tool_steps'] = 2
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
+        self.assertEqual(tools.invocations, [
+            ('write_file', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
+        self.assertEqual(len(harness.calls), 3)
+
+    def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash'), encoding='utf-8')
+
+        def primary(request):
+            if len(harness.calls) == 1:
+                cut = _completion_json('deepseek-flash')
+                cut['choices'][0]['message']['reasoning_content'] = 'Internal work cut off.'
+                cut['choices'][0]['finish_reason'] = 'length'
+                return httpx.Response(200, json=cut)
+            self.assertIsNone(request['tools'])
+            self.assertLessEqual(request['max_tokens'], 512)
+            return httpx.Response(429, json={'error': {'message': 'rate limited'}})
+
+        harness = FakeProviderHarness({
+            'deepseek-flash': primary,
+            'fake-backup': lambda _: self.fail('A short receipt must not try the backup provider.'),
+        })
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Check what can be done.', autonomy=True)
+        self.assertEqual([call['model'] for call in harness.calls], ['deepseek-flash', 'deepseek-flash'])
+        self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
+
+    def test_glance_truncation_does_not_send_a_second_request(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash'), encoding='utf-8')
+
+        def primary(_):
+            if harness.calls and len(harness.calls) > 1:
+                self.fail('A glance must not send an additional request to recover an empty reply.')
+            cut = _completion_json('deepseek-flash')
+            cut['choices'][0]['message']['reasoning_content'] = 'No visible reply.'
+            cut['choices'][0]['finish_reason'] = 'length'
+            return httpx.Response(200, json=cut)
+
+        harness = FakeProviderHarness({'deepseek-flash': primary})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        chat.glance_mode = True
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            chat.send('Take a look.', autonomy=True)
+        self.assertEqual(len(harness.calls), 1)
 
     def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
@@ -716,6 +815,38 @@ class G202ModelRoutingTests(unittest.TestCase):
         calls_before_cancel = len(harness.calls)
         settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
+
+    def test_resumed_autonomy_charges_the_same_wake(self):
+        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(
+            200, json=_completion_json('fake-primary', 'Finished.'))})
+        _, store, budget, chat, _ = self._make_chat(harness)
+        wake_id = 'wake-original'
+        item = chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
+                                          target={'activity': 'autonomy'})
+        chat.pending_approvals.decide(item['id'], 'approved')
+        grant = chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False, wake_id=wake_id)
+        self.assertEqual(grant, 1)
+        with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, daily=Decimal('0.01'), wake_id=wake_id):
+            reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
+            budget.settle_estimate(reserve, 'test')
+            chat.autonomy_run_budget = Decimal('0.05')
+            with budget.granted(grant):
+                chat.model_router.save_paused_task(
+                    chat, role='autonomy', autonomy=True, request_id='original-request',
+                    goal='Finish the note', input_text='Finish the note', completed_results=[],
+                    failure_reason='retry after cooldown',
+                )
+        chat.autonomy_run_budget = None
+        task = chat.model_router.paused_task()
+        self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
+        self.assertEqual(task['autonomy_run_id'], wake_id)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            settings_notices.paused_task_due(chat, task, lambda *_: None)
+        self.assertEqual(len(harness.calls), 1)
+        self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
+        self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
+        self.assertEqual(budget.current_grant(), 0)
+        self.assertIsNone(chat.autonomy_run_budget)
 
     def test_recalled_message_is_not_resent_when_model_recovers(self):
         from veil.core.veil_agent import ActivityState

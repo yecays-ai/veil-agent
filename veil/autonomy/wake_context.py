@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import os
 
 from veil.core.agent_types import UserError
+from veil.core.model_settings import SettingsError
 
 
 def situation(controller, wake_reason=None):
@@ -182,3 +183,11 @@ def presence_text(controller, chat_rows, stamp):
     if not parts:
         return ''
     return 'Computer activity (facts only): ' + '; '.join(parts) + '.'
+
+
+def routes_cooling(chat):
+    router = getattr(chat, 'model_router', None)
+    try:
+        return bool(router and router.all_routes_cooling(chat, 'autonomy') is True)
+    except (UserError, SettingsError):
+        return True  # Keep the due alarm pending while routing state is unreadable.

@@ -275,7 +275,7 @@ class PendingApprovals:
             self._write(data)
             return item
 
-    def consume(self, item_id, *, expected_kind=None, expected_scope=None, should_stop=None, same_day_only=False):
+    def consume(self, item_id, *, expected_kind=None, expected_scope=None, should_stop=None, same_day_only=False, wake_id=None):
         """Consume a deferred grant once through the unified single consumption entry."""
         if not item_id:
             raise approvals.ApprovalDenied('unavailable', '缺少请求 id。')
@@ -311,6 +311,8 @@ class PendingApprovals:
                     self._write(data)
                 raise
             _sync_item_from_grant(item, consumed)
+            if wake_id:
+                item['grant_wake_id'] = wake_id
             self._write(data)
             return consumed
 
@@ -338,7 +340,42 @@ class PendingApprovals:
                 return row
             return None
 
-    def take_budget_grant(self, item_id, *, activity=None):
+    def take_next_autonomy_budget_grant(self, should_stop, *, wake_id):
+        with self.lock:
+            for row in self._read()['items']:
+                if (row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
+                        and not row.get('grant_used_at') and not row.get('revoked')
+                        and (row.get('target') or {}).get('activity') == 'autonomy'):
+                    if should_stop():
+                        break
+                    amount = self.take_budget_grant(row['id'], activity='autonomy', wake_id=wake_id)
+                    if amount is not None:
+                        return amount
+            return Decimal(0)
+
+    def _claimed_autonomy_grant(self, data, wake_id):
+        return next((item for item in data['items']
+                     if item.get('grant_wake_id') == wake_id and item.get('kind') == 'budget'
+                     and item.get('status') == approvals.STATUS_APPROVED and not item.get('revoked')
+                     and item.get('grant_used_at') and (item.get('target') or {}).get('activity') == 'autonomy'), None)
+
+    def autonomy_grant_for_wake(self, wake_id):
+        with self.lock:
+            item = self._claimed_autonomy_grant(self._read(), wake_id)
+            if item and not approvals.is_expired(item.get('expires_at'), _now(), same_day_of=item.get('decided_at')):
+                return Decimal(item['amount_cny'])
+            return Decimal(0)
+
+    def release_unsent_autonomy_grant(self, wake_id):
+        with self.lock:
+            data = self._read()
+            item = self._claimed_autonomy_grant(data, wake_id)
+            if item:
+                item.pop('grant_wake_id', None)
+                item.update(grant_used_at='', uses_left=1)
+                self._write(data)
+
+    def take_budget_grant(self, item_id, *, activity=None, wake_id=None):
         """Consume an approved budget grant for this exact request ID and activity (today only)."""
         if not item_id:
             return None
@@ -347,7 +384,7 @@ class PendingApprovals:
         scope = {'activity': activity}
         try:
             grant = self.consume(
-                item_id, expected_kind='budget', expected_scope=scope, same_day_only=True,
+                item_id, expected_kind='budget', expected_scope=scope, same_day_only=True, wake_id=wake_id,
             )
             amount = Decimal(str(grant.amount_cny or '0'))
         except (approvals.ApprovalDenied, UserError, ArithmeticError, ValueError):
