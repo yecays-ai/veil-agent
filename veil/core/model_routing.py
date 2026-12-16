@@ -490,6 +490,10 @@ class ModelRouter:
             }]
         return models.authorized_candidates(role)
 
+    def all_routes_cooling(self, chat, role):
+        usable = [item for item in self._candidates_for_role(chat, role) if item.get('key_set')]
+        return bool(usable) and all(self.candidate_health(item['id'])['in_cooldown'] for item in usable)
+
     def inspect_state(self, chat, *, role='peter'):
         candidates = self._candidates_for_role(chat, role)
         spend_map = self._today_spend_by_model(chat.budget)

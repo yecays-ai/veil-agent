@@ -756,7 +756,7 @@ class AutonomyController:
     def _due_alarms(self, current_time):
         return [alarm for alarm in self._pending_alarms() if self._local_time(alarm['at']) <= current_time]
 
-    def _blocked_by_lan(self, current_time, due_alarms):
+    def _wake_blocked(self, current_time, due_alarms):
         """Lan's limits come first; alarms caught by them become missed, never replayed."""
         if self._eligible_count() >= self.daily_max_runs:
             if due_alarms:
@@ -773,7 +773,7 @@ class AutonomyController:
         if quiet_ids:
             self._transition_alarms(quiet_ids, 'missed', 'night quiet hours')
             due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
-        return False
+        return wake_context.routes_cooling(self.chat)
 
     def due(self, *, allow_periodic=True):
         state = self.activity.snapshot()
@@ -781,7 +781,7 @@ class AutonomyController:
             return False
         current_time = datetime.now().astimezone()
         due_alarms = self._due_alarms(current_time)
-        if self._blocked_by_lan(current_time, due_alarms):
+        if self._wake_blocked(current_time, due_alarms):
             return False
         if due_alarms:
             return True
@@ -797,7 +797,7 @@ class AutonomyController:
             return False
         current_time = datetime.now().astimezone()
         due_alarms = self._due_alarms(current_time)
-        if self._blocked_by_lan(current_time, due_alarms):
+        if self._wake_blocked(current_time, due_alarms):
             return False
         if due_alarms:
             # Consume before returning to the chat loop. A crash between this

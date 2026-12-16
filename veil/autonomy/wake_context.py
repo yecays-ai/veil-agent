@@ -182,3 +182,8 @@ def presence_text(controller, chat_rows, stamp):
     if not parts:
         return ''
     return 'Computer activity (facts only): ' + '; '.join(parts) + '.'
+
+
+def routes_cooling(chat):
+    router = getattr(chat, 'model_router', None)
+    return bool(router and router.all_routes_cooling(chat, 'autonomy') is True)
