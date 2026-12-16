@@ -1169,7 +1169,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         has_images = has_user_uploaded_photo or bool(valid_transient) or messages_have_images(messages)
         est_tokens = estimate_request_tokens(messages, calibration=calibration, image_tokens=image_tokens)
-        response, active_cfg, _, reservation, sent_bytes, _ = chat.model_router.dispatch_step(
+        response, active_cfg, candidate_id, reservation, sent_bytes, latency = chat.model_router.dispatch_step(
             chat, role=role, messages=messages, tools=None, initial_reservation=reservation,
             has_images=has_images, autonomy=autonomy, request_id=request_id,
             detail=False, message_output=False, prepare_messages=prepare, precomputed_tokens=est_tokens,
@@ -1179,6 +1179,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             chat.budget.settle_response(reservation, active_cfg, response, input_bytes=sent_bytes)
         except UserError as exc:
             billing_error = exc  # preserve usable text before surfacing the integrity failure
+        chat.model_router.record_success(candidate_id, latency)
         reply = response[0]
         steered = claim() if callable(claim) and not chat.user_stop.is_set() else None
         stopped = not autonomy and chat.user_stop.is_set()

@@ -808,7 +808,8 @@ class ModelRouter:
                         messages[:] = attempt_messages
                     chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None)
                 latency = round(time.monotonic() - started, 3)
-                self.record_success(cand_id, latency)
+                if tool_turn:
+                    self.record_success(cand_id, latency)
                 chat.last_actual_model = {
                     'id': cand_id, 'channel': cand_cfg.provider_name,
                     'model': cand_cfg.provider.get('model', ''),

@@ -528,6 +528,26 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertTrue(any(m.get('tool_call_id') == 'first' for m in request['messages']))
         self.assertTrue(any(m.get('reasoning') == 'second-fixture' for m in harness.calls[3]['messages']))
 
+    def test_plain_reply_settles_before_route_health_write(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.split('[tools]')[0], encoding='utf-8')
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(200, json=_completion_json('fake-primary', 'Done.')),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], plain=True)
+        self.assertFalse(chat.tool_mode)
+        with (patch('openai.OpenAI', side_effect=harness.openai_factory),
+              patch.object(chat.model_router, 'record_success', side_effect=OSError('route state unavailable')),
+              self.assertRaisesRegex(OSError, 'route state unavailable')):
+            chat.send('Plain reply')
+        rows = store.read('costs.jsonl')
+        request_id = next(row['id'] for row in rows if row['type'] == 'dispatch')
+        settles = [row for row in rows if row['type'] == 'settle' and row['id'] == request_id]
+        self.assertEqual(len(settles), 1)
+        self.assertEqual(settles[0]['prompt_tokens'], 100)
+        self.assertGreater(Decimal(settles[0]['amount']), 0)
+        self.assertEqual(budget.totals()[2], 0)
+
     def test_two_timeouts_settle_the_actual_attempt_ids(self):
         def timeout(_):
             raise httpx.ReadTimeout('test timeout')
