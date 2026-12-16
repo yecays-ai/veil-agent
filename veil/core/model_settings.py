@@ -17,9 +17,9 @@ import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from dataclasses import replace
-from urllib.parse import urlsplit
 from veil.core.runtime_env import env_file
 from veil.core.agent_types import format_cny
+from veil.core.facts import native_token_limits
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
@@ -87,12 +87,11 @@ def _validate_extra(body, *, nested=False):
 def output_capacity(provider, data, role, tool_turn):
     key = 'tools' if tool_turn else 'chat'
     options = data.get('request_options', {}).get(role, {})
-    native = (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
-              and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com')
+    native_output, native_window = native_token_limits(provider)
     caps = (data.get('output_limits', {}).get(key), provider.get('max_output_tokens'),
             provider.get('provider_output_tokens'), options.get('max_tokens'),
-            options.get('extra_body', {}).get('max_completion_tokens'), 393_216 if native else None)
-    return min(filter(None, caps), default=None), 1_048_576 if native else None
+            options.get('extra_body', {}).get('max_completion_tokens'), native_output)
+    return min(filter(None, caps), default=None), native_window
 
 
 def request_config(cfg, role, default):

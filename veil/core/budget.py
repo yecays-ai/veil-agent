@@ -12,7 +12,7 @@ import uuid
 from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, usage_status_for,
 )
-from veil.core.facts import estimate_request_tokens, image_tokens_for_provider
+from veil.core.facts import estimate_request_tokens, image_tokens_for_provider, native_token_limits
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, now
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -722,8 +722,7 @@ class Budget:
         return highest_ratio
 
     def fit_background(self, cfg, messages, category, category_daily=None, *, input_tokens=None):
-        from veil.core.model_settings import output_capacity
-        _, window = output_capacity(cfg.provider, {}, '', False)
+        _, window = native_token_limits(cfg.provider)
         room = None
         if category_daily is not None:
             cap = category_daily() if callable(category_daily) else category_daily

@@ -132,6 +132,13 @@ def request_byte_size(messages, tools=None):
     return message_bytes + schema_bytes
 
 
+def native_token_limits(provider):
+    if (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+            and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
+        return 393_216, 1_048_576
+    return None, None
+
+
 def image_tokens_for_provider(provider):
     """Preflight token reserve per image for a provider (distinct from actual settled tokens and byte size)."""
     if isinstance(provider, dict):
