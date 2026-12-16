@@ -5,7 +5,7 @@ provider = "deepseek"
 persona = "persona/peter.md"
 # Ticket 356: about one day of Lan's chat (median 82 rounds a day); the window drops 20 old rounds at a time.
 history_rounds = 80
-max_output_tokens = 1024
+max_output_tokens = 8192
 
 [voice]
 provider = "minimax"
@@ -97,13 +97,13 @@ enabled = true
 
 [tools]
 host_execution = true
-max_output_tokens = 4096
+max_output_tokens = 32768
 persistent_append_file = "growth-journal.md"
 lab = "lab"
 lab_max_write_bytes = 200000
 enabled = true
 folder = "data/peter/workspace"
-max_steps = 20
+max_steps = 40
 # Tickets 216 and 357: these abilities are opened by Peter with expand_capability; tool_groups.py says which tools
 # are always offered. To go back to the grouping before ticket 357, use the next line instead:
 # tool_groups = ["web", "github", "social", "desktop_control"]

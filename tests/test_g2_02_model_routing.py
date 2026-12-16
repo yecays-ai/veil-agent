@@ -205,6 +205,34 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
+    def test_role_tool_defaults_leave_room_to_deliver_after_twenty_steps(self):
+        import tomllib
+        from veil.tools.tools_agent import FilesystemTools
+
+        role_path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
+        with role_path.open('rb') as f:
+            defaults = tomllib.load(f)['tools']
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('max_steps = 6', f"max_steps = {defaults['max_steps']}"),
+                          encoding='utf-8')
+
+        def reply(request):
+            current = len(harness.calls)
+            if current <= 22 and any(t['function']['name'] == 'write_file' for t in request['tools'] or []):
+                return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                    _tool_call(f'write-{current}', 'write_file', {'path': f'part-{current}.txt', 'content': 'done'}),
+                ]))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Finished.'))
+
+        harness = FakeProviderHarness({'fake-primary': reply})
+        cfg, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        files = FilesystemTools(self.root, cfg, store)
+        chat.tools = files
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Prepare all 22 parts.'), 'Finished.')
+        self.assertEqual(len(harness.calls), 23)
+        self.assertEqual((files.workspace / 'part-22.txt').read_text(encoding='utf-8'), 'done')
+
     def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
         config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
@@ -1395,7 +1423,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     delattr(chat.user_notices, slot)
         normal, during_child, during_job = [call['max_tokens'] for call in harness.calls]
         self.assertGreater(normal, 128)
-        self.assertEqual((during_child, during_job), (128, 128))
+        self.assertTrue(all(128 < cap < normal for cap in (during_child, during_job)))
         self.assertLess(observed[0], Decimal('0.001'))
         self.assertGreater(min(observed[1:]), Decimal('0.01'))
         self.assertEqual(budget.totals()[2], Decimal(0))

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import logging
 import os
@@ -332,7 +333,7 @@ class Subagents:
         step_cfg = deps['step_cfg']
         budget = deps['budget']
         host_access = bool(deps['host_access'] and data['mode'] != 'readonly')
-        max_steps = max(4, min(int(deps.get('max_steps') or DEFAULT_MAX_STEPS), 30))
+        max_steps = max(4, int(deps.get('max_steps') or DEFAULT_MAX_STEPS))
         deadline = time.monotonic() + MAX_SUBAGENT_SECONDS
         stopped = lambda: cancel.is_set() or (work is not None and not work.valid(self.role))
         try:
@@ -399,8 +400,13 @@ class Subagents:
             if estimate_request_tokens(messages, tools=step_tools) > max_in:
                 return 'failed', '', 'Task context exceeds the selected model input limit.'
             try:
+                tokens = budget.fit_output(step_cfg, step_cfg.max_output_tokens, messages=messages, tools=step_tools,
+                                           context_window=deps.get('context_window'), output_budget_divisor=2)
+                if tokens < 1:
+                    return 'failed', '', 'Budget or context limit reached before sending.'
+                request_cfg = replace(step_cfg, max_output_tokens=tokens)
                 reservation = budget.reserve(
-                    step_cfg, messages=messages, tools=step_tools,
+                    request_cfg, messages=messages, tools=step_tools,
                     accounting='subagent', category='delegate',
                 )[0]
             except BudgetExceeded as exc:
@@ -415,7 +421,7 @@ class Subagents:
                     budget.mark_dispatched(reservation)
                 response = _call_model_cancellable(
                     deps['model'], messages, tools=step_tools,
-                    max_tokens=step_cfg.max_output_tokens, provider=step_cfg.provider,
+                    max_tokens=request_cfg.max_output_tokens, provider=request_cfg.provider,
                     purpose=deps.get('purpose', 'delegate'), stopped=interrupted,
                     timeout=min(MODEL_REQUEST_TIMEOUT, remaining),
                 )
@@ -430,7 +436,7 @@ class Subagents:
                 return interruption_result()
             message, prompt, completion, cached, finish = _unpack_model_response(response)
             try:
-                budget.settle(reservation, step_cfg, prompt, completion, cached,
+                budget.settle(reservation, request_cfg, prompt, completion, cached,
                               accounting='subagent', category='delegate', tolerate_over_bound=True)
             except Exception as exc:
                 return 'failed', '', 'Cost settlement failed: ' + str(exc)[:240]

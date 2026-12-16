@@ -111,7 +111,7 @@ daily_budget_cny = "2"
         self.assertEqual(peter['providers']['deepseek']['max_input_tokens'], 983040)
         self.assertEqual(peter['autonomy']['min_alarm_gap_minutes'], 15)
         self.assertTrue(peter['autonomy']['threads'])
-        self.assertEqual(peter['tools']['max_steps'], 20)
+        self.assertEqual(peter['tools']['max_steps'], 40)
 
     def test_wake_knows_how_long_user_was_away_despite_own_messages(self):
         path = self.store.root / 'test' / 'chat.jsonl'

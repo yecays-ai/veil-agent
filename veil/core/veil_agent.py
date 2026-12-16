@@ -2018,14 +2018,13 @@ class Chat(MessageDelivery):
 
         def start_fn(start_args):
             provider_name, provider, purpose = self._subagent_model_choice()
-            tool_out = (self.cfg.tools or {}).get('max_output_tokens', self.cfg.max_output_tokens)
-            if provider.get('max_output_tokens'):
-                tool_out = min(tool_out, provider['max_output_tokens'])
-            step_cfg = replace(self.cfg, provider=provider, provider_name=provider_name, max_output_tokens=tool_out)
+            selected = replace(self.cfg, provider=provider, provider_name=provider_name)
+            tool_out, window = self.model_router._output_capacity(selected, purpose, True)
+            step_cfg = replace(selected, max_output_tokens=tool_out or self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
             files = getattr(self.tools, 'files', self.tools)
             workspace = getattr(files, 'workspace', Path(self.store.root) / self.cfg.id / 'workspace')
             deps = {
-                'model': self.model, 'step_cfg': step_cfg, 'purpose': purpose,
+                'model': self.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window,
                 'budget': self.budget, 'store': self.store,
                 'tools': self.tools,
                 'mcp_services': self.mcp_services if (self.cfg.tools or {}).get('enabled') else None,

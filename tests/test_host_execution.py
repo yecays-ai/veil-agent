@@ -46,6 +46,14 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
 
+    def test_long_timeout_is_available_only_in_background(self):
+        jobs = Mock()
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800, 'background': True}, jobs=jobs)
+        self.assertEqual(result[1], '成功')
+        jobs.start.assert_called_once_with('build', self.root, 1800, None)
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
+        self.assertEqual(result[1], '被拒绝')
+
     def test_shell_command_runs_in_cwd_with_utf8_and_nonzero_exit(self):
         project = self.root / '中文项目'
         project.mkdir()
@@ -577,7 +585,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
 
         def read(job, offset):
-            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset},
+            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset, 'max_bytes': 1000},
                                          files=self.tools, owner=True)
             return json.loads(result)
 
