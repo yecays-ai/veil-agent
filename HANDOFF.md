@@ -1,5 +1,7 @@
 # HANDOFF
 
+- **P6 v7 宿主修复候选**：已修 Windows 正常退出会杀死明确保留的应用/服务（新增 `run_command.detach`；默认受管任务与超时/停止仍整树清理）；子 Agent 显式相对 `cwd` 按项目目录解析；`subagent`/`mcp_local` 的发现不再依赖配置里存在 `lab`，权限边界不变。已补本地回归，未做付费模型复验，F 仍未签收；未部署、未改正式 Peter 数据。
+
 - **P6 v7 E 候选** 已用隔离 Chat.send、脚本化模型和真实 Windows 子进程跑通接入与调用。合入后由 F 用获准的真模型盲测一句目标，检查工具回执与重启后的调用。
 
 - **P6 v7 D 已合入 #632**：新增并行子 Agent 能力（[subagents.py](veil/tools/subagents.py) + 在 Lab 分组按需展开的 `subagent` 工具），复用 A/B 的宿主命令、真实文件、联网/MCP、后台任务、单次完成通知与共享预算；旧只读 `delegate_agent.py`、`delegate` 工具与 `build` 分组已彻底删除（保留模型页可选 `delegate` 槽位，空值跟随聊天模型）。已在隔离数据 + 真实 `web_agent` HTTP + 真实 `deepseek-chat` 验证并行派单、中途闲聊、单停查资料、另一子 Agent 修复真实 Windows 项目并自动回传测试结果及权限不扩权。

@@ -22,7 +22,8 @@ from types import SimpleNamespace
 
 from veil.tools.host_files import HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_output import (DEFAULT_MAX_RESULT_BYTES, _decode_host_bytes, _drain_stream,
-                                   format_command_result)
+                                   format_command_result, pipe_reader_until)
+from veil.tools.tool_access import current_subagent_id
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'run_command'
@@ -33,9 +34,10 @@ MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 HOST_COMMAND_TOOL = SimpleNamespace(
     name=HOST_COMMAND_TOOL_NAME,
     description=(
-        'Run a PowerShell command directly on this Windows host (Python, Node, npm, pip, '
-        'Git, gh, tests, etc.) under the current user environment. Supports working directory '
-        'and timeout; returns exit code and output. For long runs set background=true, then use long_task_status.'
+        'Run PowerShell on this Windows host (Python, Node, npm, pip, Git, gh, tests, etc.) under the '
+        'current user environment. Returns exit code and output. background=true returns a job with no '
+        'timer unless supplied. detach=true lets an app/service started by the command '
+        'keep running after success, outside job stop controls; redirect app logs to a file if needed.'
     ),
     inputSchema={
         'type': 'object',
@@ -43,6 +45,7 @@ HOST_COMMAND_TOOL = SimpleNamespace(
             'background': {'type': 'boolean', 'description': 'Return a job ID without waiting.'},
             'command': {'type': 'string', 'description': 'PowerShell command or script to run.'},
             'cwd': {'type': 'string', 'description': 'Working directory (absolute path or relative to workspace). Defaults to workspace.'},
+            'detach': {'type': 'boolean', 'description': 'Keep an app or service after a successful return. Timeout, stop, and a failed launcher still clean up. Default false.'},
             'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds. Foreground default 120/max 600; background has no timer unless supplied.'},
         },
         'required': ['command'],
@@ -116,7 +119,7 @@ if os.name == 'nt':
 
 
 class _WinJobObject:
-    """Windows Job Object that guarantees killing the entire child process tree."""
+    """Windows Job Object keeps children managed until explicitly released."""
 
     _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -133,21 +136,30 @@ class _WinJobObject:
         kernel32 = ctypes.windll.kernel32
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
-        kernel32.SetInformationJobObject.restype = wintypes.BOOL
         handle = kernel32.CreateJobObjectW(None, None)
         if not handle:
             return None
-        info = _WinJobExtendedLimit()
-        info.BasicLimitInformation.LimitFlags = cls._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        ok = kernel32.SetInformationJobObject(
-            handle, cls._JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-            ctypes.byref(info), ctypes.sizeof(info),
-        )
-        if not ok:
-            kernel32.CloseHandle(handle)
+        job = cls(handle)
+        if not job._kill_on_close(True):
+            job.close()
             return None
-        return cls(handle)
+        return job
+
+    def _kill_on_close(self, enabled):
+        configure = ctypes.windll.kernel32.SetInformationJobObject
+        configure.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        configure.restype = wintypes.BOOL
+        info = _WinJobExtendedLimit()
+        if enabled:
+            info.BasicLimitInformation.LimitFlags = self._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        return bool(configure(self.handle, self._JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                              ctypes.byref(info), ctypes.sizeof(info)))
+
+    def release_children(self):
+        if not self._kill_on_close(False):
+            return False
+        self.close()
+        return True
 
     def assign(self, proc):
         if not self.handle or os.name != 'nt':
@@ -360,8 +372,13 @@ def _group_exited(pid):
 
 
 def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_stop=None, env=None,
-                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None):
-    """Run a host shell command synchronously and clean up its full process tree on timeout or stop."""
+                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None, detach=False,
+                     detach_handoff=None):
+    """Run a host shell command; clean managed children on timeout/stop and normal exit.
+
+    `detach=True` leaves children started by the command alive when it finishes normally. The job
+    handle is closed without termination; timeout and stop still terminate the full job tree.
+    """
     started = time.monotonic()
     if timeout is not None and (type(timeout) is not int or not 1 <= timeout <= sys.float_info.max):
         return HostCommandResult(command=command, cwd=str(cwd), exit_code=None,
@@ -392,10 +409,12 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
 
     out_box = [b'', 0]
     err_box = [b'', 0]
+    closing = threading.Event() if detach else None
 
     def pump(stream, box, name):
         hook = (lambda chunk: output_chunk(name, chunk)) if output_chunk is not None else None
-        box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook)
+        read_chunk = pipe_reader_until(stream, closing) if closing is not None else None
+        box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook, read_chunk=read_chunk)
 
     streams = ((proc.stdout, out_box, 'stdout'), (proc.stderr, err_box, 'stderr'))
     readers = []
@@ -415,11 +434,12 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
 
         while read_error is None:
             exited = proc.poll() is not None
-            if exited and job is not None:
-                cleanup_confirmed = job.terminate()
-                job = None
-            if exited and not any(reader.is_alive() for reader in readers):
-                break
+            if not detach and exited:
+                if job is not None:
+                    cleanup_confirmed = job.terminate()
+                    job = None
+                if not any(reader.is_alive() for reader in readers):
+                    break
             if should_stop and should_stop():
                 stopped = True
                 cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
@@ -430,9 +450,28 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
                 cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
                 job = None
                 break
+            if detach and exited:
+                if proc.returncode != 0:
+                    cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
+                else:
+                    release = job.release_children if job is not None else lambda: True
+                    try:
+                        outcome = detach_handoff(release) if detach_handoff else ('released' if release() else 'failed')
+                    except OSError as exc:
+                        outcome = 'failed'
+                        read_error = f'Could not save the app handoff: {exc}'
+                    if outcome != 'released':
+                        stopped = outcome == 'stopped'
+                        if not stopped and not read_error:
+                            read_error = 'Could not release the app from the Windows job.'
+                        cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
+                job = None
+                break
             time.sleep(0.05)
         finished_loop = True
     finally:
+        if closing is not None:
+            closing.set()
         if job is not None or not finished_loop or len(readers) != len(streams):
             cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
         for stream, _, _ in streams[len(readers):]:
@@ -462,7 +501,7 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     """Execute the `run_command` tool directly with no approval gate."""
     if not isinstance(args, dict):
         return 'run_command expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    unknown = set(args) - {'command', 'cwd', 'timeout', 'background'}
+    unknown = set(args) - {'command', 'cwd', 'timeout', 'background', 'detach'}
     if unknown:
         return f'Unknown run_command argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
     command = args.get('command')
@@ -484,12 +523,17 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
             cwd = resolve_host_path(workspace, raw_cwd)
         except ValueError as exc:
             return f'Invalid cwd: {exc}', '被拒绝', HOST_COMMAND_TOOL_NAME
+    detach = args.get('detach', False)
+    if type(detach) is not bool:
+        return 'detach must be boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    if detach and current_subagent_id():
+        return 'Only the owner task can leave an app running. Ask the parent task to launch it.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if background:
         try:
-            return jobs.start(command, cwd, timeout, should_stop), '成功', 'host job submitted'
+            return jobs.start(command, cwd, timeout, should_stop, detach=detach), '成功', 'host job submitted'
         except (OSError, ValueError) as exc:
             return str(exc), '被拒绝', HOST_COMMAND_TOOL_NAME
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME
-    result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop)
+    result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop, detach=detach)
     text, state = format_command_result(result, max_result_bytes=max_result_bytes)
     return text, state if result.started else '被拒绝', summary
