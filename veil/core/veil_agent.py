@@ -1991,17 +1991,6 @@ class Chat(MessageDelivery):
             owner = ActivityState(self.store.root / self.cfg.id / 'resident-state.json'); owner.bind(self)
         return owner
 
-    def _autonomy_tool_room(self):
-        owner = self._activity_owner()
-        cap = getattr(self, 'autonomy_run_budget', None)
-        spent, pending = self.budget.category_totals(self.cfg.id)
-        start = getattr(self, 'autonomy_run_spend_start', None)
-        if cap is None or start is None:
-            return owner.wake_budget(self.cfg, self.budget)['next_run_budget_cny']
-        start_day, start_total = start
-        spent -= start_total if self.budget.clock()[:10] == start_day else 0
-        return max(cap - spent - pending, Decimal(0))
-
     def _subagent_model_choice(self):
         override = getattr(self.model_router.turn, 'override', None)
         if isinstance(override, dict) and isinstance(override.get('provider'), dict):
@@ -2094,14 +2083,10 @@ class Chat(MessageDelivery):
             configured_steps = autonomy_config.get('max_tool_steps', configured_steps)
         self.autonomy_run_budget = run_cap
         autonomy_tool_limit = min(configured_steps, self.glance_tool_limit) if self.glance_mode else configured_steps
-        run_spend_start = getattr(self, 'autonomy_run_spend_start', None) if self.autonomy_run_id else None
-        if run_cap is not None and run_spend_start is None:
-            run_spend_start = (self.budget.clock()[:10], self.budget.category_totals(self.cfg.id)[0])
-        self.autonomy_run_spend_start = run_spend_start
         # Keep one final model turn after the last autonomous tool so Peter can
         # leave the four-line handoff without sacrificing a usable tool step.
         max_steps = configured_steps + 1 if autonomy else configured_steps
-        return run_cap, autonomy_tool_limit, run_spend_start, max_steps
+        return run_cap, autonomy_tool_limit, max_steps
 
     def _tool_chat(self, messages, request_id, history_count, history_start=None, autonomy=False,
                    checkpoint_goal='', checkpoint_resuming=False, snapshot=None,

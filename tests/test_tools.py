@@ -1147,7 +1147,7 @@ max_result_bytes = 200
         tools.preview_summary.return_value = 'summary.txt'
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        self.assertEqual(chat.send('write it'), 'The tool-step limit for this request has been reached.')
+        self.assertEqual(chat.send('write it'), 'The spending limit for this request has been reached; no further tools ran.')
         tools.invoke.assert_not_called()
         self.assertEqual(model.call_count, 1)
         self.assertTrue(any(str(line).startswith('🔧 Mira 用了 write_file：summary.txt（被拒绝）')

@@ -88,7 +88,7 @@ class ToolTurn:
         self.pending_image_messages = self.context.pending_image_messages
         self.result_summaries = self.context.result_summaries
         self.result_call_ids = self.context.result_call_ids
-        self.run_cap, self.autonomy_tool_limit, self.run_spend_start, self.max_steps = chat._tool_step_limits(self.autonomy)
+        self.run_cap, self.autonomy_tool_limit, self.max_steps = chat._tool_step_limits(self.autonomy)
         self.force_text_only_reply = False
         self.active_candidate_id = None
         self.active_cfg = chat.cfg
@@ -278,13 +278,8 @@ class ToolTurn:
         autonomy_limit_reached = self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
         if autonomy_limit_reached:
             chat.autonomy_step_limited = True
-        elif self.run_cap is not None and not chat.autonomy_cost_limited:
-            # The day total restarts at midnight; a wake that crosses it counts from zero on the new day.
-            start_day, start_total = self.run_spend_start
-            spent = chat.budget.category_totals(chat.cfg.id)[0] - (
-                start_total if chat.budget.clock()[:10] == start_day else 0)
-            if spent >= self.run_cap:
-                chat.autonomy_cost_limited = True
+        elif self.run_cap is not None and chat.autonomy_run_id:
+            chat.autonomy_cost_limited |= chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id) >= self.run_cap
         if self.run_cap is not None and chat.autonomy_cost_limited:
             autonomy_limit_reached = True
         if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
@@ -331,7 +326,7 @@ class ToolTurn:
                 request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
                 detail=True, message_output=True, tool_turn=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
-                precomputed_tokens=estimated_input_tokens,
+                precomputed_tokens=estimated_input_tokens, short_receipt=self.autonomy and self.text_only_recovery,
             )
         except TooLong:
             # The router alone checks what fits each candidate and releases its unsent reservation.
@@ -481,21 +476,29 @@ class ToolTurn:
     def _continue_truncated_text(self, step, message, prompt, completion):
         chat = self.chat
         content = message.content or ''
-        if content.strip() and not self.output_recovered and step + 1 < self.max_steps:
+        provider = self.active_cfg.provider
+        short_wake_receipt = (self.autonomy and not chat.glance_mode
+                              and provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+                              and bool(getattr(message, reasoning_field_for(provider), None)))
+        if (content.strip() or short_wake_receipt) and not self.output_recovered and step + 1 < self.max_steps:
             try:
                 self.next_reservation, self.next_cfg = self.reserve_next_step(self.loop_messages, step, text_only=True)
             except BudgetExceeded:
                 self.next_reservation = None
             if self.next_reservation:
                 self.output_recovered = True
-                self.continuation_prefix = content
                 chat.tool_stop_reason = ''
-                self.loop_messages.append(assistant_retry_turn(
-                    message, content, reasoning_field_for(chat.cfg.provider)))
-                self.loop_messages.append({'role': 'system', 'content': (
-                    'Your reply reached the output limit. Continue from the exact end of your previous '
-                    'message without repeating its words. Finish the sentence and complete the reply; '
-                    'do not call tools in this continuation.')})
+                if content.strip():
+                    self.continuation_prefix = content
+                    self.loop_messages.append(assistant_retry_turn(
+                        message, content, reasoning_field_for(chat.cfg.provider)))
+                    instruction = ('Your reply reached the output limit. Continue from the exact end of your previous '
+                                   'message without repeating its words. Finish the sentence and complete the reply; '
+                                   'do not call tools in this continuation.')
+                else:
+                    self.force_text_only_reply = True
+                    instruction = 'Finish briefly from the confirmed tool results. Do not use tools or claim unfinished work.'
+                self.loop_messages.append({'role': 'system', 'content': instruction})
                 chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
                     'time': now(), 'code': 'reply_output_continuation', 'attempt': 1,
                     'prompt_tokens': prompt, 'completion_tokens': completion})
@@ -675,8 +678,8 @@ class ToolTurn:
                                               args if isinstance(args, dict) else {}, '被拒绝', summary,
                                               'Continuing would exceed the spending limit.', self.checkpoint_resuming,
                                               mcp_side_effect, checkpoint_name)
-            chat.output('The tool-step limit for this request has been reached; continuing would exceed the current spending limit.')
-            self.final = 'The tool-step limit for this request has been reached.'
+            self.final = 'The spending limit for this request has been reached; no further tools ran.'
+            chat.output(self.final)
             return False
         try:
             assistant_record = message.model_dump(exclude_none=True)

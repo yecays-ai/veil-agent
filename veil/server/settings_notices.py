@@ -457,14 +457,21 @@ def post_maintenance_action(routes, path, body):
         routes._send(409, {'error': '状态已变化，请重新读取诊断。'})
 
 
+def _autonomy_budget_receipt(item):
+    return item.get('kind') == 'budget' and (item.get('target') or {}).get('activity') == 'autonomy'
+
+
 def approval_decided(hub, item, action):
     _push_receipt(hub, hub.chat.pending_approvals.timeline_row(item, decision=True))
-    hub.inbox.put(action('system_notice', item))
+    if not _autonomy_budget_receipt(item):
+        hub.inbox.put(action('system_notice', item))
 
 
 def deliver(chat, payload, output):
     """Run one program-originated turn for a saved batch or a decided request."""
     receipt = isinstance(payload, dict)
+    if receipt and _autonomy_budget_receipt(payload):
+        return  # An allowance is used at the next eligible wake, never by a receipt.
     ids = ()
     grant = None
     event_time = ''
@@ -495,8 +502,7 @@ def deliver(chat, payload, output):
         if receipt and payload.get('kind') == 'budget' and verdict == 'approved':
             grant = chat.pending_approvals.take_budget_grant(item_id, activity=scope)
         scope = scope if grant else None
-        category = (chat.budget.autonomous(chat.cfg.id) if scope == 'autonomy' else
-                    chat.budget.glancing(chat.cfg.id) if scope == 'glance' else nullcontext())
+        category = chat.budget.glancing(chat.cfg.id) if scope == 'glance' else nullcontext()
         task_id = chat.user_notices.execution_task_for_batch(ids) if ids else ''
         resume = chat.user_notices.host_resume(ids, task_id) if entry and not reaction else nullcontext()
         with (resume as work, category, execution_task(task_id), host_work_scope(work),
@@ -877,13 +883,21 @@ def paused_task_due(chat, task, output, *, runner=None):
                     run_id, on_message=output, gate=runner.hub.cond if runner else None,
                     is_composing=runner.hub.is_user_composing if runner else None,
                     should_yield=runner.should_yield if runner else None):
-                with chat.budget.autonomous(chat.cfg.id):
-                    chat.send(
-                        task.get('input_text') or task.get('goal') or 'continue',
-                        autonomy=True, persist_user=False,
-                        retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                        extra_context=extra,
-                    )
+                pending = getattr(chat, 'pending_approvals', None)
+                grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
+                old_cap = getattr(chat, 'autonomy_run_budget', None)
+                base_cap = task.get('autonomy_base_budget')
+                try:
+                    with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
+                        chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
+                        chat.send(
+                            task.get('input_text') or task.get('goal') or 'continue',
+                            autonomy=True, persist_user=False,
+                            retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                            extra_context=extra,
+                        )
+                finally:
+                    chat.autonomy_run_budget = old_cap
                 attempts = [row for row in chat.last_tool_summaries
                             if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
                 if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:

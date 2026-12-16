@@ -252,8 +252,11 @@ class Budget:
         finally:
             self.local.grant = previous
 
+    def current_grant(self):
+        return getattr(self.local, 'grant', Decimal(0))
+
     def daily_limit(self):
-        return self.daily + self._raised() + getattr(self.local, 'grant', Decimal(0))
+        return self.daily + self._raised() + self.current_grant()
 
     def monthly_limit(self):
         return self.monthly + self._raised()
@@ -271,16 +274,37 @@ class Budget:
                                  '.venv\\Scripts\\python.exe -m veil.system.data_repair ledger-status / ledger-verify。')
 
     @contextmanager
-    def autonomous(self, character, daily=None):
-        previous = (getattr(self.local, 'autonomy', None), getattr(self.local, 'category', None))
+    def autonomous(self, character, daily=None, *, wake_id=None):
+        previous = (getattr(self.local, 'autonomy', None), getattr(self.local, 'category', None),
+                    getattr(self.local, 'wake_id', None))
         if daily is not None:
             self.autonomy_daily = Decimal(str(daily))
         self.local.autonomy = character
         self.local.category = 'autonomy'
+        self.local.wake_id = wake_id
         try:
             yield
         finally:
-            self.local.autonomy, self.local.category = previous
+            self.local.autonomy, self.local.category, self.local.wake_id = previous
+
+    @synchronized
+    def wake_dispatched(self, character, wake_id):
+        rows = self.store.read_incremental('costs.jsonl')
+        requests = {row['id'] for row in rows if row.get('type') == 'reserve'
+                    and row.get('wake_id') == wake_id and row.get('character') == character}
+        return any(row.get('type') == 'dispatch' and row['id'] in requests for row in rows)
+
+    @synchronized
+    def wake_cost(self, character, wake_id):
+        rows = self.store.read_incremental('costs.jsonl')
+        attempts = {row['id']: Decimal(row['amount']) for row in rows
+                    if row.get('type') == 'reserve' and row.get('wake_id') == wake_id
+                    and row.get('character') == character}
+        settled = {row['id']: Decimal(row['amount']) for row in rows
+                   if row.get('type') == 'settle' and row['id'] in attempts}
+        dispatched = {row['id'] for row in rows if row.get('type') == 'dispatch'}
+        return sum((settled.get(key, amount if key in dispatched else Decimal(0))
+                    for key, amount in attempts.items()), Decimal(0))
 
     @contextmanager
     def glancing(self, character, daily=None):
@@ -522,6 +546,8 @@ class Budget:
             event['module_category'] = module  # Same request counts against both limits, once in the total.
         if accounting:
             event['accounting'] = accounting
+        if category == 'autonomy' and (wake_id := getattr(self.local, 'wake_id', None)):
+            event['wake_id'] = wake_id
         self.store.append('costs.jsonl', event)
         return request_id, amount
 
@@ -542,7 +568,7 @@ class Budget:
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
             'period': self.clock(), 'amount': str(amount), 'character': character,
             'model': model, 'accounting': 'embedding-estimate', 'estimated_tokens': tokens,
-            'category': category})
+            'category': category, 'wake_id': getattr(self.local, 'wake_id', None) if category == 'autonomy' else None})
         return request_id, amount
 
     @synchronized
@@ -562,7 +588,8 @@ class Budget:
         request_id = uuid.uuid4().hex
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
             'period': self.clock(), 'amount': str(amount), 'character': character,
-            'model': model, 'accounting': accounting, 'category': category, **metadata})
+            'model': model, 'accounting': accounting, 'category': category,
+            'wake_id': getattr(self.local, 'wake_id', None) if category == 'autonomy' else None, **metadata})
         return request_id, amount
 
     @synchronized

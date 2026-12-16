@@ -490,6 +490,10 @@ class ModelRouter:
             }]
         return models.authorized_candidates(role)
 
+    def all_routes_cooling(self, chat, role):
+        usable = [item for item in self._candidates_for_role(chat, role) if item.get('key_set')]
+        return bool(usable) and all(self.candidate_health(item['id'])['in_cooldown'] for item in usable)
+
     def inspect_state(self, chat, *, role='peter'):
         candidates = self._candidates_for_role(chat, role)
         spend_map = self._today_spend_by_model(chat.budget)
@@ -671,16 +675,20 @@ class ModelRouter:
         ceiling, _ = self._output_capacity(cfg, role, tool_turn)
         return replace(cfg, max_output_tokens=1) if ceiling else cfg
 
-    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation):
+    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation, short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
+        deepseek_wake = role == 'autonomy' and tool_turn and cfg.provider.get('model') in (
+            'deepseek-flash', 'deepseek-v4-pro')
+        short_receipt = short_receipt or (deepseek_wake and tools is None)
+        if short_receipt:
+            ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
             return cfg
         wake_room = None
-        start = getattr(chat, 'autonomy_run_spend_start', None)
+        wake_id = getattr(chat, 'autonomy_run_id', None)
         run_budget = getattr(chat, 'autonomy_run_budget', None)
-        if role == 'autonomy' and run_budget is not None and start:
-            today, spent = chat.budget.clock()[:10], chat.budget.category_totals(cfg.id)[0]
-            wake_room = run_budget - (spent - (start[1] if start[0] == today else 0))
+        if role == 'autonomy' and run_budget is not None and wake_id:
+            wake_room = run_budget - chat.budget.wake_cost(cfg.id, wake_id)
         reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
                          if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
         if role == 'peter' and window is not None:
@@ -690,6 +698,10 @@ class ModelRouter:
                                         context_window=window)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
+        # Tight DeepSeek wakes must leave room for actual text or complete tool arguments.
+        if deepseek_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
+            self.turn.autonomy_no_thinking = True  # Do not re-enable thinking within the tool exchange.
+            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)
 
     def _call_with_candidate(self, chat, cand_cfg, model_messages, *, tools, detail, message_output):
@@ -772,13 +784,15 @@ class ModelRouter:
 
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
-                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False):
+                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False, short_receipt=False):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
         chat.budget.totals()
 
         ordered = self._ordered_candidates(chat, role, active_candidate_id=active_candidate_id)
+        if short_receipt:
+            ordered = [candidate for candidate in ordered if candidate['id'] == active_candidate_id]
         has_real_models = self._should_check_key(chat)
         total_attempts = 0
         unused_reservation = initial_reservation
@@ -825,7 +839,7 @@ class ModelRouter:
                 if unused_reservation and not self._same_reservation(chat, unused_reservation, cand_cfg):
                     release_unused()
                 cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
-                                                    tool_turn=tool_turn, reservation=unused_reservation)
+                                                    tool_turn=tool_turn, reservation=unused_reservation, short_receipt=short_receipt)
                 attempt_res = (chat.budget.ensure_reserve(unused_reservation, cand_cfg, messages=model_messages, tools=tools)
                                if unused_reservation else chat.budget.reserve(cand_cfg, messages=model_messages, tools=tools)[0])
                 unused_reservation = None
@@ -847,7 +861,7 @@ class ModelRouter:
             except RequestNotSent as exc:
                 chat.budget.release_not_sent(attempt_res)
                 total_attempts -= 1
-                if not has_real_models or len(ordered) == 1:
+                if short_receipt or not has_real_models or len(ordered) == 1:
                     raise
                 failed_reasons.append({'id': cand_id, 'reason': 'not_sent'})
                 last_exc = exc
@@ -870,7 +884,7 @@ class ModelRouter:
                     retry_after=retry_after,
                 )
                 failed_reasons.append({'id': cand_id, 'reason': kind})
-                if not allow_failover:
+                if short_receipt or not allow_failover:
                     break
                 # Before trying another candidate, settle this dispatched failed attempt at upper bound
                 # so its unknown cost stays charged and the next candidate gets an independent reservation.
@@ -920,7 +934,7 @@ class ModelRouter:
         err.failed_candidates = failed_reasons
         if total_attempts == MAX_TOTAL_ATTEMPTS:
             err.chat_message = '\u5df2\u8bd5\u8fc7\u4e09\u6761\u6a21\u578b\u7ebf\u8def\uff0c\u672c\u8f6e\u5df2\u505c\u6b62\u3002' + str(err)
-        err.all_candidates_unavailable = total_attempts < MAX_TOTAL_ATTEMPTS and not (
+        err.all_candidates_unavailable = not short_receipt and total_attempts < MAX_TOTAL_ATTEMPTS and not (
             failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
         )
         raise err
@@ -980,6 +994,10 @@ class ModelRouter:
                 'role': role,
                 'autonomy': bool(autonomy),
                 'autonomy_run_id': getattr(chat, 'autonomy_run_id', None) if autonomy else None,
+                'autonomy_base_budget': (
+                    str(max(Decimal(0), chat.autonomy_run_budget - chat.budget.current_grant()))
+                    if autonomy and getattr(chat, 'autonomy_run_budget', None) is not None else None
+                ),
                 'request_id': str(request_id or ''),
                 'task_id': str(task_id or ''),
                 'goal': str(goal or '')[:500],
