@@ -1,8 +1,6 @@
 """Compose the story of an event from its committed stages."""
-from dataclasses import replace
 from datetime import datetime
 import json
-import logging
 import re
 
 from veil import prompts
@@ -11,7 +9,6 @@ from veil.brain.json_response import parse_json_object
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.core.facts import estimate_request_tokens
 from veil.brain.storage import brain_events
-from veil.core.agent_types import UserError
 
 
 def _tokens_for_chars(chars):
@@ -331,57 +328,11 @@ class EventStory:
         return story.strip() if isinstance(story, str) else None
 
     def _call_story_model(self, messages, max_tokens):
-        reservation = amount = None
         try:
-            request_cfg = replace(self.cfg, max_output_tokens=max_tokens)
-            reservation, amount = self._reserve_model(request_cfg, 'event-story', messages=messages)
-            if reservation is not None and callable(getattr(self.budget, 'mark_dispatched', None)):
-                self.budget.mark_dispatched(reservation)
-            provider = request_cfg.provider
-            thinking = ({'thinking': 'disabled'} if provider.get('model') == 'deepseek-flash'
-                        and (provider.get('base_url') or '').rstrip('/') in
-                        ('https://api.deepseek.com', 'https://api.deepseek.com/v1') else {})
-            result = self.model(messages, max_tokens=max_tokens, detail=True, **thinking)
-            output = result[0] if isinstance(result, tuple) else result
-            finish = result[4] if isinstance(result, tuple) and len(result) > 4 else None
-            if reservation is not None:
-                try:
-                    prompt_tokens = int(result[1]) if isinstance(result, tuple) and len(result) > 1 else 0
-                    completion_tokens = int(result[2]) if isinstance(result, tuple) and len(result) > 2 else 0
-                    # Same fix as event grouping: pass the provider's CacheUsage / None through;
-                    # Budget.settle normalises both and keeps the reservation consistent.
-                    cached_tokens = result[3] if isinstance(result, tuple) and len(result) > 3 else None
-                    self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens,
-                                       cached_tokens, accounting='event-story',
-                                       category=self.cost_category or 'event-story')
-                except UserError:
-                    if callable(getattr(self.budget, 'settle_estimate', None)):
-                        try:
-                            self.budget.settle_estimate((reservation, amount),
-                                                        accounting='event-story-usage-invalid')
-                        except Exception as exc:
-                            logging.getLogger(__name__).warning(
-                                'event story usage-invalid accounting failed (%s)', type(exc).__name__)
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('event story cost settlement failed (%s)', type(exc).__name__)
-            return ((output or '').strip() if isinstance(output, str) else ''), finish
-        except Exception as exc:
-            # Same settlement as _model_choose: a request that may have been dispatched must not leave
-            # its reservation unsettled when the call raises.
-            from veil.core.agent_types import RequestNotSent
-            if reservation is not None:
-                if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
-                    try:
-                        self.budget.release_not_sent(reservation)
-                    except Exception as rel_exc:
-                        logging.getLogger(__name__).warning(
-                            'event story release_not_sent failed (%s)', type(rel_exc).__name__)
-                elif callable(getattr(self.budget, 'settle_estimate', None)):
-                    try:
-                        self.budget.settle_estimate((reservation, amount), accounting='event-story-failed')
-                    except Exception as settle_exc:
-                        logging.getLogger(__name__).warning(
-                            'event story failure accounting failed (%s)', type(settle_exc).__name__)
+            result = self._event_model(messages, 'event-story', max_tokens)
+            output = result[0]
+            return (output.strip() if isinstance(output, str) else ''), result[4] if len(result) > 4 else None
+        except Exception:
             return '', None
 
     def _belief_history(self, event_id, extra=None):

@@ -205,8 +205,8 @@ test('Budget page renders cognitive consolidation cap/frequency form and persist
   const posts = [];
   const payload = {
     schema_version: 1, day: '2026-11-28', month: '2026-11',
-    daily: { spent_cny: '0.50', limit_cny: '10', base_limit_cny: '10', raise_cny: '0', remaining_cny: '9.50' },
-    monthly: { spent_cny: '1.50', limit_cny: '300', base_limit_cny: '300', raise_cny: '0', remaining_cny: '298.50' },
+    daily: { spent_cny: '0.50', limit_cny: '10', base_limit_cny: '10', remaining_cny: '9.50' },
+    monthly: { spent_cny: '1.50', limit_cny: '300', base_limit_cny: '300', remaining_cny: '298.50' },
     pending_cny: '0', ledger_unverified: false,
     categories: [{ id: 'cognitive_consolidation', spent_cny: '0.012', pending_cny: '0', limit_cny: null }],
     model_summary: 'fake',

@@ -502,23 +502,29 @@ def attach_authority(cfg, store):
 class _EmbeddingMeter:
     """Count the vector requests a write actually sends, and the usage each one reported."""
 
-    def __init__(self, embedder, fallback_tokens):
+    def __init__(self, embedder, fallback_tokens, calls, on_dispatch):
         self._inner = embedder
         self._fallback = fallback_tokens
-        self.remaining = 12 * fallback_tokens
+        self._calls = calls
+        self._on_dispatch = on_dispatch
+        self.remaining = calls * fallback_tokens
         self.tokens = []
         self.reported_all = True
 
     def embed(self, text):
-        ceiling = max(self._fallback, len(text[:4000].encode('utf-8')) + 2048)
+        ceiling = (self._fallback if self._calls == 1
+                   else max(self._fallback, len(text[:4000].encode('utf-8')) + 2048))
         if ceiling > self.remaining:
             raise RequestNotSent('No reserved vector budget remains for this input.')
         method = getattr(self._inner, 'embed', None)
+        if self._on_dispatch:
+            self._on_dispatch()
+            self._on_dispatch = None
         try:
             vector = method(text) if callable(method) else self._inner(text)
         except RequestNotSent:
             raise
-        except Exception:
+        except BaseException:
             # The provider may have accepted the request before the failure returned.
             self.tokens.append(ceiling)
             self.remaining -= ceiling
@@ -546,6 +552,13 @@ def _rate(cfg):
     return Decimal(str(cfg.memory['input_cny_per_million']))
 
 
+def start_vector_billing(budget, cfg, embedder, tokens, *, calls=1):
+    rate = _rate(cfg)
+    reservation = budget.estimate(cfg.id, cfg.memory['model'], calls * tokens, rate)
+    meter = _EmbeddingMeter(embedder, tokens, calls, lambda: budget.mark_dispatched(reservation[0]))
+    return reservation, meter, rate
+
+
 def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
     """Reserve a vector request only when one can really be sent.
 
@@ -566,12 +579,8 @@ def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
     call_embedder = None
     if budget is not None and cfg is not None and raw_embedder is not None:
         # A Brain write is local; only a vector request that is really sent costs money.
-        tokens = _normal_tokens(args)
-        rate = _rate(cfg)
-        meter = _EmbeddingMeter(raw_embedder, tokens)
         try:
-            reservation = budget.estimate(
-                cfg.id, cfg.memory['model'], 12 * tokens, rate)
+            reservation, meter, rate = start_vector_billing(budget, cfg, raw_embedder, _normal_tokens(args), calls=12)
         except UserError:
             # 本地正文保存不依赖向量索引：预算不足或向量账本暂时不可用时也要保存，
             # 索引留待有额度时重试（真正发出请求时才会再记账）。
@@ -584,13 +593,11 @@ def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
     return reservation, meter, rate, call_embedder
 
 
-def _spent(meter, rate, reservation):
+def _spent(meter, rate):
     """Actual vector cost, or None when no embedding request left this machine."""
     if meter is None or rate is None or not meter.tokens:
         return None
-    spent = sum((Decimal(tokens) * rate / Decimal(1_000_000) for tokens in meter.tokens),
-                Decimal(0))
-    return min(spent, Decimal(str(reservation[1])))
+    return Decimal(sum(meter.tokens)) * rate / Decimal(1_000_000)
 
 
 def _reported_tokens(meter):
@@ -604,27 +611,15 @@ def settle_vector_billing(budget, reservation, meter, rate):
     """Settle a finished call: local-only releases, sent requests keep their cost."""
     if reservation is None or budget is None:
         return
-    spent = _spent(meter, rate, reservation)
+    spent = _spent(meter, rate)
     if spent is None:
-        budget.release_estimate(reservation, accounting='embedding-not-sent')
+        budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
         return
     budget.settle_estimate(
         reservation,
         accounting='embedding-usage' if meter.reported_all else 'embedding-estimate',
         settled_amount=spent,
-        usage_tokens=_reported_tokens(meter))
-
-
-def settle_vector_failure(budget, reservation, meter, rate):
-    """Settle a failed call: a sent request with unknown usage keeps the conservative charge."""
-    if reservation is None or budget is None:
-        return
-    spent = _spent(meter, rate, reservation)
-    if spent is None:
-        budget.release_estimate(reservation, accounting='embedding-not-sent')
-    else:
-        budget.settle_estimate(reservation, accounting='embedding-usage' if meter.reported_all else 'embedding-estimate',
-                               settled_amount=spent, usage_tokens=_reported_tokens(meter))
+        usage_tokens=_reported_tokens(meter), tolerate_over_bound=True)
 
 
 def reconcile_write_ledger(memory):

@@ -10,11 +10,19 @@ from types import SimpleNamespace
 from veil.life.calendar_agreements import ACCEPT, TIME_WORDS, CalendarAgreements
 from veil.life.life_records import LifeRecords
 
+from veil.core.budget import Budget
+from veil.system.ledger_recovery import Store
+from decimal import Decimal
+from dataclasses import field
+
 
 @dataclass
 class Config:
     id: str = 'peter'
     max_output_tokens: int = 2048
+    provider: dict = field(default_factory=lambda: {
+        'model': 'test', 'max_input_tokens': 8192, 'input_cny_per_million': Decimal(1),
+        'cached_input_cny_per_million': Decimal(0), 'output_cny_per_million': Decimal(1)})
 
 
 class CalendarAgreementsTest(unittest.TestCase):
@@ -46,9 +54,7 @@ class CalendarAgreementsTest(unittest.TestCase):
             def model(*args,**kwargs):
                 return json.dumps({'action':'create','date':target,'time':'15:00',
                                    'title':'Package','remind':False}),12,25,0
-            budget=SimpleNamespace(reserve=lambda *args,**kwargs:('reservation',1),
-                                   settle=lambda *args,**kwargs:None,
-                                   settle_estimate=lambda *args,**kwargs:None)
+            budget = Budget(Store(Path(directory)))
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=records)
             notices=[]
@@ -73,9 +79,7 @@ class CalendarAgreementsTest(unittest.TestCase):
             target=(date.today()+timedelta(days=1)).isoformat()
             model=lambda *args,**kwargs:(json.dumps({'action':'create','date':target,'time':'15:00',
                                                        'title':'Get package','remind':False}),12,25,0)
-            budget=SimpleNamespace(reserve=lambda *args,**kwargs:('reservation',1),
-                                   settle=lambda *args,**kwargs:None,
-                                   settle_estimate=lambda *args,**kwargs:None)
+            budget = Budget(Store(Path(directory)))
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=LifeRecords(store,'peter'))
             notices=[]
@@ -110,9 +114,7 @@ class CalendarAgreementsTest(unittest.TestCase):
                 else:
                     decision={'action':'cancel','id':records.read()[0]['id']}
                 return json.dumps(decision),12,25,0
-            budget=SimpleNamespace(reserve=lambda *args,**kwargs:('reservation',1),
-                                   settle=lambda *args,**kwargs:None,
-                                   settle_estimate=lambda *args,**kwargs:None)
+            budget = Budget(Store(Path(directory)))
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=records)
             agent=CalendarAgreements(chat,lambda notice:None)
@@ -137,9 +139,7 @@ class CalendarAgreementsTest(unittest.TestCase):
             def model(*args,**kwargs):
                 records.write({'id':event['id'],'time':'16:00'},'Lan')
                 return json.dumps({'action':'update','id':event['id'],'title':'New movie'}),12,25,0
-            budget=SimpleNamespace(reserve=lambda *args,**kwargs:('reservation',1),
-                                   settle=lambda *args,**kwargs:None,
-                                   settle_estimate=lambda *args,**kwargs:None)
+            budget = Budget(Store(Path(directory)))
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=records)
             CalendarAgreements(chat,lambda notice:None)._process('明天电影改个名字','好')

@@ -19,7 +19,6 @@ from veil.brain.storage.brain_read import connect_readonly
 import threading
 import time
 import uuid
-from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -49,12 +48,7 @@ COST_ACCOUNTING = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
 
 TICK_SECONDS = 300
-MAX_INPUT_TOKENS = 24_000  # UTF-8 byte ceiling for _fit_messages; 16KB was too tight once Dream prompt + full cognition coexisted
-# Background consolidation has its own output ceiling; character.toml's max_output_tokens caps
-# ordinary chat replies. min() with the chat cap used to truncate the consolidation JSON at
-# exactly the chat cap (1024 completion tokens in the 2026-11-30 isolated live run), which was
-# then reported as invalid_response. Reserve and settle both use request_cfg below, so raising
-# this ceiling keeps the budget reservation consistent with the request.
+from veil.core.model_settings import SettingsError, request_config
 MAX_OUTPUT_TOKENS = 2_048
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
@@ -1044,13 +1038,17 @@ class CognitiveConsolidator:
     def _call_model(self, batch, cap, timeout, stopped):
         from veil.core.agent_types import RequestNotSent
 
-        if self.model is None or getattr(self.cfg, 'provider', {}).get('missing'):
+        if self.model is None:
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
 
         system = identity_text(prompts.text(PROMPT_ID), self.cfg)
-        provider = dict(self.cfg.provider)
-        out_tokens = MAX_OUTPUT_TOKENS
-        max_bytes = min(provider['max_input_tokens'], MAX_INPUT_TOKENS)
+        try:
+            request_cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+        except SettingsError:
+            return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
+        provider = request_cfg.provider
+        out_tokens = request_cfg.max_output_tokens
+        max_bytes = provider['max_input_tokens']
         in_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0))
         out_rate = Decimal(str(provider.get('output_cny_per_million', 0) or 0))
         if cap > 0 and in_rate > 0:
@@ -1063,14 +1061,10 @@ class CognitiveConsolidator:
         messages, input_bytes, fit_err, sent_batch = self._fit_messages(system, batch, max_bytes)
         if fit_err or sent_batch is None:
             return {'ok': False, 'status': 'failed', 'reason': fit_err or 'payload_too_large', 'dispatched': False, 'sent_batch': batch}
-        request_cfg = replace(
-            self.cfg,
-            provider=provider,
-            max_output_tokens=out_tokens,
-        )
         if stopped():
             return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
         try:
+            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap)
             reservation = self.budget.reserve(
                 request_cfg, messages=messages, category=COST_CATEGORY,
                 accounting=COST_ACCOUNTING, category_daily=cap,
@@ -1127,10 +1121,11 @@ class CognitiveConsolidator:
 
         start = time.monotonic()
         try:
-            output, prompt_tok, completion_tok, cached_tok, stop_reason = self.model(
+            call = getattr(self.model, '__dict__', {}).get('raw') or self.model
+            snapshot = {'_provider': provider, '_purpose': 'background'} if call is not self.model else {}
+            output, prompt_tok, completion_tok, cached_tok, stop_reason = call(
                 messages, json_output=True, max_tokens=request_cfg.max_output_tokens,
-                thinking='disabled', detail=True, request_timeout=timeout,
-            )
+                thinking='disabled', detail=True, request_timeout=timeout, **snapshot)
         except RequestNotSent:
             self.budget.release_not_sent(request_id)
             return {
@@ -1147,7 +1142,7 @@ class CognitiveConsolidator:
         try:
             settled_ok = self.budget.settle(
                 request_id, request_cfg, prompt_tok, completion_tok, cached_tok,
-                input_bytes=input_bytes, category=COST_CATEGORY, accounting=COST_ACCOUNTING,
+                input_bytes=input_bytes, category=COST_CATEGORY, accounting=COST_ACCOUNTING, tolerate_over_bound=True,
             )
             if settled_ok is False:
                 return {
@@ -1157,17 +1152,8 @@ class CognitiveConsolidator:
                     'prompt_tokens': prompt_tok, 'completion_tokens': completion_tok,
                     'cached_tokens': cached_val, 'cache_status': cache_status,
                 }
-            cached_count = cached_val if isinstance(cached_val, int) else 0
-            p = request_cfg.provider
-            if p.get('cny_per_call'):
-                settled_dec = Decimal(str(p['cny_per_call']))
-            else:
-                settled_dec = (
-                    Decimal(max(0, prompt_tok - cached_count)) * Decimal(str(p['input_cny_per_million']))
-                    + Decimal(cached_count) * Decimal(str(p['cached_input_cny_per_million']))
-                    + Decimal(completion_tok) * Decimal(str(p['output_cny_per_million']))
-                ) / Decimal(1_000_000)
-            cost_val = float(settled_dec)
+            cost_val = float(self.budget.usage_amount(request_cfg.provider, prompt_tok, completion_tok,
+                                                      cached_val or 0))
         except UserError:
             return retain_upper('invalid_usage')
         if late or stopped():

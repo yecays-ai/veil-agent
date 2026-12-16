@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.agent_types import BudgetExceeded
+from veil.core.agent_types import BudgetExceeded, RequestNotSent
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 from veil.tools import tool_groups
@@ -148,6 +148,41 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
         self.assertNotIn('autonomy', self.activity.snapshot())
 
+    def test_grants_cover_only_the_requested_activity_not_the_receipt(self):
+        from veil.server.settings_notices import deliver
+        self.budget.daily = self.budget.monthly = Decimal('0.000001')
+        for scope in ('glance', 'chat'):
+            row = self.chat.pending_approvals.add(scope, kind='budget', amount_cny='1',
+                                                  target={'activity': scope})
+            decision = self.hub.decide_pending({'id': row['id'], 'decision': 'approved'})
+            self.assertTrue(self.hub.inbox.empty())
+            deliver(self.chat, decision, Mock())
+            self.model.assert_not_called()
+        self.chat.send('ordinary chat')
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.budget.current_grant(), 0)
+        with self.assertRaises(BudgetExceeded):
+            self.chat.send('not approved twice')
+        self.assertEqual(self.model.call_count, 1)
+        from veil.autonomy.autonomy import GlanceController
+        glance = GlanceController(self.chat, self.hub)
+        self.budget.glance_daily = 0
+        self.assertTrue(glance._budget_available()[1])
+        self.chat.glance_mode = True
+        with self.budget.glancing(self.chat.cfg.id):
+            self.chat.send('look', persist_user=False, autonomy=True)
+        self.assertEqual(self.model.call_count, 2)
+        glance.invalidate_budget_cache()
+        self.assertFalse(glance._budget_available()[1])
+        self.assertEqual(self.budget.totals()[2], 0)
+
+    def test_approved_amount_is_not_duplicated_or_carried_over_to_next_day(self):
+        self.budget.clock = lambda: '2026-10-31T23:59:00+08:00'
+        with self.budget.granted(1), self.budget.granted(1):
+            self.assertEqual(self.budget.current_grant(), 1)
+            self.budget.clock = lambda: '2026-11-01T00:01:00+08:00'
+            self.assertEqual(self.budget.current_grant(), 0)
+
     def test_autonomy_budget_denial_keeps_receipt_without_model_request(self):
         from veil.server.settings_notices import deliver
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
@@ -157,6 +192,22 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         deliver(self.chat, decision, Mock())  # An already queued receipt is also inert.
         self.model.assert_not_called()
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'))
+
+    def test_chat_and_glance_grants_survive_requests_that_never_leave(self):
+        self.budget.daily = self.budget.monthly = Decimal('0.000001')
+        for activity in ('chat', 'glance'):
+            self.chat.glance_mode = activity == 'glance'
+            approved = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
+                                                      target={'activity': activity})
+            self.hub.decide_pending({'id': approved['id'], 'decision': 'approved'})
+            self.chat.user_stop.set()
+            self.model.side_effect = RequestNotSent('fixture rejected before sending')
+            with self.assertRaises(RequestNotSent):
+                self.chat.send('First attempt')
+            self.assertEqual(self.chat.pending_approvals.next_budget_grant(activity)['id'], approved['id'])
+            self.model.side_effect = None
+            self.assertEqual(self.chat.send('Second attempt', persist_user=False), 'ok')
+            self.assertIsNone(self.chat.pending_approvals.next_budget_grant(activity))
 
     def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
         self.budget.clock = Mock(return_value='2026-12-15T23:59:59+08:00')
@@ -178,8 +229,24 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
                                               target={'activity': 'autonomy'})
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
-        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: True, wake_id='wake'), 0)
-        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False, wake_id='wake'), 1)
+        self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: True, wake_id='wake'), 0)
+        self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: False, wake_id='wake'), 1)
+
+    def test_restart_restores_only_unused_model_grant_claims(self):
+        for activity, sent in (('chat', False), ('glance', True)):
+            item = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
+                                                   target={'activity': activity})
+            self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+            claim_id = 'model:previous-process:' + activity
+            grant = self.chat.pending_approvals.take_budget_grant(item['id'], activity=activity, wake_id=claim_id)
+            self.assertEqual(grant, 1)
+            with self.budget.granted(grant, claim_id=claim_id):
+                request, _ = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'chat')
+                if sent:
+                    self.budget.mark_dispatched(request)
+        restarted = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.assertIsNotNone(restarted.pending_approvals.next_budget_grant('chat'))
+        self.assertIsNone(restarted.pending_approvals.next_budget_grant('glance'))
 
     def test_stopping_after_claim_before_dispatch_restores_the_grant(self):
         item = self.chat.pending_approvals.add('Wake budget', kind='budget', amount_cny='1',
@@ -207,7 +274,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
                 item = self.chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
                                                       target={'activity': 'autonomy'})
                 self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
-                self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(
+                self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(
                     lambda: False, wake_id=wake_id), 1)
                 with self.budget.autonomous(self.cfg.id, wake_id=wake_id):
                     req = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')

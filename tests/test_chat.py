@@ -12,10 +12,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.timeline_support import without_time
-from veil.chat.request_context import message_field, model_tool_result
+from veil.chat.request_context import message_field, model_tool_result, copy_reasoning, reasoning_field_for
 from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, conservative_token_ratio,
-                        estimate_request_tokens, usage_status_for, reasoning_field_for,
-                        copy_reasoning, message_request_bytes, MESSAGE_FRAMING_BYTES,
+                        estimate_request_tokens, usage_status_for, message_request_bytes, MESSAGE_FRAMING_BYTES,
                         interrupted_tool_action_context,
                         load_character, make_model, run_chat, UserError,
                         RequestFailed, RequestNotSent, TooLong, send_message_schema, toml_provider)
@@ -31,10 +30,13 @@ def sent_facts(messages):
     return messages[1]['content'] + '\n' + ledger
 
 
-def recovered_spend(store):
-    """A request that was sent but never settled is charged once, in full, after a restart."""
-    return any(row.get('type') == 'settle' and row.get('accounting') == 'chat-recovered'
-               and Decimal(row['amount']) > 0 for row in store.read('costs.jsonl'))
+def charged_unknown_once(store):
+    """Unknown usage is already settled before restart. Recovery must not bill it again."""
+    rows = store.read('costs.jsonl')
+    reserve = next(row for row in rows if row.get('type') == 'reserve')
+    settled = [row for row in rows if row.get('type') == 'settle' and row['id'] == reserve['id']]
+    return (len(settled) == 1 and settled[0]['accounting'] != 'chat-recovered'
+            and Decimal(settled[0]['amount']) == Decimal(reserve['amount']) > 0)
 
 
 class InterruptedToolFactsTests(unittest.TestCase):
@@ -1145,13 +1147,13 @@ output_cny_per_million = "8"
         self.assertEqual(tools.tools, [])
         self.assertIsNone(tools.client)
 
-    def test_interrupt_during_request_keeps_input_and_reservation(self):
+    def test_interrupt_during_request_keeps_input_and_charges_once(self):
         self.model.side_effect = KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.chat.send('keep me')
         self.assertEqual(self.store.read('test/chat.jsonl')[0]['content'], 'keep me')
         # After a restart the dispatched request's reservation is settled as spend, never released.
-        self.assertTrue(recovered_spend(Budget(self.store).store))
+        self.assertTrue(charged_unknown_once(Budget(self.store).store))
 
     def test_send_reports_whether_too_long_happened_before_or_after_persistence(self):
         self.cfg.provider['max_input_tokens'] = 1
@@ -1322,7 +1324,7 @@ output_cny_per_million = "8"
         with self.assertRaises(UserError):
             self.chat.send('test')
         self.assertEqual(self.model.call_count, 1)
-        self.assertTrue(recovered_spend(Budget(Store(self.root / 'data')).store))
+        self.assertTrue(charged_unknown_once(Budget(Store(self.root / 'data')).store))
 
     def test_provider_failure_is_reported_and_chat_loop_continues_without_retry(self):
         self.model.side_effect = [RuntimeError('private provider detail'),
@@ -1336,7 +1338,7 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in saved if m['role'] == 'user'], ['first', 'second'])
         self.assertEqual([without_time(m['content']) for m in self.chat.history if m['role'] == 'user'],
                          ['first', 'second'])
-        self.assertTrue(recovered_spend(Budget(Store(self.root / 'data')).store))
+        self.assertTrue(charged_unknown_once(Budget(Store(self.root / 'data')).store))
 
     def test_provider_failure_drops_terminal_typeahead_before_next_input(self):
         self.model.side_effect = RuntimeError('private provider detail')
@@ -1416,11 +1418,12 @@ output_cny_per_million = "8"
         self.assertIn('Investigation checkpoint:',
                       '\n'.join(message.get('content', '') for message in self.model.call_args.args[0]))
 
-    def test_missing_usage_keeps_upper_bound_reserved(self):
+    def test_missing_usage_settles_upper_bound_and_keeps_reply(self):
         self.model.return_value = ('reply', None, None, None)
-        with self.assertRaises(UserError):
-            self.chat.send('hello')
-        self.assertGreater(self.budget.totals()[2], 0)
+        self.assertEqual(self.chat.send('hello'), 'reply')
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.budget.totals()[2], 0)
+        self.assertTrue(charged_unknown_once(self.store))
         self.assertEqual(self.store.read('test/chat.jsonl')[-1]['content'], 'reply')
 
     def test_model_integrity_error_stops_chat_instead_of_becoming_recoverable(self):

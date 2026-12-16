@@ -118,6 +118,31 @@ class BudgetGuardTests(unittest.TestCase):
         self.assertEqual(settled['accounting'], 'workbench-estimate-recovered')
         self.assertEqual(self.budget.recover_interrupted(), 0)
 
+    def test_embedding_recovery_distinguishes_new_unsent_and_legacy_unknown(self):
+        legacy, _ = self.budget.reserve_amount('fixture', 'm', '0.12', 'embedding-estimate')
+        unsent, _ = self.budget.estimate('fixture', 'm', 1000, 10)
+        sent, _ = self.budget.estimate('fixture', 'm', 1000, 10)
+        self.budget.mark_dispatched(sent)
+        self.assertEqual(self.budget.reconcile_unsettled({'embedding-estimate'}, request_ids=[unsent]), 1)
+        self.assertEqual(self.budget.recover_interrupted(), 2)
+        amounts = {row['id']: Decimal(row['amount']) for row in self.store.read('costs.jsonl')
+                   if row['type'] == 'settle'}
+        self.assertEqual(amounts, {legacy: Decimal('0.12'), unsent: Decimal(0), sent: Decimal('0.01')})
+
+    def test_embedding_settles_actual_usage_above_the_reservation(self):
+        from types import SimpleNamespace
+        from veil.brain.storage.brain_authority import settle_vector_billing, start_vector_billing
+
+        cfg = SimpleNamespace(id='fixture', memory={'model': 'fixture-vector', 'input_cny_per_million': '10'})
+        embedding = SimpleNamespace(embed=lambda _: [0.1, 0.2], usage_tokens=2000)
+        reservation, meter, rate = start_vector_billing(self.budget, cfg, embedding, 1000)
+        self.assertEqual(meter.embed('synthetic query'), [0.1, 0.2])
+        settle_vector_billing(self.budget, reservation, meter, rate)
+        self.assertEqual(self.budget.totals(), (Decimal('0.02'), Decimal('0.02'), Decimal(0)))
+        rows = [r for r in self.store.read('costs.jsonl') if r['id'] == reservation[0]]
+        self.assertEqual([r['type'] for r in rows], ['reserve', 'dispatch', 'settle'])
+        self.assertEqual(rows[-1]['accounting'], 'embedding-usage+usage-over-bound')
+
     def test_unverified_costs_stop_new_paid_requests_until_verified(self):
         reservation = self.budget.reserve_amount('fixture', 'm', '0.1', 'chat')
         ledger.mark_unverified(self.store.root, 'restore-reconciliation', 1, 'costs-unverified.jsonl')

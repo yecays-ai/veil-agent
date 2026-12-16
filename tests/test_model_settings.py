@@ -140,18 +140,16 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(cfg.background_provider['model'], 'fake-model')
         self.assertEqual(cfg.models.limits(), (Decimal('10'), Decimal('300')))
         self.assertIsNone(cfg.models.public()['use']['delegate'])
-        with self.assertRaises(SettingsError):
-            cfg.models.chosen('delegate')
+        self.assertEqual(cfg.models.chosen('delegate'), cfg.models.chosen('peter'))
 
-    def test_delegate_requires_an_explicit_model_and_can_be_disabled(self):
+    def test_delegate_follows_chat_unless_explicitly_selected(self):
         cfg, model_id = self.add_relay()
         _, name, provider = cfg.models.use('delegate', model_id)
         self.assertEqual((name, provider['model']), ('relay', '[k]fake-sonnet'))
         self.assertEqual(cfg.models.public()['use']['delegate'], model_id)
         cfg.models.use('delegate', '')
         self.assertIsNone(cfg.models.public()['use']['delegate'])
-        with self.assertRaises(SettingsError):
-            cfg.models.chosen('delegate')
+        self.assertEqual(cfg.models.chosen('delegate'), cfg.models.chosen('peter'))
 
     def test_subagent_follows_chat_model_by_default_and_uses_selected_delegate_model(self):
         from dataclasses import replace
@@ -161,24 +159,24 @@ class ModelSettingsTests(unittest.TestCase):
         store = Store(self.root / 'data')
         tools = FilesystemTools(self.root, chat_cfg, store)
         chat = Chat(chat_cfg, store, Budget(store), Mock(), tools=tools)
-        chat.model_router.turn.owner_host_turn = True
+        chat.host_turn.owner_host_turn = True
         try:
             chat.expand_capability('{"groups":["lab"]}')
             names = {schema['function']['name'] for schema in chat.tool_schemas()}
             self.assertNotIn('delegate', names)
             self.assertIn('subagent', names)
-            _, provider, purpose = chat._subagent_model_choice()
+            _, _, provider, purpose = chat._subagent_model_choice()
             self.assertEqual((provider['model'], purpose), ('fake-model', 'peter'))
             main_model = chat_cfg.models.chosen('peter')[0]
             chat_cfg.models.use('delegate', model_id)
-            _, provider, purpose = chat._subagent_model_choice()
+            _, _, provider, purpose = chat._subagent_model_choice()
             self.assertEqual((provider['model'], purpose), ('[k]fake-sonnet', 'delegate'))
             self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
             chat_cfg.models.use('delegate', '')
-            _, provider, purpose = chat._subagent_model_choice()
+            _, _, provider, purpose = chat._subagent_model_choice()
             self.assertEqual((provider['model'], purpose), ('fake-model', 'peter'))
         finally:
-            chat.model_router.turn.owner_host_turn = False
+            chat.host_turn.owner_host_turn = False
 
     def test_corrupt_existing_config_never_falls_back_or_changes_file(self):
         path = self.root / 'data' / 'test' / 'models.json'
@@ -218,6 +216,16 @@ class ModelSettingsTests(unittest.TestCase):
                'use': use, 'limits': {'daily_cny': '30', 'monthly_cny': '600'}}
         path.write_text(json.dumps(raw), encoding='utf-8')
         return path, raw
+
+    def test_unset_glance_keeps_legacy_recipient_until_explicit_change(self):
+        self._write_legacy_models({}, models=[{
+            'id': 'mabcdef', 'endpoint': 'eabcdef', 'model': 'grok-4.6', 'billing': 'tokens',
+            'input_cny_per_million': '1', 'output_cny_per_million': '2',
+        }])
+        settings = load_character(self.root, 'test').models
+        self.assertEqual(settings.chosen('glance')[2]['model'], 'grok-4.6')
+        settings.use('glance', FOLLOW_CHAT)
+        self.assertEqual(settings.chosen('glance')[0], settings.chosen('peter')[0])
 
     def test_retired_claude_code_choices_are_migrated_once_with_backup(self):
         path, raw = self._write_legacy_models({
@@ -513,7 +521,7 @@ model = "sonnet"
         self.assertEqual(len(view['models']), 1)
         self.assertIsNone(view['use']['peter'])
         hub.use_model('peter', view['models'][0]['id'])
-        self.assertEqual(hub.chat.pending_model[1]['model'], 'relay-model')
+        self.assertEqual(hub.chat.cfg.provider['model'], 'relay-model')
 
     def test_make_model_starts_without_a_key_but_the_request_explains_why(self):
         (self.root / '.env').write_text('OTHER_KEY=present\n', encoding='utf-8')
@@ -603,9 +611,7 @@ model = "sonnet"
         first.models.use('peter', 'builtin:other')
         hub.refresh_models(reload=True)
         self.assertEqual(hub.models_view['use']['peter'], 'builtin:other')
-        self.assertIsNotNone(hub.chat.pending_model)
-        self.assertEqual(hub.chat.pending_model[1]['model'], 'other-model')
-        hub.chat._apply_pending_model()
+        self.assertIsNone(hub.chat.pending_model)
         self.assertEqual(hub.chat.cfg.provider['model'], 'other-model')
 
     def test_model_settings_conflict_reloads_output_only_changes_for_the_next_request(self):
@@ -845,6 +851,29 @@ model = "sonnet"
         self.assertEqual([Decimal(row['amount']) for row in settles], [Decimal('0.06')])
         self.assertIn('[k]fake-sonnet ¥0.0600（1 次）', budget.model_display())
 
+    def test_background_route_and_charge_are_frozen_until_the_next_request(self):
+        from veil.core.model_settings import request_config
+        cfg, relay = self.add_relay()
+        store = Store(self.root / 'data')
+        budget = Budget(store)
+        calls = []
+
+        def model(*args, **kwargs):
+            calls.append(kwargs['_provider']['model'])
+            if len(calls) == 1:
+                cfg.models.use('background', relay)
+            return 'OK', 100, 20, 0
+
+        model.raw = lambda *a, **kw: model(*a, **kw)
+        for _ in range(2):
+            budget.request_model(request_config(cfg, 'background', 256), model,
+                                 [{'role': 'user', 'content': 'test'}], role='background',
+                                 category='memory', accounting='memory')
+        self.assertEqual(calls, ['fake-model', '[k]fake-sonnet'])
+        charges = [Decimal(r['amount']) for r in store.read('costs.jsonl') if r['type'] == 'settle']
+        self.assertEqual(charges, [Decimal('0.00036'), Decimal('0.06')])
+        self.assertEqual(budget.totals()[2], 0)
+
     def test_switch_applies_on_next_request_and_hits_the_relay(self):
         cfg, model_id = self.add_relay()
         requests = []
@@ -909,12 +938,14 @@ model = "sonnet"
     def test_advanced_options_and_presets_persist_and_reject_credentials(self):
         cfg = load_character(self.root, 'test')
         options = {'temperature': 0.4, 'top_p': 0.8, 'max_tokens': 30,
-                   'extra_body': {'vendor_mode': 'fast'}, 'extra_headers': {'X-Route': 'test'}}
+                   'extra_body': {'vendor_mode': 'fast', 'thinking': {'budget_tokens': 500}}, 'extra_headers': {'X-Route': 'test'}}
         view = cfg.models.save({'request_options': {'peter': options}, 'presets': {'日常': options}})
         self.assertEqual(view['request_options']['peter'], options)
         self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
-        for invalid in ({'max_tokens': 65537}, {'temperature': 3},
+        for invalid in ({'max_tokens': 2000001}, {'temperature': 3},
                         {'extra_body': {'api_key': 'oops'}}, {'extra_body': {'n': 3}},
+                        {'extra_body': {'thinking': {'api_key': 'oops'}}},
+                        {'extra_body': {'thinking': {'budget_tokens': 'not an int'}}},
                         {'extra_headers': {'Authorization': 'Bearer secret'}}):
             with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
                 cfg.models.save({'request_options': {'peter': invalid}})
@@ -954,7 +985,7 @@ model = "sonnet"
         self.assertIn('FAKE_KEY', (self.root / '.env').read_text(encoding='utf-8'))
         self.assertIn('sk-isolated-test-key', (self.root / '.env').read_text(encoding='utf-8'))
         restarted = load_character(self.root, 'test')
-        self.assertEqual(restarted.max_output_tokens, 12000)
+        self.assertEqual(restarted.max_output_tokens, 4096)
         self.assertEqual(restarted.provider['model'], 'fake-large')
         self.assertEqual(restarted.provider['base_url'], 'https://relay.invalid/v1')
         self.assertEqual(restarted.provider['max_input_tokens'], 120000)
@@ -986,7 +1017,7 @@ model = "sonnet"
                                                         'max_output_tokens': 12000,
                                                         'output_cny_per_million': '9'}}})
         hub.chat._apply_pending_model()
-        self.assertEqual(hub.chat.cfg.max_output_tokens, 12000)
+        self.assertEqual(hub.chat.cfg.max_output_tokens, 4000)
         self.assertEqual(hub.chat.cfg.provider['max_input_tokens'], 120000)
         self.assertEqual(hub.chat.cfg.provider['output_cny_per_million'], Decimal(9))
         request_id, amount = hub.chat.budget.reserve(hub.chat.cfg)
@@ -1012,7 +1043,7 @@ model = "sonnet"
             clients, model = make_model(self.root, hub.chat.cfg)
             with clients:
                 model([{'role': 'user', 'content': 'test'}])
-        self.assertEqual(requests[0]['max_tokens'], 12000)
+        self.assertEqual(requests[0]['max_tokens'], 4000)
         _, name, provider = cfg.models.use('peter', 'builtin:other')
         hub.chat.switch_model(name, provider)
         hub.chat._apply_pending_model()
@@ -1035,7 +1066,7 @@ model = "sonnet"
     def test_advanced_options_reach_the_selected_purpose_request(self):
         import httpx
         from openai import OpenAI
-        from veil.brain.experience_memory import ExperienceMemory, MAX_OUTPUT_TOKENS, load_settings
+        from veil.brain.experience_memory import ExperienceMemory, load_settings
         cfg = load_character(self.root, 'test')
         cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
             'max_tokens': 25, 'extra_body': {'vendor_mode': 'fast'},
@@ -1072,10 +1103,10 @@ model = "sonnet"
         self.assertNotIn('vendor_mode', seen[1][1])
         self.assertEqual(seen[2][1]['max_tokens'], 777)
         tidy_header, tidy_body = seen[3]
-        self.assertIsNone(tidy_header)
+        self.assertEqual(tidy_header, 'local')
         self.assertEqual(tidy_body['model'], seen[0][1]['model'])
-        self.assertEqual(tidy_body['max_tokens'], MAX_OUTPUT_TOKENS)
-        self.assertTrue({'temperature', 'top_p', 'vendor_mode'}.isdisjoint(tidy_body))
+        self.assertEqual(tidy_body['max_tokens'], 25)
+        self.assertEqual(tidy_body['vendor_mode'], 'fast')
 
     def test_activity_category_caps_survive_switch_and_restart(self):
         from veil.core.veil_agent import ActivityState
@@ -1140,9 +1171,10 @@ model = "sonnet"
         model_id = next(m['id'] for m in data['models']['models'] if not m['builtin'])
         status, data = call('/api/models/use', {'role': 'peter', 'model': model_id})
         self.assertEqual((status, data['models']['use']['peter']), (200, model_id))
-        self.assertEqual(hub.chat.pending_model[1]['model'], '[k]fake-sonnet')
+        self.assertEqual(hub.chat.cfg.provider['model'], '[k]fake-sonnet')
         status, data = call('/api/models/use', {'role': 'background', 'model': model_id})
-        self.assertTrue(data['models']['background_restart'])
+        self.assertFalse(data['models']['background_restart'])
+        self.assertEqual(hub.chat.cfg.background_provider['model'], '[k]fake-sonnet')
         status, events = call('/api/events?after=0')
         self.assertEqual(events['models']['use']['peter'], model_id)
         self.assertNotIn('sk-fake-relay-1234', json.dumps(events))

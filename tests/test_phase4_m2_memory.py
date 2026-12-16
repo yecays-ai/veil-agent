@@ -321,11 +321,16 @@ class OfficialStoryThinkingScopeTests(unittest.TestCase):
         from dataclasses import dataclass
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from veil.brain.event_story import EventStory
+        from veil.brain.event_memory import EventMemory
+
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        store = Store(Path(root.name))
 
         @dataclass
         class Config:
             provider: dict
+            id: str = 'story'
             max_output_tokens: int = 100
 
         cases = (
@@ -340,9 +345,10 @@ class OfficialStoryThinkingScopeTests(unittest.TestCase):
             with self.subTest(model=model_name, base_url=url):
                 model = Mock(return_value=('{"story":"The story was written."}', 5, 6, 0, 'stop'))
                 cfg = Config(provider={'model': model_name, 'base_url': url, 'thinking': 'enabled'})
-                stub = SimpleNamespace(cfg=cfg, model=model, budget=None, _reserve_model=Mock(return_value=(None, 0)))
+                cfg.provider.update(max_input_tokens=20000, input_cny_per_million=1, output_cny_per_million=1)
+                events = EventMemory(SimpleNamespace(cfg=cfg, store=store), model=model, budget=Budget(store))
                 messages = [{'role': 'user', 'content': 'identical input'}]
-                EventStory._call_story_model(stub, messages, 1200)
+                events._call_story_model(messages, 1200)
                 options = {'thinking': 'disabled'} if scoped else {}
                 model.assert_called_once_with(messages, max_tokens=1200, detail=True, **options)
                 self.assertEqual(cfg.provider['thinking'], 'enabled')

@@ -309,7 +309,18 @@ test('Peter page separates finished items and counts only what the model sees', 
   assert.match(html, /id="peter-ongoing-done-list"/);
   assert.match(js, /function isOpen\(item\) \{ return item\.status === 'active' \|\| item\.status === 'uncertain'; \}/);
   assert.match(js, /items\.filter\(isOpen\)/);
-  assert.match(js, /state\.learned\.ongoing\.items\.filter\(isOpen\)/);
+  const counts = js.slice(js.indexOf('function renderCounts()'), js.indexOf('function render(data)'));
+  const total = {};
+  const bar = {style: {}};
+  require('node:vm').runInNewContext(counts + '\nrenderCounts();', {
+    $p: id => id === 'peter-learned-total' ? total : bar,
+    state: {learned: {
+      budgets: {used_bytes: 20, max_bytes: 40, sections: {ongoing: {used_bytes: 20, max_bytes: 40}}},
+      ongoing: {items: [{status: 'done', text: 'This item is not part of the model context.'}]},
+    }},
+  });
+  assert.ok(total.textContent.includes('ongoing 20/40B'));
+  assert.equal(bar.style.width, '50%');
   assert.doesNotMatch(js, /'archived'/);
   assert.match(css, /\.peter-done\{/);
 });

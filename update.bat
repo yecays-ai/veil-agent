@@ -4,7 +4,7 @@ rem It never switches branches, never stashes, never touches data\ or persona\.
 rem If anything is off it stops and says why; nothing is half-changed before git succeeds.
 setlocal
 chcp 65001 >nul
-rem git pull may rewrite this very file, and cmd keeps reading a running .bat from disk.
+rem A fast-forward may rewrite this very file, and cmd keeps reading a running .bat from disk.
 rem So run from a copy; the copy is told where the Agent folder is.
 if /i not "%~1"=="--running-copy" (
   if not exist "%~dp0.local-tmp" mkdir "%~dp0.local-tmp"
@@ -41,9 +41,12 @@ echo [0/4] Checking whether a new version exists...
 git fetch origin main
 if errorlevel 1 goto pull_failed
 for /f "delims=" %%H in ('git rev-parse HEAD') do set "OLD=%%H"
+set "TARGET="
+for /f "delims=" %%H in ('git rev-parse --verify FETCH_HEAD') do set "TARGET=%%H"
+if not defined TARGET goto pull_failed
 rem Only back up when the fetched main has commits this folder lacks.
 set "BEHIND=1"
-for /f "delims=" %%N in ('git rev-list --count HEAD..FETCH_HEAD') do set "BEHIND=%%N"
+for /f "delims=" %%N in ('git rev-list --count HEAD..%TARGET%') do set "BEHIND=%%N"
 if "%BEHIND%"=="0" goto backup_done
 if /i "%~3"=="--skip-backup" goto backup_skipped
 if not exist ".venv\Scripts\python.exe" goto no_venv
@@ -55,7 +58,7 @@ goto backup_done
 echo       WARNING: --skip-backup was given, so no backup was made before this update.
 :backup_done
 echo [1/4] Getting the newest code...
-git pull --ff-only origin main
+git merge --ff-only %TARGET%
 if errorlevel 1 goto pull_failed
 for /f "delims=" %%H in ('git rev-parse HEAD') do set "NEW=%%H"
 if "%OLD%"=="%NEW%" (echo       Code was already up to date.) else (echo       Code updated.)

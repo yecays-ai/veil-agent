@@ -1,4 +1,4 @@
-"""G2-02: autonomous authorized model selection, bounded failover, cooldowns, and paused-task resume."""
+"""G2-02: autonomous authorized model selection, bounded failover, cooldowns."""
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -6,19 +6,13 @@ import json
 import re
 import threading
 import time
-import uuid
-from urllib.parse import urlsplit
 
-from veil.chat.request_context import (
-    conservative_token_ratio, estimate_request_tokens, image_tokens_for_provider,
-)
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX
+from veil.core.model_settings import BUILTIN_PREFIX, output_capacity
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
-from veil.tools.tool_access import HostWork, current_host_work, host_work_scope
 
 MAX_TOTAL_ATTEMPTS = 3
 TRANSIENT_COOLDOWN_BASE_SECONDS = 60
@@ -27,7 +21,6 @@ AUTH_COOLDOWN_SECONDS = 900
 MAX_COOLDOWN_SECONDS = 1800
 MAX_RECENT_FAILURES = 5
 MAX_RECENT_LATENCIES = 10
-DEFAULT_MAX_RESUME_ATTEMPTS = 3
 
 CONTEXT_LIMIT_MARKERS = (
     'context_length_exceeded', 'maximum context length', 'context window exceeded',
@@ -141,47 +134,16 @@ def classify_provider_error(exc):
     return 'provider_error', isinstance(status, int) and 400 <= status < 600, None
 
 
-def request_failed(chat, exc, request_id='', autonomy=False, *, provider=None, log_error=True):
-    """Ticket 135: say which kind of provider failure it was and keep the provider's own words
-    in a local file (keys redacted) so a wrong relay setting can be diagnosed.
-
-    Ticket 432: also record the request id and the wake id, so a failure can be
-    joined to the turn that caused it instead of being guessed from its time.
-    The wake id is taken only from a request that really is autonomous: a chat
-    request must never inherit the run id that happens to be set right now."""
-    provider = chat.cfg.provider if provider is None else provider
+def request_failed(chat, exc, provider):
     status = getattr(exc, 'status_code', None)
     kind = (f'接口返回 HTTP {status}' if isinstance(status, int)
             else '超时' if 'Timeout' in type(exc).__name__
             else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
-    detail = str(getattr(exc, 'message', None) or exc)
-    lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
-    input_limit = any(marker in lowered for marker in (
-        'context_length_exceeded', 'maximum context length', 'context window exceeded',
-        'prompt is too long', 'input token count exceeds', 'input tokens exceed',
-        '上下文长度超过', '超过最大上下文', '输入 token 超过'))
-    if input_limit:
+    reason = classify_provider_error(exc)[0]
+    if reason == 'context_limit':
         kind = '模型输入上下文上限'
-    elif _is_tool_schema_rejection(status, lowered):
+    elif reason == 'tool_schema_rejected':
         kind = '接口不接受本轮工具的参数定义'
-    if log_error:
-        detail = re.sub(r'(sk-|Bearer\s+)[A-Za-z0-9._-]+', r'\1***', detail)[:2000]
-        run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
-        source = ('glance' if run_id.startswith('glance:') else
-                  'autonomy' if run_id else 'chat')
-        try:
-            chat.store.append(f'{chat.cfg.id}/provider-errors.jsonl', {
-                'time': now(), 'model': provider.get('model'),
-                'base_url': provider.get('base_url'), 'status': status,
-                'input_context_limit': input_limit,
-                'type': type(exc).__name__, 'detail': detail,
-                'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id})
-            if input_limit:
-                chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
-                    'time': now(), 'code': 'provider_input_context_limit',
-                    'model': provider.get('model'), 'status': status})
-        except (OSError, UserError):
-            pass
     return RequestFailed(f'请求失败，未自动重试；输入已保存，本次保留预留费用。（{kind}，'
                          f'模型 {provider.get("model")}；详情在 data/{chat.cfg.id}/provider-errors.jsonl）')
 
@@ -201,6 +163,12 @@ def capabilities_of(provider):
         'max_input_tokens': int(provider.get('max_input_tokens') or 0),
         'max_output_tokens': provider.get('max_output_tokens'),
     }
+
+
+def _without_reasoning(messages):
+    # Preserve tool IDs and receipts, not provider-private continuation fields.
+    return [{k: v for k, v in row.items() if k not in ('reasoning', 'reasoning_content')}
+            if row.get('role') == 'assistant' else row for row in messages]
 
 
 def messages_have_images(messages):
@@ -244,50 +212,22 @@ class ModelRouter:
         self.lock = threading.RLock()
         self.clock = clock
         self._sleep = sleep or time.sleep
-        self._claimed_task_id = None
-        self.last_terminal_notice = None
         self.turn = threading.local()
 
     def send_with_input_limit(self, chat, text, *, autonomy=False, input_ceiling=None,
                               owner_resume=False, **kwargs):
-        turn = self.turn
-        system_event = kwargs.get('system_event')
-        work = current_host_work() if system_event else None
-        eligible = not (autonomy or chat.glance_mode or kwargs.get('reaction_notice'))
-        turn.owner_host_turn = bool(eligible and (
-            (work and work.valid(chat.cfg.id)) if system_event else (owner_resume or kwargs.get('persist_user', True))))
-        turn.host_work_followup = bool(system_event and turn.owner_host_turn)
-        notices = getattr(chat, 'user_notices', None)
-        if turn.owner_host_turn and not system_event and (
-                getattr(notices, 'host_jobs', None) or getattr(notices, 'subagents', None)):
-            work = HostWork(chat.cfg.id, text)
-        try:
-            with host_work_scope(work if turn.owner_host_turn else None):
-                limit = (chat.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
-                if input_ceiling is not None:
-                    limit = min(limit or input_ceiling, input_ceiling)
-                if not limit or limit == chat.cfg.provider['max_input_tokens']:
-                    return chat._send(text, autonomy=autonomy, **kwargs)
-                original = chat.cfg
-                chat.cfg = replace(original, provider={**original.provider, 'max_input_tokens': limit})
-                try:
-                    return chat._send(text, autonomy=autonomy, **kwargs)
-                finally:
-                    chat.cfg = original
-        finally:
-            vars(turn).pop('owner_host_turn', None)
-            vars(turn).pop('host_work_followup', None)
-
-    def host_access(self):
-        if not getattr(self.turn, 'owner_host_turn', False):
-            return False
-        if not getattr(self.turn, 'host_work_followup', False):
-            return True
-        work = current_host_work()
-        return bool(work and work.valid(self.character_id))
-
-    def owner_job_controls(self):
-        return self.host_access() and not getattr(self.turn, 'host_work_followup', False)
+        with chat.host_turn.scope(chat, text, autonomy, owner_resume, kwargs):
+            limit = (chat.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
+            if input_ceiling is not None:
+                limit = min(limit or input_ceiling, input_ceiling)
+            if not limit or limit == chat.cfg.provider['max_input_tokens']:
+                return chat._send(text, autonomy=autonomy, **kwargs)
+            original = chat.cfg
+            chat.cfg = replace(original, provider={**original.provider, 'max_input_tokens': limit})
+            try:
+                return chat._send(text, autonomy=autonomy, **kwargs)
+            finally:
+                chat.cfg = original
 
     def _now(self):
         return _now_dt(self.clock)
@@ -314,10 +254,11 @@ class ModelRouter:
     def _save(self, state):
         atomic_write_bytes(self.path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
-    def candidate_health(self, model_id):
-        with self.store.mutex, self.lock:
-            state = self._read()
-            entry = dict(state['candidates'].get(model_id) or {})
+    def candidate_health(self, model_id, state=None):
+        if state is None:
+            with self.store.mutex, self.lock:
+                state = self._read()
+        entry = dict(state['candidates'].get(model_id) or {})
         now_dt = self._now()
         until = _parse_iso(entry.get('cooldown_until'))
         in_cooldown = bool(until and until > now_dt)
@@ -409,7 +350,7 @@ class ModelRouter:
             totals[model] = totals.get(model, Decimal(0)) + amt
         return totals
 
-    def _candidate_cfg(self, chat, candidate, *, tools=None):
+    def _candidate_cfg(self, chat, candidate, *, role='peter', tools=None):
         if candidate.get('is_default'):
             out_tokens = (chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens)
                           if tools is not None and isinstance(chat.cfg.tools, dict)
@@ -417,65 +358,50 @@ class ModelRouter:
             return replace(chat.cfg, provider=dict(chat.cfg.provider), max_output_tokens=out_tokens)
         provider = dict(candidate['provider'])
         models = getattr(chat.cfg, 'models', None)
-        limits = models.effective_output_limits() if models is not None else {
-            'chat': chat.cfg.max_output_tokens,
-            'tools': (chat.cfg.tools or {}).get('max_output_tokens', chat.cfg.max_output_tokens),
-        }
-        model_limit = provider.get('max_output_tokens')
-        chat_out = model_limit or limits['chat']
-        tools_out = min(limits['tools'], model_limit) if model_limit else limits['tools']
-        out_tokens = tools_out if tools is not None else chat_out
-        return replace(
-            chat.cfg,
-            provider=provider,
-            provider_name=candidate['name'],
-            max_output_tokens=out_tokens,
-        )
+        chat_out, tools_out = models.output_for(provider, role) if models else (
+            chat.cfg.max_output_tokens, (chat.cfg.tools or {}).get('max_output_tokens', chat.cfg.max_output_tokens))
+        return replace(chat.cfg, provider=provider, provider_name=candidate['name'],
+                       max_output_tokens=tools_out if tools is not None else chat_out)
 
     def verify_candidate(self, chat, candidate, *, role, messages, tools, check_key=True,
-                         precomputed_tokens=None):
+                         precomputed_tokens=None, dispatch=False):
         """Re-verify ledger, authorization, key, cooldown, context fit, and budget."""
         # 1. Ledger integrity: never dispatch when ledger cannot be verified.
         chat.budget._require_verified()
-        day_room, month_room = chat.budget.headroom()
 
         model_id = candidate['id']
         models = getattr(chat.cfg, 'models', None)
         # 2. Re-check live authorization (having a key != authorized; revoked immediately rejected).
         if models is not None and not models.is_authorized(model_id, role=role):
-            return False, 'not_authorized', None
+            return False, 'not_authorized', None, None
         # 3. API key check (when ModelSettings manages keys).
         if models is not None and check_key and not candidate.get('key_set', False):
-            return False, 'missing_key', None
+            return False, 'missing_key', None, None
         # 4. Cooldown check (persisted across restarts; no paid probing).
         health = self.candidate_health(model_id)
         if health['in_cooldown']:
-            return False, f"in_cooldown:{health['cooldown_until']}", None
+            return False, f"in_cooldown:{health['cooldown_until']}", None, None
         # 5. Necessary context fit. Send requested tools without using a manually registered flag.
-        cand_cfg = self._candidate_cfg(chat, candidate, tools=tools)
-        if messages is not None:
-            if precomputed_tokens is not None and candidate.get('is_default'):
-                est_tokens = precomputed_tokens
-            else:
-                calibration = conservative_token_ratio(chat.budget.input_token_ratio(cand_cfg))
-                image_tokens = image_tokens_for_provider(cand_cfg.provider)
-                est_tokens = estimate_request_tokens(
-                    messages, tools=tools, calibration=calibration, image_tokens=image_tokens)
-            if est_tokens > int(cand_cfg.provider['max_input_tokens']):
-                return False, 'context_too_long', None
-        # 7. Budget check (shared daily/monthly + active category).
-        if not (candidate.get('is_default') and precomputed_tokens is not None):
+        cand_cfg = self._candidate_cfg(chat, candidate, role=role, tools=tools)
+        if (not candidate.get('is_default') and messages_have_images(messages)
+                and capabilities_of(cand_cfg.provider)['image'] is False):
+            return False, 'image_unsupported', None, None
+        tokens = precomputed_tokens
+        if tokens is None and messages is not None:
+            tokens = chat.budget.input_tokens(cand_cfg, messages, tools)
+        if tokens is not None and tokens > cand_cfg.provider['max_input_tokens']:
+            return False, 'context_too_long', None, None
+        # Preflight has no reservation. Dispatch instead fits the actual payload, crediting its own hold.
+        if not dispatch:
             planned = self.planning_output(cand_cfg, role, tool_turn=tools is not None or role == 'autonomy')
-            needed = chat.budget.estimate_reserve_amount(planned, messages=messages, tools=tools)
-            if needed > day_room or needed > month_room:
-                return False, 'budget_insufficient', None
-            category, character = chat.budget._reserve_category(needed)
-            if category in ('autonomy', 'glance'):
-                try:
-                    chat.budget._enforce_category_budget(category, character, needed)
-                except BudgetExceeded:
-                    return False, 'budget_insufficient', None
-        return True, '', cand_cfg
+            needed = chat.budget.estimate_reserve_amount(planned, estimated_input_tokens=tokens)
+            if needed > min(chat.budget.headroom()):
+                return False, 'budget_insufficient', None, None
+            try:
+                chat.budget._enforce_category_budget(*chat.budget._reserve_category(), needed)
+            except BudgetExceeded:
+                return False, 'budget_insufficient', None, None
+        return True, '', cand_cfg, tokens
 
     def _candidates_for_role(self, chat, role):
         models = getattr(chat.cfg, 'models', None)
@@ -492,7 +418,9 @@ class ModelRouter:
 
     def all_routes_cooling(self, chat, role):
         usable = [item for item in self._candidates_for_role(chat, role) if item.get('key_set')]
-        return bool(usable) and all(self.candidate_health(item['id'])['in_cooldown'] for item in usable)
+        with self.store.mutex, self.lock:
+            state = self._read()
+        return bool(usable) and all(self.candidate_health(item['id'], state)['in_cooldown'] for item in usable)
 
     def inspect_state(self, chat, *, role='peter'):
         candidates = self._candidates_for_role(chat, role)
@@ -514,6 +442,8 @@ class ModelRouter:
             active = {'id': '', 'channel': chat.cfg.provider_name,
                       'model': chat.cfg.provider.get('model', ''), 'label': '',
                       'temporary': False, 'reason': ''}
+        with self.store.mutex, self.lock:
+            state = self._read()
         rows = []
         for item in candidates:
             provider = item['provider']
@@ -529,7 +459,7 @@ class ModelRouter:
                 'capabilities': capabilities_of(provider),
                 'pricing': {**_pricing_summary(provider),
                             'today_spend_cny': format_cny(spend_map.get(model_name, Decimal(0)))},
-                'health': self.candidate_health(item['id']),
+                'health': self.candidate_health(item['id'], state),
             })
         budget_info = {}
         try:
@@ -550,7 +480,7 @@ class ModelRouter:
             'active': active,
             'candidates': rows,
             'budget': budget_info,
-            'paused_task': self.paused_task(),
+            'paused_task': chat.paused_tasks.find(state),
         }
 
     def _should_check_key(self, chat, *, for_select=False):
@@ -582,7 +512,7 @@ class ModelRouter:
             return (f'Model {model_id!r} is not an authorized candidate for this role '
                     '(having an API key does not grant authorization).'), '被拒绝', 'model_routing'
         try:
-            ok, reason, _ = self.verify_candidate(
+            ok, reason, _, _ = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
                 check_key=self._should_check_key(chat, for_select=True),
             )
@@ -627,34 +557,26 @@ class ModelRouter:
                 ordered.append(item)
         return ordered
 
-    def _same_reservation(self, chat, reservation_id, cand_cfg):
+    def _matching_hold(self, chat, reservation_id, cand_cfg):
         if not reservation_id:
-            return False
+            return None
         from veil.core.budget import token_calibration_key
         rows = chat.budget.store.read_incremental('costs.jsonl')
         reserve = next((r for r in rows if r.get('type') == 'reserve' and r.get('id') == reservation_id), None)
         if reserve is None:
-            return False
+            return None
         if any(r.get('type') == 'settle' and r.get('id') == reservation_id for r in rows):
-            return False
+            return None
         expected_key = token_calibration_key(getattr(cand_cfg, 'provider_name', ''), cand_cfg.provider)
-        return reserve.get('model') == cand_cfg.provider['model'] and reserve.get('provider_key') == expected_key
+        if reserve.get('model') == cand_cfg.provider['model'] and reserve.get('provider_key') == expected_key:
+            return Decimal(reserve['amount'])
 
     @staticmethod
     def _output_capacity(cfg, role, tool_turn):
         models = getattr(cfg, 'models', None)
         if models is None:
             return None, None
-        key = 'tools' if tool_turn else 'chat'
-        explicit = models.data['output_limits'].get(key)
-        provider_cap = cfg.provider.get('max_output_tokens') or cfg.provider.get('provider_output_tokens')
-        official_deepseek = (cfg.provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
-                             and urlsplit(cfg.provider.get('base_url') or '').hostname == 'api.deepseek.com')
-        if official_deepseek:
-            provider_cap = min(provider_cap or 393_216, 393_216)
-        request_cap = models.data['request_options'].get(role, {}).get('max_tokens')
-        values = [value for value in (explicit, provider_cap, request_cap) if value]
-        return (min(values) if values else None), (1_048_576 if official_deepseek else None)
+        return output_capacity(cfg.provider, models.data, role, tool_turn)
 
     @staticmethod
     def _share_foreground_budget(chat):
@@ -667,7 +589,8 @@ class ModelRouter:
         ceiling, _ = self._output_capacity(cfg, role, tool_turn)
         return replace(cfg, max_output_tokens=1) if ceiling else cfg
 
-    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation, short_receipt=False):
+    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
+                            short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
         deepseek_wake = role == 'autonomy' and tool_turn and cfg.provider.get('model') in (
             'deepseek-flash', 'deepseek-v4-pro')
@@ -675,17 +598,15 @@ class ModelRouter:
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
-            return cfg
+            ceiling = cfg.max_output_tokens
         wake_room = None
         wake_id = getattr(chat, 'autonomy_run_id', None)
         run_budget = getattr(chat, 'autonomy_run_budget', None)
-        if role == 'autonomy' and run_budget is not None and wake_id:
+        if role == 'autonomy' and tools is not None and run_budget is not None and wake_id:
             wake_room = run_budget - chat.budget.wake_cost(cfg.id, wake_id)
-        reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
-                         if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
         share = 2 if role == 'peter' and self._share_foreground_budget(chat) else 1
         tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools,
-                                        reserved=reserved, wake_room=wake_room,
+                                        reserved=reserved or Decimal(0), wake_room=wake_room, estimated_input_tokens=input_tokens,
                                         context_window=window, output_budget_divisor=share)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
@@ -701,15 +622,13 @@ class ModelRouter:
             options.update(tools=tools, message_output=message_output, detail=detail, max_tokens=cand_cfg.max_output_tokens)
         return chat._model_call(model_messages, **options)
 
-    def _log_provider_error(self, chat, cand_cfg, cand_id, exc, request_id, autonomy):
+    def record_provider_error(self, cand_cfg, cand_id, exc, request_id, *, source, run_id='', classified=None):
+        kind, _, retry_after = classified or classify_provider_error(exc)
         status = getattr(exc, 'status_code', None)
         detail = str(getattr(exc, 'message', None) or exc)
-        lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
-        input_limit = any(marker in lowered for marker in CONTEXT_LIMIT_MARKERS)
-        run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
-        source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
+        input_limit = kind == 'context_limit'
         try:
-            chat.store.append(f'{chat.cfg.id}/provider-errors.jsonl', {
+            self.store.append(f'{cand_cfg.id}/provider-errors.jsonl', {
                 'time': now(), 'model': cand_cfg.provider.get('model'),
                 'candidate_id': cand_id, 'channel': cand_cfg.provider_name,
                 'base_url': cand_cfg.provider.get('base_url'), 'status': status,
@@ -718,12 +637,15 @@ class ModelRouter:
                 'request_id': str(request_id or ''), 'kind': source, 'run_id': run_id,
             })
             if input_limit:
-                chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
+                self.store.append(f'{cand_cfg.id}/memory/_agent/diagnostics.jsonl', {
                     'time': now(), 'code': 'provider_input_context_limit',
                     'model': cand_cfg.provider.get('model'), 'status': status,
                 })
         except (OSError, UserError):
             pass
+        self.record_failure(cand_id, kind, exc,
+                            set_cooldown=kind in ('rate_limit', 'timeout', 'unavailable', 'auth'),
+                            retry_after=retry_after)
 
     def has_wider_candidate(self, chat, messages, tools, *, autonomy):
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
@@ -731,7 +653,7 @@ class ModelRouter:
             if (candidate['is_default'] or candidate['provider'].get('max_input_tokens', 0)
                     <= chat.cfg.provider['max_input_tokens']):
                 continue
-            ok, _, _ = self.verify_candidate(
+            ok, _, _, _ = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
                 check_key=self._should_check_key(chat),
             )
@@ -759,7 +681,7 @@ class ModelRouter:
         for candidate in self._ordered_candidates(chat, role):
             if candidate.get('is_default'):
                 continue
-            ok, _reason, cand_cfg = self.verify_candidate(
+            ok, _reason, cand_cfg, tokens = self.verify_candidate(
                 chat, candidate, role=role, messages=messages, tools=tools,
                 check_key=has_real_models,
             )
@@ -767,15 +689,26 @@ class ModelRouter:
                 continue
             try:
                 plan = self.planning_output(cand_cfg, role, tool_turn=tools is not None)
-                req_id, _ = chat.budget.reserve(plan, messages=messages, tools=tools)
+                req_id, _ = chat.budget.reserve(plan, estimated_input_tokens=tokens)
                 return req_id
             except BudgetExceeded:
                 continue
         return None
 
+    def wake_tool_route_fits(self, chat, messages, tools, room):
+        for candidate in self._candidates_for_role(chat, 'autonomy'):
+            ok, _, cfg, tokens = self.verify_candidate(
+                chat, candidate, role='autonomy', messages=messages, tools=tools,
+                check_key=self._should_check_key(chat), dispatch=True)
+            if ok and chat.budget.fit_output(cfg, 1, messages=messages, tools=tools,
+                                             wake_room=room, estimated_input_tokens=tokens):
+                return True
+        return False
+
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
-                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False, short_receipt=False):
+                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False,
+                      short_receipt=False, previous_usage=(None, None), last_sent_candidate_id=None):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -789,7 +722,6 @@ class ModelRouter:
         unused_reservation = initial_reservation
         last_exc = None
         last_cand_cfg = None
-        last_reservation = None
         last_provider_kind = None
         failed_reasons = []
         def release_unused():
@@ -805,20 +737,29 @@ class ModelRouter:
             if total_attempts >= MAX_TOTAL_ATTEMPTS:
                 break
             cand_id = candidate['id']
-            ok, reason, cand_cfg = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
-                check_key=has_real_models, precomputed_tokens=precomputed_tokens,
+            previous_id = last_sent_candidate_id or active_candidate_id
+            same = cand_id == previous_id if previous_id else candidate.get('is_default')
+            attempt_messages = _without_reasoning(messages) if tool_turn and not same else messages
+            ok, reason, cand_cfg, tokens = self.verify_candidate(
+                chat, candidate, role=role, messages=attempt_messages, tools=tools,
+                check_key=has_real_models, precomputed_tokens=precomputed_tokens if same else None, dispatch=True,
             )
             if not ok:
                 failed_reasons.append({'id': cand_id, 'reason': reason})
                 continue
 
             model_messages, sent_bytes = (
-                prepare_messages(cand_cfg) if callable(prepare_messages) else (messages, 0)
+                prepare_messages(attempt_messages) if callable(prepare_messages) else (attempt_messages, 0)
             )
+            if model_messages != attempt_messages:
+                tokens += (chat.budget.input_tokens(cand_cfg, model_messages, tools)
+                           - chat.budget.input_tokens(cand_cfg, attempt_messages, tools))
+                if tokens > cand_cfg.provider['max_input_tokens']:
+                    failed_reasons.append({'id': cand_id, 'reason': 'context_too_long'})
+                    continue
             paused_id = getattr(self.turn, 'paused_task_id', None)
             if ((not autonomy or paused_id) and chat.user_stop.is_set()
-                    or (paused_id and self.is_paused_task_cancelled(paused_id))):
+                    or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):
                 release_unused()
                 raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
             if total_attempts > 0 and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
@@ -827,12 +768,14 @@ class ModelRouter:
 
             # Reserve independently for this specific attempt on cand_cfg.
             try:
-                if unused_reservation and not self._same_reservation(chat, unused_reservation, cand_cfg):
+                reserved = self._matching_hold(chat, unused_reservation, cand_cfg)
+                if unused_reservation and reserved is None:
                     release_unused()
                 cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
-                                                    tool_turn=tool_turn, reservation=unused_reservation, short_receipt=short_receipt)
-                attempt_res = (chat.budget.ensure_reserve(unused_reservation, cand_cfg, messages=model_messages, tools=tools)
-                               if unused_reservation else chat.budget.reserve(cand_cfg, messages=model_messages, tools=tools)[0])
+                                                    tool_turn=tool_turn, reserved=reserved, input_tokens=tokens,
+                                                    short_receipt=short_receipt)
+                attempt_res = (chat.budget.ensure_reserve(unused_reservation, cand_cfg, estimated_input_tokens=tokens)
+                               if unused_reservation else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0])
                 unused_reservation = None
             except BudgetExceeded as exc:
                 failed_reasons.append({'id': cand_id, 'reason': 'budget_insufficient'})
@@ -848,6 +791,7 @@ class ModelRouter:
                     detail=detail, message_output=message_output,
                 )
             except (ModelStopped, KeyboardInterrupt, EOFError):
+                chat.budget.settle_upper_bound(attempt_res)
                 raise
             except RequestNotSent as exc:
                 chat.budget.release_not_sent(attempt_res)
@@ -858,34 +802,32 @@ class ModelRouter:
                 last_exc = exc
                 continue
             except UserError:
-                # Local/ledger/missing-usage error: keep reservation occupied, do NOT retry or failover.
+                chat.budget.settle_upper_bound(attempt_res)
                 raise
             except Exception as exc:
-                if has_images and chat._is_image_input_rejection(exc):
-                    kind, allow_failover, retry_after = 'image_unsupported', True, None
-                else:
-                    kind, allow_failover, retry_after = classify_provider_error(exc)
-                self._log_provider_error(chat, cand_cfg, cand_id, exc, request_id, autonomy)
-                last_exc, last_cand_cfg, last_reservation = exc, cand_cfg, attempt_res
+                run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
+                source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
+                classified = (('image_unsupported', True, None) if has_images and chat._is_image_input_rejection(exc)
+                              else classify_provider_error(exc))
+                kind, allow_failover, _ = classified
+                reason = 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
+                chat.budget.settle_upper_bound(attempt_res, accounting=reason)
+                self.record_provider_error(cand_cfg, cand_id, exc, request_id, source=source,
+                                           run_id=run_id, classified=classified)
+                last_exc, last_cand_cfg = exc, cand_cfg
                 last_provider_kind = kind
-                # Done with this candidate: record failure & cooldown (no paid probing).
-                self.record_failure(
-                    cand_id, kind, exc,
-                    set_cooldown=kind in ('rate_limit', 'timeout', 'unavailable', 'auth'),
-                    retry_after=retry_after,
-                )
                 failed_reasons.append({'id': cand_id, 'reason': kind})
                 if short_receipt or not allow_failover:
                     break
-                # Before trying another candidate, settle this dispatched failed attempt at upper bound
-                # so its unknown cost stays charged and the next candidate gets an independent reservation.
-                has_more = total_attempts < MAX_TOTAL_ATTEMPTS and candidate is not ordered[-1]
-                if has_more:
-                    chat.budget.settle_upper_bound(attempt_res, accounting=f'failover-{kind}')
-                    last_reservation = None
             else:
+                if tool_turn:
+                    if attempt_messages is not messages:
+                        messages[:] = attempt_messages
+                    chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
+                                                previous_usage=previous_usage if same else (None, None))
                 latency = round(time.monotonic() - started, 3)
-                self.record_success(cand_id, latency)
+                if tool_turn:
+                    self.record_success(cand_id, latency)
                 chat.last_actual_model = {
                     'id': cand_id, 'channel': cand_cfg.provider_name,
                     'model': cand_cfg.provider.get('model', ''),
@@ -899,16 +841,13 @@ class ModelRouter:
                 item['reason'] == 'budget_insufficient' for item in failed_reasons):
             raise last_exc
         if last_provider_kind == 'image_unsupported':
-            if last_reservation:
-                chat.budget.settle_upper_bound(last_reservation, accounting='image-input-rejected')
             if role == 'glance':
                 chat.last_transient_image_rejected = True
             err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
             err.chat_message = str(err)
         elif last_exc is not None and last_cand_cfg is not None:
             # Already logged with candidate_id and channel by _log_provider_error above.
-            err = request_failed(chat, last_exc, request_id, autonomy=autonomy,
-                                 provider=last_cand_cfg.provider, log_error=False)
+            err = request_failed(chat, last_exc, last_cand_cfg.provider)
         else:
             reasons_text = ', '.join(f"{r['id']}:{r['reason']}" for r in failed_reasons) or 'no_candidates'
             if failed_reasons and all(r['reason'] == 'missing_key' for r in failed_reasons):
@@ -929,214 +868,3 @@ class ModelRouter:
             failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
         )
         raise err
-
-    # ---- Paused task persistence & scheduled resume --------------------
-
-    def paused_task(self, task_id=None):
-        with self.store.mutex, self.lock:
-            return self._find_task(self._read(), task_id)
-
-    def _record_terminal_notice(self, task, text):
-        """Remember one user-visible terminal resume result so the scheduler can deliver it once."""
-        if task.get('autonomy') or task.get('role') == 'glance' or not task.get('request_id'):
-            return
-        self.last_terminal_notice = (str(task['request_id']), text)
-
-    def _earliest_resume_after(self, chat, role):
-        now_dt = self._now()
-        earliest = None
-        for item in self._candidates_for_role(chat, role):
-            health = self.candidate_health(item['id'])
-            until = _parse_iso(health.get('cooldown_until'))
-            if until and until > now_dt:
-                if earliest is None or until < earliest:
-                    earliest = until
-        return (earliest or (now_dt + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS))).isoformat()
-
-    def save_paused_task(self, chat, *, role, autonomy, request_id, goal, input_text,
-                         completed_results, failure_reason, failed_candidates=(),
-                         cost_cny='0', task_id=''):
-        with self.store.mutex, self.lock:
-            state = self._read()
-            pending = state['paused_tasks']
-            existing = next((task for task in pending if task['request_id'] == str(request_id or '')
-                             and task['status'] in ('waiting', 'resuming')), None)
-            same_task = existing is not None
-            attempts = int(existing.get('resume_attempts', 0)) if same_task else 0
-            max_attempts = int(existing.get('max_resume_attempts', DEFAULT_MAX_RESUME_ATTEMPTS)) if same_task else DEFAULT_MAX_RESUME_ATTEMPTS
-            status = ('exhausted' if attempts >= max_attempts or not _can_auto_resume(failed_candidates)
-                      else 'waiting')
-            compact_results = [
-                {'tool': str(r.get('tool') or '')[:60], 'path': str(r.get('path') or '')[:160],
-                 'state': str(r.get('state') or '')[:20]}
-                for r in (completed_results or ())[:16] if isinstance(r, dict)
-            ]
-            if same_task:
-                for item in compact_results:
-                    if item not in existing['completed_results']:
-                        existing['completed_results'].append(item)
-                compact_results = existing['completed_results']
-                cost_cny = format_cny(Decimal(existing['cost_cny']) + Decimal(cost_cny))
-            now_iso = self._now().isoformat()
-            record = {
-                'id': existing['id'] if same_task else uuid.uuid4().hex,
-                'created_at': existing['created_at'] if same_task else now_iso,
-                'updated_at': now_iso,
-                'role': role,
-                'autonomy': bool(autonomy),
-                'autonomy_run_id': getattr(chat, 'autonomy_run_id', None) if autonomy else None,
-                'autonomy_base_budget': (
-                    str(max(Decimal(0), chat.autonomy_run_budget - chat.budget.current_grant()))
-                    if autonomy and getattr(chat, 'autonomy_run_budget', None) is not None else None
-                ),
-                'request_id': str(request_id or ''),
-                'task_id': str(task_id or ''),
-                'goal': str(goal or '')[:500],
-                'input_text': str(input_text or '')[:1000],
-                'completed_results': compact_results,
-                'cost_cny': str(cost_cny),
-                'failure_reason': _redact(failure_reason),
-                'failed_candidates': list(failed_candidates or ())[:10],
-                'resume_after': self._earliest_resume_after(chat, role),
-                'status': status,
-                'resume_attempts': attempts,
-                'max_resume_attempts': max_attempts,
-            }
-            if same_task:
-                pending[pending.index(existing)] = record
-            else:
-                pending[:] = [task for task in pending if task['status'] in ('waiting', 'resuming')]
-                pending.append(record)
-            self._save(state)
-            return record
-
-    @staticmethod
-    def _find_task(state, task_id=None):
-        tasks = state['paused_tasks']
-        if task_id:
-            return next((task for task in tasks if task['id'] == task_id), None)
-        return next((task for task in tasks if task['status'] == 'resuming'),
-                    next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
-
-    def cancel_paused_task(self, reason='user_cancelled', task_id=None, request_id=None):
-        with self.store.mutex, self.lock:
-            state = self._read()
-            targets = (state['paused_tasks'] if reason == 'new_conversation' else
-                       [task for task in state['paused_tasks'] if task.get('request_id') == request_id]
-                       if request_id else [self._find_task(state, task_id)])
-            changed = False
-            for task in targets:
-                if task and task['status'] in ('waiting', 'resuming'):
-                    task.update(status='cancelled', cancel_reason=str(reason or 'user_cancelled')[:100],
-                                updated_at=self._now().isoformat())
-                    changed = True
-            if changed:
-                self._save(state)
-            return changed
-
-    def is_paused_task_cancelled(self, task_id=None):
-        with self.store.mutex, self.lock:
-            task = self._find_task(self._read(), task_id)
-            return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
-
-    def _finish_claim(self, task_id, completed, failure=None):
-        with self.store.mutex, self.lock:
-            state = self._read()
-            task = self._find_task(state, task_id)
-            if task_id == self._claimed_task_id:
-                self._claimed_task_id = None
-            if not task or task['status'] != 'resuming':
-                return False
-            failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
-            retry = failure is None or bool(failures and _can_auto_resume(failures))
-            task['status'] = ('completed' if completed else 'exhausted'
-                              if not retry or task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
-            task['updated_at'] = self._now().isoformat()
-            if failure is not None:
-                task['failure_reason'] = _redact(str(failure))
-                task['failed_candidates'] = list(failures)[:10]
-            if not completed and task['status'] == 'waiting':
-                task['resume_after'] = (self._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
-            self._save(state)
-            return True
-
-    def release_resuming_paused_task(self, task_id=None, *, failure=None):
-        return self._finish_claim(task_id, False, failure)
-
-    def complete_paused_task(self, task_id=None):
-        return self._finish_claim(task_id, True)
-
-    def claim_due_paused_task(self, chat):
-        """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
-
-        Never probes any provider. Stops immediately if user cancelled, revoked authorization,
-        exceeded max resume attempts, or ledger is unverified.
-        """
-        with self.store.mutex, self.lock:
-            state = self._read()
-            previous = next((item for item in state['paused_tasks'] if item['status'] == 'resuming'), None)
-            if previous is not None:
-                if previous['id'] == self._claimed_task_id:
-                    return None
-                previous['status'] = 'waiting'
-                self._save(state)
-            now_dt = self._now()
-            task = next((item for item in state['paused_tasks']
-                         if item['status'] == 'waiting'
-                         and (not item.get('autonomy') or not callable(getattr(chat, 'activity_enabled', None))
-                              or chat.activity_enabled())
-                         and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt), None)
-            if task is None:
-                return None
-            if chat.user_stop.is_set():
-                task['status'] = 'cancelled'
-                task['cancel_reason'] = 'user_stop'
-                task['updated_at'] = self._now().isoformat()
-                self._save(state)
-                return None
-            if (task.get('role') == 'glance' or not _can_auto_resume(task.get('failed_candidates'))
-                    or int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)):
-                task['status'] = 'exhausted'
-                task['updated_at'] = now_dt.isoformat()
-                self._save(state)
-                self._record_terminal_notice(task, '自动续跑失败，这条消息没有完成：'
-                                             + (task.get('failure_reason') or '多次自动恢复失败'))
-                return None
-            if ledger_recovery.is_unverified(chat.store.root):
-                return None
-            role = task.get('role') or ('autonomy' if task.get('autonomy') else 'peter')
-            candidates = self._candidates_for_role(chat, role)
-            has_real_models = self._should_check_key(chat)
-            eligible_any = [c for c in candidates if (not has_real_models or c.get('key_set'))]
-            if not eligible_any:
-                task['status'] = 'cancelled'
-                task['cancel_reason'] = 'authorization_or_key_revoked'
-                task['updated_at'] = now_dt.isoformat()
-                self._save(state)
-                self._record_terminal_notice(task, '自动续跑已停止，这条消息没有完成：模型授权或 API Key 已失效，请到模型设置检查。')
-                return None
-            ready = [c for c in eligible_any if not self.candidate_health(c['id'])['in_cooldown']]
-            if not ready:
-                task['resume_after'] = self._earliest_resume_after(chat, role)
-                task['updated_at'] = now_dt.isoformat()
-                self._save(state)
-                return None
-            task['resume_attempts'] = int(task.get('resume_attempts') or 0) + 1
-            task['status'] = 'resuming'
-            task['updated_at'] = now_dt.isoformat()
-            self._save(state)
-            self._claimed_task_id = task['id']
-            return dict(task)
-
-    def resume_context(self, task):
-        completed = task.get('completed_results') or []
-        done_text = '; '.join(
-            f"{item['tool']} {item['path']} ({item['state']})" for item in completed if isinstance(item, dict)
-        ) or 'none'
-        return json.dumps({
-            'resume_request_id': task.get('request_id') or '',
-            'goal': task.get('goal') or task.get('input_text') or '',
-            'spent_cny': task.get('cost_cny') or '0',
-            'prior_tools': done_text,
-            'previous_failure': task.get('failure_reason') or '',
-        }, ensure_ascii=False, separators=(',', ':'))

@@ -8,7 +8,7 @@ from veil.core.model_settings import BUILTIN_PREFIX, FOLLOW_CHAT, ID_PATTERN, RO
 _ROLE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 _MODEL_APPLY = {
     'peter': 'next_request',
-    'background': 'restart',
+    'background': 'next_request',
     'autonomy': 'next_task',
     'glance': 'next_task',
     'delegate': 'next_task',
@@ -77,19 +77,21 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
     _check_role(role_id)
     use = settings.get('use') if isinstance(settings, Mapping) else None
     explicit = settings.get('use_explicit') if isinstance(settings, Mapping) else None
-    runtime = {'peter': ('runtime', chat_model), 'background': ('startup', background_model)}
+    runtime = {'peter': chat_model, 'background': background_model}
     entries = []
     for purpose in ROLES:
         cfg_obs = {'status': 'unknown', 'value': None, 'source': None}
         if isinstance(use, Mapping) and purpose in use:
             raw = use[purpose]
-            value = _model_id(raw, follow_chat=purpose in ('autonomy', 'glance'))
+            value = _model_id(raw, follow_chat=purpose in ('autonomy', 'glance', 'delegate'))
             if value is not None or raw is None:
                 src = 'saved' if (isinstance(explicit, Mapping) and explicit.get(purpose) is True) else 'settings_default'
                 cfg_obs = _obs(src, value, 'model_id', effective=False)
-        eff_src, raw_eff = runtime.get(purpose, ('unknown', None))
-        eff_val = _model_id(raw_eff)
-        eff_obs = _obs(eff_src if eff_val is not None else None, eff_val, 'model_id', effective=True)
+            if purpose not in runtime:
+                follows = value == FOLLOW_CHAT or (purpose == 'delegate' and raw is None)
+                runtime[purpose] = chat_model if follows else value
+        eff_val = _model_id(runtime.get(purpose))
+        eff_obs = _obs('runtime' if eff_val is not None else None, eff_val, 'model_id', effective=True)
         entries.append(_entry(f'models.{purpose}', ROLE_LABELS[purpose], 'model_id',
                               _MODEL_APPLY[purpose], cfg_obs, eff_obs))
 
@@ -112,6 +114,17 @@ def model_config_overview(*, role_id: str, settings: Mapping | None = None,
         model_id = entry['effective']['value'] or entry['configured']['value']
         entry['readiness'] = ('unknown' if model_id in duplicates else key_states.get(model_id, 'unknown'))
     return {'schema_version': 1, 'scope': {'role_id': role_id}, 'entries': entries}
+
+
+def recall_runtime_overview(cfg, memory):
+    judge = getattr(memory, 'judge', None)
+    recall = (memory.effective_recall_settings() if hasattr(memory, 'effective_recall_settings')
+              else getattr(memory, 'recall_settings', None))
+    return recall_config_overview(
+        role_id=cfg.id, memory_cfg=cfg.memory, retrieval_runtime=getattr(memory, 'retrieval_settings', None),
+        recall_runtime=recall, judge_enabled=judge.enabled() if judge else None,
+        judge_timeout=judge.settings.get('timeout_seconds') if judge else None)
+
 
 
 def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,

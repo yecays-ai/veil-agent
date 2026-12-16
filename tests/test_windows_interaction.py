@@ -622,7 +622,35 @@ idle_seconds = 3
             'control_id': CONTROL_ID, 'action': 'set_text', 'text': 'one shot',
         }, approval=lambda _prompt: 'y')
 
-        self.assertEqual(state, '结果不确定')
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.chat.chat_search import (recent_tool_facts_context, record_tool_activity,
+                                            safe_tool_activity_detail, search_tool_history, side_effect_receipts)
+        from veil.system.runtime_monitor import RuntimeMonitor
+
+        name = 'windows_control_action'
+        self.assertEqual(state, '结果未知')
+        self.assertTrue(LongTaskStore.is_side_effect(name))
+        self.assertFalse(LongTaskStore.is_side_effect('windows_observe'))
+        for outcome, flag in ((state, True), ('结果不确定', False)):
+            with tempfile.TemporaryDirectory() as directory:
+                store = Store(Path(directory))
+                for status in ('进行中', outcome):
+                    record_tool_activity(store, 'test', 'req', name, 'notepad', status,
+                                         canonical_name=name, retry_of_request_id=None, regeneration_parent=None,
+                                         autonomy_run_id=None, autonomous=False, call_id='set', detail=str(result),
+                                         stamp='2026-12-10T17:00:00+08:00', metadata={'side_effect': flag})
+                rows = store.read('test/tools.jsonl')
+                self.assertIn('[unconfirmed]', recent_tool_facts_context(store, 'test'))
+                self.assertIn('status: unconfirmed', search_tool_history(
+                    rows, name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
+                self.assertEqual([uncertain for _, uncertain in side_effect_receipts(rows)], [True])
+                monitor = RuntimeMonitor(store, 'test', None)
+                monitor.observe_tool(name, outcome, side_effect=flag)
+                self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')
+                rejected = dict(rows[-1], state='被拒绝')
+                self.assertFalse(list(side_effect_receipts([rejected])))
+                self.assertIn('status: failed', search_tool_history(
+                    [rejected], name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
         self.assertIn('do not repeat', result)
         self.assertEqual(len(backend.actions), 1)
 
@@ -768,12 +796,24 @@ idle_seconds = 3
         raise AssertionError('expected an exception')
 
     def test_shared_desktop_lock_prevents_interaction(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.core.veil_agent import Store
+
         tools, backend = self.make_tools()
-        with desktop_access(timeout=0):
-            result, state, _ = tools.invoke('windows_manage', {
-                'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
-        self.assertEqual(state, '搁置')
-        self.assertEqual(backend.actions, [])
+        with tempfile.TemporaryDirectory() as folder:
+            tasks = LongTaskStore(Store(Path(folder)), 'peter')
+            _, created, _ = tasks.invoke('long_task_update', {
+                'action': 'create', 'title': 'Test activation', 'goal': 'Activate a fixture window.'})
+            self.assertEqual(created, '成功')
+            self.assertEqual(tasks.before_tool('windows_manage', WINDOW_ID, True), (None, True))
+            with desktop_access(timeout=0):
+                result, state, _ = tools.invoke('windows_manage', {
+                    'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
+            self.assertEqual(state, '被拒绝')
+            self.assertIn('No action was performed', result)
+            self.assertEqual(backend.actions, [])
+            tasks.finish_tool('windows_manage', WINDOW_ID, state, result)
+            self.assertIsNone(tasks.read()['pending_action'])
 
     def test_program_policy_marks_interactions_as_controlled(self):
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')

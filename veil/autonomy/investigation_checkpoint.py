@@ -67,6 +67,9 @@ class InvestigationCheckpoint:
                 or not all(isinstance(row.get(key), str) for key in required)
                 or type(row.get('read_only')) is not bool for row in value['evidence'])):
             raise UserError('Investigation checkpoint evidence is invalid; keep the data folder intact.')
+        for row in value['evidence']:
+            if row['state'] == '结果不确定':
+                row.update(state='结果未知', read_only=False)
         return value
 
     def read(self):
@@ -183,8 +186,8 @@ class InvestigationCheckpoint:
             if not autonomy and side_effect and current_rows:
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
                 switched = bool(model_switched()) if callable(model_switched) else bool(model_switched)
-                blocked_states = (('成功', '进行中', '结果未知', '已停止', '部分完成')
-                                  if switched else ('进行中', '结果未知'))
+                blocked_states = (('成功', '进行中', '结果未知', '结果不确定', '已停止', '部分完成')
+                                  if switched else ('进行中', '结果未知', '结果不确定'))
                 latest = {}
                 for idx, row in enumerate(current_rows):
                     latest[row.get('call_id') or f'_row_{idx}'] = row
@@ -199,7 +202,7 @@ class InvestigationCheckpoint:
                 for row in prior_actions.values():
                     if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
                             and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in ('成功', '进行中', '结果未知', '已停止', '部分完成')):
+                            and row.get('state') in ('成功', '进行中', '结果未知', '结果不确定', '已停止', '部分完成')):
                         return ('This side effect was already completed or has an unconfirmed outcome in an '
                                 'earlier attempt; check the recorded result before doing anything else. '
                                 + str(row.get('detail') or row.get('path') or '')[:600])

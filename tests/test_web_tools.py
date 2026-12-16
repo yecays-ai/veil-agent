@@ -148,16 +148,15 @@ class WebToolsTests(unittest.TestCase):
         tools.budget.settle_estimate.assert_called_once_with(
             ('rid', web_tools.DEEPSEEK_SEARCH_CNY), 'deepseek-search', settled_amount=web_tools.DEEPSEEK_SEARCH_CNY)
 
-    def test_failed_or_empty_deepseek_search_costs_nothing_and_falls_back_without_leaking_the_key(self):
+    def test_timeout_keeps_search_estimate_and_falls_back_without_leaking_the_key(self):
         tools = self.deepseek_tools()
         ddgs = Mock()
         ddgs.text.return_value = [{'title': 'Hit', 'href': 'https://ok.example/b', 'body': 'x'}]
-        with patch('veil.integrations.web_tools.deepseek_search', side_effect=OSError('401 for sk-test-secret')), \
+        with patch('veil.integrations.web_tools.deepseek_search', side_effect=TimeoutError('sk-test-secret')), \
                 patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
             result, state, _ = tools.invoke('web_search', {'query': 'topic'})
         self.assertEqual(state, '成功', result)
-        self.assertEqual(tools.budget.settle_estimate.call_args.kwargs['settled_amount'], 0)
-        self.assertEqual(tools.budget.settle_estimate.call_args.args[1], 'deepseek-search-failed')
+        tools.budget.settle_upper_bound.assert_called_once_with('rid', accounting='deepseek-search-usage-unknown')
         # A free engine answering does not push DeepSeek out of first place next time.
         self.assertEqual(tools._last_engine, 'brave')
         with patch('veil.integrations.web_tools.deepseek_search', return_value=[{'title': 'T', 'href': 'https://ok.example/d',

@@ -6,7 +6,9 @@ import hashlib
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import urlsplit
 
 from veil.core.agent_types import UserError
 
@@ -15,6 +17,95 @@ MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
 DEEPSEEK_IMAGE_TOKENS = 1024
 AUTONOMY_HISTORY_LIMIT = 10
+
+
+MIN_TOKEN_CALIBRATION_BYTES = 16_384
+MIN_PLAUSIBLE_USAGE_RATIO = 0.05
+MAX_PLAUSIBLE_USAGE_RATIO = 1.0
+
+
+def conservative_token_ratio(observed_ratio):
+    if not isinstance(observed_ratio, (int, float)) or not math.isfinite(observed_ratio) or observed_ratio <= 0:
+        return 0.4
+    return min(1.0, max(0.15, observed_ratio * 1.2))
+
+
+def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previous_bytes=None):
+    """Whether provider usage can calibrate the local input budget.
+
+    A relay may report only uncached/new prompt tokens (seen as a continuation claiming ~2k prompt
+    tokens for a 158KB request). Trusting that would make the context guard think a huge request is
+    small, so impossible ratios and sudden halving at a stable size are marked unreliable.
+    """
+    if type(prompt_tokens) is not int or prompt_tokens <= 0:
+        return 'missing'
+    if type(sent_bytes) is not int or sent_bytes <= 0:
+        return 'unreliable_ratio'
+    # A small request cannot put the context guard near its limit; its usage is not used
+    # for calibration (that already requires a much larger sample), so do not reject it.
+    if sent_bytes < MIN_TOKEN_CALIBRATION_BYTES:
+        return 'reported'
+    ratio = prompt_tokens / sent_bytes
+    if ratio < MIN_PLAUSIBLE_USAGE_RATIO or ratio > MAX_PLAUSIBLE_USAGE_RATIO:
+        return 'unreliable_ratio'
+    if (type(previous_tokens) is int and previous_tokens > 0
+            and type(previous_bytes) is int and previous_bytes > 0
+            and sent_bytes >= previous_bytes * 0.8
+            and prompt_tokens < previous_tokens * 0.5):
+        return 'unreliable_underreported'
+    return 'reported'
+
+
+@dataclass(frozen=True)
+class CacheUsage:
+    tokens: int | None
+    status: str
+    field: str | None = None
+    reasoning_tokens: int | None = None
+    creation_tokens: int | None = None
+
+
+def _usage_path(value, path):
+    for part in path.split('.'):
+        value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
+        if value is None:
+            return None
+    return value
+
+
+def parse_cache_usage(usage, prompt_tokens, response=None):
+    fields = (
+        ('prompt_cache_hit_tokens', usage, 'prompt_cache_hit_tokens'),
+        ('prompt_tokens_details.cached_tokens', usage, 'prompt_tokens_details.cached_tokens'),
+        ('input_tokens_details.cached_tokens', usage, 'input_tokens_details.cached_tokens'),
+        ('cache_read_input_tokens', usage, 'cache_read_input_tokens'),
+        ('total_cached_tokens', usage, 'total_cached_tokens'),
+        ('cached_content_token_count', usage, 'cached_content_token_count'),
+        ('usageMetadata.cachedContentTokenCount', response, 'usageMetadata.cachedContentTokenCount'),
+        ('usage_metadata.cached_content_token_count', response, 'usage_metadata.cached_content_token_count'),
+    )
+    found, invalid = [], []
+    for field, source, path in fields:
+        raw = _usage_path(source, path)
+        if raw is None:
+            continue
+        if type(raw) is not int or raw < 0 or type(prompt_tokens) is not int or raw > prompt_tokens:
+            invalid.append(field)
+        else:
+            found.append((field, raw))
+    # OpenAI reasoning and cache details are subsets of the billed totals.
+    reasoning = _usage_path(usage, 'completion_tokens_details.reasoning_tokens')
+    creation = _usage_path(usage, 'cache_creation_input_tokens')
+    details = (reasoning if type(reasoning) is int and reasoning >= 0 else None,
+               creation if type(creation) is int and creation >= 0 else None)
+    if invalid:
+        return CacheUsage(None, 'invalid', invalid[0], *details)
+    if not found:
+        return CacheUsage(None, 'unreported', None, *details)
+    if len({tokens for _, tokens in found}) > 1:
+        return CacheUsage(None, 'conflicting', None, *details)
+    field, tokens = found[0]
+    return CacheUsage(tokens, 'reported', field, *details)
 
 
 def message_request_bytes(message):
@@ -41,15 +132,20 @@ def request_byte_size(messages, tools=None):
     return message_bytes + schema_bytes
 
 
+def native_token_limits(provider):
+    if (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+            and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
+        return 393_216, 1_048_576
+    return None, None
+
+
 def image_tokens_for_provider(provider):
     """Preflight token reserve per image for a provider (distinct from actual settled tokens and byte size)."""
     if isinstance(provider, dict):
         configured = provider.get('image_tokens')
         if type(configured) is int and configured > 0:
             return configured
-        model = str(provider.get('model') or '').casefold()
-        base_url = str(provider.get('base_url') or '').casefold()
-        if 'deepseek' in model or 'deepseek' in base_url:
+        if urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com':
             return DEEPSEEK_IMAGE_TOKENS
     return DEFAULT_IMAGE_TOKENS
 

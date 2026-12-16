@@ -23,7 +23,7 @@ def config_root(cfg=None):
 
 def env_file(cfg=None):
     """The only .env file this instance may read for model, embedding and channel keys."""
-    return config_root(cfg) / '.env'
+    return (Path(cfg).resolve() if isinstance(cfg, (str, Path)) else config_root(cfg)) / '.env'
 
 
 @contextmanager

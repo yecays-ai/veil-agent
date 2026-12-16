@@ -17,7 +17,7 @@ import json
 import re
 import threading
 import uuid
-from dataclasses import replace
+from veil.core.model_settings import request_config
 from datetime import datetime, timedelta
 
 from veil import prompts
@@ -25,7 +25,7 @@ from veil.brain.json_response import parse_json_object
 from veil.brain.event_story import EventStory, facts, format_timeline_evidence, preview, _when
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
-from veil.core.agent_types import identity_text, UserError
+from veil.core.agent_types import identity_text, BudgetExceeded
 
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
@@ -924,18 +924,19 @@ class EventMemory(EventStory):
                if self._in_source(kind, row, source)]
         return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
 
-    def _reserve_model(self, request_cfg, accounting, *, messages=None):
-        if self.budget is None or not callable(getattr(self.budget, 'reserve', None)):
-            return None, None
-        category = self.cost_category or accounting
+    def _event_model(self, messages, accounting, default):
+        cfg = request_config(self.cfg, 'peter', default, ceiling=True)
+        provider = cfg.provider
+        options = {}
+        if (accounting == 'event-story' and provider.get('model') == 'deepseek-flash'
+                and (provider.get('base_url') or '').rstrip('/') in
+                ('https://api.deepseek.com', 'https://api.deepseek.com/v1')):
+            options['thinking'] = 'disabled'
         try:
-            try:
-                return self.budget.reserve(request_cfg, accounting=accounting, category=category,
-                                           category_daily=self.daily_cap, messages=messages)
-            except TypeError:
-                return self.budget.reserve(request_cfg, accounting=accounting, category=category,
-                                           category_daily=self.daily_cap)
-        except Exception:
+            return self.budget.request_model(
+                cfg, self.model, messages, accounting=accounting, category=self.cost_category or accounting,
+                category_daily=self.daily_cap, detail=True, **options)
+        except BudgetExceeded:
             self._model_budget_blocked = True
             raise
 
@@ -983,50 +984,9 @@ class EventMemory(EventStory):
             {'role': 'user', 'content': content},
         ]
         try:
-            request_cfg = replace(self.cfg, max_output_tokens=400)
-            reservation, amount = self._reserve_model(request_cfg, 'event-group', messages=messages)
-        except Exception:
-            return None   # no budget: keep the provisional-event path
-        if reservation is not None and callable(getattr(self.budget, 'mark_dispatched', None)):
-            self.budget.mark_dispatched(reservation)
-        try:
-            result = self.model(messages, max_tokens=400, detail=True)
-            output = result[0] if isinstance(result, tuple) else result
+            output = self._event_model(messages, 'event-group', 400)[0]
             payload = parse_json_object(output)
-            if reservation is not None:
-                try:
-                    prompt_tokens = int(result[1]) if isinstance(result, tuple) and len(result) > 1 else 0
-                    completion_tokens = int(result[2]) if isinstance(result, tuple) and len(result) > 2 else 0
-                    # Budget.settle itself understands CacheUsage and None; turning a valid usage
-                    # object into int() here raised TypeError and left the reservation unsettled
-                    # (observed in the 2026-11-30 isolated live run).
-                    cached_tokens = result[3] if isinstance(result, tuple) and len(result) > 3 else None
-                    self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens,
-                                       cached_tokens, accounting='event-group',
-                                       category=self.cost_category or 'event-group')
-                except UserError:
-                    if callable(getattr(self.budget, 'settle_estimate', None)):
-                        try:
-                            self.budget.settle_estimate((reservation, amount),
-                                                        accounting='event-group-usage-invalid')
-                        except Exception as exc:
-                            logging.getLogger(__name__).warning(
-                                'event grouping usage-invalid accounting failed (%s)', type(exc).__name__)
-                except Exception as exc:
-                    logging.getLogger(__name__).warning('event grouping cost settlement failed (%s)', type(exc).__name__)
-        except Exception as exc:
-            from veil.core.agent_types import RequestNotSent
-            if reservation is not None:
-                if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
-                    try:
-                        self.budget.release_not_sent(reservation)
-                    except Exception as rel_exc:
-                        logging.getLogger(__name__).warning('event grouping release_not_sent failed (%s)', type(rel_exc).__name__)
-                elif callable(getattr(self.budget, 'settle_estimate', None)):
-                    try:
-                        self.budget.settle_estimate((reservation, amount), accounting='event-group-failed')
-                    except Exception as settle_exc:
-                        logging.getLogger(__name__).warning('event grouping failure accounting failed (%s)', type(settle_exc).__name__)
+        except Exception:
             return None
         if not isinstance(payload, dict) or 'event_id' not in payload:
             return None

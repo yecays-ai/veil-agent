@@ -300,7 +300,7 @@ class WebTools:
             found = deepseek_search(query, key, proxy=proxy, timeout=timeout)
         except BaseException:
             if reservation is not None:
-                budget.settle_estimate(reservation, 'deepseek-search-failed', settled_amount=Decimal(0))
+                budget.settle_upper_bound(reservation[0], accounting='deepseek-search-usage-unknown')
             raise
         if reservation is not None:
             budget.settle_estimate(reservation, 'deepseek-search',

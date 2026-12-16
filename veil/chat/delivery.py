@@ -337,7 +337,7 @@ class MessageDelivery:
         # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
         self.send_message_count = 0
 
-    def _publish_send_reply(self, reply, usage, request_id, tool_summaries, autonomy,
+    def _publish_send_reply(self, reply, request_id, tool_summaries, autonomy,
                             opening_turn, processing_batch, message_ids):
         with saving():
             if not isinstance(reply, str):
@@ -376,10 +376,6 @@ class MessageDelivery:
                     and (autonomy or self.reply_displayed)
                     and not self.autonomy_interrupted and not self.user_stop.is_set()):
                 self._save_followup_heart(request_id, autonomy)
-            if not self.tool_mode:
-                reservation, prompt, completion, cached, sent_bytes, usage_status, *rest = usage
-                self.budget.settle(reservation, rest[0] if rest else self.cfg, prompt, completion, cached, input_bytes=sent_bytes,
-                                   tolerate_over_bound=True, usage_status=usage_status)
         return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
     def _save_followup_heart(self, request_id, autonomy):

@@ -117,6 +117,7 @@ class EventMemoryTests(unittest.TestCase):
         return self.native.invoke('hold', {'content': text, 'title': title})
 
     def test_chat_follows_timeline_evidence_to_the_complete_original(self):
+        self.cfg.tools['max_result_bytes'] = 8192
         tail = 'The spare key is in the blue envelope, not the tin.'
         message = 'A long update about the observatory. ' * 16 + tail
         path = f'{self.cfg.id}/chat.jsonl'
@@ -597,14 +598,19 @@ class EventMemoryTests(unittest.TestCase):
 
     def test_a_failed_story_request_still_settles_its_reservation(self):
         events = self.native.events
-        settled = []
-        events.budget = SimpleNamespace(
-            reserve=lambda *args, **kwargs: ('r1', Decimal('0.5')),
-            settle_estimate=lambda *args, **kwargs: settled.append(kwargs.get('accounting')))
         events.model = Mock(side_effect=RuntimeError('provider down'))
         story, finish = events._call_story_model([{'role': 'user', 'content': 'x'}], 200)
         self.assertEqual(('', None), (story, finish))
-        self.assertEqual(['event-story-failed'], settled)
+        self.assertEqual('event-story-usage-unknown', self.budget.store.read('costs.jsonl')[-1]['accounting'])
+        self.assertEqual(0, self.budget.totals()[2])
+
+    def test_bad_story_usage_does_not_leave_a_reservation(self):
+        events = self.native.events
+        events.model = Mock(return_value=('{}', 'bad', 4, 0, 'stop'))
+        events._call_story_model([{'role': 'user', 'content': 'x'}], 200)
+        day, _, pending = self.budget.totals()
+        self.assertEqual(0, pending)
+        self.assertGreater(day, 0)
 
     def test_tidy_revise_and_restart_keep_one_complete_event(self):
         self.use_brain()

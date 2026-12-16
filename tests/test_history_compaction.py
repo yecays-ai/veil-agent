@@ -222,6 +222,23 @@ class HistoryCompactionTests(unittest.TestCase):
                 self.assertFalse(compacted_history_context(restarted, schedule=False))
                 self.assertEqual(calls, [True])
 
+    def test_background_route_cannot_raise_summary_output_limit(self):
+        from veil.chat.history_compaction import SUMMARY_MAX_TOKENS
+
+        caps = []
+
+        def summarize(messages, *, max_tokens, **kwargs):
+            caps.append(max_tokens)
+            return '- Restore a topic.', 50, 7, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=summarize)
+        settings = chat.cfg.models
+        self.assertIsNotNone(settings)
+        settings.data['output_limits']['chat'] = 8192
+        _seed_rounds(chat, 24)
+        self.assertEqual(len(compact_pending_chunks(chat, sync=True)), 1)
+        self.assertEqual(caps, [SUMMARY_MAX_TOKENS])
+
     def test_short_summary_keeps_line_breaks(self):
         def bg(*args, **kwargs):
             return '- First [chat:u_r1].\n\n  - Second [chat:u_r2].', 80, 25, 0, 'stop'
@@ -261,7 +278,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(saved['summary'], 'Usable summary.')
         self.assertFalse(compact_pending_chunks(chat, sync=True))
         settlement = chat.store.read_incremental('costs.jsonl')[-1]
-        self.assertEqual(settlement['accounting'], 'usage-over-bound')
+        self.assertEqual(settlement['accounting'], 'history-compaction+usage-over-bound')
         self.assertEqual((settlement['prompt_tokens'], settlement['completion_tokens']), (12001, 281))
 
     def test_worker_keeps_autonomy_and_glance_caps(self):

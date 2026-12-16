@@ -186,15 +186,12 @@ def _startup_models(root, character_id, cfg):
     raw_tools = cfg.get('tools') or {}
     models.output_defaults = {'chat': default_output,
                               'tools': positive_int(raw_tools.get('max_output_tokens', default_output))}
-    model_limits = models.effective_output_limits()
     peter_choice = models.startup_choice('peter')
     if peter_choice is None:
         provider_name, provider = '', dict(MISSING_PROVIDER)
     else:
         _, provider_name, provider = peter_choice
-    provider_output = provider.get('max_output_tokens')
-    chat_output_limit = provider_output or model_limits['chat']
-    tools_output_limit = min(model_limits['tools'], provider_output) if provider_output else model_limits['tools']
+    chat_output_limit, tools_output_limit = models.output_for(provider)
     background_choice = models.startup_choice('background')
     background_provider = (dict(MISSING_PROVIDER) if background_choice is None
                            else background_choice[2])
@@ -335,7 +332,6 @@ def load_character(root, character_id):
         if type(threads) is not bool:
             raise ValueError('autonomy.threads must be boolean')
         autonomy_input = autonomy.get('max_input_tokens')
-        run_budget = autonomy.get('run_budget_cny')
         max_tool_steps = autonomy.get('max_tool_steps')
         autonomy = {'interval_minutes': interval, 'daily_max_runs': daily_runs,
                     'daily_budget_cny': autonomy_daily,
@@ -344,11 +340,8 @@ def load_character(root, character_id):
                     'threads': threads}
         if autonomy_input is not None:
             autonomy['max_input_tokens'] = positive_int(autonomy_input)
-        # Ticket 217: a wake stops by what it has spent, with a step count only as a safety ceiling.
-        if run_budget is not None:
-            autonomy['run_budget_cny'] = price(run_budget)
-        if max_tool_steps is not None or run_budget is not None:
-            autonomy['max_tool_steps'] = step_limit(max_tool_steps if max_tool_steps is not None else 60)
+        if max_tool_steps is not None:
+            autonomy['max_tool_steps'] = step_limit(max_tool_steps)
         glance_config = dict(cfg.get('glance') or {})
         glance = None
         if glance_config:
@@ -358,7 +351,7 @@ def load_character(root, character_id):
             idle_seconds = positive_int(glance_config.get('idle_seconds', 300))
             max_steps = positive_int(glance_config.get('max_steps', 4))
             glance_daily = price(glance_config.get('daily_budget_cny', '1'))
-            if type(enabled) is not bool or maximum < minimum or max_steps > 4:
+            if type(enabled) is not bool or maximum < minimum:
                 raise ValueError('invalid glance configuration')
             glance = {'enabled': enabled, 'min_interval_minutes': minimum,
                       'max_interval_minutes': maximum, 'idle_seconds': idle_seconds,

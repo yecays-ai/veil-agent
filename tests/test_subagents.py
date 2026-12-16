@@ -576,6 +576,30 @@ class ParallelSubagentTests(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertEqual(base64.b64decode(seen[0].partition(',')[2]), image.read_bytes())
 
+    def test_bad_usage_settles_only_the_child_reservation(self):
+        cfg, store = _make_role(self.root)
+        files, budget = FilesystemTools(self.root, cfg, store), Budget(store)
+        parent, amount = budget.reserve(cfg)
+        subs = Subagents(UserNotices(self.root / 'notices', 'test'))
+        with execution_task('child-bad-usage'):
+            started = subs.start('Read the task', deps={
+                'model': Mock(return_value=(_text_msg('done'), None, None, None)),
+                'step_cfg': cfg, 'budget': budget, 'store': store, 'tools': files,
+                'mcp_services': None, 'workspace': files.workspace, 'host_access': False,
+                'parse_args': json.loads,
+            })
+            sub_id = json.loads(started)['subagent_id']
+            _wait(lambda: subs._record(sub_id)['status'] == 'failed')
+        costs = store.read('costs.jsonl')
+        child = [r['id'] for r in costs if r['type'] == 'reserve' and r['id'] != parent]
+        self.assertEqual(len(child), 1)
+        for kind in ('dispatch', 'settle'):
+            self.assertEqual([r['id'] for r in costs if r['type'] == kind], child)
+        self.assertGreater(budget.totals()[0], 0)
+        self.assertEqual(budget.totals()[2], amount)
+        budget.release_not_sent(parent)
+        self.assertEqual(budget.totals()[2], 0)
+
     def test_stopping_a_dispatched_model_request_leaves_no_pending_budget(self):
         cfg, store = _make_role(self.root)
         files, budget = FilesystemTools(self.root, cfg, store), Budget(store)

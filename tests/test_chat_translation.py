@@ -10,7 +10,7 @@ from veil.system.ledger_recovery import Store
 
 def _translator(tmp_path):
     budget = Budget(Store(tmp_path / "data"))
-    return budget, lambda text: translate_bubble(text, tmp_path, budget, "lab")
+    return budget, lambda text: translate_bubble(text, tmp_path, budget.store.root)
 
 
 def test_translation_requires_explicit_configuration(tmp_path):
@@ -48,9 +48,7 @@ def test_translation_sends_only_the_bubble_and_caches_success(tmp_path):
         connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
         conn.close.assert_called_once()
         ledger = budget.store.read_incremental("costs.jsonl")
-        assert [row["type"] for row in ledger] == ["reserve", "dispatch", "settle"]
-        assert ledger[0]["amount"] == ledger[2]["amount"] == "0"
-        assert ledger[0]["accounting"] == "bubble-translation"
+    assert ledger == []
 
 
 def test_stylized_prose_and_literal_url_or_code(tmp_path):
@@ -108,16 +106,35 @@ def test_provider_refusal_is_shown_without_trying_another_service(tmp_path):
         conn.request.assert_called_once()
 
 
-def test_shared_spend_limit_blocks_before_sending(tmp_path):
+class TranslationBudgetGuardTests(TestCase):
+    def test_unverified_ledger_blocks_fresh_translation_without_creating_spend(self):
+        from tempfile import TemporaryDirectory
+        from veil.system.ledger_recovery import mark_unverified
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            budget, translate = _translator(root)
+            (root / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-frozen-key\n")
+            mark_unverified(budget.store.root, "fixture", 1, "pending.jsonl")
+            with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+                self.assertEqual(translate("Translate this fresh bubble."), (429, {
+                    "code": "translation_budget_blocked", "error": "translation budget blocked"}))
+                connect.assert_not_called()
+            self.assertEqual(budget.store.read_incremental("costs.jsonl"), [])
+
+
+def test_translation_uses_its_own_service_outside_the_chat_budget(tmp_path):
     budget, translate = _translator(tmp_path)
     (tmp_path / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-limited-key\n")
     reservation = budget.reserve_amount("lab", "ordinary-model", 2, "test-spend")
     budget.settle_estimate(reservation)
     budget.daily = 1
     with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
-        status, data = translate("If the shared budget is exceeded, do not translate.")
-        assert (status, data["code"]) == (429, "translation_budget_blocked")
-        connect.assert_not_called()
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = '{"choices":[{"message":{"content":"晚安"}}]}'
+        assert translate("Goodnight!") == (200, {"translation": "晚安"})
+    assert len(budget.store.read_incremental("costs.jsonl")) == 2
 
 class MixedBubbleEligibilityTests(TestCase):
     def test_mixed_prose_can_surround_verbatim_links_and_code(self):

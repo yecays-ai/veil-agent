@@ -4,14 +4,14 @@ import logging
 import hashlib
 import re
 import threading
-from dataclasses import replace
+from veil.core.model_settings import request_config
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 from veil import prompts
 from veil.brain.event_story import preview
 from veil.core.facts import estimate_request_tokens
-from veil.core.agent_types import user_name, character_name, RequestFailed, UserError, format_cny
+from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
 from veil.brain.memory_sidecar import Sidecar
@@ -85,21 +85,30 @@ def load_settings(raw):
     return settings
 
 
+def experience_cap(store, path, fallback):
+    try:
+        state = json.loads((store.root / path).read_text(encoding='utf-8'))
+        if not isinstance(state, dict):
+            return Decimal(0)
+        if type(state.get('enabled')) is bool and 'daily_budget_cny' not in state:
+            return fallback  # legacy switch saved only 'enabled'
+        cap = Decimal(str(state['daily_budget_cny']))
+        if cap.is_finite() and 0 <= cap <= 1000:
+            return cap
+    except FileNotFoundError:
+        return fallback
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+        pass
+    return Decimal(0)
+
+
 class ExperienceMemory:
     def __init__(self, cfg, store, budget, model, chat_path, memory, settings):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         self.chat_path, self.memory, self.settings = chat_path, memory, settings
         self.path = f'{cfg.id}/experience-memory.jsonl'
         self.switch_path = f'{cfg.id}/experience-memory.json'
-        try:
-            saved = json.loads((store.root / self.switch_path).read_text(encoding='utf-8'))
-            cap = Decimal(str(saved.get('daily_budget_cny')))
-            if cap.is_finite() and 0 <= cap <= 1000:
-                self.settings['daily_budget_cny'] = cap
-        except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
-            pass
         self.failures_path = f'{cfg.id}/{FAILURES_PATH_SUFFIX}'
-        self._worst = None      # the most one call may cost, set by _digest; the cut-off retry checks it
         self._retried = 0       # cut-off answers asked again without thinking during this run
         self._format_retried = 0  # ticket 478: one bounded format-repair retry for a non-truncated bad reply
         self._failure_context = None  # ticket 478: source_key/covers/message_ids of the batch being tidied
@@ -112,7 +121,7 @@ class ExperienceMemory:
         event_settings = (getattr(cfg, 'memory', None) or {}).get('events')
         if isinstance(event_settings, dict) and event_settings.get('enabled'):
             from veil.brain.event_memory import EventMemory
-            self.events = EventMemory(memory, event_settings, model=self._call_experience_model,
+            self.events = EventMemory(memory, event_settings, model=self.model,
                                       sidecar=self.sidecar, budget=budget, cost_category=COST_CATEGORY,
                                       daily_cap=self._daily_cap)
             self.events.locked = self.sidecar.locked
@@ -132,7 +141,7 @@ class ExperienceMemory:
     def set_enabled(self, enabled):
         with self._lock:
             self.store.replace(self.switch_path, {'enabled': bool(enabled),
-                               'daily_budget_cny': str(self.settings['daily_budget_cny'])})
+                                  'daily_budget_cny': str(self._daily_cap())})
             return self.enabled()
 
     def set_daily_budget(self, amount):
@@ -148,7 +157,7 @@ class ExperienceMemory:
         return cap
 
     def _daily_cap(self):
-        return Decimal(str(self.settings['daily_budget_cny']))
+        return experience_cap(self.store, self.switch_path, Decimal(str(self.settings['daily_budget_cny'])))
 
     # --- scheduling ---------------------------------------------------------------------------
     def start(self):
@@ -931,72 +940,22 @@ class ExperienceMemory:
         return out
 
     def _request_cfg(self):
-        """Snapshot provider pricing without mutating its context limit."""
-        return replace(self.cfg, provider=dict(self.cfg.provider), max_output_tokens=MAX_OUTPUT_TOKENS)
-
-    def _call_experience_model(self, messages, **kwargs):
-        # Keep the selected model, without the chat turn's advanced request overrides.
-        if getattr(self.model, '__dict__', {}).get('raw') is not None:
-            kwargs['_purpose'] = COST_CATEGORY
-        return self.model(messages, **kwargs)
+        return request_config(self.cfg, 'peter', MAX_OUTPUT_TOKENS)
 
     def _request(self, messages, stage, thinking=None):
-        """One model call: (text, finish_reason, completion_tokens)."""
-        limit = int(self.cfg.provider.get('max_input_tokens') or 0)
-        if limit and estimate_request_tokens(messages) > limit:
-            raise UserError('经历整理请求超出当前模型的输入容量；聊天记录不受影响。')
-        if self.spent_today() + self._worst_for(messages) > self._daily_cap():
-            raise UserError('经历整理今天的花费上限不够再发一次请求；聊天记录不受影响。')
-        request_cfg = self._request_cfg()
         try:
-            reservation, amount = self.budget.reserve(
-                request_cfg, messages=messages, accounting=COST_ACCOUNTING,
-                category=COST_CATEGORY, category_daily=self._daily_cap)
-        except TypeError:
-            # Test fakes may implement the legacy Budget.reserve(cfg, ...) signature without messages=.
-            reservation, amount = self.budget.reserve(
-                request_cfg, accounting=COST_ACCOUNTING,
-                category=COST_CATEGORY, category_daily=self._daily_cap)
-        if callable(getattr(self.budget, 'mark_dispatched', None)):
-            self.budget.mark_dispatched(reservation)
-        try:
-            # Chat models accept plain replies; a cut-off retry may disable thinking.
-            result = self._call_experience_model(messages, max_tokens=MAX_OUTPUT_TOKENS, detail=True,
-                                                 **({'thinking': thinking} if thinking else {}))
-            output, prompt_tokens, completion_tokens, cached_tokens = result[:4]
-            finish = result[4] if len(result) > 4 else None
+            result = self.budget.request_model(
+                self._request_cfg(), self.model, messages, accounting=COST_ACCOUNTING, category=COST_CATEGORY,
+                category_daily=self._daily_cap, detail=True, **({'thinking': thinking} if thinking else {}))
+            return result[0], result[4] if len(result) > 4 else None, result[2]
+        except BudgetExceeded:
+            raise
         except Exception as exc:
-            from veil.core.agent_types import RequestNotSent
-            if isinstance(exc, RequestNotSent) and callable(getattr(self.budget, 'release_not_sent', None)):
-                self.budget.release_not_sent(reservation)
-            else:
-                self.budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-failed')
             self._record_failure(stage, 'request_failed', thinking=thinking or 'as_set', error=type(exc).__name__,
                                  detail=str(exc)[:300])
             if isinstance(exc, UserError):
                 raise
             raise RequestFailed('经历整理请求失败；聊天记录不受影响，稍后再试。') from exc
-        try:
-            self.budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens, cached_tokens,
-                               accounting=COST_ACCOUNTING, category=COST_CATEGORY)
-        except UserError:
-            self.budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-usage-invalid')
-        return output, finish, completion_tokens
-
-    def _worst_for(self, messages):
-        """The most one call with these messages may cost (as reserved), for this feature's own daily ceiling."""
-        request_cfg = self._request_cfg()
-        estimator = getattr(self.budget, 'estimate_reserve_amount', None)
-        if callable(estimator):
-            return estimator(request_cfg, messages=messages)
-        provider = request_cfg.provider
-        if provider.get('cny_per_call'):
-            return provider['cny_per_call']
-        from veil.core.facts import estimate_request_tokens, image_tokens_for_provider
-        est_in = min(int(provider['max_input_tokens']),
-                     max(0, estimate_request_tokens(messages, image_tokens=image_tokens_for_provider(provider))))
-        return (est_in * Decimal(str(provider['input_cny_per_million']))
-                + MAX_OUTPUT_TOKENS * Decimal(str(provider['output_cny_per_million']))) / Decimal(1_000_000)
 
     def _format_repair_messages(self, messages, output, expect):
         """Ticket 478: one bounded repair ask for a non-truncated reply with the wrong shape.
@@ -1012,6 +971,13 @@ class ExperienceMemory:
             if limit and estimate_request_tokens(parts) > limit:
                 parts.pop(-2)
         return parts
+
+    def _retry_unusable_reply(self, messages, stage):
+        try:
+            return self._request(messages, stage, thinking='disabled')
+        except BudgetExceeded as exc:
+            # The first request was paid; a refused retry must still back off this batch.
+            raise UserError('整理返回的内容不可用，剩余额度不足以重试；聊天记录不受影响。') from exc
 
     def _call_model(self, messages, stage='first', expect=('entries', 'updates')):
         """The reply text. Ticket 386: a reply cut off before it holds a JSON object (a thinking model that used the
@@ -1046,9 +1012,7 @@ class ExperienceMemory:
             if not self._retried and self._format_retried < 1:
                 self._format_retried += 1
                 repaired = self._format_repair_messages(messages, output, expect)
-                if self.spent_today() + self._worst_for(repaired) > self._daily_cap():
-                    raise UserError('经历整理格式修复未执行：今天的花费上限不够；聊天记录不受影响。')
-                output, finish, used = self._request(repaired, stage, thinking='disabled')
+                output, finish, used = self._retry_unusable_reply(repaired, stage)
                 if usable(output):
                     return output
                 self._record_failure(stage, 'unreadable', thinking='disabled', format_retried=1,
@@ -1056,10 +1020,8 @@ class ExperienceMemory:
                                      output=output if isinstance(output, str) else '')
                 raise UserError('经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
             return output
-        if self.spent_today() + self._worst_for(messages) > self._daily_cap():
-            raise UserError('经历整理被截断：思考用完了字数，今天的花费上限不够再试一次；聊天记录不受影响。')
         self._retried += 1
-        output, finish, used = self._request(messages, stage, thinking='disabled')
+        output, finish, used = self._retry_unusable_reply(messages, stage)
         if usable(output):
             return output
         self._record_failure(stage, 'cut_off' if finish == 'length' else 'unreadable', thinking='disabled',
@@ -1373,15 +1335,7 @@ class ExperienceMemory:
         candidates.sort(key=lambda c: c.get('written') or '', reverse=True)
         candidates = self._fit_candidates(candidates, build)
         messages = build(candidates)
-        cap = self._daily_cap()
-        worst = self._worst_for(messages)
-        self._worst, self._retried, self._format_retried = worst, 0, 0
-        if self.spent_today() + worst > cap:
-            # Lan's daily ceiling for this feature: nothing is sent, the chat waits for tomorrow, one line per day.
-            today = self.budget.clock()[:10]
-            if not any(e.get('kind') == 'budget' and str(e.get('time', ''))[:10] == today for e in events):
-                self.store.append(self.path, {'kind': 'budget', 'time': self.budget.clock(), 'cap': str(cap)})
-            return 'budget'
+        self._retried, self._format_retried = 0, 0
         complete = [item for item in batch
                     if int(item.get('chunk') or 0) == int(item.get('chunks') or 1) - 1]
         if complete:
@@ -1421,7 +1375,7 @@ class ExperienceMemory:
             for number, item in enumerate(flagged):
                 item['ref'] = f'd{number}'
             pending, tries = flagged, 0
-            while pending and tries < LOOKS and self.spent_today() + worst <= cap:
+            while pending and tries < LOOKS:
                 tries += 1
                 try:
                     fixed = self._fix(pending)
@@ -1520,6 +1474,12 @@ class ExperienceMemory:
                 written += self._save_entry(
                     entry, span, self._chat_source(batch, entry.get('messages')),
                     source_key, int(entry.get('entry_index', number))) is not None
+        except BudgetExceeded:
+            today = self.budget.clock()[:10]
+            if not any(e.get('kind') == 'budget' and str(e.get('time', ''))[:10] == today for e in events):
+                self.store.append(self.path, {'kind': 'budget', 'time': self.budget.clock(),
+                                              'cap': str(self._daily_cap())})
+            return 'budget'
         except Exception as exc:
             self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                           'detail': str(exc)[:300] if isinstance(exc, UserError) else '',
@@ -1632,5 +1592,5 @@ class ExperienceMemory:
                 'recovery': self.recovery_summary(),
                 'pending_chars': sum(len(item['text']) for item in pending),
                 'min_chars': self.settings['min_chars'], 'spent_today': spent,
-                'daily_budget_cny': format_cny(self.settings['daily_budget_cny']),
+            'daily_budget_cny': format_cny(self._daily_cap()),
                 'entries': sum(1 for e in events if e.get('kind') == 'entry')}

@@ -29,15 +29,34 @@ class QueryEmbedder:
         self._client_lock = threading.Lock()
         self._usage = local()
 
+    @classmethod
+    def configured(cls, cfg, *, timeout=20):
+        key = cls._key(cfg)
+        client = cls(cfg.memory['base_url'], cfg.memory['model'], key, timeout=timeout)
+        client._cfg = cfg
+        return client
+
+    @staticmethod
+    def _key(cfg):
+        from dotenv import dotenv_values
+        from veil.core.runtime_env import env_file
+        key = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig').get('EMBED_API_KEY')
+        if not key or not key.strip():
+            raise RequestNotSent('missing EMBED_API_KEY')
+        return key.strip()
+
     @property
     def usage_tokens(self):
         return getattr(self._usage, 'tokens', None)
 
     def _ensure_client(self):
-        if self._client is not None:
-            return self._client
         with self._client_lock:
+            key = self._key(self._cfg) if hasattr(self, '_cfg') else self.api_key
+            if self._client is not None and key != self.api_key:
+                self._client = self._client.with_options(api_key=key)
+                self.api_key = key
             if self._client is None:
+                self.api_key = key
                 try:
                     from openai import OpenAI
                     self._client = OpenAI(api_key=self.api_key, base_url=self.base_url,
@@ -45,7 +64,7 @@ class QueryEmbedder:
                                           http_client=connection_pool(self.timeout, self.keepalive_seconds))
                 except Exception as exc:
                     raise RequestNotSent('Embedding client could not start.') from exc
-        return self._client
+            return self._client
 
     def embed(self, text):
         self._usage.tokens = None

@@ -642,7 +642,7 @@ class AutonomyController:
         wake_id = active['started_at']
         if (pending is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id)
                 and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id)):
-            pending.release_unsent_autonomy_grant(wake_id)
+            pending.release_unsent_budget_grant(wake_id)
         projected_tools = {}
         for index, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
             if row.get('autonomy_run_id') != active['started_at']:
@@ -662,7 +662,7 @@ class AutonomyController:
                 item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
         tools = list(projected_tools.values())
         for item in tools:
-            if item['state'] == '进行中':
+            if item['state'] in ('进行中', '结果不确定'):
                 item['state'] = '结果未确认'
         files = lab_files_changed(tools, self.chat.canonical_tool_name)
         events = self.chat.store.read('costs.jsonl')
@@ -749,11 +749,10 @@ class AutonomyController:
         return text
 
     def _today(self, stamp=None):
-        return (stamp or datetime.now().astimezone()).date().isoformat()
+        return stamp.date().isoformat() if stamp else self.chat.budget.clock()[:10]
 
     def _eligible_count(self, day=None):
-        day = day or self._today()
-        return sum(1 for row in self.rows if row['started_at'][:10] == day)
+        return self.activity.wake_count(self.rows, day or self._today())
 
     def next_wake(self):
         return self._next_wake_details()[0]
@@ -1101,7 +1100,7 @@ class AutonomyController:
                 should_yield=self.should_yield, approval=self._capture_approval))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
-                grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield, wake_id=started_at)
+                grant = pending_approvals.take_next_budget_grant(self.should_yield, wake_id=started_at)
             if grant:
                 delivery.enter_context(self.chat.budget.granted(grant))
             self.chat.autonomy_run_budget = self.activity.wake_budget(
@@ -1186,7 +1185,7 @@ class AutonomyController:
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
                 record['cost_cny'] = str(cost)
                 if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
-                    pending_approvals.release_unsent_autonomy_grant(started_at)
+                    pending_approvals.release_unsent_budget_grant(started_at)
                 # Ticket 152: which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
@@ -1241,7 +1240,7 @@ class GlanceController:
         self.minimum = int(self.config.get('min_interval_minutes', 15))
         self.maximum = int(self.config.get('max_interval_minutes', 40))
         self.idle_seconds_limit = int(self.config.get('idle_seconds', 300))
-        self.max_steps = min(int(self.config.get('max_steps', 4)), 4)
+        self.max_steps = int(self.config.get('max_steps', 4))
         self.activity.bind(chat)
         chat.budget.glance_daily = self.config.get('daily_budget_cny', Decimal('1'))
         self.last_path = f'{chat.cfg.id}/glance-last.json'
@@ -1312,7 +1311,7 @@ class GlanceController:
         self._budget_checked_at = 0.0
 
     def _budget_available(self):
-        today, cap = datetime.now().astimezone().date().isoformat(), self.chat.budget.glance_daily
+        today, cap = self.chat.budget.clock()[:10], self.chat.budget.glance_daily
         if today == self._budget_day and cap == self._budget_cap and time.monotonic() - self._budget_checked_at < 30:
             return today, self._budget_available_cache
         spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
@@ -1325,7 +1324,8 @@ class GlanceController:
                 spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
         self._budget_day, self._budget_cap = today, cap
         self._budget_checked_at = time.monotonic()
-        self._budget_available_cache = spent + pending < cap
+        grant = self.chat.pending_approvals.next_budget_grant('glance') if spent + pending >= cap else None
+        self._budget_available_cache = spent + pending < cap + (Decimal(grant['amount_cny']) if grant else 0)
         return today, self._budget_available_cache
 
     def due(self):

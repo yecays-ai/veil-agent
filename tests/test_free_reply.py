@@ -435,7 +435,7 @@ class FreeReplyTests(unittest.TestCase):
     def test_reply_later_cap_does_not_starve_a_paused_turn(self):
         router = Mock()
         router.claim_due_paused_task.return_value = {'id': 'paused'}
-        chat = SimpleNamespace(claim_due_reply_later=lambda: {'daily_cap': '2026-12-10'}, model_router=router)
+        chat = SimpleNamespace(claim_due_reply_later=lambda: {'daily_cap': '2026-12-10'}, paused_tasks=router)
         self.assertEqual('scheduled_notice', settings_notices.claim_due_scheduled_work(chat)[0])
         self.assertEqual(('paused_task_resume', {'id': 'paused'}), settings_notices.claim_due_scheduled_work(chat))
 

@@ -26,6 +26,7 @@ PROMPT_MODULES = (
     'veil/server/chat_timeline.py',
     'veil/server/chat_translation.py',
     'veil/autonomy/autonomy.py',
+    'veil/autonomy/long_tasks.py',
     'veil/persona/background.py',
     'veil/life/calendar_agreements.py',
     'veil/brain/experience_memory.py',
