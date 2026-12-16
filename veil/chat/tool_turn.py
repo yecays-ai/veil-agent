@@ -217,8 +217,15 @@ class ToolTurn:
         self.take_snapshot(model_messages, offered)
         return model_messages, sent_bytes
 
+    def interrupt_at_output_limit(self):
+        if not self.autonomy:
+            self.chat.investigation.interrupt('output_limit', self.request_id, self.checkpoint_resuming)
+            self.checkpoint_interrupted = True
+
     def report_continuation_failure(self, reason):
         chat = self.chat
+        if not self.checkpoint_interrupted:
+            self.interrupt_at_output_limit()
         chat.tool_stop_reason = reason
         chat.output(ChatOutput(reason, request_id=self.request_id, is_error=True))
         return self.continuation_prefix
@@ -469,6 +476,7 @@ class ToolTurn:
                     'tool_count': len(message.tool_calls)})
                 chat.output('This step was too long, so no tool ran; the request is being shortened for one retry.')
                 return True
+        self.interrupt_at_output_limit()
         chat.tool_stop_reason = self.final
         chat.output(self.final)
         return False
@@ -504,6 +512,7 @@ class ToolTurn:
                     'prompt_tokens': prompt, 'completion_tokens': completion})
                 return True
         chat.tool_stop_reason = '模型回复达到输出上限，结果不完整。'
+        self.interrupt_at_output_limit()
         if not self.autonomy:
             chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
         else:
@@ -682,6 +691,9 @@ class ToolTurn:
         try:
             assistant_record = message.model_dump(exclude_none=True)
             copy_reasoning(assistant_record, message, reasoning_field_for(chat.cfg.provider))
+            if not self.autonomy and step + 1 == self.max_steps - 1:
+                self.loop_messages.append({'role': 'system', 'content':
+                    'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.'})
             self.loop_messages.append(assistant_record)
             next_offered = (None if step + 1 == self.max_steps - 1
                             else chat.tool_schemas())

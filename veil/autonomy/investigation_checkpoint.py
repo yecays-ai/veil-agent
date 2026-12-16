@@ -20,7 +20,7 @@ MAX_WORK_CONFIRMED = 6
 MAX_WORK_UNCONFIRMED = 4
 MAX_WORK_FAILED = 3
 MAX_WORK_GOAL_CHARS = 300
-INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
+INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'output_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
 
 
 def _parse_time(value):

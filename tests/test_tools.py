@@ -1095,7 +1095,19 @@ max_result_bytes = 200
         tools.invoke.return_value = ('hello', '成功', 'one.txt')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        self.assertEqual(chat.send('read it'), 'The file says hello.')
+        from veil.chat.tool_turn import ToolTurn
+        execute = ToolTurn._execute_tool_calls
+        hint = 'Tool steps are finished.'
+
+        def check_preflight(turn, step, message, offered):
+            self.assertTrue(any(row['content'].startswith(hint) for row in turn.loop_messages
+                                if row['role'] == 'system' and isinstance(row['content'], str)))
+            return execute(turn, step, message, offered)
+
+        with patch.object(ToolTurn, '_execute_tool_calls', check_preflight):
+            self.assertEqual(chat.send('read it'), 'The file says hello.')
+        self.assertEqual(sum(1 for row in model.call_args_list[1].args[0]
+                             if isinstance(row.get('content'), str) and row['content'].startswith(hint)), 1)
         self.assertEqual(model.call_count, 2)
         self.assertIsNotNone(model.call_args_list[0].kwargs['tools'])
         self.assertIsNone(model.call_args_list[1].kwargs['tools'])
@@ -1104,6 +1116,58 @@ max_result_bytes = 200
         self.assertEqual(len([row for row in costs if row['type'] == 'dispatch']), 2)
         self.assertEqual(len([row for row in costs if row['type'] == 'settle'
                               and row.get('accounting') != 'request-not-sent']), 2)
+
+    def test_final_truncated_reply_keeps_confirmed_tool_evidence_resumable(self):
+        self.cfg.tools['max_steps'] = 2
+        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
+        final = self.message(content='The file says')
+        model = Mock(side_effect=[(first, 100, 20, 0), (final, 130, 20, 0, 'length')])
+        tools = Mock()
+        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
+        tools.capability_event = None
+        tools.invoke.return_value = ('hello', '成功', 'one.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
+
+        self.assertEqual(chat.send('read it'), 'The file says')
+        checkpoint = chat.investigation.read()
+        self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'output_limit'))
+        self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
+        tools.invoke.assert_called_once()
+
+    def test_truncated_tool_retry_preserves_checkpoint_and_does_not_write(self):
+        self.cfg.tools['max_steps'] = 5
+        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
+        partial = self.message([self.tool_call('write_file', '{"path":"two.txt"', 'broken')])
+        model = Mock(side_effect=[(first, 100, 20, 0), (partial, 130, 20, 0, 'length'),
+                                 (partial, 130, 20, 0, 'length')])
+        tools = Mock(tools=[SimpleNamespace(name=name, description=name, inputSchema={})
+                            for name in ('read_text_file', 'write_file')], capability_event=None)
+        tools.invoke.return_value = ('hello', '成功', 'one.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+
+        self.assertIn('this step did not run', chat.send('Read then write.'))
+        checkpoint = chat.investigation.read()
+        self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'output_limit'))
+        self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
+        self.assertIsNotNone(model.call_args.kwargs['tools'])
+        tools.invoke.assert_called_once()
+
+    def test_failed_truncated_text_continuation_preserves_checkpoint_and_prefix(self):
+        self.cfg.tools['max_steps'] = 5
+        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
+        partial = self.message(content='The file says')
+        model = Mock(side_effect=[(first, 100, 20, 0), (partial, 130, 20, 0, 'length'),
+                                 ConnectionError('Provider unreachable')])
+        tools = Mock(tools=[SimpleNamespace(name='read_text_file', description='Read', inputSchema={})],
+                     capability_event=None)
+        tools.invoke.return_value = ('hello', '成功', 'one.txt')
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+
+        self.assertEqual(chat.send('Read it.'), 'The file says')
+        checkpoint = chat.investigation.read()
+        self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'output_limit'))
+        self.assertIn('hello', checkpoint['evidence'][0]['evidence'])
+        tools.invoke.assert_called_once()
 
     def test_budget_exhaustion_refuses_tool_before_side_effect(self):
         self.cfg.name = 'Mira'
@@ -1229,10 +1293,14 @@ max_result_bytes = 200
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
         self.assertEqual(chat.send('read preview'), 'The preview text was read.')
-        forwarded = model.call_args_list[1].args[0][-1]['content']
+        request = model.call_args_list[1].args[0]
+        forwarded = next(message['content'] for message in request
+                         if message.get('role') == 'tool' and message.get('tool_call_id') == 'preview')
+        self.assertTrue(any(row['role'] == 'system' and 'Tool steps are finished' in row['content']
+                            for row in request))
         self.assertIn('Screenshot was not sent to the model', forwarded)
         self.assertNotIn('Screenshot captured: yes.', forwarded)
-        self.assertIn('结果已截断', forwarded)
+        self.assertRegex(forwarded, '结果已截断|工具结果已缩短')
 
     def test_eight_large_results_mask_older_results_and_keep_latest_before_send(self):
         self.cfg.tools['max_steps'] = 12

@@ -214,6 +214,16 @@ class ParallelSubagentTests(unittest.TestCase):
         chat = Chat(cfg, store, budget, model, tools=ToolSet(files, native),
                     approval=no_approval, output=lambda *_: None)
         subs = chat.user_notices.subagents
+        publish_stop_receipt = threading.Event()
+        notify = subs._notify
+
+        def notify_after_owner_turn(data):
+            # A fast receipt can otherwise be consumed by the stop reply itself.
+            if data['label'] == 'research' and data['status'] == 'stopped':
+                publish_stop_receipt.wait(timeout=12)
+            notify(data)
+
+        subs._notify = notify_after_owner_turn
         try:
             # 1. Dispatch both subagents in parallel in one owner turn.
             main_planned.append([
@@ -245,6 +255,7 @@ class ParallelSubagentTests(unittest.TestCase):
             # 3. Stop ONLY the research subagent -> its process tree terminates, fix-project stays running.
             main_planned.append([_call('subagent', {'action': 'stop', 'subagent_id': sub_ids['research']}, 'm3')])
             chat.send('Stop the research subagent.')
+            publish_stop_receipt.set()
             _wait(lambda: subs._record(sub_ids['research'])['status'] == 'stopped')
             _wait(lambda: _process_exited(int((project / 'research.pid').read_text(encoding='utf-8'))))
             self.assertEqual(subs._record(sub_ids['fix'])['status'], 'running')
@@ -290,6 +301,7 @@ class ParallelSubagentTests(unittest.TestCase):
             self.assertGreaterEqual(budget.totals()[0], sub_spend)
             no_approval.assert_not_called()
         finally:
+            publish_stop_receipt.set()
             release_fix.set()
             subs.stop_all()
             _wait(lambda: not subs.active)
