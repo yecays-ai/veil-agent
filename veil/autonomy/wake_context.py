@@ -186,4 +186,7 @@ def presence_text(controller, chat_rows, stamp):
 
 def routes_cooling(chat):
     router = getattr(chat, 'model_router', None)
-    return bool(router and router.all_routes_cooling(chat, 'autonomy') is True)
+    try:
+        return bool(router and router.all_routes_cooling(chat, 'autonomy') is True)
+    except UserError:
+        return True  # Keep the due alarm pending while routing state is unreadable.

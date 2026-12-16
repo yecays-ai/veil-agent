@@ -3,7 +3,6 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 from veil.autonomy.autonomy import AutonomyController
@@ -179,8 +178,24 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
                                               target={'activity': 'autonomy'})
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
-        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: True), 0)
-        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False), 1)
+        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: True), (None, 0))
+        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False), (item['id'], 1))
+
+    def test_stopping_after_claim_before_dispatch_restores_the_grant(self):
+        item = self.chat.pending_approvals.add('Wake budget', kind='budget', amount_cny='1',
+                                              target={'activity': 'autonomy'})
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+
+        def stopped_before_dispatch(*args, **kwargs):
+            reservation = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')
+            self.budget.release_not_sent(reservation[0])
+            self.chat.autonomy_interrupted = True
+            return ''
+
+        self.chat.send = stopped_before_dispatch
+        self.controller.run()
+        self.assertEqual(Decimal(self.controller.rows[-1]['cost_cny']), 0)
+        self.assertEqual(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'), 1)
 
     def test_unscoped_denial_receipt_is_system_event_and_never_grants(self):
         from veil.server.settings_notices import deliver

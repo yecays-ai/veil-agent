@@ -476,7 +476,11 @@ class ToolTurn:
     def _continue_truncated_text(self, step, message, prompt, completion):
         chat = self.chat
         content = message.content or ''
-        if (content.strip() or self.autonomy) and not self.output_recovered and step + 1 < self.max_steps:
+        provider = self.active_cfg.provider
+        short_wake_receipt = (self.autonomy and not chat.glance_mode
+                              and provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+                              and bool(getattr(message, reasoning_field_for(provider), None)))
+        if (content.strip() or short_wake_receipt) and not self.output_recovered and step + 1 < self.max_steps:
             try:
                 self.next_reservation, self.next_cfg = self.reserve_next_step(self.loop_messages, step, text_only=True)
             except BudgetExceeded:

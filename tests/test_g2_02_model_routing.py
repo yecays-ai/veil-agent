@@ -261,9 +261,13 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), 3)
 
     def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash'), encoding='utf-8')
+
         def primary(request):
             if len(harness.calls) == 1:
-                cut = _completion_json('fake-primary')
+                cut = _completion_json('deepseek-flash')
+                cut['choices'][0]['message']['reasoning_content'] = 'Internal work cut off.'
                 cut['choices'][0]['finish_reason'] = 'length'
                 return httpx.Response(200, json=cut)
             self.assertIsNone(request['tools'])
@@ -271,15 +275,34 @@ class G202ModelRoutingTests(unittest.TestCase):
             return httpx.Response(429, json={'error': {'message': 'rate limited'}})
 
         harness = FakeProviderHarness({
-            'fake-primary': primary,
+            'deepseek-flash': primary,
             'fake-backup': lambda _: self.fail('A short receipt must not try the backup provider.'),
         })
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             with self.assertRaises(RequestFailed):
                 chat.send('Check what can be done.', autonomy=True)
-        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-primary'])
+        self.assertEqual([call['model'] for call in harness.calls], ['deepseek-flash', 'deepseek-flash'])
         self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
+
+    def test_glance_truncation_does_not_send_a_second_request(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash'), encoding='utf-8')
+
+        def primary(_):
+            if harness.calls and len(harness.calls) > 1:
+                self.fail('A glance must not send an additional request to recover an empty reply.')
+            cut = _completion_json('deepseek-flash')
+            cut['choices'][0]['message']['reasoning_content'] = 'No visible reply.'
+            cut['choices'][0]['finish_reason'] = 'length'
+            return httpx.Response(200, json=cut)
+
+        harness = FakeProviderHarness({'deepseek-flash': primary})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        chat.glance_mode = True
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            chat.send('Take a look.', autonomy=True)
+        self.assertEqual(len(harness.calls), 1)
 
     def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
@@ -792,6 +815,25 @@ class G202ModelRoutingTests(unittest.TestCase):
         calls_before_cancel = len(harness.calls)
         settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
+
+    def test_resumed_autonomy_charges_the_same_wake(self):
+        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(
+            200, json=_completion_json('fake-primary', 'Finished.'))})
+        _, store, budget, chat, _ = self._make_chat(harness)
+        wake_id = 'wake-original'
+        with chat.background_turn(wake_id):
+            chat.model_router.save_paused_task(
+                chat, role='autonomy', autonomy=True, request_id='original-request',
+                goal='Finish the note', input_text='Finish the note', completed_results=[],
+                failure_reason='retry after cooldown',
+            )
+        task = chat.model_router.paused_task()
+        self.assertEqual(task['autonomy_run_id'], wake_id)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            settings_notices.paused_task_due(chat, task, lambda *_: None)
+        self.assertEqual(len(harness.calls), 1)
+        self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
+        self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), 0)
 
     def test_recalled_message_is_not_resent_when_model_recovers(self):
         from veil.core.veil_agent import ActivityState

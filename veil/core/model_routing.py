@@ -775,6 +775,8 @@ class ModelRouter:
         chat.budget.totals()
 
         ordered = self._ordered_candidates(chat, role, active_candidate_id=active_candidate_id)
+        if short_receipt:
+            ordered = [candidate for candidate in ordered if candidate['id'] == active_candidate_id]
         has_real_models = self._should_check_key(chat)
         total_attempts = 0
         unused_reservation = initial_reservation

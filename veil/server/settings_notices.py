@@ -883,7 +883,7 @@ def paused_task_due(chat, task, output, *, runner=None):
                     run_id, on_message=output, gate=runner.hub.cond if runner else None,
                     is_composing=runner.hub.is_user_composing if runner else None,
                     should_yield=runner.should_yield if runner else None):
-                with chat.budget.autonomous(chat.cfg.id):
+                with chat.budget.autonomous(chat.cfg.id, wake_id=run_id):
                     chat.send(
                         task.get('input_text') or task.get('goal') or 'continue',
                         autonomy=True, persist_user=False,

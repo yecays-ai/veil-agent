@@ -285,6 +285,12 @@ class Budget:
             self.local.autonomy, self.local.category, self.local.wake_id = previous
 
     @synchronized
+    def wake_dispatched(self, character, wake_id):
+        rows = self.store.read_incremental('costs.jsonl')
+        requests = {row['id'] for row in rows if row.get('type') == 'reserve'
+                    and row.get('wake_id') == wake_id and row.get('character') == character}
+        return any(row.get('type') == 'dispatch' and row['id'] in requests for row in rows)
+
     def wake_cost(self, character, wake_id):
         rows = self.store.read_incremental('costs.jsonl')
         attempts = {row['id']: Decimal(row['amount']) for row in rows

@@ -348,8 +348,19 @@ class PendingApprovals:
                         break
                     amount = self.take_budget_grant(row['id'], activity='autonomy')
                     if amount is not None:
-                        return amount
-            return Decimal(0)
+                        return row['id'], amount
+            return None, Decimal(0)
+
+    def release_unsent_autonomy_grant(self, item_id):
+        with self.lock:
+            data = self._read()
+            for item in data['items']:
+                if (item.get('id') == item_id and item.get('kind') == 'budget'
+                        and item.get('status') == approvals.STATUS_APPROVED and not item.get('revoked')
+                        and item.get('grant_used_at') and (item.get('target') or {}).get('activity') == 'autonomy'):
+                    item.update(grant_used_at='', uses_left=1)
+                    self._write(data)
+                    return
 
     def take_budget_grant(self, item_id, *, activity=None):
         """Consume an approved budget grant for this exact request ID and activity (today only)."""
