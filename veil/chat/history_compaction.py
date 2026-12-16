@@ -130,7 +130,7 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         'created_at': now(),
     }
     try:
-        cfg = request_config(chat.cfg, 'background', SUMMARY_MAX_TOKENS)
+        cfg = request_config(chat.cfg, 'background', SUMMARY_MAX_TOKENS, ceiling=True)
         reply, _, _, _, finish, *_ = chat.budget.request_model(
             cfg, background, messages, category='history_compaction', accounting='history-compaction',
             role='background', detail=True)

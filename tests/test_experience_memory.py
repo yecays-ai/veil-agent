@@ -14,7 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from tests.timeline_support import without_time
-from veil.core.agent_types import UserError
+from veil.core.agent_types import BudgetExceeded, UserError
 import test_native_memory
 from veil.chat.chat_search import search_chat
 from veil.brain.experience_memory import COST_CATEGORY, ExperienceMemory, load_settings
@@ -671,6 +671,18 @@ class WritingTests(Fixture):
                          [('first', 'cut_off', 'length', 3000)])
         self.assertEqual(self.feature.status()['last']['retried_without_thinking'], 1)
 
+    def test_paid_malformed_reply_backs_off_when_repair_is_refused(self):
+        self.add(long_talk(DAY1))
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        request = Mock(side_effect=[('unusable', 'stop', 12), BudgetExceeded('no repair budget')])
+        with mock.patch.object(self.feature, '_request', request):
+            with self.assertRaises(UserError):
+                self.feature.run_if_due()
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(self.feature.status()['last']['kind'], 'error')
+        self.assertEqual(self.feature.retry_at().isoformat(), f'{DAY1}T12:30:00+08:00')
+        self.assertEqual(self.ombre.items, {})
+
     def test_format_repair_drops_the_invalid_reply_if_it_would_exceed_the_model_limit(self):
         from veil.core.facts import estimate_request_tokens
 
@@ -779,6 +791,16 @@ class WritingTests(Fixture):
 
 
 class ControlTests(Fixture):
+    def test_zero_cap_stays_closed_after_unreadable_state_and_toggle(self):
+        self.feature.set_daily_budget(0)
+        self.feature.set_enabled(False)
+        self.assertEqual(self.feature._daily_cap(), 0)
+        path = self.store.root / self.feature.switch_path
+        path.write_text('{', encoding='utf-8')
+        self.assertEqual(self.feature._daily_cap(), 0)
+        self.feature.set_enabled(True)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['daily_budget_cny'], '0')
+
     def test_daily_budget_persists_across_switch_and_restart(self):
         self.assertEqual(self.feature.set_daily_budget('0.25'), Decimal('0.25'))
         self.feature.set_enabled(False)

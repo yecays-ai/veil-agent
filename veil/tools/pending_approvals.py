@@ -16,6 +16,7 @@ KEEP_DAYS = 7
 TTL_HOURS = 24
 MAX_PROMPT = 600
 MAX_ITEMS = 200
+_MODEL_GRANT_PROCESS = f"model:{uuid.uuid4().hex}:"
 
 
 def _now():
@@ -360,15 +361,37 @@ class PendingApprovals:
     @contextmanager
     def grant_for_turn(self, budget, activity):
         approved = self.next_budget_grant(activity)
-        claim_id = uuid.uuid4().hex
+        claim_id = _MODEL_GRANT_PROCESS + uuid.uuid4().hex
         if not approved or not (amount := self.take_budget_grant(approved['id'], activity=activity, wake_id=claim_id)):
             yield
             return
-        with budget.granted(amount) as dispatched:
+        with budget.granted(amount, claim_id=claim_id) as dispatched:
             try:
                 yield
             finally:
                 self.release_unsent_budget_grant(claim_id, activity, dispatched)
+
+    def recover_model_grants(self, budget):
+        with self.lock:
+            data = self._read()
+            previous = [item for item in data['items']
+                        if (claim := str(item.get('grant_wake_id') or '')).startswith('model:')
+                        and not claim.startswith(_MODEL_GRANT_PROCESS) and item.get('grant_used_at')
+                        and item.get('kind') == 'budget' and not item.get('revoked')
+                        and item.get('status') == approvals.STATUS_APPROVED
+                        and not approvals.is_expired(item.get('expires_at'), _now(), same_day_of=item.get('decided_at'))]
+            if not previous:
+                return
+            try:
+                sent = budget.sent_model_grant_claims()
+            except UserError:
+                return  # An unverified ledger cannot prove that a claim was never used.
+            unused = [item for item in previous if item['grant_wake_id'] not in sent]
+            for item in unused:
+                item.pop('grant_wake_id', None)
+                item.update(grant_used_at='', uses_left=1)
+            if unused:
+                self._write(data)
 
     def _claimed_budget_grant(self, data, wake_id, activity='autonomy'):
         return next((item for item in data['items']

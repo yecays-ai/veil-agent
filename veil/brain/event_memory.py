@@ -925,7 +925,7 @@ class EventMemory(EventStory):
         return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
 
     def _event_model(self, messages, accounting, default):
-        cfg = request_config(self.cfg, 'peter', default)
+        cfg = request_config(self.cfg, 'peter', default, ceiling=True)
         provider = cfg.provider
         options = {}
         if (accounting == 'event-story' and provider.get('model') == 'deepseek-flash'

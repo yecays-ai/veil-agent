@@ -524,7 +524,7 @@ class _EmbeddingMeter:
             vector = method(text) if callable(method) else self._inner(text)
         except RequestNotSent:
             raise
-        except Exception:
+        except BaseException:
             # The provider may have accepted the request before the failure returned.
             self.tokens.append(ceiling)
             self.remaining -= ceiling

@@ -10,7 +10,7 @@ from veil.system.ledger_recovery import Store
 
 def _translator(tmp_path):
     budget = Budget(Store(tmp_path / "data"))
-    return budget, lambda text: translate_bubble(text, tmp_path)
+    return budget, lambda text: translate_bubble(text, tmp_path, budget.store.root)
 
 
 def test_translation_requires_explicit_configuration(tmp_path):
@@ -104,6 +104,23 @@ def test_provider_refusal_is_shown_without_trying_another_service(tmp_path):
             "code": "translation_provider_refused", "status": 402})
         connect.assert_called_once_with("api.siliconflow.cn", timeout=7)
         conn.request.assert_called_once()
+
+
+class TranslationBudgetGuardTests(TestCase):
+    def test_unverified_ledger_blocks_fresh_translation_without_creating_spend(self):
+        from tempfile import TemporaryDirectory
+        from veil.system.ledger_recovery import mark_unverified
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            budget, translate = _translator(root)
+            (root / ".env").write_text("VEIL_TRANSLATION_SILICONFLOW_KEY=fake-frozen-key\n")
+            mark_unverified(budget.store.root, "fixture", 1, "pending.jsonl")
+            with patch("veil.server.chat_translation.http.client.HTTPSConnection") as connect:
+                self.assertEqual(translate("Translate this fresh bubble."), (429, {
+                    "code": "translation_budget_blocked", "error": "translation budget blocked"}))
+                connect.assert_not_called()
+            self.assertEqual(budget.store.read_incremental("costs.jsonl"), [])
 
 
 def test_translation_uses_its_own_service_outside_the_chat_budget(tmp_path):

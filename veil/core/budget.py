@@ -170,7 +170,12 @@ ESTIMATE_ACCOUNTINGS = frozenset({'embedding-estimate', 'ombre-model-estimate', 
                                   'short-term-notes-extraction', 'workbench-estimate'})
 # Old workbench ledger rows can still be open on upgrade; no runtime uses this accounting now.
 
+NOT_SENT_ACCOUNTINGS = frozenset({'interrupted-not-sent', 'preflight-cancelled', 'embedding-not-sent', 'request-not-sent'})
 MAX_RUN_BUDGET_REQUEST = Decimal('50')  # sanity bound on a single ask; the real limit is Lan's yes on the card
+
+
+class UsageUnavailable(UserError):
+    """Provider usage is invalid, independently of the health of the ledger."""
 
 
 class Budget:
@@ -243,11 +248,14 @@ class Budget:
         self._glance_daily = Decimal(str(value))
 
     @contextmanager
-    def granted(self, amount):
+    def granted(self, amount, *, claim_id=None):
         """One Lan-approved activity allowance: active only inside this run, never persisted."""
         previous = getattr(self.local, 'grant', None)
         dispatched = previous[2] if previous else set()
-        self.local.grant = self.clock()[:10], max(self.current_grant(), Decimal(str(amount))), dispatched
+        self.local.grant = (
+            self.clock()[:10], max(self.current_grant(), Decimal(str(amount))), dispatched,
+            claim_id or (previous[3] if previous else None),
+        )
         try:
             yield dispatched
         finally:
@@ -634,8 +642,12 @@ class Budget:
         the reserved upper bound as spend. Without this marker the request never left the machine,
         so recovery releases the reservation."""
         try:
-            self.store.append('costs.jsonl', {'type': 'dispatch', 'id': request_id})
-            if grant := getattr(self.local, 'grant', None):
+            grant = getattr(self.local, 'grant', None)
+            event = {'type': 'dispatch', 'id': request_id}
+            if grant and grant[3]:
+                event['grant_claim'] = grant[3]
+            self.store.append('costs.jsonl', event)
+            if grant:
                 grant[2].add(request_id)
         except Exception:
             self.release_not_sent(request_id)
@@ -654,6 +666,23 @@ class Budget:
         if grant := getattr(self.local, 'grant', None):
             grant[2].discard(request_id)
         return True
+
+    @synchronized
+    def sent_model_grant_claims(self):
+        self._require_verified()
+        self.totals()
+        rows = self.store.read_incremental('costs.jsonl')
+        unsent = {row['id'] for row in rows if row.get('type') == 'settle'
+                  and row.get('accounting') in NOT_SENT_ACCOUNTINGS}
+        return {row['grant_claim'] for row in rows if row.get('type') == 'dispatch'
+                and row.get('grant_claim') and row['id'] not in unsent}
+
+    @synchronized
+    def settle_interrupted(self, request_id):
+        rows = self.store.read_incremental('costs.jsonl')
+        if any(row.get('type') == 'dispatch' and row.get('id') == request_id for row in rows):
+            return self.settle_upper_bound(request_id)
+        return self.release_not_sent(request_id)
 
     @synchronized
     def recover_interrupted(self):
@@ -760,21 +789,27 @@ class Budget:
         except BaseException:
             self.settle_upper_bound(request_id, accounting=accounting + '-usage-unknown')
             raise
-        self.settle_response(request_id, cfg, response, accounting=accounting)
+        self.settle_response(request_id, cfg, response, accounting=accounting, accept_unknown_usage=True)
         return response
 
     def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None,
-                        previous_usage=(None, None)):
+                        previous_usage=(None, None), accept_unknown_usage=False):
         try:
             _, prompt, completion, cached, *_ = response
-            previous_tokens, previous_bytes = previous_usage
-            status = (usage_status_for(prompt, input_bytes, previous_tokens=previous_tokens,
-                                       previous_bytes=previous_bytes) if input_bytes else None)
-            return self.settle(request_id, cfg, prompt, completion, cached, input_bytes=input_bytes,
-                               accounting=accounting, tolerate_over_bound=True, usage_status=status)
-        except Exception:
+        except (TypeError, ValueError):
             self.settle_upper_bound(request_id)
             raise
+        previous_tokens, previous_bytes = previous_usage
+        status = (usage_status_for(prompt, input_bytes, previous_tokens=previous_tokens,
+                                   previous_bytes=previous_bytes) if input_bytes else None)
+        try:
+            return self.settle(request_id, cfg, prompt, completion, cached, input_bytes=input_bytes,
+                               accounting=accounting, tolerate_over_bound=True, usage_status=status)
+        except UsageUnavailable:
+            result = self.settle_upper_bound(request_id, accounting=f"{accounting or 'request'}-usage-unknown")
+            if not accept_unknown_usage:
+                raise
+            return result
 
     @staticmethod
     def usage_amount(provider, prompt, completion, cached):
@@ -798,7 +833,7 @@ class Budget:
         cache_reported = cache_status == 'reported' and cached is not None
         if (any(type(n) is not int or n < 0 for n in (prompt, completion))
                 or (cache_reported and (type(cached) is not int or cached < 0 or cached > prompt))):
-            raise UserError('接口未返回有效用量；本次保留预留费用。')
+            raise UsageUnavailable('接口未返回有效用量；本次按预留上限结算。')
         cached = cached if cache_reported else 0
         if input_bytes is not None and (type(input_bytes) is not int or input_bytes <= 0):
             raise UserError('输入长度记录无效；本次保留预留费用。')
@@ -989,7 +1024,7 @@ class Budget:
                     raise ValueError('invalid amount')
                 bucket['spent_cny'] += amount
                 accounting = settled.get('accounting') or event.get('accounting') or ''
-                if accounting in ('interrupted-not-sent', 'preflight-cancelled', 'embedding-not-sent', 'request-not-sent'):
+                if accounting in NOT_SENT_ACCOUNTINGS:
                     bucket['cancelled_calls'] += 1
                     continue
                 bucket['calls'] += 1

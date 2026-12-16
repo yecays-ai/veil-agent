@@ -695,10 +695,20 @@ class ModelRouter:
                 continue
         return None
 
+    def wake_tool_route_fits(self, chat, messages, tools, room):
+        for candidate in self._candidates_for_role(chat, 'autonomy'):
+            ok, _, cfg, tokens = self.verify_candidate(
+                chat, candidate, role='autonomy', messages=messages, tools=tools,
+                check_key=self._should_check_key(chat), dispatch=True)
+            if ok and chat.budget.fit_output(cfg, 1, messages=messages, tools=tools,
+                                             wake_room=room, estimated_input_tokens=tokens):
+                return True
+        return False
+
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
                       message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False,
-                      short_receipt=False, previous_usage=(None, None)):
+                      short_receipt=False, previous_usage=(None, None), last_sent_candidate_id=None):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -727,8 +737,8 @@ class ModelRouter:
             if total_attempts >= MAX_TOTAL_ATTEMPTS:
                 break
             cand_id = candidate['id']
-            same = (cand_id == active_candidate_id if hasattr(self.turn, 'candidate_id') or active_candidate_id
-                    else candidate.get('is_default'))
+            previous_id = last_sent_candidate_id or active_candidate_id
+            same = cand_id == previous_id if previous_id else candidate.get('is_default')
             attempt_messages = _without_reasoning(messages) if tool_turn and not same else messages
             ok, reason, cand_cfg, tokens = self.verify_candidate(
                 chat, candidate, role=role, messages=attempt_messages, tools=tools,
@@ -741,6 +751,12 @@ class ModelRouter:
             model_messages, sent_bytes = (
                 prepare_messages(attempt_messages) if callable(prepare_messages) else (attempt_messages, 0)
             )
+            if model_messages != attempt_messages:
+                tokens += (chat.budget.input_tokens(cand_cfg, model_messages, tools)
+                           - chat.budget.input_tokens(cand_cfg, attempt_messages, tools))
+                if tokens > cand_cfg.provider['max_input_tokens']:
+                    failed_reasons.append({'id': cand_id, 'reason': 'context_too_long'})
+                    continue
             paused_id = getattr(self.turn, 'paused_task_id', None)
             if ((not autonomy or paused_id) and chat.user_stop.is_set()
                     or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):

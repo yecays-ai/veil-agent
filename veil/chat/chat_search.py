@@ -148,6 +148,32 @@ def _clip_result(text, limit):
             + note[:limit].decode('utf-8', 'ignore'))
 
 
+def _fit_web_evidence(saved, words, wrap_result, limit):
+    def fits(wrapped):
+        return len(wrapped.encode('utf-8')) <= limit
+
+    combined = wrap_result('\n\n'.join(f'{heading}\n{raw}' for heading, raw in saved))
+    if fits(combined):
+        return combined
+    clue = re.compile('|'.join(re.escape(word) for word in words), re.IGNORECASE)
+    for heading, raw in saved:
+        match = clue.search(raw)
+        start = match.start() if match else 0
+        excerpt = raw[max(0, start - 64):]
+        for prefix in (f'{heading}\n', ''):
+            room = limit - len(wrap_result(prefix).encode('utf-8'))
+            if room <= 0:
+                continue
+            for source in (excerpt, raw[start:]):
+                clipped = source.encode('utf-8')[:room].decode('utf-8', 'ignore').rstrip()
+                if not clipped or (match and not clue.search(clipped)):
+                    continue
+                wrapped = wrap_result(prefix + clipped)
+                if fits(wrapped):
+                    return wrapped
+    return ''
+
+
 def _browse(rows, first, last, *, reader, limit):
     """Ticket 354: what was said in a period, without clue words: evenly spaced messages, in order."""
     picked = []
@@ -266,13 +292,20 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
                 if len(raw.encode('utf-8')) > limit // 2:
                     entries = re.split(r'\n(?=\d+\. )', raw)[1:]
                     matching = [entry for entry in entries if any(word in entry.casefold() for word in folded)]
-                    raw = '\n'.join([*(matching or entries), '[Excerpt; narrow by keyword for other results.]'])
-                saved.append(f'{stamp}{label}\n{raw}')
+                    if entries:
+                        raw = '\n'.join(matching or entries)
+                saved.append((f'{stamp}{label}', raw))
         pieces.append('\n'.join(lines))
     if saved:
-        evidence = wrap_result(_clip_result('\n\n'.join(saved), limit // 2))
-        if len((pieces[0] + evidence).encode('utf-8')) + 64 <= limit:
-            pieces.insert(1, evidence)
+        saved.sort(key=lambda item: not any(word in item[1].casefold() for word in folded))
+        evidence = _fit_web_evidence(saved, words, wrap_result, limit // 2)
+        if not evidence:
+            evidence = _fit_web_evidence(saved, words, wrap_result, limit)
+        if evidence:
+            remaining = limit - len(evidence.encode('utf-8')) - 2
+            context = _clip_result('\n\n'.join(pieces), remaining) if remaining > 0 else ''
+            return evidence + ('\n\n' + context if context else ''), True
+        pieces.insert(0, 'Saved web evidence does not fit the result limit.')
     return _clip_result('\n\n'.join(pieces), limit), True
 
 

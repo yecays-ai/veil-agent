@@ -48,7 +48,7 @@ COST_ACCOUNTING = 'cognitive_consolidation'
 PROMPT_ID = 'memory.consolidation.prompt'
 
 TICK_SECONDS = 300
-from veil.core.model_settings import request_config
+from veil.core.model_settings import SettingsError, request_config
 MAX_OUTPUT_TOKENS = 2_048
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
@@ -1042,7 +1042,10 @@ class CognitiveConsolidator:
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
 
         system = identity_text(prompts.text(PROMPT_ID), self.cfg)
-        request_cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+        try:
+            request_cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+        except SettingsError:
+            return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
         provider = request_cfg.provider
         out_tokens = request_cfg.max_output_tokens
         max_bytes = provider['max_input_tokens']

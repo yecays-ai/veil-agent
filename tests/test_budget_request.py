@@ -206,7 +206,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
                 self.chat.send('First attempt')
             self.assertEqual(self.chat.pending_approvals.next_budget_grant(activity)['id'], approved['id'])
             self.model.side_effect = None
-            self.assertEqual(self.chat.send('Second attempt'), 'ok')
+            self.assertEqual(self.chat.send('Second attempt', persist_user=False), 'ok')
             self.assertIsNone(self.chat.pending_approvals.next_budget_grant(activity))
 
     def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
@@ -231,6 +231,22 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
         self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: True, wake_id='wake'), 0)
         self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: False, wake_id='wake'), 1)
+
+    def test_restart_restores_only_unused_model_grant_claims(self):
+        for activity, sent in (('chat', False), ('glance', True)):
+            item = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
+                                                   target={'activity': activity})
+            self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+            claim_id = 'model:previous-process:' + activity
+            grant = self.chat.pending_approvals.take_budget_grant(item['id'], activity=activity, wake_id=claim_id)
+            self.assertEqual(grant, 1)
+            with self.budget.granted(grant, claim_id=claim_id):
+                request, _ = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'chat')
+                if sent:
+                    self.budget.mark_dispatched(request)
+        restarted = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        self.assertIsNotNone(restarted.pending_approvals.next_budget_grant('chat'))
+        self.assertIsNone(restarted.pending_approvals.next_budget_grant('glance'))
 
     def test_stopping_after_claim_before_dispatch_restores_the_grant(self):
         item = self.chat.pending_approvals.add('Wake budget', kind='budget', amount_cny='1',

@@ -796,12 +796,24 @@ idle_seconds = 3
         raise AssertionError('expected an exception')
 
     def test_shared_desktop_lock_prevents_interaction(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.core.veil_agent import Store
+
         tools, backend = self.make_tools()
-        with desktop_access(timeout=0):
-            result, state, _ = tools.invoke('windows_manage', {
-                'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
-        self.assertEqual(state, '搁置')
-        self.assertEqual(backend.actions, [])
+        with tempfile.TemporaryDirectory() as folder:
+            tasks = LongTaskStore(Store(Path(folder)), 'peter')
+            _, created, _ = tasks.invoke('long_task_update', {
+                'action': 'create', 'title': 'Test activation', 'goal': 'Activate a fixture window.'})
+            self.assertEqual(created, '成功')
+            self.assertEqual(tasks.before_tool('windows_manage', WINDOW_ID, True), (None, True))
+            with desktop_access(timeout=0):
+                result, state, _ = tools.invoke('windows_manage', {
+                    'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
+            self.assertEqual(state, '被拒绝')
+            self.assertIn('No action was performed', result)
+            self.assertEqual(backend.actions, [])
+            tasks.finish_tool('windows_manage', WINDOW_ID, state, result)
+            self.assertIsNone(tasks.read()['pending_action'])
 
     def test_program_policy_marks_interactions_as_controlled(self):
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')

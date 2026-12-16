@@ -1224,7 +1224,7 @@ class WindowsInteractionTools:
         if isinstance(error, DesktopBusy):
             return WindowsToolResult(
                 'The shared Windows desktop is busy. No action was performed; retry after it is free.',
-                activity_detail=f'{summary} 桌面互斥锁忙；未操作。'), '搁置'
+                activity_detail=f'{summary} 桌面互斥锁忙；未操作。'), '被拒绝'
         if isinstance(error, ApprovalInputBusy):
             return WindowsToolResult(str(error),
                                      activity_detail=f'{summary} 已批准，但批准后鼠标键盘一直在动；未操作。'), '中断'

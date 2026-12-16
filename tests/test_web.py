@@ -1761,8 +1761,7 @@ output_cny_per_million = "8"
         self.assertEqual(self.model.call_count, 2)
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')
                           if m['role'] == 'user'], ['first', 'second'])
-        ledger = Budget(self.store)
-        self.assertEqual(ledger.totals()[2], 0)
+        self.assertEqual(self.hub.chat.budget.totals()[2], 0)
         charges = [r for r in self.store.read('costs.jsonl') if r['type'] == 'settle' and float(r['amount']) > 0]
         self.assertEqual(len(charges), 2)
         self.assertEqual(charges[0]['amount'], charges[0]['reserved_amount'])

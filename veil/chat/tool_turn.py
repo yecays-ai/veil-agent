@@ -260,7 +260,7 @@ class ToolTurn:
             return self._finish_turn()
         except BaseException:
             if self.next_reservation:
-                self.chat.budget.release_not_sent(self.next_reservation)
+                self.chat.budget.settle_interrupted(self.next_reservation)
             raise
         finally:
             if restore := getattr(self.pending_autonomy_steer, 'restore', None):
@@ -326,7 +326,10 @@ class ToolTurn:
             room = self.run_cap - chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id)
             minimum = chat.budget.estimate_reserve_amount(
                 replace(self.active_cfg, max_output_tokens=1), estimated_input_tokens=estimated_input_tokens)
-            if room <= 0 or room < minimum:
+            other_fits = (0 < room < minimum and chat.model_router.wake_tool_route_fits(
+                chat, alias_system_messages(self.loop_messages, chat.tool_aliases, tuple(chat.tool_groups or ())),
+                self.offered, room))
+            if room <= 0 or (room < minimum and not other_fits):
                 chat.autonomy_cost_limited = True
                 self.offered = None
                 chat._refresh_request_capabilities(self.loop_messages, None, include_names=False)
@@ -344,6 +347,7 @@ class ToolTurn:
                 detail=True, message_output=True, tool_turn=True,
                 prepare_messages=self.prepare_model_step,
                 previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
+                last_sent_candidate_id=self.active_candidate_id,
                 precomputed_tokens=estimated_input_tokens, short_receipt=self.autonomy and self.text_only_recovery,
             )
         except TooLong:
@@ -1175,11 +1179,8 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             has_images=has_images, autonomy=autonomy, request_id=request_id,
             detail=False, message_output=False, prepare_messages=prepare, precomputed_tokens=est_tokens,
         )
-        billing_error = None
-        try:
-            chat.budget.settle_response(reservation, active_cfg, response, input_bytes=sent_bytes)
-        except UserError as exc:
-            billing_error = exc  # preserve usable text before surfacing the integrity failure
+        chat.budget.settle_response(reservation, active_cfg, response, input_bytes=sent_bytes,
+                                    accept_unknown_usage=True)
         chat.model_router.record_success(candidate_id, latency)
         reply = response[0]
         steered = claim() if callable(claim) and not chat.user_stop.is_set() else None
@@ -1188,9 +1189,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             reply = chat.separate_heart(reply)
             if not isinstance(reply, str) or (not reply.strip() and not (autonomy and chat.heart_note is not None)):
                 raise EmptyReplyError('接口没有返回文字回复；本次已按实际用量结算。')
-            return reply, billing_error
-        if billing_error:
-            raise billing_error
+            return reply
         if steered is not None:
             append_input(steered)
         if stopped:

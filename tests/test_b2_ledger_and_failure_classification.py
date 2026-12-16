@@ -236,7 +236,10 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.memory.call('hold', {'content': 'one new memory'})
         self.assertEqual(len(embedder.calls), 12)
         rows = self.store.read('costs.jsonl')
-        reserve, settle = rows
+        self.assertEqual([row['type'] for row in rows], ['reserve', 'dispatch', 'settle'])
+        reserve, dispatch, settle = rows
+        self.assertEqual(dispatch['id'], reserve['id'])
+        self.assertEqual(settle['id'], reserve['id'])
         self.assertEqual(settle['usage_tokens'], 12 * 8192)
         self.assertEqual(Decimal(settle['amount']), Decimal(reserve['amount']))
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
@@ -253,6 +256,19 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         settlements = [row for row in self.store.read('costs.jsonl') if row['type'] == 'settle']
         self.assertEqual(len(settlements), 1)
         self.assertEqual(Decimal(settlements[0]['amount']), Decimal(0))
+
+    def test_interrupted_embedding_after_dispatch_keeps_conservative_charge(self):
+        self.memory._embedder = SimpleNamespace(embed=Mock(side_effect=KeyboardInterrupt))
+        with self.assertRaises(KeyboardInterrupt):
+            self.memory.call('hold', {'content': 'interrupted after dispatch'})
+        rows = self.store.read('costs.jsonl')
+        self.assertEqual([row['type'] for row in rows], ['reserve', 'dispatch', 'settle'])
+        reserve, dispatch, settle = rows
+        self.assertEqual(dispatch['id'], reserve['id'])
+        self.assertEqual(settle['id'], reserve['id'])
+        self.assertEqual(settle['accounting'], 'embedding-estimate')
+        self.assertEqual(Decimal(settle['amount']), Decimal('0.008192'))
+        self.assertEqual(self.budget.totals()[2], 0)
 
     def test_tight_vector_budget_still_saves_the_body_locally(self):
         self.memory._embedder = FakeEmbedder(1000)

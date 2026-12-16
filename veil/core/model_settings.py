@@ -18,13 +18,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from dataclasses import replace
 from veil.core.runtime_env import env_file
-from veil.core.agent_types import format_cny
+from veil.core.agent_types import RequestNotSent, format_cny
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
 
 BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
+GLANCE_DEFAULT_MODEL = 'grok-4.6'
 FOLLOW_CHAT = 'follow-chat'  # glance only: use whatever Peter's chat model is
 # Ticket 317: Claude Code built-in providers were removed. Only these confirmed provider names are
 # migrated; a user's own API model that merely contains "claude" in its name is left untouched.
@@ -94,25 +95,46 @@ def output_capacity(provider, data, role, tool_turn):
     return min(filter(None, caps), default=None), native_window
 
 
-def request_config(cfg, role, default):
+def request_config(cfg, role, default, *, ceiling=False):
     # ModelSettings replaces data on save. Read one generation without blocking a recall worker.
     models = getattr(cfg, 'models', None)
     if models is None:
         provider = dict(cfg.provider)
-        data = {}
-        return replace(cfg, provider=provider, max_output_tokens=default)
-    else:
-        if models.blocked:
-            raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
-        data = models.data
-        model_id = data['use'].get(role, models.default)
-        provider = models._provider(data, model_id)
-        if not provider:
-            raise SettingsError('请先在模型设置里选择可用的模型。')
-        name = model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
-        provider['_request_options'] = data['request_options'].get(role, {})
+        limit, _ = output_capacity(provider, {}, role, False)
+        return replace(cfg, provider=provider, max_output_tokens=min(default, limit) if limit else default)
+    if models.blocked:
+        raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
+    revision = models.revision
+    data = models.data
+    model_id = data['use'].get(role, models.default)
+    provider = models._provider(data, model_id)
+    if not provider:
+        raise SettingsError('请先在模型设置里选择可用的模型。')
+    name = model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
+    provider['_request_options'] = data['request_options'].get(role, {})
+    provider['_settings_revision'] = revision
     limit, _ = output_capacity(provider, data, role, False)
-    return replace(cfg, provider=provider, provider_name=name, max_output_tokens=limit or default)
+    if models.blocked or models.revision != revision or models.data is not data:
+        raise SettingsError('准备模型请求时设置已变更，本次未发送。')
+    return replace(cfg, provider=provider, provider_name=name,
+                   max_output_tokens=(min(default, limit) if ceiling else limit) if limit else default)
+
+
+def read_request_key(root, models, provider):
+    """Read a key only while its provider snapshot still matches published settings."""
+    from dotenv import dotenv_values
+
+    revision = provider.get('_settings_revision')
+    def current():
+        return revision is None or (models is not None and not models.blocked
+                                    and models.revision == revision and not models.journal.exists())
+
+    if not current():
+        raise RequestNotSent('模型接口设置正在更新，本次未发送。')
+    values = dotenv_values(env_file(root), interpolate=False, encoding='utf-8-sig')
+    if not current():
+        raise RequestNotSent('模型接口设置正在更新，本次未发送。')
+    return (values.get(provider['api_key_env']) or '').strip()
 
 
 def basic_request_update(payload):
@@ -663,6 +685,14 @@ class ModelSettings:
                 stored = self.data['use'].get('glance')
                 if stored is not None:
                     return stored
+                # Preserve the recipient of screen captures for existing, unset roles.
+                for item in self.data['models']:
+                    names = ((item.get('label') or '').lower(), item['model'].lower())
+                    if any(GLANCE_DEFAULT_MODEL in name for name in names) and self._provider(self.data, item['id']):
+                        return item['id']
+                for name, provider in self.builtins.items():
+                    if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in provider['model'].lower():
+                        return BUILTIN_PREFIX + name
                 return FOLLOW_CHAT
             if role == 'autonomy' and 'autonomy' not in self.data['use']:
                 chat_id = self.data['use'].get('peter', self.default)

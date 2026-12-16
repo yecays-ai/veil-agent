@@ -17,7 +17,6 @@ import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from veil.core.runtime_env import env_file
 from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.chat.chat_search import visible_tool_timeline
@@ -52,7 +51,7 @@ from veil.chat.chat_search import (
 from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
-from veil.core.model_settings import SettingsError, connection_pool, output_capacity
+from veil.core.model_settings import SettingsError, connection_pool, output_capacity, read_request_key
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.tools.subagents import SUBAGENT_TOOL
 from veil.core.budget import ActivityState, Budget
@@ -299,6 +298,7 @@ class Chat(MessageDelivery):
         self.user_notices.bind_background_jobs(tools)
         from veil.tools.pending_approvals import PendingApprovals
         self.pending_approvals = PendingApprovals(store.root, cfg.id, cfg=cfg)
+        self.pending_approvals.recover_model_grants(budget)
         self.history, self.rounds = self.recent()
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
@@ -1456,8 +1456,7 @@ class Chat(MessageDelivery):
                         raise RequestNotSent(str(exc)) from None
                     if models.revision != getattr(self, '_model_revision', None):
                         choice = name, provider
-                if self.glance_mode or (not autonomy and kwargs.get('persist_user', True)
-                                        and not kwargs.get('system_event')):
+                if self.glance_mode or (not autonomy and not kwargs.get('system_event')):
                     activity = 'glance' if self.glance_mode else 'chat'
                     stack.enter_context(self.pending_approvals.grant_for_turn(self.budget, activity))
                 return self._send_with_stable_model(text, autonomy=autonomy, _peter_choice=choice, **kwargs)
@@ -1575,13 +1574,13 @@ class Chat(MessageDelivery):
                     snapshots.save_relationship()
                 self._capture_work_checkpoint(autonomy)
             else:
-                reply, billing_error = request_text_reply(
+                reply = request_text_reply(
                     self, context, snapshots, request_id, autonomy=autonomy, processing_batch=processing_batch)
         except (KeyboardInterrupt, EOFError):
-            self.budget.release_not_sent(request_id)
+            self.budget.settle_interrupted(request_id)
             raise
         except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded, EmptyReplyError) as exc:
-            self.budget.release_not_sent(request_id)
+            self.budget.settle_interrupted(request_id)
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else 'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
                 self.investigation.interrupt(reason, request_id, bool(context.resume_context))
@@ -1601,7 +1600,7 @@ class Chat(MessageDelivery):
             self.history, self.rounds = self.recent()
             raise
         except BaseException:
-            self.budget.release_not_sent(request_id)
+            self.budget.settle_interrupted(request_id)
             raise
         finally:
             self._turn_captures = {}
@@ -1612,11 +1611,8 @@ class Chat(MessageDelivery):
             self.investigation.confirm_work_injection()
         if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
             self.autonomy_interrupted = True
-        result = self._publish_send_reply(reply, request_id, tool_summaries, autonomy,
-                                          opening_turn, processing_batch, context.mids)
-        if not self.tool_mode and billing_error:
-            raise billing_error
-        return result
+        return self._publish_send_reply(reply, request_id, tool_summaries, autonomy,
+                                        opening_turn, processing_batch, context.mids)
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                     *, reaction_notice=None):
@@ -2109,8 +2105,8 @@ MODEL_TIMEOUT_SECONDS = 180
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
     """Return (clients, call). Without `provider` every call uses cfg.provider as it is at that moment,
     so a model Lan switches to on the settings page answers from the next request (ticket 134)."""
-    from dotenv import dotenv_values
-    from openai import OpenAI
+    from httpx import ConnectError, ConnectTimeout
+    from openai import APIConnectionError, OpenAI
     clients = {}
     lock = threading.Lock()
 
@@ -2120,15 +2116,13 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
     def client_for(p):
         if p.get('missing'):
             raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
-        # No environment fallback or interpolation: key comes only from this file.
-        values = dotenv_values(env_file(Path(root)), interpolate=False, encoding='utf-8-sig')
-        key = values.get(p['api_key_env'])
-        if not key or not key.strip():
+        key = read_request_key(Path(root), getattr(cfg, 'models', None), p)
+        if not key:
             raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
         with lock:
-            cache_key = (p['base_url'], key.strip())
+            cache_key = (p['base_url'], key)
             if cache_key not in clients:
-                clients[cache_key] = OpenAI(api_key=key.strip(), base_url=p['base_url'], max_retries=0,
+                clients[cache_key] = OpenAI(api_key=key, base_url=p['base_url'], max_retries=0,
                                               timeout=timeout, http_client=connection_pool(timeout))
             return clients[cache_key]
 
@@ -2180,10 +2174,13 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             request['max_tokens'] = requested_tokens
         if tools is not None:
             request['tools'] = tools
-        response = client.chat.completions.create(**request)
+        try:
+            response = client.chat.completions.create(**request)
+        except APIConnectionError as exc:
+            if isinstance(exc.__cause__, (ConnectError, ConnectTimeout)):
+                raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
+            raise
         usage = response.usage
-        if usage is None:
-            raise UserError('接口未返回用量；本次保留预留费用。')
         prompt = getattr(usage, 'prompt_tokens', None)
         completion = getattr(usage, 'completion_tokens', None)
         # Native Anthropic counters exclude read/write cache tokens from input_tokens.

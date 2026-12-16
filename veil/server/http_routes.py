@@ -1014,7 +1014,7 @@ class ApiRoutes:
             return
         if url.path == '/api/chat/translate':
             from veil.server.chat_translation import translate_bubble
-            self._send(*translate_bubble(body.get('text'), self.hub.config_root))
+            self._send(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
             return
         if url.path == '/api/message/action':
             from veil.server.chat_timeline import post_message_action

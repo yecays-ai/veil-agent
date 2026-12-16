@@ -12,7 +12,7 @@ from unittest.mock import patch
 import httpx
 from openai import OpenAI
 
-from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError
+from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent, TooLong, UserError
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
@@ -547,6 +547,89 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(settles[0]['prompt_tokens'], 100)
         self.assertGreater(Decimal(settles[0]['amount']), 0)
         self.assertEqual(budget.totals()[2], 0)
+
+    def test_plain_reply_with_unknown_usage_is_delivered_after_estimated_settlement(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.split('[tools]')[0], encoding='utf-8')
+        response = _completion_json('fake-primary', 'Done.')
+        response.pop('usage')
+        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(200, json=response)})
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], plain=True)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Plain reply'), 'Done.')
+        self.assertEqual([row['content'] for row in store.read(chat.path) if row['role'] == 'assistant'],
+                         ['Done.'])
+        settles = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
+        self.assertEqual([row['accounting'] for row in settles], ['request-usage-unknown'])
+        self.assertGreater(budget.totals()[0], 0)
+        self.assertEqual(budget.totals()[2], 0)
+
+    def test_cancel_between_response_and_settlement_is_not_released_at_zero(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.split('[tools]')[0], encoding='utf-8')
+        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(
+            200, json=_completion_json('fake-primary', 'Done.'))})
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], plain=True)
+        with (patch('openai.OpenAI', side_effect=harness.openai_factory),
+              patch.object(budget, 'settle_response', side_effect=KeyboardInterrupt),
+              self.assertRaises(KeyboardInterrupt)):
+            chat.send('Interrupt me.')
+        rows = store.read('costs.jsonl')
+        dispatched, = [row['id'] for row in rows if row['type'] == 'dispatch']
+        settled, = [row for row in rows if row['type'] == 'settle' and row['id'] == dispatched]
+        self.assertEqual(settled['accounting'], 'request-usage-unknown')
+        self.assertGreater(budget.totals()[0], 0)
+        self.assertEqual(budget.totals()[2], 0)
+
+    def test_connection_refusal_releases_reserve_before_failover(self):
+        def refuse(_):
+            raise httpx.ConnectError('fixture refused before connection')
+        harness = FakeProviderHarness({
+            'fake-primary': refuse,
+            'fake-backup': lambda _: httpx.Response(200, json=_completion_json('fake-backup', 'Done.')),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Use an available route.'), 'Done.')
+        settles = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
+        self.assertEqual(len(settles), 2)
+        self.assertEqual(Decimal(settles[0]['amount']), 0)
+        self.assertEqual(settles[1]['prompt_tokens'], 100)
+        self.assertEqual(budget.totals()[2], 0)
+
+    def test_resetting_to_current_route_preserves_its_continuation_field(self):
+        def first(_):
+            response = _completion_json('fake-primary', tool_calls=[
+                _tool_call('reset', 'model_routing', {'action': 'reset'}),
+            ])
+            response['choices'][0]['message']['reasoning_content'] = 'continuation-fixture'
+            return httpx.Response(200, json=response)
+
+        def next_reply(req):
+            self.assertTrue(any(m.get('reasoning_content') == 'continuation-fixture'
+                                for m in req['messages']))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Done.'))
+
+        replies = iter([first, next_reply])
+        harness = FakeProviderHarness({'fake-primary': lambda req: next(replies)(req)})
+        _, _, _, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Reset to your current route.'), 'Done.')
+        self.assertEqual([req['model'] for req in harness.calls], ['fake-primary', 'fake-primary'])
+
+    def test_background_dispatch_rejects_a_stale_settings_snapshot(self):
+        from veil.core.model_settings import request_config
+        harness = FakeProviderHarness({})
+        cfg, store, budget, chat, _ = self._make_chat(harness)
+        snapshot = request_config(cfg, 'background', 512)
+        cfg.models.save({'limits': {'daily_cny': '9', 'monthly_cny': '300'}})
+        with (patch('openai.OpenAI', side_effect=harness.openai_factory),
+              self.assertRaises(RequestNotSent)):
+            budget.request_model(snapshot, chat.model, [{'role': 'user', 'content': 'Synthetic background task'}],
+                                 category='fixture', accounting='fixture', role='background')
+        self.assertEqual(harness.calls, [])
+        self.assertEqual(budget.totals(), (Decimal(0), Decimal(0), Decimal(0)))
+        self.assertEqual(store.read('costs.jsonl')[-1]['accounting'], 'request-not-sent')
 
     def test_same_route_underreported_input_is_not_calibration_evidence(self):
         replies = iter([

@@ -6,10 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import veil_brain
 from veil.brain.memory_agent import Memory, ordinary_hits
+from veil.core.budget import Budget
+from veil.system.ledger_recovery import Store
 
 
 def frontmatter(**fields):
@@ -168,26 +171,29 @@ class BrainRetrievalTests(unittest.TestCase):
         target.parent.mkdir(parents=True)
         shutil.copyfile(self.db, target)
 
-        class FakeBudget:
-            def __init__(self):
-                self.calls = []
-            def estimate(self, *args):
-                self.calls.append(('estimate', args))
-                return ('token', Decimal('1'))
-            def settle_estimate(self, reservation, **kwargs):
-                self.calls.append(('settle', kwargs))
-
+        store = Store(self.root)
         fake = SimpleNamespace(
             retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
-            store=SimpleNamespace(root=self.root), cfg=SimpleNamespace(
+            store=store, cfg=SimpleNamespace(
                 id='peter', memory={'model': 'm', 'input_cny_per_million': '1'}),
-            last_recall_debug={}, embedder=lambda: self.embedder, budget=FakeBudget(),
+            last_recall_debug={}, embedder=lambda: self.embedder, budget=Budget(store),
             call=lambda name, args: 'OMBRE')
         rows = Memory.search_candidates(fake, '颜色', 5)
         self.assertIn('blue', {row['id'] for row in rows})
-        kinds = [call[0] for call in fake.budget.calls]
-        self.assertEqual(kinds, ['estimate', 'settle'])
+        ledger = store.read('costs.jsonl')
+        self.assertEqual([row['type'] for row in ledger], ['reserve', 'dispatch', 'settle'])
+        self.assertEqual({row['id'] for row in ledger}, {ledger[0]['id']})
+        self.assertEqual(Decimal(ledger[-1]['amount']), Decimal(ledger[0]['amount']))
         self.assertEqual(fake.last_recall_debug['retrieval']['backend'], 'brain')
+
+        self.embedder.embed = Mock(side_effect=KeyboardInterrupt)
+        with self.assertRaises(KeyboardInterrupt):
+            Memory.search_candidates(fake, 'blue', 5)
+        interrupted = store.read('costs.jsonl')[len(ledger):]
+        self.assertEqual([row['type'] for row in interrupted], ['reserve', 'dispatch', 'settle'])
+        self.assertEqual({row['id'] for row in interrupted}, {interrupted[0]['id']})
+        self.assertEqual(interrupted[-1]['accounting'], 'embedding-estimate')
+        self.assertEqual(Decimal(interrupted[-1]['amount']), Decimal(interrupted[0]['amount']))
 
     def test_missing_brain_db_returns_empty_and_records_failure(self):
         fake = SimpleNamespace(

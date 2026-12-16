@@ -314,12 +314,13 @@ class Memory(RecallDelivery):
             result = authority.call(name, args, embedder=call_embedder,
                                     operation_id=write_operation)
         except Exception as exc:
-            settle_vector_billing(budget, reservation, meter, rate)
             if hasattr(self, 'tool_failure'):
                 self.tool_failure(name, exc, write_operation)
             if writes_memory and write_operation is not None and hasattr(self, 'write_failure'):
                 self.write_failure(write_operation, exc)
             raise
+        finally:
+            settle_vector_billing(budget, reservation, meter, rate)
         if name in {'hold', 'trace'} and write_operation is not None and hasattr(self, 'finish_write'):
             try:
                 memory_id = args.get('bucket_id') if name == 'trace' else self.created_id(result)
@@ -329,7 +330,6 @@ class Memory(RecallDelivery):
                 self.tool_failure(name, error, write_operation)
                 raise error
             self.finish_write(write_operation, 'confirmed', memory_id=memory_id)
-        settle_vector_billing(budget, reservation, meter, rate)
         return result
 
     def visible(self, candidates):

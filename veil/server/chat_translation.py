@@ -12,6 +12,7 @@ from dotenv import dotenv_values
 
 from veil import prompts
 from veil.core.runtime_env import env_file
+from veil.system.ledger_recovery import is_unverified
 
 _SLOT = BoundedSemaphore(3)
 _LOCK = Lock()
@@ -47,8 +48,14 @@ def _normalized_input(text):
     return "".join(parts)
 
 
+class TranslationFrozen(Exception):
+    """A cost ledger review pauses fresh provider calls, not cached translations."""
+
+
 @lru_cache(maxsize=256)
-def _translate(text, key):
+def _translate(text, key, data_root):
+    if is_unverified(data_root):
+        raise TranslationFrozen
     source = _normalized_input(text)
     body = json.dumps({
         "model": _MODEL,
@@ -83,7 +90,7 @@ def _translate(text, key):
         connection.close()
 
 
-def translate_bubble(text, config_root):
+def translate_bubble(text, config_root, data_root):
     if not eligible(text):
         return 200, {"translation": ""}
     if len(text) > _MAX_BUBBLE_CHARS:
@@ -92,7 +99,7 @@ def translate_bubble(text, config_root):
     key = (values.get("VEIL_TRANSLATION_SILICONFLOW_KEY") or "").strip()
     if not key:
         return 503, {"code": "translation_not_configured", "error": "translation not configured"}
-    args = (text, key)
+    args = (text, key, data_root)
     with _LOCK:
         pending = _ACTIVE.get(args)
         if pending is None:
@@ -122,6 +129,8 @@ def _translate_response(args):
         return exc.args[0], {"code": "translation_provider_refused", "status": exc.args[0]}
     except TranslationBusy:
         return 429, {"code": "translation_busy"}
+    except TranslationFrozen:
+        return 429, {"code": "translation_budget_blocked", "error": "translation budget blocked"}
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError):
         return 502, {"code": "translation_unavailable"}
     finally:

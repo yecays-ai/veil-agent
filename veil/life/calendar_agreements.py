@@ -67,7 +67,7 @@ class CalendarAgreements:
                 'existing':json.dumps(existing,ensure_ascii=False)[:16000],
                 'recent_chat':json.dumps(context,ensure_ascii=False)[:8000],
                 'current_turn':json.dumps({'user':user,'assistant':reply},ensure_ascii=False)})
-            cfg = request_config(chat.cfg, 'peter', 512)
+            cfg = request_config(chat.cfg, 'peter', 512, ceiling=True)
             output = chat.budget.request_model(
                 cfg, chat.model, [{'role': 'user', 'content': instruction}],
                 accounting='calendar-agreement', category='calendar_agreements',

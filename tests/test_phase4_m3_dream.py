@@ -776,6 +776,25 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
             self.assertFalse(is_finished(native.events.events()[eid]))
 
+    def test_invalid_model_configuration_finishes_run_without_dispatch(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-03T23:40:00+08:00'])
+            self.addCleanup(memory.__exit__, None, None, None)
+            native = NativeMemoryTools(memory, 8192, model=StubModel())
+            native.invoke('hold', {'title': 'Morning coffee', 'content': 'Lan tried a new pour-over bean.',
+                                   'why_remembered': 'Daily life'})
+            cfg.models = SimpleNamespace(blocked=True)
+            model = Mock()
+            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile)
+            cons.update_settings({'enabled': True, 'min_new_items': 1})
+            failed = cons.run_once(force=True)
+            self.assertEqual(failed['reason'], 'model_unavailable')
+            self.assertIsNone(cons._load_state()['in_flight'])
+            self.assertEqual(cons._load_state()['runs_today'], 0)
+            model.assert_not_called()
+
     def test_failure_and_apply_interruption_follow_m1_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']

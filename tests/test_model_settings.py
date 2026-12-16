@@ -217,6 +217,16 @@ class ModelSettingsTests(unittest.TestCase):
         path.write_text(json.dumps(raw), encoding='utf-8')
         return path, raw
 
+    def test_unset_glance_keeps_legacy_recipient_until_explicit_change(self):
+        self._write_legacy_models({}, models=[{
+            'id': 'mabcdef', 'endpoint': 'eabcdef', 'model': 'grok-4.6', 'billing': 'tokens',
+            'input_cny_per_million': '1', 'output_cny_per_million': '2',
+        }])
+        settings = load_character(self.root, 'test').models
+        self.assertEqual(settings.chosen('glance')[2]['model'], 'grok-4.6')
+        settings.use('glance', FOLLOW_CHAT)
+        self.assertEqual(settings.chosen('glance')[0], settings.chosen('peter')[0])
+
     def test_retired_claude_code_choices_are_migrated_once_with_backup(self):
         path, raw = self._write_legacy_models({
             'peter': 'builtin:claude_agent',

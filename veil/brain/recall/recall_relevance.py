@@ -50,8 +50,8 @@ class QueryEmbedder:
         return getattr(self._usage, 'tokens', None)
 
     def _ensure_client(self):
-        key = self._key(self._cfg) if hasattr(self, '_cfg') else self.api_key
         with self._client_lock:
+            key = self._key(self._cfg) if hasattr(self, '_cfg') else self.api_key
             if self._client is not None and key != self.api_key:
                 self._client = self._client.with_options(api_key=key)
                 self.api_key = key

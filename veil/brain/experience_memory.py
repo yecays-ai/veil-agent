@@ -88,12 +88,18 @@ def load_settings(raw):
 def experience_cap(store, path, fallback):
     try:
         state = json.loads((store.root / path).read_text(encoding='utf-8'))
-        cap = Decimal(str(state.get('daily_budget_cny')))
+        if not isinstance(state, dict):
+            return Decimal(0)
+        if type(state.get('enabled')) is bool and 'daily_budget_cny' not in state:
+            return fallback  # legacy switch saved only 'enabled'
+        cap = Decimal(str(state['daily_budget_cny']))
         if cap.is_finite() and 0 <= cap <= 1000:
             return cap
-    except (OSError, ValueError, TypeError, AttributeError, ArithmeticError):
+    except FileNotFoundError:
+        return fallback
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
         pass
-    return fallback
+    return Decimal(0)
 
 
 class ExperienceMemory:
@@ -966,6 +972,13 @@ class ExperienceMemory:
                 parts.pop(-2)
         return parts
 
+    def _retry_unusable_reply(self, messages, stage):
+        try:
+            return self._request(messages, stage, thinking='disabled')
+        except BudgetExceeded as exc:
+            # The first request was paid; a refused retry must still back off this batch.
+            raise UserError('整理返回的内容不可用，剩余额度不足以重试；聊天记录不受影响。') from exc
+
     def _call_model(self, messages, stage='first', expect=('entries', 'updates')):
         """The reply text. Ticket 386: a reply cut off before it holds a JSON object (a thinking model that used the
         whole output limit on its reasoning) is asked once more at once with thinking off; both are kept in the
@@ -999,7 +1012,7 @@ class ExperienceMemory:
             if not self._retried and self._format_retried < 1:
                 self._format_retried += 1
                 repaired = self._format_repair_messages(messages, output, expect)
-                output, finish, used = self._request(repaired, stage, thinking='disabled')
+                output, finish, used = self._retry_unusable_reply(repaired, stage)
                 if usable(output):
                     return output
                 self._record_failure(stage, 'unreadable', thinking='disabled', format_retried=1,
@@ -1008,7 +1021,7 @@ class ExperienceMemory:
                 raise UserError('经历整理返回的格式仍不可用；聊天记录不受影响，稍后重试。')
             return output
         self._retried += 1
-        output, finish, used = self._request(messages, stage, thinking='disabled')
+        output, finish, used = self._retry_unusable_reply(messages, stage)
         if usable(output):
             return output
         self._record_failure(stage, 'cut_off' if finish == 'length' else 'unreadable', thinking='disabled',
