@@ -23,7 +23,6 @@ LOG = logging.getLogger(__name__)
 
 @dataclass
 class ActiveJob:
-    subagent_id: str
     cancel: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
     status: str = 'running'
@@ -35,6 +34,7 @@ class HostJobs:
         self.root = notices.path.with_name('host-jobs')
         self.lock = threading.RLock()
         self.active = {}
+        self.child_jobs = {}
         self.resumable = {}
         self.claimed_resumes = {}
         self.last_results = {}
@@ -97,13 +97,15 @@ class HostJobs:
                     status='running', exit_code=None)
         if sub_id:
             data['subagent_id'] = sub_id
-        active = ActiveJob(sub_id)
+        active = ActiveJob()
         with self.lock:
             if should_stop and should_stop():
                 raise ValueError('Background execution needs an active owner chat task.')
             self.root.mkdir(parents=True, exist_ok=True)
             self._save(data)
             self.active[job] = active
+            if sub_id:
+                self.child_jobs.setdefault(sub_id, []).append(active)
             self.resumable = {key: pair for key, pair in self.resumable.items() if pair[1].valid(self.root.parent.name)}
             if not sub_id and (work := current_host_work()) and work.valid(self.root.parent.name):
                 self.resumable[job] = (task, work)
@@ -114,6 +116,8 @@ class HostJobs:
                 thread.start()
             except RuntimeError as exc:
                 self.active.pop(job)
+                if sub_id:
+                    self.child_jobs[sub_id].remove(active)
                 self.resumable.pop(job, None)
                 self._save(dict(data, status='launch_failed', ended_at=now(), notified=True))
                 raise ValueError('The background worker did not start.') from exc
@@ -218,13 +222,15 @@ class HostJobs:
 
     def stop_for_subagent(self, sub_id, *, wait=False):
         with self.lock:
-            jobs = [job for job in self.active.values() if job.subagent_id == sub_id]
-            for job in jobs:
+            jobs = (self.child_jobs.pop(sub_id, []) if wait else list(self.child_jobs.get(sub_id, ())))
+            running = [job for job in jobs if not job.done.is_set()]
+            for job in running:
                 job.cancel.set()
         if not wait:
-            return bool(jobs)
+            return bool(running)
         deadline = monotonic() + 5
-        return all([job.done.wait(max(0, deadline - monotonic())) and job.status != 'unknown' for job in jobs])
+        finished = [job.done.wait(max(0, deadline - monotonic())) for job in jobs]
+        return all(finished) and all(job.status != 'unknown' for job in jobs)
 
     def stop_all(self):
         with self.lock:
