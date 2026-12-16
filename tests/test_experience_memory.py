@@ -766,10 +766,9 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.due(), 'volume')   # the chat is still there for tomorrow
 
     def test_fix_request_checks_its_own_cost_against_daily_ceiling(self):
-        self.feature = self.make(daily_budget_cny='0.01')
-        with mock.patch.object(self.feature, '_worst_for', return_value=Decimal('0.02')):
-            with self.assertRaises(UserError):
-                self.feature._request([{'role': 'user', 'content': 'draft'}], 'fix')
+        self.feature = self.make(daily_budget_cny='0')
+        with self.assertRaises(UserError):
+            self.feature._request([{'role': 'user', 'content': 'draft'}], 'fix')
         self.assertEqual(self.requests, [])
 
     def test_cost_is_booked_under_its_own_category(self):
@@ -784,7 +783,10 @@ class ControlTests(Fixture):
         self.assertEqual(self.feature.set_daily_budget('0.25'), Decimal('0.25'))
         self.feature.set_enabled(False)
         restarted = self.make()
-        self.assertEqual(restarted.settings['daily_budget_cny'], Decimal('0.25'))
+        self.assertEqual(restarted._daily_cap(), Decimal('0.25'))
+        self.feature.set_daily_budget('0.34')
+        restarted.set_enabled(False)
+        self.assertEqual(self.feature._daily_cap(), Decimal('0.34'))
         self.assertFalse(restarted.enabled())
         for amount in ('-1', 'NaN', 'too much'):
             with self.assertRaises(ValueError):

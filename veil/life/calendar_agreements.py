@@ -4,7 +4,7 @@ import re
 import threading
 import secrets
 from collections import deque
-from dataclasses import replace
+from veil.core.model_settings import request_config
 from datetime import date, timedelta
 
 from veil import prompts
@@ -67,27 +67,11 @@ class CalendarAgreements:
                 'existing':json.dumps(existing,ensure_ascii=False)[:16000],
                 'recent_chat':json.dumps(context,ensure_ascii=False)[:8000],
                 'current_turn':json.dumps({'user':user,'assistant':reply},ensure_ascii=False)})
-            cfg=replace(chat.cfg,max_output_tokens=512)
-            req_messages=[{'role':'user','content':instruction}]
-            reservation,amount=chat.budget.reserve(cfg,messages=req_messages,accounting='calendar-agreement',category='calendar_agreements')
-            if callable(getattr(chat.budget,'mark_dispatched',None)):
-                chat.budget.mark_dispatched(reservation)
-            try:
-                output,prompt,completion,cached=chat.model(req_messages,
-                                                             json_output=True,max_tokens=512,thinking='disabled')
-            except Exception as exc:
-                from veil.core.agent_types import RequestNotSent
-                if isinstance(exc,RequestNotSent) and callable(getattr(chat.budget,'release_not_sent',None)):
-                    chat.budget.release_not_sent(reservation)
-                else:
-                    chat.budget.settle_estimate((reservation,amount),accounting='calendar-agreement-failed')
-                raise
-            try:
-                chat.budget.settle(reservation,cfg,prompt,completion,cached,
-                                   accounting='calendar-agreement',category='calendar_agreements')
-            except Exception:
-                chat.budget.settle_estimate((reservation,amount),accounting='calendar-agreement-usage-invalid')
-                raise
+            cfg = request_config(chat.cfg, 'peter', 512)
+            output = chat.budget.request_model(
+                cfg, chat.model, [{'role': 'user', 'content': instruction}],
+                accounting='calendar-agreement', category='calendar_agreements',
+                json_output=True, thinking='disabled')[0]
             decision=json.loads(output)
             if not chat.life_records.auto_record_enabled(): return
             action=decision.get('action')

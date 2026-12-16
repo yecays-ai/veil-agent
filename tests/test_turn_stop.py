@@ -56,6 +56,34 @@ class TurnStopTests(unittest.TestCase):
         settled = {row['id'] for row in rows if row['type'] == 'settle'}
         return reserved == settled
 
+    def test_unsent_flat_price_turn_releases_before_callbacks_and_after_tools(self):
+        self.cfg.provider['cny_per_call'] = 1
+        model = Mock(return_value=(sends({'text': 'one', 'done': True}), 100, 20, 0))
+        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
+        with self.assertRaisesRegex(RuntimeError, 'before dispatch'):
+            chat.send('callback', on_input_committed=Mock(side_effect=RuntimeError('before dispatch')))
+        self.assertTrue(self.balanced())
+        self.assertEqual(self.budget.totals(), (0, 0, 0))
+        chat.send('end now')
+        self.assertTrue(self.balanced())
+        self.assertEqual(self.budget.totals(), (1, 1, 0))
+        self.assertEqual(model.call_count, 1)
+
+    def test_timeout_leaves_no_pending_attempt(self):
+        chat = Chat(self.cfg, self.store, self.budget, Mock(side_effect=TimeoutError()), output=[].append)
+        with self.assertRaises(RequestFailed):
+            chat.send('timeout')
+        self.assertTrue(self.balanced())
+        self.assertGreater(self.budget.totals()[0], 0)
+
+    def test_single_grant_covers_daily_and_monthly_only_during_the_run(self):
+        self.budget.daily = self.budget.monthly = 0
+        with self.budget.granted(1):
+            reservation = self.budget.reserve_amount(self.cfg.id, 'test', 1, 'test')
+            self.assertEqual((0, 0), self.budget.headroom())
+            self.budget.settle_estimate(reservation)
+        self.assertEqual((-1, -1), self.budget.headroom())
+
     def test_schema_offers_done(self):
         self.assertEqual(send_message_schema()['function']['parameters']['properties']['done']['type'], 'boolean')
 
@@ -149,8 +177,8 @@ class TurnStopTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5)
         self.assertIn('已停止', str(result.exception))
         self.assertEqual(self.assistant_rows(), [])
-        # The provider may already have the request, so its reservation is kept, not released.
-        self.assertFalse(self.balanced())
+        self.assertTrue(self.balanced())
+        self.assertGreater(self.budget.totals()[0], 0)
         release.set()
         chat.model = Mock(side_effect=[(SimpleNamespace(content='fresh', tool_calls=[]), 100, 5, 0)])
         self.assertEqual(chat.send('again'), 'fresh')

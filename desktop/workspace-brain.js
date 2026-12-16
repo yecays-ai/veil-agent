@@ -202,7 +202,7 @@
       pill(eff.status_text || (initial.enabled ? '已启用' : '已关闭（默认关闭）'), tone),
     );
     const summaryLine = el('small', 'muted',
-      `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? initial.daily_budget_cny ?? '0.05'}（余额 ¥${budget.remaining_cny ?? '0'}） · `
+      `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? initial.daily_budget_cny ?? '1'}（余额 ¥${budget.remaining_cny ?? '0'}） · `
       + `今日运行 ${eff.runs_today ?? 0}/${eff.max_runs_per_day ?? initial.max_runs_per_day ?? 2} 次 · `
       + `已处理记忆 ${eff.processed_memories ?? 0} 条 / 自主经历 ${eff.processed_autonomy ?? 0} 条 · `
       + `认知新增 ${totals.cognition_written ?? 0} / 修订 ${totals.cognition_revised ?? 0} / 拦截 ${totals.cognition_blocked ?? 0}`);

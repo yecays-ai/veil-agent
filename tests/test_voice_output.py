@@ -90,6 +90,13 @@ class VoiceOutputTests(unittest.TestCase):
     def test_supplementary_cjk_is_billed_as_two_characters(self):
         self.assertEqual(billed_characters('\U00020000A'), 3)
 
+    def test_opener_exception_after_dispatch_leaves_no_pending_charge(self):
+        voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter',
+                             opener=Mock(side_effect=RuntimeError('lost response')))
+        with self.assertRaises(RuntimeError):
+            voice.synthesize('hello')
+        self.assertEqual(self.budget.totals(), (Decimal('0.00175'), Decimal('0.00175'), 0))
+
     def test_incomplete_response_becomes_unknown_outcome_voice_error(self):
         voice = MiniMaxVoice(
             self.voice_cfg, self.store, self.budget, 'peter',

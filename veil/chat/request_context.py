@@ -3,7 +3,6 @@
 import json
 import math
 import re
-from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from veil import prompts
@@ -16,48 +15,14 @@ from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
     estimate_request_tokens, image_tokens_for_provider, message_request_bytes,
+    MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
     request_byte_size as request_byte_size, request_schema_bytes,
 )
 from veil.persona.background import background_context
 
-MIN_TOKEN_CALIBRATION_BYTES = 16_384
-MIN_PLAUSIBLE_USAGE_RATIO = 0.05
-MAX_PLAUSIBLE_USAGE_RATIO = 1.0
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
-
-
-def conservative_token_ratio(observed_ratio):
-    if not isinstance(observed_ratio, (int, float)) or not math.isfinite(observed_ratio) or observed_ratio <= 0:
-        return 0.4
-    return min(1.0, max(0.15, observed_ratio * 1.2))
-
-
-def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previous_bytes=None):
-    """Whether provider usage can calibrate the local input budget.
-
-    A relay may report only uncached/new prompt tokens (seen as a continuation claiming ~2k prompt
-    tokens for a 158KB request). Trusting that would make the context guard think a huge request is
-    small, so impossible ratios and sudden halving at a stable size are marked unreliable.
-    """
-    if type(prompt_tokens) is not int or prompt_tokens <= 0:
-        return 'missing'
-    if type(sent_bytes) is not int or sent_bytes <= 0:
-        return 'unreliable_ratio'
-    # A small request cannot put the context guard near its limit; its usage is not used
-    # for calibration (that already requires a much larger sample), so do not reject it.
-    if sent_bytes < MIN_TOKEN_CALIBRATION_BYTES:
-        return 'reported'
-    ratio = prompt_tokens / sent_bytes
-    if ratio < MIN_PLAUSIBLE_USAGE_RATIO or ratio > MAX_PLAUSIBLE_USAGE_RATIO:
-        return 'unreliable_ratio'
-    if (type(previous_tokens) is int and previous_tokens > 0
-            and type(previous_bytes) is int and previous_bytes > 0
-            and sent_bytes >= previous_bytes * 0.8
-            and prompt_tokens < previous_tokens * 0.5):
-        return 'unreliable_underreported'
-    return 'reported'
 
 
 def with_message_source(content, source):
@@ -256,51 +221,6 @@ def fit_initial_context(history, recalled, auxiliary, search_evidence,
         recalled.pop()
 
 
-@dataclass(frozen=True)
-class CacheUsage:
-    tokens: int | None
-    status: str
-    field: str | None = None
-
-
-def _usage_path(value, path):
-    for part in path.split('.'):
-        value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
-        if value is None:
-            return None
-    return value
-
-
-def parse_cache_usage(usage, prompt_tokens, response=None):
-    fields = (
-        ('prompt_cache_hit_tokens', usage, 'prompt_cache_hit_tokens'),
-        ('prompt_tokens_details.cached_tokens', usage, 'prompt_tokens_details.cached_tokens'),
-        ('input_tokens_details.cached_tokens', usage, 'input_tokens_details.cached_tokens'),
-        ('cache_read_input_tokens', usage, 'cache_read_input_tokens'),
-        ('total_cached_tokens', usage, 'total_cached_tokens'),
-        ('cached_content_token_count', usage, 'cached_content_token_count'),
-        ('usageMetadata.cachedContentTokenCount', response, 'usageMetadata.cachedContentTokenCount'),
-        ('usage_metadata.cached_content_token_count', response, 'usage_metadata.cached_content_token_count'),
-    )
-    found, invalid = [], []
-    for field, source, path in fields:
-        raw = _usage_path(source, path)
-        if raw is None:
-            continue
-        if type(raw) is not int or raw < 0 or type(prompt_tokens) is not int or raw > prompt_tokens:
-            invalid.append(field)
-        else:
-            found.append((field, raw))
-    if invalid:
-        return CacheUsage(None, 'invalid', invalid[0])
-    if not found:
-        return CacheUsage(None, 'unreported')
-    if len({tokens for _, tokens in found}) > 1:
-        return CacheUsage(None, 'conflicting')
-    field, tokens = found[0]
-    return CacheUsage(tokens, 'reported', field)
-
-
 class ToolRequestContext:
     """Fit the payload of one tool turn. This module does not run tools or send requests."""
 
@@ -311,8 +231,6 @@ class ToolRequestContext:
         self.history_start = (len(messages) - history_count - 1
                               if history_start is None else history_start)
         self.history_count = history_count
-        self.limit = provider['max_input_tokens']
-        self.image_tokens = image_tokens_for_provider(provider)
         self.render_result = render_result
         self.degrade_photo = degrade_photo
         self.log_tool = log_tool
@@ -321,11 +239,16 @@ class ToolRequestContext:
         self.result_summaries = {}
         self.result_call_ids = {}
         self.masked_tool_messages = set()
-        self.measured_ratio = ratio or 0.4
+        self.set_provider(provider, ratio)
+
+    def set_provider(self, provider, ratio):
+        self.provider = provider
+        self.limit = provider['max_input_tokens']
+        self.image_tokens = image_tokens_for_provider(provider)
         self.calibrated = ratio is not None
         self.calibration = conservative_token_ratio(ratio)
         self.measured_tokens = None
-        self.measured_bytes = self.measured_message_bytes = self.measured_schema_bytes = 0
+        self.measured_bytes = self.measured_estimate = 0
 
     def history(self):
         return self.loop_messages[self.history_start:self.history_start + self.history_count]
@@ -334,13 +257,13 @@ class ToolRequestContext:
         status = usage_status_for(prompt, sent_bytes, previous_tokens=self.measured_tokens,
                                   previous_bytes=self.measured_bytes)
         if status == 'reported':
-            self.measured_ratio = max(self.measured_ratio, prompt / sent_bytes)
-            if self.calibrated or sent_bytes >= MIN_TOKEN_CALIBRATION_BYTES:
-                self.calibration = conservative_token_ratio(self.measured_ratio)
+            if prompt < sent_bytes * MIN_PLAUSIBLE_USAGE_RATIO:
+                self.calibration = max(self.calibration, 0.5)
+            elif self.calibrated or sent_bytes >= MIN_TOKEN_CALIBRATION_BYTES:
+                self.calibration = conservative_token_ratio(prompt / sent_bytes)
                 self.calibrated = True
             self.measured_tokens, self.measured_bytes = prompt, sent_bytes
-            self.measured_message_bytes = self.request_message_bytes()
-            self.measured_schema_bytes = request_schema_bytes(offered)
+            self.measured_estimate = self._estimate(offered)
         return status
 
     def request_message_bytes(self):
@@ -351,25 +274,18 @@ class ToolRequestContext:
     def request_bytes(self, offered):
         return self.request_message_bytes() + request_schema_bytes(offered)
 
+    def _estimate(self, offered):
+        return estimate_request_tokens([*self.loop_messages, *self.pending_image_messages],
+                                       offered, self.calibration, image_tokens=self.image_tokens)
+
     def request_size(self, offered):
-        message_bytes = self.request_message_bytes()
-        schema_bytes = request_schema_bytes(offered)
-        if self.measured_tokens is None:
-            return estimate_request_tokens([*self.loop_messages, *self.pending_image_messages],
-                                           offered, self.calibration,
-                                           image_tokens=self.image_tokens)
-        # Calibrate schemas against provider usage; keep a conservative floor
-        # for denser new message/tool-result bytes. Removals use measured usage.
-        message_delta = message_bytes - self.measured_message_bytes
-        schema_delta = schema_bytes - self.measured_schema_bytes
-        message_rate = max(self.calibration, 0.5) if self.calibrated else 0.5
-        schema_rate = self.calibration if self.calibrated else 0.5
-        estimate = (self.measured_tokens
-                    + max(0, message_delta) * message_rate
-                    + max(0, schema_delta) * schema_rate
-                    + min(0, message_delta) * self.measured_ratio
-                    + min(0, schema_delta) * self.measured_ratio)
-        return math.ceil(max(0, estimate) * 1.05)
+        estimate = self._estimate(offered)
+        if not self.measured_estimate:
+            return estimate
+        # New content gets one safety margin; removing schemas cannot erase the remaining prompt.
+        if estimate < self.measured_estimate:
+            return math.ceil(self.measured_tokens * estimate / self.measured_estimate)
+        return self.measured_tokens + estimate - self.measured_estimate
 
     def fit_history(self, offered):
         removed = False
@@ -497,16 +413,13 @@ class ToolRequestContext:
 
         # A tool result must not evict ordinary chat history merely because
         # the result itself (or its screenshot) cannot fit in this request.
-        history_bytes = self.calibration * sum(
-            message_request_bytes(message)
-            for message in self.loop_messages[self.history_start:self.history_start + self.history_count]
-        )
+        history_tokens = estimate_message_tokens(self.history(), self.calibration, self.image_tokens)
         self.fit_old_tool_results(next_offered, protected=tool_message)
-        if (image_pending and self.request_size(next_offered) - history_bytes
+        if (image_pending and self.request_size(next_offered) - history_tokens
                 > self.limit):
             display_detail = omit_image()
             result_state = '已截断'
-        if (self.request_size(next_offered) - history_bytes
+        if (self.request_size(next_offered) - history_tokens
                 > self.limit):
             self.fit_old_tool_results(next_offered, protected=tool_message)
             if self.request_size(next_offered) > self.limit:

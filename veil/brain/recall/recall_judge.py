@@ -15,11 +15,10 @@ import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import replace
 from decimal import Decimal
 
 from veil import prompts
-from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS
+from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS, request_config
 
 COST_CATEGORY = 'recall_judge'
 COST_ACCOUNTING = 'recall-judge'
@@ -238,18 +237,8 @@ class RecallJudge:
 
     # --- one turn ---------------------------------------------------------------------------------------
     def make_embedder(self):
-        from dotenv import dotenv_values
-        from pathlib import Path
         from veil.brain.recall.recall_relevance import QueryEmbedder
-        from veil.core.runtime_env import env_file
-        # P2-B: same instance-scoped key as Memory.embedder(); never the repository .env in a test instance.
-        key = dotenv_values(env_file(self.memory.cfg), interpolate=False,
-                            encoding='utf-8-sig').get('EMBED_API_KEY')
-        if not key or not key.strip():
-            raise JudgeFailed('no_embedding_key')
-        memory_cfg = self.memory.cfg.memory
-        return QueryEmbedder(memory_cfg['base_url'], memory_cfg['model'], key.strip(),
-                             timeout=self.settings['timeout_seconds'])
+        return QueryEmbedder.configured(self.memory.cfg, timeout=self.settings['timeout_seconds'])
 
     def _embed(self, text):
         """One embedding request, booked like every other vector request (estimate first, settled with the reported usage), so
@@ -375,7 +364,9 @@ class RecallJudge:
         if not callable(factory):
             return
         try:
-            factory(dict(self.cfg.provider)).models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
+            provider = (request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS).provider
+                        if getattr(self.cfg, 'models', None) is not None else self.cfg.provider)
+            factory(provider).models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
         except Exception:
             pass
 
@@ -403,36 +394,11 @@ class RecallJudge:
 
     def _ask(self, messages):
         """Runs in a worker: reserve, one call, settle. A late answer after the caller gave up is still settled."""
-        request_cfg = replace(self.cfg, provider=dict(self.cfg.provider), max_output_tokens=MAX_OUTPUT_TOKENS)
-        budget = self.memory.budget
-        try:
-            reservation, amount = budget.reserve(
-                request_cfg, messages=messages, accounting=COST_ACCOUNTING, category=COST_CATEGORY)
-        except TypeError:
-            reservation, amount = budget.reserve(
-                request_cfg, accounting=COST_ACCOUNTING, category=COST_CATEGORY)
-        # The chat turn that asked for this already holds the model-settings locks, so a request from this worker thread
-        # must not wait for them again (it would always time out). Like Chat._model_call: the lock-free request function with a
-        # provider snapshot; a model without one (a test's fake) is called as it is.
-        call = getattr(self.model, '__dict__', {}).get('raw') or self.model
-        extra = {'_provider': dict(self.cfg.provider)} if call is not self.model else {}
-        budget.mark_dispatched(reservation)   # from here a restart keeps the reserved cost: the provider may have been asked
-        try:
-            output, prompt_tokens, completion_tokens, cached_tokens = call(
-                messages, json_output=True, max_tokens=MAX_OUTPUT_TOKENS, thinking='disabled',
-                request_timeout=self.settings['timeout_seconds'], **extra)
-        except Exception as exc:
-            from veil.core.agent_types import RequestNotSent
-            if isinstance(exc, RequestNotSent) and callable(getattr(budget, 'release_not_sent', None)):
-                budget.release_not_sent(reservation)
-            else:
-                budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-failed')
-            raise
-        try:
-            budget.settle(reservation, request_cfg, prompt_tokens, completion_tokens, cached_tokens,
-                          accounting=COST_ACCOUNTING, category=COST_CATEGORY)
-        except Exception:
-            budget.settle_estimate((reservation, amount), accounting=f'{COST_ACCOUNTING}-usage-invalid')
+        cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
+        output, prompt_tokens, completion_tokens, cached_tokens = self.memory.budget.request_model(
+            cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
+            json_output=True, thinking='disabled', request_timeout=self.settings['timeout_seconds'])
+        cached_tokens = getattr(cached_tokens, 'tokens', cached_tokens)
         self._last_usage = {
             'prompt_tokens': int(prompt_tokens or 0) if type(prompt_tokens) is int else 0,
             'completion_tokens': int(completion_tokens or 0) if type(completion_tokens) is int else 0,

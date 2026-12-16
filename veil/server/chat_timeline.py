@@ -137,7 +137,7 @@ def settle_chat_reply(chat, batch):
     if batch:
         chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}',
                           {'batch_id': batch['batch_id'], 'state': 'replied', 'at': now()})
-        chat.model_router.cancel_paused_task('reply_delivered', request_id=batch['request_id'])
+        chat.paused_tasks.cancel_paused_task('reply_delivered', request_id=batch['request_id'])
 
 
 def reply_delivered_since(chat, task):

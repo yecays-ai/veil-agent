@@ -19,7 +19,7 @@ from veil.core.agent_types import UserError
 from veil.brain.recall.brain_retrieval import format_hit, load_settings as retrieval_settings, search_rows as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
 from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
-                                                settle_vector_billing, settle_vector_failure)
+                                                settle_vector_billing)
 
 RECALL_DIAGNOSTICS_KEEP = 200
 
@@ -315,7 +315,7 @@ class Memory(RecallDelivery):
             result = authority.call(name, args, embedder=call_embedder,
                                     operation_id=write_operation)
         except Exception as exc:
-            settle_vector_failure(budget, reservation, meter, rate)
+            settle_vector_billing(budget, reservation, meter, rate)
             if hasattr(self, 'tool_failure'):
                 self.tool_failure(name, exc, write_operation)
             if writes_memory and write_operation is not None and hasattr(self, 'write_failure'):
@@ -787,15 +787,8 @@ class Memory(RecallDelivery):
 
     def embedder(self):
         if getattr(self, '_embedder', None) is None:
-            from dotenv import dotenv_values
             from veil.brain.recall.recall_relevance import QueryEmbedder
-            from veil.core.runtime_env import env_file
-            # P2-B: read this instance's config root, never the production .env beside the code.
-            key = dotenv_values(env_file(getattr(self, 'cfg', None)), interpolate=False,
-                                encoding='utf-8-sig').get('EMBED_API_KEY')
-            if not key or not key.strip():
-                raise UserError('missing EMBED_API_KEY')
-            self._embedder = QueryEmbedder(self.cfg.memory['base_url'], self.cfg.memory['model'], key.strip())
+            self._embedder = QueryEmbedder.configured(self.cfg)
         return self._embedder
 
     def search_candidates(self, query, asked, *, prefetched=None, prefetched_timeout=None):

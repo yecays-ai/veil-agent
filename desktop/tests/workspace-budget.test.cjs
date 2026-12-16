@@ -51,8 +51,8 @@ function setup(payload) {
 function budgetPayload(dailyBase, monthlyBase, dailyLimit, monthlyLimit) {
   return {
     schema_version: 1, day: '2026-11-26', month: '2026-11',
-    daily: { spent_cny: '1.25', limit_cny: dailyLimit, base_limit_cny: dailyBase, raise_cny: '1', remaining_cny: '9.25' },
-    monthly: { spent_cny: '1.25', limit_cny: monthlyLimit, base_limit_cny: monthlyBase, raise_cny: '1', remaining_cny: '24.25' },
+    daily: { spent_cny: '1.25', limit_cny: dailyLimit, base_limit_cny: dailyBase, remaining_cny: '9.25' },
+    monthly: { spent_cny: '1.25', limit_cny: monthlyLimit, base_limit_cny: monthlyBase, remaining_cny: '24.25' },
     pending_cny: '0', ledger_unverified: false, categories: [], model_summary: 'fixture',
   };
 }

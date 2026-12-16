@@ -261,7 +261,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(saved['summary'], 'Usable summary.')
         self.assertFalse(compact_pending_chunks(chat, sync=True))
         settlement = chat.store.read_incremental('costs.jsonl')[-1]
-        self.assertEqual(settlement['accounting'], 'usage-over-bound')
+        self.assertEqual(settlement['accounting'], 'history-compaction+usage-over-bound')
         self.assertEqual((settlement['prompt_tokens'], settlement['completion_tokens']), (12001, 281))
 
     def test_worker_keeps_autonomy_and_glance_caps(self):

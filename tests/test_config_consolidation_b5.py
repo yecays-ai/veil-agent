@@ -161,7 +161,7 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
 
                     # Switching A -> B -> A before next request clears stale pending_model so next send uses A.
                     hub.use_model('peter', 'builtin:beta')
-                    self.assertIsNotNone(chat.pending_model)
+                    self.assertEqual(chat.cfg.provider['model'], 'beta-model')
                     hub.use_model('peter', 'builtin:alpha')
                     self.assertIsNone(chat.pending_model)
                     chat.send('after revert before send')
@@ -264,39 +264,31 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     self.assertEqual(budget.daily, Decimal('55'))
                     self.assertEqual(budget.monthly, Decimal('900'))
 
-                    # Distinguish base cap, spent, pending, one-time raise, and run-scoped grant.
                     res = budget.reserve_amount('alpha', 'alpha-model', Decimal('1.25'), accounting='test-pending')
                     day_now, month_now, pending_now = budget.totals()
                     self.assertEqual(day_now, spent_before)
                     self.assertEqual(month_now, month_before)
                     self.assertEqual(pending_now, Decimal('1.25'))
 
-                    budget.raise_today(Decimal('5'))
-                    self.assertEqual(budget.daily, Decimal('55'))
-                    self.assertEqual(budget.daily_limit(), Decimal('60'))
-                    self.assertEqual(budget.monthly_limit(), Decimal('905'))
                     with budget.granted(Decimal('3')):
-                        self.assertEqual(budget.daily_limit(), Decimal('63'))
-                        self.assertEqual(budget.monthly_limit(), Decimal('905'))
-                    self.assertEqual(budget.daily_limit(), Decimal('60'))
-
-                    # Changing base cap preserves historical spent, pending reservation, and today's raise.
+                        self.assertEqual(budget.daily_limit(), Decimal('58'))
+                        self.assertEqual(budget.monthly_limit(), Decimal('903'))
+                    self.assertEqual(budget.daily_limit(), Decimal('55'))
+                    self.assertEqual(budget.monthly_limit(), Decimal('900'))
                     hub.save_models({'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
                     self.assertEqual(budget.daily, Decimal('30'))
-                    self.assertEqual(budget.daily_limit(), Decimal('35'))
+                    self.assertEqual(budget.daily_limit(), Decimal('30'))
                     self.assertEqual(budget.totals(), (spent_before, month_before, Decimal('1.25')))
                     budget.settle_estimate(res, accounting='test-pending', settled_amount=Decimal('0'))
 
                     # Ledger enforces updated base limit when lowered below next reserve.
                     hub.save_models({'limits': {'daily_cny': '0.0001', 'monthly_cny': '600'}})
-                    budget._raise = ('', Decimal(0))
                     with self.assertRaises(BudgetExceeded):
                         budget.reserve_amount('alpha', 'alpha-model', Decimal('1'), accounting='over-cap')
                     hub.save_models({'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
                 finally:
                     clients.close()
 
-                # Restart: base cap persists, historical spent persists, memory-only raise resets.
                 _store2, budget2, _cfg2, clients2, _chat2, hub2 = _boot(root)
                 try:
                     self.assertEqual(hub2.models_view['limits']['daily_cny'], format_cny(Decimal('30')))

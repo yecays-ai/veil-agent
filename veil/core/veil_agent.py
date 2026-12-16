@@ -1,5 +1,6 @@
 """Local terminal chat. Private state stays beside this file."""
 import argparse
+from contextlib import ExitStack
 import ast
 import base64
 import hashlib
@@ -16,15 +17,16 @@ import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from veil.core.runtime_env import env_file
 from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.chat.chat_search import visible_tool_timeline
 from veil.chat.request_context import (
     DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, MESSAGE_FRAMING_BYTES,
-    MIN_TOKEN_CALIBRATION_BYTES, CacheUsage, InitialRequest, copy_reasoning,
+    MIN_TOKEN_CALIBRATION_BYTES, InitialRequest,
     conservative_token_ratio, estimate_message_tokens, estimate_request_tokens,
     image_tokens_for_provider, message_request_bytes,
-    autonomy_message_facts, model_history_messages, parse_cache_usage, reasoning_field_for,
+    autonomy_message_facts, model_history_messages,
     request_byte_size, schema_top, usage_status_for, user_message_content, wrap_untrusted_tool_data,
 )
 from veil.system.ledger_recovery import Store
@@ -50,10 +52,11 @@ from veil.chat.chat_search import (
 from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
-from veil.core.model_settings import SettingsError, connection_pool
+from veil.core.model_settings import SettingsError, connection_pool, output_capacity
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.tools.subagents import SUBAGENT_TOOL
 from veil.core.budget import ActivityState, Budget
+from veil.core.facts import parse_cache_usage
 from veil.core.character_config import (
     Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
     toml_provider,
@@ -332,7 +335,9 @@ class Chat(MessageDelivery):
                 self.mcp_services.register_adapter('github', filesystem_tools.github_tools)
             if getattr(filesystem_tools, 'xiaohongshu_tools', None):
                 self.mcp_services.register_adapter('xiaohongshu', filesystem_tools.xiaohongshu_tools)
-        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
+        from veil.tools.tool_access import HostTurn
+        self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router)
         self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
@@ -462,10 +467,10 @@ class Chat(MessageDelivery):
 
     def tool_schemas(self, inventory=False, full=False):
         from veil.tools.tools_agent import permitted_tools
-        owner = bool(inventory or self.model_router.host_access())
+        owner = bool(inventory or self.host_turn.host_access())
         task_tools = [{'type': 'function', 'function': {
             'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema}}
-            for tool in self.long_tasks.offered_tools(owner=inventory or self.model_router.owner_job_controls())] if self.task_tools_enabled else []
+            for tool in self.long_tasks.offered_tools(owner=inventory or self.host_turn.owner_job_controls())] if self.task_tools_enabled else []
         existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=owner)
         messaging = [send_message_schema(self.voice is not None,
                                          files=callable(self.attachment_reader)
@@ -735,7 +740,7 @@ class Chat(MessageDelivery):
         return settings_notices.claim_due_reply_later(self)
 
     def start_new_conversation(self):
-        self.model_router.cancel_paused_task('new_conversation')
+        self.paused_tasks.cancel_paused_task('new_conversation')
         uncommitted = self.recover_uncommitted_incoming()
         if uncommitted:
             self.cancel_incoming([r['message_id'] for r in uncommitted if r.get('message_id')],
@@ -1324,14 +1329,12 @@ class Chat(MessageDelivery):
             self._apply_model_output_limits()
             if fallback is not None: self._model_revision = getattr(getattr(self.cfg, 'models', None), 'revision', self._model_revision)
 
-    def _apply_model_output_limits(self):
+    def _apply_model_output_limits(self, role='peter'):
         if self.cfg.models is None:
             return
-        limits = self.cfg.models.effective_output_limits()
-        model_limit = self.cfg.provider.get('max_output_tokens')
-        self.cfg.max_output_tokens = model_limit or limits['chat']
+        self.cfg.max_output_tokens, tools = self.cfg.models.output_for(self.cfg.provider, role)
         if self.cfg.tools:
-            self.cfg.tools['max_output_tokens'] = min(limits['tools'], model_limit) if model_limit else limits['tools']
+            self.cfg.tools['max_output_tokens'] = tools
 
     def _finalize_recall_delivery(self, autonomy: bool):
         """Finalize recall delivery or rollback while still inside the serialized send lock."""
@@ -1438,30 +1441,32 @@ class Chat(MessageDelivery):
 
     def _send_under_model_lock(self, text, *, autonomy=False, **kwargs):
         models = getattr(self.cfg, 'models', None)
-        if models is not None:
-            with models.env_lock, models.lock:
-                self._turn_recall_request_id = ''
-                if self.memory is not None:
-                    self.memory.last_recall_marks = None
-                try:
-                    try:
-                        _, peter_name, peter_provider = models.chosen('peter')
-                    except SettingsError as exc:
-                        raise RequestNotSent(str(exc)) from None
-                    return self._send_with_stable_model(text, autonomy=autonomy, _peter_choice=(peter_name, peter_provider) if models.revision != getattr(self, '_model_revision', None) else None, **kwargs)
-                finally:
-                    self._finalize_recall_delivery(autonomy)
-                    if autonomy:
-                        self._capture_autonomy_snapshot()
         self._turn_recall_request_id = ''
         if self.memory is not None:
             self.memory.last_recall_marks = None
-        try:
-            return self._send_with_stable_model(text, autonomy=autonomy, **kwargs)
-        finally:
-            self._finalize_recall_delivery(autonomy)
-            if autonomy:
-                self._capture_autonomy_snapshot()
+        with ExitStack() as stack:
+            try:
+                choice = None
+                if models is not None:
+                    stack.enter_context(models.env_lock)
+                    stack.enter_context(models.lock)
+                    try:
+                        _, name, provider = models.chosen('peter')
+                    except SettingsError as exc:
+                        raise RequestNotSent(str(exc)) from None
+                    if models.revision != getattr(self, '_model_revision', None):
+                        choice = name, provider
+                if self.glance_mode or (not autonomy and kwargs.get('persist_user', True)
+                                        and not kwargs.get('system_event')):
+                    activity = 'glance' if self.glance_mode else 'chat'
+                    grant = self.pending_approvals.take_next_budget_grant(self.user_stop.is_set, activity=activity)
+                    if grant:
+                        stack.enter_context(self.budget.granted(grant))
+                return self._send_with_stable_model(text, autonomy=autonomy, _peter_choice=choice, **kwargs)
+            finally:
+                self._finalize_recall_delivery(autonomy)
+                if autonomy:
+                    self._capture_autonomy_snapshot()
 
     def _activity_model(self, role):
         """(provider name, provider) when an activity has a separate model from chat."""
@@ -1493,7 +1498,7 @@ class Chat(MessageDelivery):
         self.cfg.provider.clear()
         self.cfg.provider.update(provider)
         self.cfg.provider_name = name
-        self._apply_model_output_limits()
+        self._apply_model_output_limits(role)
         try:
             ceiling = provider['max_input_tokens'] if role == 'autonomy' else None
             return self.model_router.send_with_input_limit(self, text, autonomy=autonomy, input_ceiling=ceiling, **kwargs)
@@ -1513,7 +1518,7 @@ class Chat(MessageDelivery):
               allow_auto_resume=True):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
-        if paused_task_id and self.model_router.is_paused_task_cancelled(paused_task_id):
+        if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id
         opening_turn = bool(self.opening_pending and not autonomy and not self.glance_mode)
@@ -1531,26 +1536,30 @@ class Chat(MessageDelivery):
                          event_time=event_time)
         context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice)
         spend_before = settings_notices.turn_spend_marker(self)
-        request_id, processing_batch = self._commit_send_input(context, incoming_times, stamp, autonomy, persist_user)
-        self._turn_recall_request_id = context.bind_recall_request(request_id)
-        if self.last_send_persisted and callable(on_input_committed):
-            on_input_committed(True)
-        if processing_batch and context.mids:
-            self.publish_message_receipt('message_processing', context.mids[-1])
-        self.refresh_tool_inventory()
-        runtime_context = [*context.auxiliary_context, *context.runtime_required]
-        self._log_context(
-            text, autonomy, request_id, context.head, context.profile_context, stable, context.history,
-            context.recalled_memories, context.background_details, runtime_context, context.tool_schema,
-            context.user, context.bound(),
-            context_modules=[{'label': context.labels.get(id(message), ''), 'chars': context_chars([message])}
-                             for message in runtime_context])
-        from veil.system.request_snapshots import TurnSnapshots
-        snapshots = TurnSnapshots(self, context, request_id, request_kind(self, text, autonomy))
-        tool_summaries, usage = [], None
-        if self.tool_mode:
-            snapshots.step(1, context.messages, context.tool_schema, sent=False)
+        tool_cfg = replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
+            'max_output_tokens', self.cfg.max_output_tokens)) if self.tool_mode else self.cfg
+        request_id = self.model_router.reserve_for_turn(self, tool_cfg, context, autonomy=autonomy)
+        processing_batch = None
         try:
+            processing_batch = self._commit_send_input(request_id, context, incoming_times, stamp, autonomy, persist_user)
+            self._turn_recall_request_id = context.bind_recall_request(request_id)
+            if self.last_send_persisted and callable(on_input_committed):
+                on_input_committed(True)
+            if processing_batch and context.mids:
+                self.publish_message_receipt('message_processing', context.mids[-1])
+            self.refresh_tool_inventory()
+            runtime_context = [*context.auxiliary_context, *context.runtime_required]
+            self._log_context(
+                text, autonomy, request_id, context.head, context.profile_context, stable, context.history,
+                context.recalled_memories, context.background_details, runtime_context, context.tool_schema,
+                context.user, context.bound(),
+                context_modules=[{'label': context.labels.get(id(message), ''), 'chars': context_chars([message])}
+                                 for message in runtime_context])
+            from veil.system.request_snapshots import TurnSnapshots
+            snapshots = TurnSnapshots(self, context, request_id, request_kind(self, text, autonomy))
+            tool_summaries = []
+            if self.tool_mode:
+                snapshots.step(1, context.messages, context.tool_schema, sent=False)
             self._capability_request_active = True
             self.last_self = stable + '\n' + changing
             if self.tool_mode:
@@ -1568,13 +1577,13 @@ class Chat(MessageDelivery):
                     snapshots.save_relationship()
                 self._capture_work_checkpoint(autonomy)
             else:
-                reply, usage = request_text_reply(self, context, snapshots, request_id, autonomy=autonomy,
-                                                  processing_batch=processing_batch)
+                reply, billing_error = request_text_reply(
+                    self, context, snapshots, request_id, autonomy=autonomy, processing_batch=processing_batch)
         except (KeyboardInterrupt, EOFError):
-            self._capability_request_active = False
+            self.budget.release_not_sent(request_id)
             raise
         except (TooLong, RequestFailed, RequestNotSent, BudgetExceeded, EmptyReplyError) as exc:
-            self._capability_request_active = False
+            self.budget.release_not_sent(request_id)
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else 'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
                 self.investigation.interrupt(reason, request_id, bool(context.resume_context))
@@ -1594,7 +1603,7 @@ class Chat(MessageDelivery):
             self.history, self.rounds = self.recent()
             raise
         except BaseException:
-            self._capability_request_active = False
+            self.budget.release_not_sent(request_id)
             raise
         finally:
             self._turn_captures = {}
@@ -1605,8 +1614,11 @@ class Chat(MessageDelivery):
             self.investigation.confirm_work_injection()
         if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
             self.autonomy_interrupted = True
-        return self._publish_send_reply(reply, usage, request_id, tool_summaries, autonomy,
-                                        opening_turn, processing_batch, context.mids)
+        result = self._publish_send_reply(reply, request_id, tool_summaries, autonomy,
+                                          opening_turn, processing_batch, context.mids)
+        if not self.tool_mode and billing_error:
+            raise billing_error
+        return result
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                     *, reaction_notice=None):
@@ -1710,13 +1722,9 @@ class Chat(MessageDelivery):
                 changing += '\n' + approvals_text
         return stable, changing, stamp, incoming_times
 
-    def _commit_send_input(self, context, incoming_times, stamp, autonomy, persist_user):
+    def _commit_send_input(self, request_id, context, incoming_times, stamp, autonomy, persist_user):
         processing_batch = None
         with saving():
-            tool_cfg = (replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
-                            'max_output_tokens', self.cfg.max_output_tokens))
-                        if self.tool_mode else self.cfg)
-            request_id = self.model_router.reserve_for_turn(self, tool_cfg, context, autonomy=autonomy)
             if not autonomy and persist_user:
                 rows = context.rows
                 processing_batch = next((row.get('message_id') for row in rows if row.get('message_id')), uuid.uuid4().hex)
@@ -1738,7 +1746,7 @@ class Chat(MessageDelivery):
                     'batch_id': processing_batch, 'message_ids': [row.get('message_id') for row in rows],
                     'state': 'pending', 'at': now()})
                 self.last_send_persisted = True
-        return request_id, processing_batch
+        return processing_batch
 
     @staticmethod
     def tool_arguments(raw):
@@ -1891,7 +1899,7 @@ class Chat(MessageDelivery):
                     result, state, summary = invoke_mcp(self, call.function.name, args, request_id, tool_call_id, autonomy)
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
-                                                                    self.approval, files=self.tools, owner=not autonomy and self.model_router.owner_job_controls())
+                                                                    self.approval, files=self.tools, owner=not autonomy and self.host_turn.owner_job_controls())
                     checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)
@@ -1914,7 +1922,7 @@ class Chat(MessageDelivery):
                             import inspect
                             kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
                             if getattr(self.tools, 'host_execution_enabled', False) is True:
-                                kwargs['owner_host_turn'] = (not autonomy and self.model_router.host_access())
+                                kwargs['owner_host_turn'] = (not autonomy and self.host_turn.host_access())
                             result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                         if checkpoint is not None:
                             self.long_tasks.finish_tool(effect, checkpoint, state, result)
@@ -1990,17 +1998,14 @@ class Chat(MessageDelivery):
         return owner
 
     def _subagent_model_choice(self):
-        override = getattr(self.model_router.turn, 'override', None)
-        if isinstance(override, dict) and isinstance(override.get('provider'), dict):
-            return override.get('channel') or self.cfg.provider_name, dict(override['provider']), 'peter'
-        models = getattr(self.cfg, 'models', None)
+        models = self.cfg.models
         if models is not None and models.selected('delegate') is not None:
-            try:
-                _, name, provider = models.chosen('delegate')
-                return name, dict(provider), 'delegate'
-            except SettingsError:
-                pass
-        return self.cfg.provider_name, dict(self.cfg.provider), 'peter'
+            return (*models.chosen('delegate'), 'delegate')
+        override = getattr(self.model_router.turn, 'override', None)
+        if override:
+            return override['id'], override.get('channel') or self.cfg.provider_name, dict(override['provider']), 'peter'
+        route = models.primary_id() if models else self.cfg.provider_name
+        return route, self.cfg.provider_name, dict(self.cfg.provider), 'peter'
 
     def _invoke_subagent_tool(self, args, autonomy):
         subagents = getattr(self.user_notices, 'subagents', None)
@@ -2009,13 +2014,15 @@ class Chat(MessageDelivery):
             subagents = getattr(self.user_notices, 'subagents', None)
         if subagents is None:
             return 'Subagents are unavailable for this role.', '被拒绝', 'subagent'
-        host_access = not autonomy and not self.glance_mode and self.model_router.host_access()
-        owner_controls = not autonomy and not self.glance_mode and self.model_router.owner_job_controls()
+        host_access = not autonomy and not self.glance_mode and self.host_turn.host_access()
+        owner_controls = not autonomy and not self.glance_mode and self.host_turn.owner_job_controls()
         should_stop = lambda: (self.user_stop.is_set()
                                or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
 
         def start_fn(start_args):
-            provider_name, provider, purpose = self._subagent_model_choice()
+            route, provider_name, provider, purpose = self._subagent_model_choice()
+            if self.cfg.models is not None:
+                provider['_request_options'] = self.cfg.models.data['request_options'].get(purpose, {})
             selected = replace(self.cfg, provider=provider, provider_name=provider_name)
             tool_out, window = self.model_router._output_capacity(selected, purpose, True)
             step_cfg = replace(selected, max_output_tokens=tool_out or self.cfg.tools.get('max_output_tokens', self.cfg.max_output_tokens))
@@ -2023,7 +2030,7 @@ class Chat(MessageDelivery):
             workspace = getattr(files, 'workspace', Path(self.store.root) / self.cfg.id / 'workspace')
             deps = {
                 'model': self.model, 'step_cfg': step_cfg, 'purpose': purpose, 'context_window': window,
-                'budget': self.budget, 'store': self.store,
+                'router': self.model_router, 'route': route, 'budget': self.budget, 'store': self.store,
                 'tools': self.tools,
                 'mcp_services': self.mcp_services if (self.cfg.tools or {}).get('enabled') else None,
                 'workspace': workspace,
@@ -2116,7 +2123,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         if p.get('missing'):
             raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
         # No environment fallback or interpolation: key comes only from this file.
-        values = dotenv_values(Path(root) / '.env', interpolate=False, encoding='utf-8-sig')
+        values = dotenv_values(env_file(Path(root)), interpolate=False, encoding='utf-8-sig')
         key = values.get(p['api_key_env'])
         if not key or not key.strip():
             raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
@@ -2124,32 +2131,17 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             cache_key = (p['base_url'], key.strip())
             if cache_key not in clients:
                 clients[cache_key] = OpenAI(api_key=key.strip(), base_url=p['base_url'], max_retries=0,
-                                            timeout=timeout, http_client=connection_pool(timeout) if (provider is not None or purpose == 'background') else None)
+                                              timeout=timeout, http_client=connection_pool(timeout))
             return clients[cache_key]
 
-    if not current().get('missing'):
-        try:
-            client_for(current())
-        except RequestNotSent:
-            # Ticket 317: a missing key must not stop Peter from opening settings. The first request
-            # still fails with the same clear "fill the key" message through _call().
-            pass
-
-    def call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
-             tools=None, message_output=False, request_timeout=None, _purpose=None):
+    def call(messages, **options):
         models = getattr(cfg, 'models', None)
-        if models is not None:
-            with models.env_lock, models.lock:
-                try:
-                    models.chosen('peter')
-                except SettingsError as exc:
-                    raise UserError(str(exc)) from None
-                return _call(messages, json_output=json_output, max_tokens=max_tokens,
-                             thinking=thinking, detail=detail, tools=tools, message_output=message_output,
-                             request_timeout=request_timeout, _purpose=_purpose)
-        return _call(messages, json_output=json_output, max_tokens=max_tokens,
-                     thinking=thinking, detail=detail, tools=tools, message_output=message_output,
-                     request_timeout=request_timeout, _purpose=_purpose)
+        if models is None:
+            return _call(messages, **options)
+        with models.env_lock, models.lock:
+            if models.blocked:
+                raise RequestNotSent('模型设置保存未完成，请重启恢复。')
+            return _call(messages, **options)
 
     def _call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
               tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
@@ -2163,7 +2155,9 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
         role = _purpose or purpose or ('background' if provider is not None else 'peter')
         models = getattr(cfg, 'models', None)
-        options = (models.data.get('request_options', {}).get(role, {}) if models is not None else {})
+        options = p.get('_request_options')
+        if options is None:
+            options = models.data['request_options'].get(role, {}) if models is not None else {}
         extra = {}
         for field in ('temperature', 'top_p', 'reasoning_effort'):
             if field in options:
@@ -2173,32 +2167,36 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         if options.get('extra_headers'):
             extra['extra_headers'] = dict(options['extra_headers'])
         if (thinking or p.get('thinking')) == 'disabled':
-            extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
+            extra.pop('reasoning_effort', None)
+            if p.get('thinking') or 'thinking' in extra.get('extra_body', {}):
+                extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}
-        requested_tokens = max_tokens or ((p.get('max_output_tokens') or models.effective_output_limits()['chat'])
-                                          if provider is not None and models is not None else cfg.max_output_tokens)
-        if p.get('max_output_tokens'):
-            requested_tokens = min(requested_tokens, p['max_output_tokens'])
-        request = {'model': p['model'], 'messages': messages,
-                   'max_tokens': min(requested_tokens, options['max_tokens']) if 'max_tokens' in options
-                                 else requested_tokens,
-                   'stream': False, **extra}
+        requested_tokens = max_tokens or cfg.max_output_tokens
+        cap, _ = output_capacity(p, {'request_options': {role: options}}, role, tools is not None)
+        requested_tokens = min(requested_tokens, cap) if cap else requested_tokens
+        request = {'model': p['model'], 'messages': messages, 'stream': False, **extra}
+        if 'max_completion_tokens' in request.get('extra_body', {}):
+            request['extra_body']['max_completion_tokens'] = requested_tokens
+        else:
+            request['max_tokens'] = requested_tokens
         if tools is not None:
             request['tools'] = tools
         response = client.chat.completions.create(**request)
         usage = response.usage
         if usage is None:
             raise UserError('接口未返回用量；本次保留预留费用。')
-        cached = parse_cache_usage(usage, usage.prompt_tokens, response)
+        prompt = getattr(usage, 'prompt_tokens', None)
+        completion = getattr(usage, 'completion_tokens', None)
+        # Native Anthropic counters exclude read/write cache tokens from input_tokens.
+        if prompt is None and type(getattr(usage, 'input_tokens', None)) is int:
+            prompt = usage.input_tokens + (getattr(usage, 'cache_read_input_tokens', 0) or 0)
+            prompt += getattr(usage, 'cache_creation_input_tokens', 0) or 0
+            completion = getattr(usage, 'output_tokens', completion)
+        cached = parse_cache_usage(usage, prompt, response)
         choice = response.choices[0]
-        if tools is not None or message_output:
-            message = choice.message.model_dump(exclude_none=True)
-            copy_reasoning(message, choice.message, reasoning_field_for(p))
-            # Keep raw OpenAI-shaped message object for the tool loop.
-            result = (choice.message, usage.prompt_tokens, usage.completion_tokens, cached)
-            return result + (choice.finish_reason,) if detail else result
-        result = (choice.message.content, usage.prompt_tokens, usage.completion_tokens, cached)
+        result = (choice.message if tools is not None or message_output else choice.message.content,
+                  prompt, completion, cached)
         return result + (choice.finish_reason,) if detail else result
 
     call.raw, call.provider_client = _call, client_for  # lock-free; the recall warm-up opens the connection with it
@@ -2230,8 +2228,8 @@ def background_cfg(cfg):
     background = getattr(cfg, 'background_provider', None)
     if not background:
         return cfg
-    limits = cfg.models.effective_output_limits() if cfg.models is not None else {'chat': cfg.max_output_tokens}
-    return replace(cfg, provider=background, max_output_tokens=background.get('max_output_tokens') or limits['chat'])
+    limit = cfg.models.output_for(background, 'background')[0] if cfg.models else cfg.max_output_tokens
+    return replace(cfg, provider=background, max_output_tokens=limit)
 
 
 def models_available(cfg):
@@ -2250,7 +2248,7 @@ def make_voice(root, cfg, store, budget):
     if not cfg.voice or cfg.voice.get('provider') != 'minimax':
         return None
     config = load_voice_config(root)
-    return MiniMaxVoice(config, store, budget, cfg.id) if config else None
+    return MiniMaxVoice(config, store, budget, cfg.id, root=root) if config else None
 
 
 def drop_typeahead():

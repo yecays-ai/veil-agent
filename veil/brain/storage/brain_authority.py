@@ -606,25 +606,13 @@ def settle_vector_billing(budget, reservation, meter, rate):
         return
     spent = _spent(meter, rate, reservation)
     if spent is None:
-        budget.release_estimate(reservation, accounting='embedding-not-sent')
+        budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
         return
     budget.settle_estimate(
         reservation,
         accounting='embedding-usage' if meter.reported_all else 'embedding-estimate',
         settled_amount=spent,
         usage_tokens=_reported_tokens(meter))
-
-
-def settle_vector_failure(budget, reservation, meter, rate):
-    """Settle a failed call: a sent request with unknown usage keeps the conservative charge."""
-    if reservation is None or budget is None:
-        return
-    spent = _spent(meter, rate, reservation)
-    if spent is None:
-        budget.release_estimate(reservation, accounting='embedding-not-sent')
-    else:
-        budget.settle_estimate(reservation, accounting='embedding-usage' if meter.reported_all else 'embedding-estimate',
-                               settled_amount=spent, usage_tokens=_reported_tokens(meter))
 
 
 def reconcile_write_ledger(memory):

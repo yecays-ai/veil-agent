@@ -16,7 +16,7 @@ from uuid import uuid4
 from veil import prompts
 from veil.chat.chat_search import record_tool_activity
 from veil.chat.request_context import (
-    copy_reasoning, estimate_request_tokens, model_tool_result, reasoning_field_for,
+    copy_reasoning, request_byte_size, model_tool_result, reasoning_field_for,
 )
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
@@ -138,22 +138,23 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     return schemas
 
 
-def _trim_messages_to_fit(messages, tools, max_input_tokens):
-    if max_input_tokens <= 0:
-        return
-    if estimate_request_tokens(messages, tools=tools) <= max_input_tokens:
-        return
+def _trim_messages_to_fit(messages, tools, cfg, budget):
+    max_input_tokens = cfg.provider['max_input_tokens']
+    size = budget.input_tokens(cfg, messages, tools)
+    if size <= max_input_tokens:
+        return size
     for msg in messages[2:]:
         if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content']) > 600:
             msg['content'] = truncate_utf8_middle(msg['content'], 600)
-            if estimate_request_tokens(messages, tools=tools) <= max_input_tokens:
-                return
-    while len(messages) > 6 and estimate_request_tokens(messages, tools=tools) > max_input_tokens:
+    size = budget.input_tokens(cfg, messages, tools)
+    while len(messages) > 6 and size > max_input_tokens:
         # Drop a complete exchange, including any images attached to its tool results.
         next_turn = next((i for i in range(3, len(messages)) if messages[i].get('role') == 'assistant'), None)
         if next_turn is None:
             break
         del messages[2:next_turn]
+        size = budget.input_tokens(cfg, messages, tools)
+    return size
 
 
 def _call_model_cancellable(model_fn, messages, *, tools, max_tokens, provider, purpose, stopped, timeout):
@@ -183,12 +184,6 @@ def _call_model_cancellable(model_fn, messages, *, tools, max_tokens, provider, 
     if 'error' in box:
         raise box['error']
     return box['result']
-
-
-def _unpack_model_response(response):
-    if len(response) >= 5:
-        return response[0], response[1], response[2], response[3], response[4]
-    return response[0], response[1], response[2], response[3], ''
 
 
 class Subagents:
@@ -384,7 +379,7 @@ class Subagents:
             {'role': 'user', 'content': user_text},
         ]
         allowed_names = {schema['function']['name'] for schema in offered}
-        max_in = int(step_cfg.provider.get('max_input_tokens') or 32768)
+        router, route = deps.get('router'), deps.get('route')
         previous_batch = None
         repeated = 0
         for step in count():
@@ -393,17 +388,20 @@ class Subagents:
             if step >= max_steps:
                 return 'failed', '', 'Step limit reached.'
             step_tools = offered if step < max_steps - 1 else None
-            _trim_messages_to_fit(messages, step_tools, max_in)
-            if estimate_request_tokens(messages, tools=step_tools) > max_in:
+            if router and router.candidate_health(route)['in_cooldown']:
+                return 'failed', '', 'Selected model is cooling down.'
+            size = _trim_messages_to_fit(messages, step_tools, step_cfg, budget)
+            if size > step_cfg.provider['max_input_tokens']:
                 return 'failed', '', 'Task context exceeds the selected model input limit.'
             try:
                 tokens = budget.fit_output(step_cfg, step_cfg.max_output_tokens, messages=messages, tools=step_tools,
-                                           context_window=deps.get('context_window'), output_budget_divisor=2)
+                                           context_window=deps.get('context_window'), output_budget_divisor=2,
+                                           estimated_input_tokens=size)
                 if tokens < 1:
                     return 'failed', '', 'Budget or context limit reached before sending.'
                 request_cfg = replace(step_cfg, max_output_tokens=tokens)
                 reservation = budget.reserve(
-                    request_cfg, messages=messages, tools=step_tools,
+                    request_cfg, estimated_input_tokens=size,
                     accounting='subagent', category='delegate',
                 )[0]
             except BudgetExceeded as exc:
@@ -416,6 +414,7 @@ class Subagents:
                         budget.release_not_sent(reservation)
                         return 'stopped', '', 'Stopped.'
                     budget.mark_dispatched(reservation)
+                started = time.monotonic()
                 response = _call_model_cancellable(
                     deps['model'], messages, tools=step_tools,
                     max_tokens=request_cfg.max_output_tokens, provider=request_cfg.provider,
@@ -427,14 +426,18 @@ class Subagents:
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:
                 budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
+                if router:
+                    router.record_provider_error(request_cfg, route, exc, reservation, source='delegate')
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
             if response is None:
                 budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
                 return 'stopped', '', 'Stopped.'
-            message, prompt, completion, cached, finish = _unpack_model_response(response)
             try:
-                budget.settle(reservation, request_cfg, prompt, completion, cached,
-                              accounting='subagent', category='delegate', tolerate_over_bound=True)
+                budget.settle_response(reservation, request_cfg, response, accounting='subagent',
+                                       input_bytes=request_byte_size(messages, step_tools))
+                message, finish = response[0], response[4] if len(response) >= 5 else ''
+                if router:
+                    router.record_success(route, time.monotonic() - started)
             except Exception as exc:
                 return 'failed', '', 'Cost settlement failed: ' + str(exc)[:240]
             if stopped():

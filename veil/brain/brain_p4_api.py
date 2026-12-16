@@ -627,18 +627,8 @@ def overview(hub):
     recall_config = None
     if cfg is not None:
         try:
-            from veil.core.config_registry import recall_config_overview
-            recall_eff = (mem.effective_recall_settings()
-                          if mem is not None and hasattr(mem, 'effective_recall_settings')
-                          else getattr(mem, 'recall_settings', None))
-            recall_config = recall_config_overview(
-                role_id=cfg.id,
-                memory_cfg=getattr(cfg, 'memory', None),
-                retrieval_runtime=getattr(mem, 'retrieval_settings', None),
-                recall_runtime=recall_eff,
-                judge_enabled=judge.enabled() if judge is not None else None,
-                judge_timeout=judge.settings.get('timeout_seconds') if judge is not None else None,
-            )
+            from veil.core.config_registry import recall_runtime_overview
+            recall_config = recall_runtime_overview(cfg, mem)
         except Exception:
             recall_config = None
 

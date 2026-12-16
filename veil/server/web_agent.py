@@ -28,6 +28,7 @@ from pathlib import Path
 from urllib.request import Request, getproxies, urlopen
 from urllib.error import HTTPError, URLError
 
+from veil.core.runtime_env import env_file
 from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES,
                               inspect_attachment, redirected_path, valid_attachment_row)
 from veil.core.model_settings import SettingsError
@@ -963,7 +964,7 @@ class Hub(ScreenPopMixin):
 
     def _transcribe_voice_bytes(self, raw, mime, name):
         from dotenv import dotenv_values
-        key = (dotenv_values(Path(self.config_root) / '.env', interpolate=False, encoding='utf-8-sig')
+        key = (dotenv_values(env_file(Path(self.config_root)), interpolate=False, encoding='utf-8-sig')
                .get('EMBED_API_KEY') or '').strip()
         if not key:
             return None, '语音识别密钥未配置。'
@@ -1511,23 +1512,10 @@ class Hub(ScreenPopMixin):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
         if models is None or models.revision == getattr(self.chat, '_model_revision', None):
             return
-        after = models.startup_choice('peter')
-        if after is None:
-            return
-        limits = models.effective_output_limits()
-        model_limit = after[2].get('max_output_tokens')
-        want_chat = model_limit or limits['chat']
-        want_tools = min(limits['tools'], model_limit) if model_limit else limits['tools']
-        tools = getattr(self.chat.cfg, 'tools', None)
-        if (after[1] != self.chat.cfg.provider_name or after[2] != self.chat.cfg.provider
-                or self.chat.cfg.max_output_tokens != want_chat
-                or (tools and tools.get('max_output_tokens') != want_tools)):
-            self.chat.switch_model(after[1], after[2])
-        else:
-            if getattr(self.chat, 'pending_model', None) is not None:
-                with self.chat.model_lock:
-                    self.chat.pending_model = None
-            self.chat._model_revision = models.revision
+        with models.env_lock, models.lock:
+            after = models.startup_choice('peter')
+            if after is not None:
+                self.chat._apply_pending_model(fallback=after[1:])
 
     def refresh_models(self, reload=False):
         """Ticket 134: rebuild the 模型 card's data; called at start and after every change."""
@@ -1542,11 +1530,11 @@ class Hub(ScreenPopMixin):
             budget.bind_model_settings(models, acceptance_limits=self.acceptance_limits)
         self._sync_chat_model()
         view = models.public()
+        background = models.startup_choice('background')
+        self.background_running = background[0] if background else None
+        self.chat.cfg.background_provider = background[2] if background else None
         view['background_running'] = self.background_running
-        background_choice = models.startup_choice('background')
-        view['background_restart'] = (self.background_running is not None
-                                      and (view['use']['background'] != self.background_running
-                                           or (background_choice is not None and background_choice[2] != self.chat.cfg.background_provider)))
+        view['background_restart'] = False
         self.models_view = view
         return view
 

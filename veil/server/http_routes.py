@@ -194,10 +194,10 @@ class ApiRoutes:
             # limit_cny is the effective cap (base + today's approved raise); the form must
             # edit base_limit_cny, otherwise saving it folds the raise into the base every day.
             'daily': {'spent_cny': format_cny(day), 'limit_cny': format_cny(daily_cap),
-                      'base_limit_cny': format_cny(budget.daily), 'raise_cny': format_cny(daily_cap - budget.daily),
+                      'base_limit_cny': format_cny(budget.daily),
                       'remaining_cny': format_cny(daily_cap - day - pending)},
             'monthly': {'spent_cny': format_cny(month), 'limit_cny': format_cny(monthly_cap),
-                        'base_limit_cny': format_cny(budget.monthly), 'raise_cny': format_cny(monthly_cap - budget.monthly),
+                        'base_limit_cny': format_cny(budget.monthly),
                         'remaining_cny': format_cny(monthly_cap - month - pending)},
             'pending_cny': format_cny(pending), 'ledger_unverified': unverified,
             'categories': categories, 'model_summary': models,
@@ -476,7 +476,7 @@ class ApiRoutes:
                 return
             from veil.core.config_registry import (
                 consolidation_config_overview,
-                model_config_overview,
+                model_config_overview, recall_runtime_overview,
             )
             models = getattr(cfg, 'models', None)
             try:
@@ -495,6 +495,9 @@ class ApiRoutes:
                     pass
             view = model_config_overview(role_id=cfg.id, settings=settings,
                                          chat_model=chat_model, background_model=self.hub.background_running)
+            if getattr(cfg, 'memory', None) is not None:
+                recall = recall_runtime_overview(cfg, getattr(self.hub.chat, 'memory', None))
+                view['entries'].extend(recall['entries'])
             cons = getattr(self.hub.chat, 'consolidation', None)
             if cons is not None:
                 try:
@@ -1011,8 +1014,7 @@ class ApiRoutes:
             return
         if url.path == '/api/chat/translate':
             from veil.server.chat_translation import translate_bubble
-            chat = self.hub.chat
-            self._send(*translate_bubble(body.get('text'), self.hub.config_root, chat.budget, chat.cfg.id))
+            self._send(*translate_bubble(body.get('text'), self.hub.config_root))
             return
         if url.path == '/api/message/action':
             from veil.server.chat_timeline import post_message_action

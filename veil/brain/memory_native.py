@@ -81,11 +81,13 @@ class NativeMemoryTools:
         event_settings = (getattr(memory.cfg, 'memory', None) or {}).get('events')
         if isinstance(event_settings, dict) and event_settings.get('enabled'):
             from veil.brain.event_memory import EventMemory
+            from veil.brain.experience_memory import experience_cap
             experience = (getattr(memory.cfg, 'memory', None) or {}).get('experience') or {}
             daily_cap = experience.get('daily_budget_cny') if isinstance(experience, dict) else None
             self.events = EventMemory(memory, event_settings, model=self.model, sidecar=self.sidecar,
                                       budget=memory.budget, cost_category='experience_memory',
-                                      daily_cap=daily_cap)
+                                      daily_cap=lambda: experience_cap(
+                                          memory.store, f'{memory.cfg.id}/experience-memory.json', daily_cap))
             self.events.locked = self.sidecar.locked
             # Startup recovery: finish a stage/event write interrupted last run even when the chat-tidy
             # feature is not configured at all. Lock checks must already be bound.

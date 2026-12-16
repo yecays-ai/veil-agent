@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 import http.client
 import os
-from pathlib import Path
+from veil.core.runtime_env import env_file
 import re
 import urllib.error
 import urllib.request
@@ -44,7 +44,7 @@ class VoiceError(Exception):
 def load_voice_config(root):
     """Return a complete valid local config, otherwise keep the feature hidden."""
     from dotenv import dotenv_values
-    values = dotenv_values(Path(root) / '.env', interpolate=False, encoding='utf-8-sig')
+    values = dotenv_values(env_file(root), interpolate=False, encoding='utf-8-sig')
     required = {name: str(values.get(name) or '').strip() for name in (
         'MINIMAX_API_KEY', 'MINIMAX_VOICE_ID', 'MINIMAX_MODEL', 'MINIMAX_REGION')}
     if not all(required.values()) or required['MINIMAX_REGION'].lower() not in REGION_HOSTS:
@@ -83,13 +83,13 @@ def _read_bounded(response):
 
 
 class MiniMaxVoice:
-    def __init__(self, config, store, budget, character, *, opener=DEFAULT_OPEN):
+    def __init__(self, config, store, budget, character, *, opener=DEFAULT_OPEN, root=None):
+        self.root = root
         self.config, self.store, self.budget, self.character = config, store, budget, character
         self.opener = opener
         self.media_root = store.root / character / 'media'
 
-    def _request(self, text):
-        cfg = self.config
+    def _request(self, text, cfg):
         request = urllib.request.Request(
             REGION_HOSTS[cfg.region] + '/v1/t2a_v2', method='POST',
             headers={'Authorization': f'Bearer {cfg.api_key}', 'Content-Type': 'application/json'},
@@ -133,16 +133,22 @@ class MiniMaxVoice:
 
     def synthesize(self, text):
         chars = billed_characters(text)
-        amount = Decimal(chars) * self.config.cny_per_10k_chars / Decimal(10_000)
+        cfg = load_voice_config(self.root) if self.root is not None else self.config
+        if cfg is None:
+            raise VoiceError('MiniMax 配置不完整，未发送。')
+        amount = Decimal(chars) * cfg.cny_per_10k_chars / Decimal(10_000)
         reservation = self.budget.reserve_amount(
-            self.character, self.config.model, amount, 'minimax-voice', billed_characters=chars)
+            self.character, cfg.model, amount, 'minimax-voice', billed_characters=chars)
         self.budget.mark_dispatched(reservation[0])
         try:
-            audio = self._request(text)
+            audio = self._request(text, cfg)
         except VoiceError as exc:
             self.budget.settle_estimate(
                 reservation, 'minimax-voice-failed',
                 settled_amount=reservation[1] if exc.outcome_unknown else Decimal(0))
+            raise
+        except BaseException:
+            self.budget.settle_upper_bound(reservation[0], accounting='minimax-voice-usage-unknown')
             raise
         self.budget.settle_estimate(reservation, 'minimax-voice', settled_amount=amount)
         media_id = uuid.uuid4().hex

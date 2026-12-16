@@ -16,6 +16,9 @@ import stat
 import threading
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from dataclasses import replace
+from urllib.parse import urlsplit
+from veil.core.runtime_env import env_file
 from veil.core.agent_types import format_cny
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
@@ -47,16 +50,15 @@ def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
                                             keepalive_expiry=keepalive_seconds))
 
 
-GLANCE_DEFAULT_MODEL = 'grok-4.6'  # Ticket 211: preferred glance model when Lan has configured it
 DEFAULT_DAILY = Decimal('10')
 DEFAULT_MONTHLY = Decimal('300')
 MAX_DAILY_CAP = Decimal(1000)
 DEFAULT_MAX_INPUT = 32768
-MAX_OUTPUT_TOKENS = 65536
+MAX_OUTPUT_TOKENS = 2_000_000
 BASIC_REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort'})
 REQUEST_FIELDS = BASIC_REQUEST_FIELDS | {'extra_body', 'extra_headers'}
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
-                            'max_completion_tokens', 'response_format', 'api_key', 'authorization', 'n'})
+                            'response_format', 'api_key', 'authorization', 'n'})
 MAX_ENDPOINTS = 20
 MAX_MODELS = 60
 ID_PATTERN = re.compile(r'[em][0-9a-f]{6}')
@@ -65,6 +67,53 @@ _ENV_LOCK = threading.RLock()
 
 class SettingsError(ValueError):
     """A change Lan made on the settings page that cannot be saved; the text is shown to her."""
+
+
+def _validate_extra(body, *, nested=False):
+    if isinstance(body, list):
+        for value in body:
+            _validate_extra(value, nested=True)
+    elif isinstance(body, dict):
+        for key, value in body.items():
+            if key in ('budget_tokens', 'thinking_budget_tokens', 'max_completion_tokens'):
+                if type(value) is not int or value <= 0:
+                    raise SettingsError('Token 参数必须为正整数。')
+            elif (not isinstance(key, str) or (not nested and key.casefold() in PROTECTED_BODY)
+                  or re.search(r'key|token|secret|password|authorization|cookie', key, re.I)):
+                raise SettingsError('自定义请求体包含保留字段或凭据字段。')
+            _validate_extra(value, nested=True)
+
+
+def output_capacity(provider, data, role, tool_turn):
+    key = 'tools' if tool_turn else 'chat'
+    options = data.get('request_options', {}).get(role, {})
+    native = (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+              and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com')
+    caps = (data.get('output_limits', {}).get(key), provider.get('max_output_tokens'),
+            provider.get('provider_output_tokens'), options.get('max_tokens'),
+            options.get('extra_body', {}).get('max_completion_tokens'), 393_216 if native else None)
+    return min(filter(None, caps), default=None), 1_048_576 if native else None
+
+
+def request_config(cfg, role, default):
+    # ModelSettings replaces data on save. Read one generation without blocking a recall worker.
+    models = getattr(cfg, 'models', None)
+    if models is None:
+        provider = dict(cfg.provider)
+        data = {}
+        return replace(cfg, provider=provider, max_output_tokens=default)
+    else:
+        if models.blocked:
+            raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
+        data = models.data
+        model_id = data['use'].get(role, models.default)
+        provider = models._provider(data, model_id)
+        if not provider:
+            raise SettingsError('请先在模型设置里选择可用的模型。')
+        name = model_id.removeprefix(BUILTIN_PREFIX) if model_id.startswith(BUILTIN_PREFIX) else provider['endpoint_name']
+        provider['_request_options'] = data['request_options'].get(role, {})
+    limit, _ = output_capacity(provider, data, role, False)
+    return replace(cfg, provider=provider, provider_name=name, max_output_tokens=limit or default)
 
 
 def basic_request_update(payload):
@@ -114,7 +163,7 @@ def _key(value):
 class ModelSettings:
     def __init__(self, root, character_id, builtins, default_name):
         self.root = Path(root)
-        self.env_path = self.root / '.env'
+        self.env_path = env_file(self.root)
         self.path = self.root / 'data' / character_id / 'models.json'
         self.journal = self.root / f'.env.models-{character_id}.pending'
         self.env_stage = self.root / f'.env.models-{character_id}.stage'
@@ -383,8 +432,13 @@ class ModelSettings:
         if not isinstance(raw, dict) or set(raw) - {'chat', 'tools'}:
             raise SettingsError('输出上限格式无效。')
         if any(type(value) is not int or not 1 <= value <= MAX_OUTPUT_TOKENS for value in raw.values()):
-            raise SettingsError('输出上限必须在 1 到 65536 tokens 之间。')
+            raise SettingsError('输出上限必须在 1 到 2000000 tokens 之间。')
         return dict(raw)
+
+    def output_for(self, provider, role='peter'):
+        defaults = self.effective_output_limits()
+        return (output_capacity(provider, self.data, role, False)[0] or defaults['chat'],
+                output_capacity(provider, self.data, role, True)[0] or defaults['tools'])
 
     def effective_output_limits(self):
         return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}),
@@ -411,7 +465,7 @@ class ModelSettings:
                 raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
             if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int
                                                   or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
-                raise SettingsError('内置模型输出上限必须在 1 到 65536 tokens 之间。')
+                raise SettingsError('内置模型输出上限必须在 1 到 2000000 tokens 之间。')
             if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
                 raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
             if 'input_modalities' in merged:
@@ -446,16 +500,16 @@ class ModelSettings:
             if 'max_tokens' in value:
                 number = value['max_tokens']
                 if type(number) is not int or not 1 <= number <= MAX_OUTPUT_TOKENS:
-                    raise SettingsError('输出长度必须在 1 到 65536 tokens 之间。')
+                    raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
                 options['max_tokens'] = number
             if 'reasoning_effort' in value:
                 if value['reasoning_effort'] not in ('low', 'medium', 'high'):
                     raise SettingsError('推理强度只能是 low、medium 或 high。')
                 options['reasoning_effort'] = value['reasoning_effort']
             body = value.get('extra_body', {})
-            if not isinstance(body, dict) or any(not isinstance(k, str) or k.casefold() in PROTECTED_BODY or
-                                                  re.search(r'key|token|secret|password', k, re.I) for k in body):
-                raise SettingsError('自定义请求体包含保留字段或凭据字段。')
+            if not isinstance(body, dict):
+                raise SettingsError('自定义请求体必须是有效 JSON。')
+            _validate_extra(body)
             try:
                 body_size = len(json.dumps(body, ensure_ascii=False, allow_nan=False))
             except (TypeError, ValueError):
@@ -602,7 +656,7 @@ class ModelSettings:
         return provider is not None
 
     def selected(self, role):
-        """What the 模型 page shows; delegate stays off until explicitly selected."""
+        """Stored selection; an empty delegate role follows chat."""
         with self.lock:
             if role == 'delegate':
                 return self.data['use'].get('delegate')
@@ -610,15 +664,6 @@ class ModelSettings:
                 stored = self.data['use'].get('glance')
                 if stored is not None:
                     return stored
-                # Ticket 211: default to grok-4.6 when Lan has it configured, else follow chat.
-                for item in self.data['models']:
-                    if GLANCE_DEFAULT_MODEL in (item.get('label') or '').lower() or \
-                            GLANCE_DEFAULT_MODEL in item['model'].lower():
-                        if self._provider(self.data, item['id']) is not None:
-                            return item['id']
-                for name, provider in self.builtins.items():
-                    if GLANCE_DEFAULT_MODEL in name.lower() or GLANCE_DEFAULT_MODEL in provider['model'].lower():
-                        return BUILTIN_PREFIX + name
                 return FOLLOW_CHAT
             if role == 'autonomy' and 'autonomy' not in self.data['use']:
                 chat_id = self.data['use'].get('peter', self.default)
@@ -643,10 +688,8 @@ class ModelSettings:
             if self.blocked:
                 raise SettingsError('模型设置保存未完成；已停止模型请求，请重启恢复。')
             model_id = self.selected(role)
-            if model_id == FOLLOW_CHAT:
+            if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
                 return self.chosen('peter')
-            if role == 'delegate' and model_id is None:
-                raise SettingsError('请先在模型设置里选择“委派任务”使用的模型。')
             if role == 'autonomy' and model_id is None:
                 raise SettingsError('自主活动尚无可用的 API 模型；请先添加或启用一个 API 模型。')
             provider = self._provider(self.data, model_id)
@@ -714,20 +757,6 @@ class ModelSettings:
                     'key_set': self._key_available(provider, env),
                 })
             return items
-
-    def set_authorized_models(self, model_ids):
-        with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
-            if self.blocked or self.journal.exists():
-                raise SettingsError('模型设置保存未完成；请重启恢复后再修改授权候选。')
-            if self._current_bytes() != self._source_bytes:
-                raise SettingsError('模型配置已被另一个进程修改；请刷新模型设置后重试。')
-            authorized = self._authorized_models(self.data, model_ids)
-            data = {**self.data, 'authorized_models': authorized}
-            self._write(data)
-            self.data = data
-            self._source_bytes = self._current_bytes()
-            self.revision += 1
-            return list(authorized)
 
     def _public_use(self, role):
         if role == 'autonomy':

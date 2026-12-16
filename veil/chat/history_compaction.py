@@ -6,10 +6,10 @@ import logging
 import re
 import threading
 import time
-from types import SimpleNamespace
+from veil.core.model_settings import request_config, SettingsError
 
 from veil import prompts
-from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, identity_text, now
+from veil.core.agent_types import BudgetExceeded, RequestNotSent, identity_text, now
 from veil.core.character_config import user_name
 from veil.life.life_state import local_time_label
 
@@ -115,26 +115,13 @@ def _eligible_chunks(chat):
 
 def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
     background = getattr(chat, 'background_model', None)
-    provider = getattr(chat.cfg, 'background_provider', None)
-    if not callable(background) or not provider or provider.get('missing'):
+    if not callable(background):
         return None
-    model_fn = getattr(background, '__dict__', {}).get('raw') or background
     transcript, refs = _format_chunk_input(chat, chunk_groups)
     if not transcript:
         return None
     system = identity_text(prompts.text('chat.history_compaction'), chat.cfg)
     messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': transcript}]
-    request_cfg = SimpleNamespace(id=chat.cfg.id, provider=provider,
-                                  max_output_tokens=SUMMARY_MAX_TOKENS)
-    try:
-        reservation = chat.budget.reserve(request_cfg, messages=messages)[0]
-    except (BudgetExceeded, UserError):
-        return None
-    try:
-        chat.budget.mark_dispatched(reservation)
-    except Exception:
-        chat.budget.release_not_sent(reservation)
-        raise
     record = {
         'chunk_id': chunk_id,
         'conversation': chunk_id.rsplit(':', 2)[0],
@@ -143,15 +130,13 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         'created_at': now(),
     }
     try:
-        reply, input_tok, output_tok, cached_tok, finish, *_ = model_fn(
-            messages, max_tokens=SUMMARY_MAX_TOKENS, detail=True)
-        chat.budget.settle(reservation, request_cfg, input_tok, output_tok, cached_tok,
-                           tolerate_over_bound=True)
-    except Exception as exc:
-        if isinstance(exc, RequestNotSent) or getattr(exc, 'not_sent', False):
-            chat.budget.release_not_sent(reservation)
-            return None
-        chat.budget.settle_upper_bound(reservation, accounting='history-compaction-usage-unknown')
+        cfg = request_config(chat.cfg, 'background', SUMMARY_MAX_TOKENS)
+        reply, _, _, _, finish, *_ = chat.budget.request_model(
+            cfg, background, messages, category='history_compaction', accounting='history-compaction',
+            role='background', detail=True)
+    except (BudgetExceeded, RequestNotSent, SettingsError):
+        return None
+    except Exception:
         summary = ''
         record['skipped'] = 'usage-unknown'
         logging.debug('History chunk compaction failed for %s', chunk_id, exc_info=True)

@@ -117,7 +117,7 @@ tool_groups = ["web", "github"]
         store = Store(root / 'data')
         self.cfg.tools['tool_groups'] = ('lab',)
         chat = Chat(self.cfg, store, Budget(store), Mock(), tools=FilesystemTools(root, self.cfg, store))
-        chat.model_router.turn.owner_host_turn = True
+        chat.host_turn.owner_host_turn = True
         names = lambda: {item['function']['name'] for item in chat.tool_schemas()}
         self.assertNotIn('subagent', names())
         self.assertIn('subagent', chat.expand_capability('{"groups":["lab"]}')[0])

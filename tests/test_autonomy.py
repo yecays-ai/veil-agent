@@ -428,21 +428,24 @@ daily_budget_cny = "2"
 
         category = 'experience_memory'
         accounting = 'event-story'
-        events = SimpleNamespace(budget=self.budget, cost_category=category, daily_cap=Decimal(0))
+        events = SimpleNamespace(cfg=self.cfg, model=self.model, budget=self.budget,
+                                 cost_category=category, daily_cap=Decimal(0))
         messages = [{'role': 'user', 'content': 'Fixture event story'}]
         with self.budget.autonomous(self.cfg.id):
             before = len(self.store.read('costs.jsonl'))
-            with self.assertRaisesRegex(BudgetExceeded, category):
-                EventMemory._reserve_model(events, self.cfg, accounting, messages=messages)
+            with self.assertRaises(BudgetExceeded):
+                EventMemory._event_model(events, messages, accounting, 512)
+            self.model.assert_not_called()
             self.assertEqual(len(self.store.read('costs.jsonl')), before)
             events.daily_cap = self.budget.estimate_reserve_amount(self.cfg, messages=messages)
-            reservation, amount = EventMemory._reserve_model(events, self.cfg, accounting, messages=messages)
-            self.assertEqual(self.budget.totals()[2], amount)
-            self.assertEqual(self.budget.category_totals(self.cfg.id)[1], amount)
-            self.assertEqual(self.budget.category_totals(self.cfg.id, category=category)[1], amount)
-            with self.assertRaisesRegex(BudgetExceeded, category):
-                EventMemory._reserve_model(events, self.cfg, accounting, messages=messages)
-            self.budget.settle_estimate((reservation, amount), accounting, settled_amount=amount)
+            EventMemory._event_model(events, messages, accounting, 512)
+            amount, pending = self.budget.category_totals(self.cfg.id, category=category)
+            self.assertGreater(amount, 0)
+            self.assertEqual(pending, 0)
+            events.daily_cap = amount
+            with self.assertRaises(BudgetExceeded):
+                EventMemory._event_model(events, messages, accounting, 512)
+            self.model.assert_called_once()
         restarted = Budget(self.store)
         self.assertEqual(restarted.totals(), (amount, amount, Decimal(0)))
         self.assertEqual(restarted.category_totals(self.cfg.id), (amount, Decimal(0)))
@@ -494,7 +497,7 @@ daily_budget_cny = "2"
         path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
         with path.open('rb') as handle:
             peter = tomllib.load(handle)
-        self.assertEqual(Decimal(peter['autonomy']['run_budget_cny']), Decimal('0.25'))
+        self.assertNotIn('run_budget_cny', peter['autonomy'])
         self.assertEqual(peter['autonomy']['max_tool_steps'], 0)
         self.assertEqual(Decimal(peter['autonomy']['daily_budget_cny']), Decimal('3'))
 

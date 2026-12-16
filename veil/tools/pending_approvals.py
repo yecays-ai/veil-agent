@@ -340,17 +340,21 @@ class PendingApprovals:
                 return row
             return None
 
-    def take_next_autonomy_budget_grant(self, should_stop, *, wake_id):
+    def next_budget_grant(self, activity):
         with self.lock:
-            for row in self._read()['items']:
-                if (row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
-                        and not row.get('grant_used_at') and not row.get('revoked')
-                        and (row.get('target') or {}).get('activity') == 'autonomy'):
-                    if should_stop():
-                        break
-                    amount = self.take_budget_grant(row['id'], activity='autonomy', wake_id=wake_id)
-                    if amount is not None:
-                        return amount
+            now = _now()
+            return next((row for row in self._read()['items']
+                         if row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
+                         and not row.get('grant_used_at') and not row.get('revoked')
+                         and (row.get('target') or {}).get('activity') == activity
+                         and not approvals.is_expired(row.get('expires_at'), now,
+                                                      same_day_of=row.get('decided_at'))), None)
+
+    def take_next_budget_grant(self, should_stop, *, activity='autonomy', wake_id=None):
+        with self.lock:
+            row = self.next_budget_grant(activity)
+            if row and not should_stop():
+                return self.take_budget_grant(row['id'], activity=activity, wake_id=wake_id) or Decimal(0)
             return Decimal(0)
 
     def _claimed_autonomy_grant(self, data, wake_id):

@@ -148,6 +148,41 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
         self.assertNotIn('autonomy', self.activity.snapshot())
 
+    def test_grants_cover_only_the_requested_activity_not_the_receipt(self):
+        from veil.server.settings_notices import deliver
+        self.budget.daily = self.budget.monthly = Decimal('0.000001')
+        for scope in ('glance', 'chat'):
+            row = self.chat.pending_approvals.add(scope, kind='budget', amount_cny='1',
+                                                  target={'activity': scope})
+            decision = self.hub.decide_pending({'id': row['id'], 'decision': 'approved'})
+            self.assertTrue(self.hub.inbox.empty())
+            deliver(self.chat, decision, Mock())
+            self.model.assert_not_called()
+        self.chat.send('ordinary chat')
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.budget.current_grant(), 0)
+        with self.assertRaises(BudgetExceeded):
+            self.chat.send('not approved twice')
+        self.assertEqual(self.model.call_count, 1)
+        from veil.autonomy.autonomy import GlanceController
+        glance = GlanceController(self.chat, self.hub)
+        self.budget.glance_daily = 0
+        self.assertTrue(glance._budget_available()[1])
+        self.chat.glance_mode = True
+        with self.budget.glancing(self.chat.cfg.id):
+            self.chat.send('look', persist_user=False, autonomy=True)
+        self.assertEqual(self.model.call_count, 2)
+        glance.invalidate_budget_cache()
+        self.assertFalse(glance._budget_available()[1])
+        self.assertEqual(self.budget.totals()[2], 0)
+
+    def test_approved_amount_is_not_duplicated_or_carried_over_to_next_day(self):
+        self.budget.clock = lambda: '2026-10-31T23:59:00+08:00'
+        with self.budget.granted(1), self.budget.granted(1):
+            self.assertEqual(self.budget.current_grant(), 1)
+            self.budget.clock = lambda: '2026-11-01T00:01:00+08:00'
+            self.assertEqual(self.budget.current_grant(), 0)
+
     def test_autonomy_budget_denial_keeps_receipt_without_model_request(self):
         from veil.server.settings_notices import deliver
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
@@ -178,8 +213,8 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
                                               target={'activity': 'autonomy'})
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
-        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: True, wake_id='wake'), 0)
-        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False, wake_id='wake'), 1)
+        self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: True, wake_id='wake'), 0)
+        self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(lambda: False, wake_id='wake'), 1)
 
     def test_stopping_after_claim_before_dispatch_restores_the_grant(self):
         item = self.chat.pending_approvals.add('Wake budget', kind='budget', amount_cny='1',
@@ -207,7 +242,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
                 item = self.chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
                                                       target={'activity': 'autonomy'})
                 self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
-                self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(
+                self.assertEqual(self.chat.pending_approvals.take_next_budget_grant(
                     lambda: False, wake_id=wake_id), 1)
                 with self.budget.autonomous(self.cfg.id, wake_id=wake_id):
                     req = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')

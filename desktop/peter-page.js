@@ -348,30 +348,14 @@
     if (!await save('ongoing')) await load();
   }
   function renderCounts() {
-    var sections = state?.learned?.sections;
-    var budgets = (state && state.learned && state.learned.section_budgets) || {
-      facts: 3000, growth: 3000, relationship: 1500, ongoing: 900,
-    };
-    var factsBytes = new TextEncoder().encode(sections?.facts?.text || '').length;
-    var growthBytes = new TextEncoder().encode(sections?.growth?.text || '').length;
-    var ongoingBytes = 0;
-    var relBytes = 0;
-    if (state && state.learned) {
-      state.learned.ongoing.items.filter(isOpen).forEach(function (item) {
-        ongoingBytes += new TextEncoder().encode(item.text || '').length;
-      });
-      ((state.learned.relationship && state.learned.relationship.items) || []).forEach(function (item) {
-        if (item.status !== 'outdated') relBytes += new TextEncoder().encode(item.text || '').length;
-      });
-    }
-    var used = factsBytes + growthBytes + ongoingBytes + relBytes;
-    var max = (state && state.learned && state.learned.max_bytes)
-      || budgets.facts + budgets.growth + budgets.relationship + budgets.ongoing;
-    $p('peter-learned-total').textContent =
-      'facts ' + factsBytes + '/' + budgets.facts + 'B · '
-      + 'growth ' + growthBytes + '/' + budgets.growth + 'B · '
-      + 'relationship ' + relBytes + '/' + budgets.relationship + 'B · '
-      + 'ongoing ' + ongoingBytes + '/' + budgets.ongoing + 'B（合计 ' + used + ' / ' + max + ' 字节）';
+    var budgets = state?.learned?.budgets;
+    var used = budgets?.used_bytes ?? state?.learned?.used_bytes;
+    var max = budgets?.max_bytes ?? state?.learned?.max_bytes;
+    var sections = Object.entries(budgets?.sections || {}).map(function ([name, item]) {
+      return name + ' ' + item.used_bytes + '/' + item.max_bytes + 'B';
+    });
+    $p('peter-learned-total').textContent = max && used != null
+      ? sections.join(' · ') + '（合计 ' + used + ' / ' + max + ' 字节）' : '预算暂无数据';
     var bar = $p('peter-budget-bar');
     if (bar) bar.style.width = Math.min(100, max ? used / max * 100 : 0) + '%';
   }

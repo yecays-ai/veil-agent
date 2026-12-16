@@ -15,7 +15,6 @@ from openai import OpenAI
 from veil.core.agent_types import BudgetExceeded, RequestFailed, TooLong, UserError
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
-from veil.core.model_routing import ModelRouter
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
 from veil.server import settings_notices
 from veil.server.web_agent import ChatAction, Hub
@@ -192,7 +191,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False):
         cfg = load_character(self.root, 'test')
         if authorized is not None:
-            cfg.models.set_authorized_models(list(authorized))
+            cfg.models.save({'authorized_models': list(authorized)})
         store = Store(self.root / 'data')
         budget = Budget(store, daily=daily, monthly=Decimal('300'), clock=lambda: self.now_dt.isoformat())
         budget.bind_model_settings(cfg.models)
@@ -202,7 +201,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             clients, model = make_model(self.root, cfg)
             self.addCleanup(clients.close)
             chat = Chat(cfg, store, budget, model, tools=None if plain else tools or FakeTools(), output=lambda *_: None)
-            chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
+            chat.model_router.clock = self._clock
         return cfg, store, budget, chat, clients
 
     def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
@@ -503,6 +502,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
         self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
 
+    def test_two_timeouts_settle_the_actual_attempt_ids(self):
+        def timeout(_):
+            raise httpx.ReadTimeout('test timeout')
+        harness = FakeProviderHarness({'fake-primary': timeout, 'fake-backup': timeout})
+        _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
+            chat.send('Try both')
+        costs = store.read('costs.jsonl')
+        sent = [r['id'] for r in costs if r['type'] == 'dispatch']
+        self.assertEqual(len(set(sent)), 2)
+        for kind in ('reserve', 'settle'):
+            self.assertCountEqual([r['id'] for r in costs if r['type'] == kind], sent)
+        self.assertEqual(budget.totals()[2], 0)
+
     def test_1_transient_rate_limit_switches_once_with_independent_ledger_entries(self):
         harness = FakeProviderHarness({
             'fake-primary': lambda _: httpx.Response(429, json={'error': {'message': 'rate limited'}}),
@@ -633,7 +646,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, state_sel, _ = chat.model_router.invoke_tool(
             chat, {'action': 'select', 'model_id': 'builtin:backup'}, tools=chat.tool_schemas())
         self.assertEqual(state_sel, '成功')
-        cfg.models.set_authorized_models([])  # revoked!
+        cfg.models.save({'authorized_models': []})  # revoked!
         harness.calls.clear()
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             with self.assertRaises(RequestFailed):
@@ -766,7 +779,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         controller = AutonomyController(chat, hub)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             controller.run()
-        waiting = chat.model_router.paused_task()
+        waiting = chat.paused_tasks.paused_task()
         self.assertIsNotNone(waiting, controller.rows[-1].get("result_reason"))
         self.assertEqual(waiting['status'], 'waiting')
         self.assertEqual(waiting['autonomy_run_id'], controller.rows[-1]['started_at'])
@@ -779,7 +792,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.chat = restarted
         reopened = AutonomyController(restarted, reopened_hub)
         restarted.activity_enabled = activity.enabled
-        due = restarted.model_router.claim_due_paused_task(restarted)
+        due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
         reopened_hub.set_typing(True)
@@ -792,7 +805,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.set_typing(False)
         reopened_hub._flush_autonomy_messages()
         reopened_hub._flush_autonomy_messages()
-        task = restarted.model_router.paused_task()
+        task = restarted.paused_tasks.paused_task()
         self.assertEqual(task['status'], 'completed', str(restarted.last_tool_summaries) or task.get('failure_reason'))
         found = [row for row in store.read('test/chat.jsonl') if row.get('content') == 'A real resumed bubble.']
         self.assertEqual(len(found), 1)
@@ -838,7 +851,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             with self.assertRaises(RequestFailed):
                 chat.send('Save saved.txt then summarize')
 
-        paused = chat.model_router.paused_task()
+        paused = chat.paused_tasks.paused_task()
         self.assertIsNotNone(paused)
         self.assertEqual(paused['status'], 'waiting')
         self.assertEqual(len(paused['completed_results']), 1)
@@ -848,7 +861,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         # Before cooldown expires: claim_due_paused_task does NOT spin-loop or probe.
         calls_before = len(harness.calls)
-        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
         self.assertEqual(len(harness.calls), calls_before)
 
         # Restart after cooldown with no tool capability registrations.
@@ -857,7 +870,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(
             CHARACTER_TOML.replace('supports_tools = true\n', ''), encoding='utf-8')
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None, tools=tools)
-        due = restarted.model_router.claim_due_paused_task(restarted)
+        due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         self.assertEqual(due['request_id'], origin_req)
 
@@ -865,7 +878,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             settings_notices.paused_task_due(restarted, due, outputs.append)
 
-        self.assertEqual(restarted.model_router.paused_task()['status'], 'completed')
+        self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'completed')
         # Completed write_file from step 0 was NOT re-executed on resume!
         self.assertEqual(len(tools.invocations), 1)
         self.assertTrue(any('Resumed and completed original task.' in str(o) for o in outputs))
@@ -879,26 +892,26 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(any(event['kind'] == 'error' for event in hub.events))
 
         # Verify user cancel stops a waiting paused task permanently.
-        restarted.model_router.save_paused_task(
+        restarted.paused_tasks.save_paused_task(
             restarted, role='peter', autonomy=False, request_id='req-cancel',
             goal='test cancel', input_text='test cancel', completed_results=[],
             failure_reason='all down',
         )
-        self.assertTrue(restarted.model_router.cancel_paused_task('user_cancelled'))
+        self.assertTrue(restarted.paused_tasks.cancel_paused_task('user_cancelled'))
         self._advance(3600)
-        self.assertIsNone(restarted.model_router.claim_due_paused_task(restarted))
-        self.assertEqual(restarted.model_router.paused_task()['status'], 'cancelled')
+        self.assertIsNone(restarted.paused_tasks.claim_due_paused_task(restarted))
+        self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'cancelled')
 
         # Verify cancelling after claim (before paused_task_due calls chat.send) stops execution.
-        restarted.model_router.save_paused_task(
+        restarted.paused_tasks.save_paused_task(
             restarted, role='peter', autonomy=False, request_id='req-cancel-race',
             goal='test cancel race', input_text='test cancel race', completed_results=[],
             failure_reason='all down',
         )
         self._advance(3600)
-        claimed = restarted.model_router.claim_due_paused_task(restarted)
+        claimed = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(claimed)
-        restarted.model_router.cancel_paused_task('user_stop')
+        restarted.paused_tasks.cancel_paused_task('user_stop')
         calls_before_cancel = len(harness.calls)
         settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
@@ -911,20 +924,20 @@ class G202ModelRoutingTests(unittest.TestCase):
         item = chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
                                           target={'activity': 'autonomy'})
         chat.pending_approvals.decide(item['id'], 'approved')
-        grant = chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False, wake_id=wake_id)
+        grant = chat.pending_approvals.take_next_budget_grant(lambda: False, wake_id=wake_id)
         self.assertEqual(grant, 1)
         with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, daily=Decimal('0.01'), wake_id=wake_id):
             reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
             budget.settle_estimate(reserve, 'test')
             chat.autonomy_run_budget = Decimal('0.05')
             with budget.granted(grant):
-                chat.model_router.save_paused_task(
+                chat.paused_tasks.save_paused_task(
                     chat, role='autonomy', autonomy=True, request_id='original-request',
                     goal='Finish the note', input_text='Finish the note', completed_results=[],
                     failure_reason='retry after cooldown',
                 )
         chat.autonomy_run_budget = None
-        task = chat.model_router.paused_task()
+        task = chat.paused_tasks.paused_task()
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -965,7 +978,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             settings_notices.paused_task_due(restarted, due, hub.output)
         self.assertEqual(len(harness.calls), attempts)
-        self.assertEqual(restarted.model_router.paused_task()['status'], 'cancelled')
+        self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'cancelled')
 
     def test_manual_reply_ends_old_automatic_resume(self):
         from veil.server import chat_timeline
@@ -978,7 +991,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'batch_id': 'original', 'message_ids': ['original'], 'state': 'failed',
             'request_id': 'original', 'at': self.now_dt.isoformat()})
         chat.history_events = store.read(chat.path)
-        chat.model_router.save_paused_task(
+        chat.paused_tasks.save_paused_task(
             chat, role='peter', autonomy=False, request_id='original',
             goal='Please reply', input_text='Please reply', completed_results=[],
             failure_reason='provider unavailable',
@@ -986,19 +999,19 @@ class G202ModelRoutingTests(unittest.TestCase):
         batch = chat_timeline.failed_chat_batch(chat, 'original')
         self.assertIsNotNone(batch)
         chat_timeline.settle_chat_reply(chat, batch)
-        self.assertEqual(chat.model_router.paused_task()['status'], 'cancelled')
+        self.assertEqual(chat.paused_tasks.paused_task()['status'], 'cancelled')
         self._advance(3600)
-        self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
         self.assertEqual(harness.calls, [])
 
         # A task already claimed before the delivery must also stop before dispatch.
-        task = chat.model_router.save_paused_task(
+        task = chat.paused_tasks.save_paused_task(
             chat, role='peter', autonomy=False, request_id='original',
             goal='Please reply', input_text='Please reply', completed_results=[],
             failure_reason='provider unavailable',
             failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         self._advance(3600)
-        claimed = chat.model_router.claim_due_paused_task(chat)
+        claimed = chat.paused_tasks.claim_due_paused_task(chat)
         self.assertIsNotNone(claimed)
         store.append('test/message-processing.jsonl', {
             'batch_id': 'original', 'state': 'replied',
@@ -1006,7 +1019,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch.object(chat, 'send') as send:
             settings_notices.paused_task_due(chat, claimed, lambda *_: None)
         send.assert_not_called()
-        self.assertEqual(chat.model_router.paused_task(task['id'])['status'], 'cancelled')
+        self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'cancelled')
 
     def test_failed_message_manual_reply_does_not_auto_reply_again(self):
         ready = {'value': False}
@@ -1020,7 +1033,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         _, store, _, chat, _ = self._make_chat(harness)
         with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
             chat.send('Please answer once.', message_id='original')
-        self.assertEqual(chat.model_router.paused_task()['status'], 'waiting')
+        self.assertEqual(chat.paused_tasks.paused_task()['status'], 'waiting')
         ready['value'] = True
         self._advance(3600)
         replies = []
@@ -1030,11 +1043,11 @@ class G202ModelRoutingTests(unittest.TestCase):
                      drop=lambda: False, start_notes=False)
         self.assertEqual(sum(row.get('content') == 'One recovered reply.'
                              for row in store.read(chat.path)), 1, repr(replies))
-        self.assertEqual(chat.model_router.paused_task()['status'], 'cancelled')
+        self.assertEqual(chat.paused_tasks.paused_task()['status'], 'cancelled')
         calls = len(harness.calls)
         self._advance(3600)
         _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
-        self.assertIsNone(reopened.model_router.claim_due_paused_task(reopened))
+        self.assertIsNone(reopened.paused_tasks.claim_due_paused_task(reopened))
         self.assertEqual(len(harness.calls), calls)
 
     def test_failed_request_reply_does_not_turn_button_press_into_auto_resume(self):
@@ -1056,12 +1069,12 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         press()
         self.assertTrue(harness.calls)
-        self.assertIsNone(chat.model_router.paused_task())
+        self.assertIsNone(chat.paused_tasks.paused_task())
         ready = True
         self._advance(3600)
         press()
         _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
-        self.assertIsNone(reopened.model_router.claim_due_paused_task(reopened))
+        self.assertIsNone(reopened.paused_tasks.claim_due_paused_task(reopened))
         self.assertEqual(sum(row.get('content') == 'One manual reply.'
                              for row in store.read(chat.path)), 1)
 
@@ -1076,7 +1089,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
             chat.send('old conversation text', message_id='old-text')
         self._advance(3600)
-        claimed = chat.model_router.claim_due_paused_task(chat)
+        claimed = chat.paused_tasks.claim_due_paused_task(chat)
         self.assertTrue(resume_input_is_current(chat, claimed))
         chat.start_new_conversation()
         _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
@@ -1087,27 +1100,27 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({})
         _, _, _, chat, _ = self._make_chat(harness)
         for request in ('first', 'second'):
-            chat.model_router.save_paused_task(
+            chat.paused_tasks.save_paused_task(
                 chat, role='peter', autonomy=False, request_id=request, goal=request,
                 input_text=request, completed_results=[], failure_reason='relay offline')
         self._advance(3600)
-        first = chat.model_router.claim_due_paused_task(chat)
+        first = chat.paused_tasks.claim_due_paused_task(chat)
         self.assertEqual(first['request_id'], 'first')
         # Disappear after claiming but before sending; restart must not strand the claim.
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
-        claimed = restarted.model_router.claim_due_paused_task(restarted)
+        claimed = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertEqual(claimed['id'], first['id'])
         send = restarted.send
 
         def stop_after_selecting_resume(*args, **kwargs):
-            restarted.model_router.cancel_paused_task('user_stop', task_id=claimed['id'])
+            restarted.paused_tasks.cancel_paused_task('user_stop', task_id=claimed['id'])
             restarted.user_stop.set()
             return send(*args, **kwargs)
 
         with patch.object(restarted, 'send', side_effect=stop_after_selecting_resume):
             settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(harness.calls, [])
-        second = restarted.model_router.claim_due_paused_task(restarted)
+        second = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertEqual(second['request_id'], 'second')
 
     def test_corrupt_routing_state_is_not_overwritten_or_dispatched(self):
@@ -1160,7 +1173,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             else:
                 self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
-        self.assertIsNone(chat.model_router.paused_task())
+        self.assertIsNone(chat.paused_tasks.paused_task())
 
     def test_fallback_tries_the_same_photo_without_image_capability_metadata(self):
         photo = 'data:image/png;base64,AAAA'
@@ -1198,7 +1211,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([item['model'] for item in harness.calls],
                          ['fake-primary', 'fake-backup', 'fake-unknown-caps'])
         self.assertIn('\u5df2\u8bd5\u8fc7\u4e09\u6761', failed.exception.chat_message)
-        self.assertIsNone(chat.model_router.paused_task())
+        self.assertIsNone(chat.paused_tasks.paused_task())
 
     def test_chosen_route_not_blocked_by_stale_tool_metadata(self):
         character = self.root / 'characters' / 'test' / 'character.toml'
@@ -1282,12 +1295,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(shown, ['A little wave'])
         self.assertEqual(len(harness.calls), 2 if explicit_continue else 1)
         self.assertEqual(reply, 'Glance complete.' if explicit_continue else '这次的弹幕或聊天消息已送达。')
-        self.assertIsNone(chat.model_router.paused_task())
+        self.assertIsNone(chat.paused_tasks.paused_task())
         self.assertEqual(budget.totals()[2], Decimal(0))
         self.assertEqual([row['state'] for row in chat.last_tool_summaries], ['成功'] * (1 if screen_only else 2))
         if screen_only:
             self._advance(3600)
-            self.assertIsNone(chat.model_router.claim_due_paused_task(chat))
+            self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
             chat.glance_mode = False
             with patch('openai.OpenAI', side_effect=harness.openai_factory):
                 self.assertEqual(chat.send('Hello'), 'Hello back.')
@@ -1299,7 +1312,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_new_local_stop_ends_previous_transient_retry(self):
         _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}))
-        router = chat.model_router
+        router = chat.paused_tasks
         chat.store.append(chat.path, {'role': 'user', 'request_id': 'temporarily-down', 'content': 'test'})
         router.save_paused_task(chat, role='peter', autonomy=False, request_id='temporarily-down',
                                 goal='test', input_text='test', completed_results=[],
@@ -1368,12 +1381,12 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_exhausted_paused_task_leaves_one_visible_failure_result(self):
         harness = FakeProviderHarness({})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        router = chat.model_router
+        router = chat.paused_tasks
         router.save_paused_task(chat, role='peter', autonomy=False, request_id='exhausted-1',
                                 goal='test', input_text='test', completed_results=[],
                                 failure_reason='连续失败', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         self._advance(3600)
-        with patch('veil.core.model_routing._can_auto_resume', return_value=False):
+        with patch('veil.autonomy.long_tasks._can_auto_resume', return_value=False):
             self.assertIsNone(router.claim_due_paused_task(chat))
         action, payload = settings_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'scheduled_notice')
@@ -1385,12 +1398,12 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_lost_authorization_paused_task_leaves_one_visible_result(self):
         harness = FakeProviderHarness({})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        router = chat.model_router
+        router = chat.paused_tasks
         router.save_paused_task(chat, role='peter', autonomy=False, request_id='revoked-1',
                                 goal='test', input_text='test', completed_results=[],
                                 failure_reason='暂时不可用', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
         self._advance(3600)
-        with patch.object(router, '_candidates_for_role', return_value=[]):
+        with patch.object(chat.model_router, '_candidates_for_role', return_value=[]):
             self.assertIsNone(router.claim_due_paused_task(chat))
         action, payload = settings_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'scheduled_notice')
@@ -1401,7 +1414,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_user_stopped_paused_task_does_not_add_a_terminal_notice(self):
         harness = FakeProviderHarness({})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        router = chat.model_router
+        router = chat.paused_tasks
         router.save_paused_task(chat, role='peter', autonomy=False, request_id='stopped-1',
                                 goal='test', input_text='test', completed_results=[],
                                 failure_reason='暂时不可用', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
@@ -1455,7 +1468,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(messages[-1]['role'], 'user' if expects_boundary else 'system')
                 if expects_boundary:
                     self.assertIn('not a user message', messages[-1]['content'])
-                self.assertFalse(chat.model_router.host_access())
+                self.assertFalse(chat.host_turn.host_access())
 
     def test_foreground_deepseek_leaves_budget_for_active_work(self):
         config = self.root / 'characters' / 'test' / 'character.toml'

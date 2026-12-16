@@ -37,10 +37,10 @@ class GlanceModelTests(unittest.TestCase):
         self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
         self.assertEqual(cfg.models.chosen('glance')[0], cfg.models.chosen('peter')[0])
 
-    def test_glance_defaults_to_grok_and_can_be_changed_without_touching_chat(self):
+    def test_glance_follows_chat_without_guessing_and_can_be_changed(self):
         cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
         chat_before = cfg.models.chosen('peter')[0]
-        self.assertEqual(cfg.models.public()['use']['glance'], ids['grok-4.6'])
+        self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
         cfg.models.use('glance', ids['Sonnet'])
         self.assertEqual(cfg.models.chosen('glance')[0], ids['Sonnet'])
         cfg.models.use('glance', FOLLOW_CHAT)
@@ -54,6 +54,7 @@ class GlanceModelTests(unittest.TestCase):
 
     def test_glance_request_uses_its_own_model_and_chat_is_restored(self):
         cfg, ids = self.add_models(['Sonnet', 'grok-4.6'])
+        cfg.models.use('glance', ids['grok-4.6'])
         store = Store(self.root / 'data')
         seen = []
         chat = Chat(cfg, store, Budget(store), Mock())
@@ -99,13 +100,13 @@ class GlanceModelTests(unittest.TestCase):
         self.assertEqual(seen, [('fake-model', 6000), ('other-model', 6000)])
         self.assertEqual(cfg.provider['model'], 'other-model')
 
-    def test_builtin_grok_is_the_default_when_configured(self):
+    def test_builtin_name_does_not_override_follow_chat(self):
         toml = TOML + '[providers.grok]\nmodel = "grok-4.6"\nbase_url = "https://g.invalid/v1"\n' \
             'api_key_env = "FAKE_KEY"\nmax_input_tokens = 6000\ninput_cny_per_million = "1"\n' \
             'cached_input_cny_per_million = "1"\noutput_cny_per_million = "1"\n'
         (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
         cfg = load_character(self.root, 'test')
-        self.assertEqual(cfg.models.public()['use']['glance'], 'builtin:grok')
+        self.assertEqual(cfg.models.public()['use']['glance'], FOLLOW_CHAT)
 
 
 class StaleGlanceReservationTests(unittest.TestCase):

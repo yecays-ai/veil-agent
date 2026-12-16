@@ -1,5 +1,6 @@
 """Single, role-local durable long task state for autonomous activities."""
-from datetime import datetime
+from datetime import datetime, timedelta
+from decimal import Decimal
 import hashlib
 import json
 import ntpath
@@ -8,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
-from veil.core.agent_types import identity_text, UserError, now
+from veil.core.agent_types import identity_text, UserError, format_cny, now
+from veil.core.model_routing import RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact
+from veil.system import ledger_recovery
 from veil.tools.tool_access import READ_ONLY_TOOLS, SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
 
 
@@ -660,3 +663,224 @@ class LongTaskStore:
                 last = f"无法核实，已标记阻塞：{event['tool']} {event['target']}"
         return {'title': task['title'], 'status': task['status'], 'progress': last,
                 'next_step': task['next_step'], 'waiting_for': task['waiting_for']}
+
+
+DEFAULT_MAX_RESUME_ATTEMPTS = 3
+
+
+class PausedTasks:
+    """Resume task records under the same lock and in the same file as candidate cooldowns."""
+
+    def __init__(self, router):
+        self.router = router
+        self._claimed_task_id = None
+        self.last_terminal_notice = None
+
+    def paused_task(self, task_id=None):
+        with self.router.store.mutex, self.router.lock:
+            return self.find(self.router._read(), task_id)
+
+    def _record_terminal_notice(self, task, text):
+        """Remember one user-visible terminal resume result so the scheduler can deliver it once."""
+        if task.get('autonomy') or task.get('role') == 'glance' or not task.get('request_id'):
+            return
+        self.last_terminal_notice = (str(task['request_id']), text)
+
+    def _earliest_resume_after(self, chat, role, state):
+        now_dt = self.router._now()
+        earliest = None
+        for item in self.router._candidates_for_role(chat, role):
+            health = self.router.candidate_health(item['id'], state)
+            until = _parse_iso(health.get('cooldown_until'))
+            if until and until > now_dt:
+                if earliest is None or until < earliest:
+                    earliest = until
+        return (earliest or (now_dt + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS))).isoformat()
+
+    def save_paused_task(self, chat, *, role, autonomy, request_id, goal, input_text,
+                         completed_results, failure_reason, failed_candidates=(),
+                         cost_cny='0', task_id=''):
+        with self.router.store.mutex, self.router.lock:
+            state = self.router._read()
+            pending = state['paused_tasks']
+            existing = next((task for task in pending if task['request_id'] == str(request_id or '')
+                             and task['status'] in ('waiting', 'resuming')), None)
+            same_task = existing is not None
+            attempts = int(existing.get('resume_attempts', 0)) if same_task else 0
+            max_attempts = int(existing.get('max_resume_attempts', DEFAULT_MAX_RESUME_ATTEMPTS)) if same_task else DEFAULT_MAX_RESUME_ATTEMPTS
+            status = ('exhausted' if attempts >= max_attempts or not _can_auto_resume(failed_candidates)
+                      else 'waiting')
+            compact_results = [
+                {'tool': str(r.get('tool') or '')[:60], 'path': str(r.get('path') or '')[:160],
+                 'state': str(r.get('state') or '')[:20]}
+                for r in (completed_results or ())[:16] if isinstance(r, dict)
+            ]
+            if same_task:
+                for item in compact_results:
+                    if item not in existing['completed_results']:
+                        existing['completed_results'].append(item)
+                compact_results = existing['completed_results']
+                cost_cny = format_cny(Decimal(existing['cost_cny']) + Decimal(cost_cny))
+            now_iso = self.router._now().isoformat()
+            record = {
+                'id': existing['id'] if same_task else uuid.uuid4().hex,
+                'created_at': existing['created_at'] if same_task else now_iso,
+                'updated_at': now_iso,
+                'role': role,
+                'autonomy': bool(autonomy),
+                'autonomy_run_id': getattr(chat, 'autonomy_run_id', None) if autonomy else None,
+                'autonomy_base_budget': (
+                    str(max(Decimal(0), chat.autonomy_run_budget - chat.budget.current_grant()))
+                    if autonomy and getattr(chat, 'autonomy_run_budget', None) is not None else None
+                ),
+                'request_id': str(request_id or ''),
+                'task_id': str(task_id or ''),
+                'goal': str(goal or '')[:500],
+                'input_text': str(input_text or '')[:1000],
+                'completed_results': compact_results,
+                'cost_cny': str(cost_cny),
+                'failure_reason': _redact(failure_reason),
+                'failed_candidates': list(failed_candidates or ())[:10],
+                'resume_after': self._earliest_resume_after(chat, role, state),
+                'status': status,
+                'resume_attempts': attempts,
+                'max_resume_attempts': max_attempts,
+            }
+            if same_task:
+                pending[pending.index(existing)] = record
+            else:
+                pending[:] = [task for task in pending if task['status'] in ('waiting', 'resuming')]
+                pending.append(record)
+            self.router._save(state)
+            return record
+
+    @staticmethod
+    def find(state, task_id=None):
+        tasks = state['paused_tasks']
+        if task_id:
+            return next((task for task in tasks if task['id'] == task_id), None)
+        return next((task for task in tasks if task['status'] == 'resuming'),
+                    next((task for task in tasks if task['status'] == 'waiting'), tasks[-1] if tasks else None))
+
+    def cancel_paused_task(self, reason='user_cancelled', task_id=None, request_id=None):
+        with self.router.store.mutex, self.router.lock:
+            state = self.router._read()
+            targets = (state['paused_tasks'] if reason == 'new_conversation' else
+                       [task for task in state['paused_tasks'] if task.get('request_id') == request_id]
+                       if request_id else [self.find(state, task_id)])
+            changed = False
+            for task in targets:
+                if task and task['status'] in ('waiting', 'resuming'):
+                    task.update(status='cancelled', cancel_reason=str(reason or 'user_cancelled')[:100],
+                                updated_at=self.router._now().isoformat())
+                    changed = True
+            if changed:
+                self.router._save(state)
+            return changed
+
+    def is_paused_task_cancelled(self, task_id=None):
+        with self.router.store.mutex, self.router.lock:
+            task = self.find(self.router._read(), task_id)
+            return not task or task['status'] in ('cancelled', 'completed', 'exhausted')
+
+    def _finish_claim(self, task_id, completed, failure=None):
+        with self.router.store.mutex, self.router.lock:
+            state = self.router._read()
+            task = self.find(state, task_id)
+            if task_id == self._claimed_task_id:
+                self._claimed_task_id = None
+            if not task or task['status'] != 'resuming':
+                return False
+            failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
+            retry = failure is None or bool(failures and _can_auto_resume(failures))
+            task['status'] = ('completed' if completed else 'exhausted'
+                              if not retry or task['resume_attempts'] >= task['max_resume_attempts'] else 'waiting')
+            task['updated_at'] = self.router._now().isoformat()
+            if failure is not None:
+                task['failure_reason'] = _redact(str(failure))
+                task['failed_candidates'] = list(failures)[:10]
+            if not completed and task['status'] == 'waiting':
+                task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
+            self.router._save(state)
+            return True
+
+    def release_resuming_paused_task(self, task_id=None, *, failure=None):
+        return self._finish_claim(task_id, False, failure)
+
+    def complete_paused_task(self, task_id=None):
+        return self._finish_claim(task_id, True)
+
+    def claim_due_paused_task(self, chat):
+        """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
+
+        Never probes any provider. Stops immediately if user cancelled, revoked authorization,
+        exceeded max resume attempts, or ledger is unverified.
+        """
+        with self.router.store.mutex, self.router.lock:
+            state = self.router._read()
+            previous = next((item for item in state['paused_tasks'] if item['status'] == 'resuming'), None)
+            if previous is not None:
+                if previous['id'] == self._claimed_task_id:
+                    return None
+                previous['status'] = 'waiting'
+                self.router._save(state)
+            now_dt = self.router._now()
+            task = next((item for item in state['paused_tasks']
+                         if item['status'] == 'waiting'
+                         and (not item.get('autonomy') or not callable(getattr(chat, 'activity_enabled', None))
+                              or chat.activity_enabled())
+                         and (_parse_iso(item.get('resume_after')) or now_dt) <= now_dt), None)
+            if task is None:
+                return None
+            if chat.user_stop.is_set():
+                task['status'] = 'cancelled'
+                task['cancel_reason'] = 'user_stop'
+                task['updated_at'] = self.router._now().isoformat()
+                self.router._save(state)
+                return None
+            if (task.get('role') == 'glance' or not _can_auto_resume(task.get('failed_candidates'))
+                    or int(task.get('resume_attempts') or 0) >= int(task.get('max_resume_attempts') or DEFAULT_MAX_RESUME_ATTEMPTS)):
+                task['status'] = 'exhausted'
+                task['updated_at'] = now_dt.isoformat()
+                self.router._save(state)
+                self._record_terminal_notice(task, '自动续跑失败，这条消息没有完成：'
+                                             + (task.get('failure_reason') or '多次自动恢复失败'))
+                return None
+            if ledger_recovery.is_unverified(chat.store.root):
+                return None
+            role = task.get('role') or ('autonomy' if task.get('autonomy') else 'peter')
+            candidates = self.router._candidates_for_role(chat, role)
+            has_real_models = self.router._should_check_key(chat)
+            eligible_any = [c for c in candidates if (not has_real_models or c.get('key_set'))]
+            if not eligible_any:
+                task['status'] = 'cancelled'
+                task['cancel_reason'] = 'authorization_or_key_revoked'
+                task['updated_at'] = now_dt.isoformat()
+                self.router._save(state)
+                self._record_terminal_notice(task, '自动续跑已停止，这条消息没有完成：模型授权或 API Key 已失效，请到模型设置检查。')
+                return None
+            ready = [c for c in eligible_any if not self.router.candidate_health(c['id'], state)['in_cooldown']]
+            if not ready:
+                task['resume_after'] = self._earliest_resume_after(chat, role, state)
+                task['updated_at'] = now_dt.isoformat()
+                self.router._save(state)
+                return None
+            task['resume_attempts'] = int(task.get('resume_attempts') or 0) + 1
+            task['status'] = 'resuming'
+            task['updated_at'] = now_dt.isoformat()
+            self.router._save(state)
+            self._claimed_task_id = task['id']
+            return dict(task)
+
+    def resume_context(self, task):
+        completed = task.get('completed_results') or []
+        done_text = '; '.join(
+            f"{item['tool']} {item['path']} ({item['state']})" for item in completed if isinstance(item, dict)
+        ) or 'none'
+        return json.dumps({
+            'resume_request_id': task.get('request_id') or '',
+            'goal': task.get('goal') or task.get('input_text') or '',
+            'spent_cny': task.get('cost_cny') or '0',
+            'prior_tools': done_text,
+            'previous_failure': task.get('failure_reason') or '',
+        }, ensure_ascii=False, separators=(',', ':'))

@@ -47,6 +47,41 @@ def host_work_scope(work):
         _host_work.reset(token)
 
 
+class HostTurn(threading.local):
+    def __init__(self, character_id):
+        self.character_id = character_id
+        self.owner_host_turn = self.host_work_followup = False
+
+    @contextmanager
+    def scope(self, chat, text, autonomy, owner_resume, kwargs):
+        system_event = kwargs.get('system_event')
+        work = current_host_work() if system_event else None
+        eligible = not (autonomy or chat.glance_mode or kwargs.get('reaction_notice'))
+        self.owner_host_turn = bool(eligible and (
+            (work and work.valid(chat.cfg.id)) if system_event else (owner_resume or kwargs.get('persist_user', True))))
+        self.host_work_followup = bool(system_event and self.owner_host_turn)
+        notices = getattr(chat, 'user_notices', None)
+        if self.owner_host_turn and not system_event and (
+                getattr(notices, 'host_jobs', None) or getattr(notices, 'subagents', None)):
+            work = HostWork(chat.cfg.id, text)
+        try:
+            with host_work_scope(work if self.owner_host_turn else None):
+                yield
+        finally:
+            self.owner_host_turn = self.host_work_followup = False
+
+    def host_access(self):
+        if not self.owner_host_turn:
+            return False
+        if not self.host_work_followup:
+            return True
+        work = current_host_work()
+        return bool(work and work.valid(self.character_id))
+
+    def owner_job_controls(self):
+        return self.host_access() and not self.host_work_followup
+
+
 def current_execution_task():
     return _execution_task.get()
 
@@ -75,7 +110,13 @@ def subagent_scope(sub_id):
         _subagent_id.reset(token)
 
 
+WINDOWS_WRITES = frozenset({
+    'windows_launch', 'windows_manage', 'windows_control_action', 'windows_canvas_action',
+    'desktop_icons_arrange', 'desktop_icons_restore',
+})
+
 TOOL_ACCESS = {
+    **dict.fromkeys(WINDOWS_WRITES, 'w'),
     'append_file': 'w',
     'breath_search': 'rd',
     'create_directory': 'w',

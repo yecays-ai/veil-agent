@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -182,6 +183,13 @@ class CacheOrderTests(unittest.TestCase):
             usage_metadata=SimpleNamespace(cached_content_token_count=40)))
         self.assertEqual((gemini_sdk.tokens, gemini_sdk.status, gemini_sdk.field),
                          (40, 'reported', 'usage_metadata.cached_content_token_count'))
+        usage = parse_cache_usage({'cache_read_input_tokens': 40, 'cache_creation_input_tokens': 15,
+                                   'completion_tokens_details': {'reasoning_tokens': 10}}, 100)
+        request_id, _ = self.budget.reserve(self.cfg)
+        self.budget.settle_response(request_id, self.cfg, ('ok', 100, 20, usage))
+        row = self.store.read('costs.jsonl')[-1]
+        self.assertEqual((row['cache_creation_input_tokens'], row['reasoning_tokens']), (15, 10))
+        self.assertEqual(Decimal(row['amount']), self.budget.usage_amount(self.cfg.provider, 100, 20, 40))
         conflicted = parse_cache_usage(
             {'prompt_cache_hit_tokens': 40, 'cache_read_input_tokens': 30}, 100)
         request_id, _ = self.budget.reserve(self.cfg)

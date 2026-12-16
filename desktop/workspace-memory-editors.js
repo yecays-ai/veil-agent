@@ -282,15 +282,8 @@ window.createVeilMemoryEditors = function ({
     const openOngoing = ongoingItems.filter(it => !['done', 'completed', 'closed', 'archived'].includes(it.status || 'active'));
     const closedOngoing = ongoingItems.filter(it => ['done', 'completed', 'closed', 'archived'].includes(it.status || 'active'));
 
-    const usedBytes = (learned.budget && typeof learned.budget.used_bytes === 'number')
-      ? learned.budget.used_bytes
-      : (utf8Bytes(growthText) +
-        utf8Bytes(factsText) +
-        openOngoing.reduce((s, it) => s + utf8Bytes(it.text), 0) +
-        activeRel.reduce((s, it) => s + utf8Bytes(it.text), 0));
-    const maxBytes = (learned.budget && typeof learned.budget.max_bytes === 'number')
-      ? learned.budget.max_bytes
-      : (learned.max_bytes || 4000);
+    const usedBytes = learned.budgets?.used_bytes ?? learned.used_bytes ?? 0;
+    const maxBytes = learned.budgets?.max_bytes ?? learned.max_bytes ?? 0;
     const pct = Math.min(100, Math.round((usedBytes / Math.max(1, maxBytes)) * 100));
 
     // Shared budget summary card
@@ -478,7 +471,7 @@ window.createVeilMemoryEditors = function ({
       consCard.append(
         cHead,
         el('small', 'muted',
-          `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? '0.05'} · `
+          `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? '1'} · `
           + `最近运行：${eff.last_run_at ? formatTime(eff.last_run_at) : '暂无'}（${eff.last_status || 'never'}${eff.last_reason ? ' · ' + eff.last_reason : ''}）`),
       );
       const effLabels = {

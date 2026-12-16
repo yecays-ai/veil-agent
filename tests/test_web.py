@@ -33,12 +33,6 @@ def free_port():
         return s.getsockname()[1]
 
 
-def recovered_spend(store):
-    """A request that was sent but never settled is charged once, in full, after a restart."""
-    return any(row.get('type') == 'settle' and row.get('accounting') == 'chat-recovered'
-               and __import__("decimal").Decimal(row['amount']) > 0 for row in store.read('costs.jsonl'))
-
-
 class WebTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1255,6 +1249,9 @@ output_cny_per_million = "8"
         self.assertEqual((self.store.root / 'test' / 'media' / media['filename']).read_bytes(), raw)
         saved = next(row for row in reversed(self.store.read('test/chat.jsonl')) if row['role'] == 'user')
         self.assertEqual(saved['content'], '[voice message] hello Peter')
+        costs = self.store.read('costs.jsonl')
+        self.assertEqual(sum(row['type'] == 'dispatch' for row in costs), 1)
+        self.assertEqual(sum(row['type'] == 'settle' and float(row['amount']) > 0 for row in costs), 1)
         self.assertEqual(saved['media']['kind'], 'voice')
         sent = next(item for item in self.model.call_args.args[0] if item['role'] == 'user')
         self.assertEqual(without_time(sent['content']), '[from desktop] [voice message] hello Peter')
@@ -1273,6 +1270,7 @@ output_cny_per_million = "8"
         self.assertEqual(status, 200)
         self.assertEqual(result['transcript'], 'web transcript')
         self.assertEqual(result['media']['transcript'], 'web transcript')
+        self.assertEqual(self.store.read('costs.jsonl'), [])
 
     def test_failed_voice_transcription_is_durable_and_retryable_without_sending(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
@@ -1763,7 +1761,11 @@ output_cny_per_million = "8"
         self.assertEqual(self.model.call_count, 2)
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')
                           if m['role'] == 'user'], ['first', 'second'])
-        self.assertTrue(recovered_spend(Budget(self.store).store))
+        ledger = Budget(self.store)
+        self.assertEqual(ledger.totals()[2], 0)
+        charges = [r for r in self.store.read('costs.jsonl') if r['type'] == 'settle' and float(r['amount']) > 0]
+        self.assertEqual(len(charges), 2)
+        self.assertEqual(charges[0]['amount'], charges[0]['reserved_amount'])
 
     def test_request_reply_recovers_failure_without_resending_user_message(self):
         self.model.side_effect = [RuntimeError('private provider detail'),

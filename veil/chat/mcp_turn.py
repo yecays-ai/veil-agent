@@ -124,7 +124,7 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
 def _can_manage(chat, inventory=False):
     return (getattr(chat.tools, 'host_execution_enabled', False) is True
             and (chat.cfg.tools or {}).get('enabled', True)
-            and (inventory or chat.model_router.owner_job_controls()))
+            and (inventory or chat.host_turn.owner_job_controls()))
 
 
 LOCAL_TOOL = {'type': 'function', 'function': {

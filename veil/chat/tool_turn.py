@@ -18,7 +18,7 @@ from veil.chat.chat_search import (
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
     empty_memory_notice, estimate_request_tokens, message_field, model_tool_result,
-    raw_tool_call_text_format, reasoning_field_for, request_byte_size, schema_top, usage_status_for,
+    raw_tool_call_text_format, reasoning_field_for, request_byte_size, schema_top,
 )
 from veil.core.agent_types import (identity_text,
     BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError,
@@ -113,7 +113,8 @@ class ToolTurn:
             retry_of_request_id=self.retry_of_request_id if not self.autonomy else None,
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
-            call_id=call_id, detail=detail, stamp=now(), metadata=metadata)
+            call_id=call_id, detail=detail, stamp=now(), metadata=metadata,
+            result_limit=(chat.cfg.tools or {}).get('max_result_bytes', 8192))
         if row.get('side_effect'):
             self.replay_rows.append(row)
         if row['canonical_name'] == 'mcp__printer__print_note' and (publish := getattr(chat, 'publish_timeline', None)):
@@ -258,6 +259,10 @@ class ToolTurn:
                 if response is None or not self._handle_response(step, *response):
                     break
             return self._finish_turn()
+        except BaseException:
+            if self.next_reservation:
+                self.chat.budget.release_not_sent(self.next_reservation)
+            raise
         finally:
             if restore := getattr(self.pending_autonomy_steer, 'restore', None):
                 restore()
@@ -280,14 +285,12 @@ class ToolTurn:
             self.checkpoint_interrupted = True
             pending_reservation = self.request_id if step == 0 else self.next_reservation
             if pending_reservation:
-                chat.budget.settle(pending_reservation, chat.cfg, 0, 0, 0)
+                chat.budget.release_not_sent(pending_reservation)
             self.final = self.end_turn_here()
             return False
         autonomy_limit_reached = self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
         if autonomy_limit_reached:
             chat.autonomy_step_limited = True
-        elif self.run_cap is not None and chat.autonomy_run_id:
-            chat.autonomy_cost_limited |= chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id) >= self.run_cap
         if self.run_cap is not None and chat.autonomy_cost_limited:
             autonomy_limit_reached = True
         if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
@@ -295,9 +298,7 @@ class ToolTurn:
             self.final = 'Autonomous activity stopped before this tool step.'
             pending_reservation = self.request_id if step == 0 else self.next_reservation
             if pending_reservation:
-                pending_cfg = chat.cfg if step == self.max_steps - 1 else replace(
-                    chat.cfg, max_output_tokens=chat.cfg.tools.get('max_output_tokens', chat.cfg.max_output_tokens))
-                chat.budget.settle(pending_reservation, pending_cfg, 0, 0, 0)
+                chat.budget.release_not_sent(pending_reservation)
             return False
         self.text_only_recovery = self.force_text_only_reply
         self.force_text_only_reply = False
@@ -322,6 +323,15 @@ class ToolTurn:
         from veil.brain.recall.recall_budget import reading_tools, refresh_delivery
         refresh_delivery(chat.memory, self.context, reading_tools(self.offered, chat.tool_aliases))
         estimated_input_tokens = self.context.request_size(self.offered)
+        if self.offered and self.run_cap is not None and chat.autonomy_run_id:
+            room = self.run_cap - chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id)
+            minimum = chat.budget.estimate_reserve_amount(
+                replace(self.active_cfg, max_output_tokens=1), estimated_input_tokens=estimated_input_tokens)
+            if room <= 0 or room < minimum:
+                chat.autonomy_cost_limited = True
+                self.offered = None
+                chat._refresh_request_capabilities(self.loop_messages, None, include_names=False)
+                estimated_input_tokens = self.context.request_size(None)
         reservation = self.request_id if step == 0 else self.next_reservation
         role = 'glance' if chat.glance_mode else 'autonomy' if self.autonomy else 'peter'
         has_images = self.has_user_uploaded_photo or self.has_transient_glance or messages_have_images(self.loop_messages)
@@ -378,13 +388,12 @@ class ToolTurn:
             self.model_switched = True
         self.active_candidate_id = cand_id
         chat.model_router.turn.candidate_id = cand_id
+        if step_cfg.provider != self.context.provider:
+            self.context.set_provider(step_cfg.provider, chat.budget.input_token_ratio(step_cfg))
         self.active_cfg = step_cfg
-        self.context.provider = step_cfg.provider
         message, prompt, completion, cached, *finish = response
         usage_status = self.context.observe_usage(prompt, sent_bytes, self.offered)
         cached_value = getattr(cached, 'tokens', None) if not isinstance(cached, int) else cached
-        chat.budget.settle(reservation, step_cfg, prompt, completion, cached, input_bytes=sent_bytes,
-                           tolerate_over_bound=True, usage_status=usage_status)
         self.log_context_estimate(self.offered, step, estimated_input_tokens,
                              actual_tokens=prompt, actual_bytes=sent_bytes,
                              completion_tokens=completion, cached_tokens=cached_value,
@@ -500,7 +509,7 @@ class ToolTurn:
                 if content.strip():
                     self.continuation_prefix = content
                     self.loop_messages.append(assistant_retry_turn(
-                        message, content, reasoning_field_for(chat.cfg.provider)))
+                        message, content, reasoning_field_for(self.active_cfg.provider)))
                     instruction = ('Your reply reached the output limit. Continue from the exact end of your previous '
                                    'message without repeating its words. Finish the sentence and complete the reply; '
                                    'do not call tools in this continuation.')
@@ -539,7 +548,7 @@ class ToolTurn:
                 self.next_reservation = None
             if self.next_reservation:
                 self.loop_messages.append(assistant_retry_turn(
-                    message, content, reasoning_field_for(chat.cfg.provider)))
+                    message, content, reasoning_field_for(self.active_cfg.provider)))
                 self.loop_messages.append({'role': 'system', 'content': (
                     identity_text('{user_name} pressed Request Reply. This one request must produce actual message text. '
                     'reply_later is unavailable; write your reply directly before ending.', getattr(getattr(self, 'chat', None), 'cfg', None)))})
@@ -549,10 +558,10 @@ class ToolTurn:
                 and not getattr(chat, 'interaction_reply_ids', ())):
             # Ticket 153: silence is only Peter's when he calls stay_silent. An empty
             # answer with no tool call is a provider failure: ask the same step once more.
-            reasoning = getattr(message, 'reasoning_content', None)
+            reasoning = message_field(message, reasoning_field_for(self.active_cfg.provider))
             chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
                 'time': now(), 'code': 'empty_reply', 'attempt': self.empty_retries + 1,
-                'request_id': self.request_id, 'step': step, 'model': chat.cfg.provider.get('model'),
+                'request_id': self.request_id, 'step': step, 'model': self.active_cfg.provider.get('model'),
                 'finish_reason': finish[0] if finish else None,
                 'prompt_tokens': prompt, 'completion_tokens': completion,
                 'reasoning_chars': len(reasoning) if isinstance(reasoning, str) else 0})
@@ -568,7 +577,7 @@ class ToolTurn:
                     chat.output(identity_text('The model returned an empty reply ({character_name} did not choose silence); asking once more.', getattr(getattr(self, 'chat', None), 'cfg', None)))
                     return True
             raise RequestFailed(identity_text(f'模型返回了空内容，{{character_name}} 这一轮没有发出消息（不是他选择不回）。'
-                                f'模型 {chat.cfg.provider.get("model")}；详情在 '
+                                f'模型 {self.active_cfg.provider.get("model")}；详情在 '
                                 f'data/{chat.cfg.id}/memory/_agent/diagnostics.jsonl', getattr(getattr(self, 'chat', None), 'cfg', None)))
         raw_tool_format = raw_tool_call_text_format(content, chat.tool_aliases)
         if raw_tool_format:
@@ -580,7 +589,7 @@ class ToolTurn:
             chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
                 'time': now(), 'code': 'raw_tool_call_text',
                 'format': raw_tool_format, 'request_id': self.request_id, 'step': step,
-                'model': chat.cfg.provider.get('model'),
+                'model': self.active_cfg.provider.get('model'),
                 'finish_reason': finish[0] if finish else None,
                 'content_chars': len(content)})
             if not self.autonomy:
@@ -630,7 +639,7 @@ class ToolTurn:
                 self.take_steer(steered)
                 return True
             if self.next_reservation:
-                chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+                chat.budget.release_not_sent(self.next_reservation)
                 self.next_reservation = None
             if chat.user_stop.is_set():
                 self.final = self.end_turn_here()
@@ -691,7 +700,7 @@ class ToolTurn:
             return False
         try:
             assistant_record = message.model_dump(exclude_none=True)
-            copy_reasoning(assistant_record, message, reasoning_field_for(chat.cfg.provider))
+            copy_reasoning(assistant_record, message, reasoning_field_for(self.active_cfg.provider))
             if not self.autonomy and step + 1 == self.max_steps - 1:
                 self.loop_messages.append({'role': 'system', 'content':
                     'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.'})
@@ -704,13 +713,13 @@ class ToolTurn:
             self.context.fit_old_tool_results(next_offered)
             self.context.fit_history(next_offered)
             self.sync_trim_note()
-            can_report_results = self.context.request_size(next_offered) <= chat.cfg.provider['max_input_tokens']
+            can_report_results = self.context.request_size(next_offered) <= self.context.limit
             del self.loop_messages[-len(placeholders):]
             if not can_report_results:
                 return self._handle_tool_context_overflow(step, message)
             return self._execute_tool_calls(step, message, next_offered)
         except BaseException:
-            chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+            chat.budget.release_not_sent(self.next_reservation)
             raise
 
     def _handle_tool_context_overflow(self, step, message):
@@ -818,7 +827,7 @@ class ToolTurn:
                 self.log_tool(name, path, state, call_id=call_id, detail=execution.result,
                          arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect, **metadata))
         if sent_in_this_step or self.mixed_sent_messages:
-            chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+            chat.budget.release_not_sent(self.next_reservation)
             chat.reply_displayed = True
             self.final = self.mixed_sent_messages[-1]
             return False
@@ -842,7 +851,7 @@ class ToolTurn:
             if self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
                 chat.autonomy_step_limited = True
                 self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
-                chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+                chat.budget.release_not_sent(self.next_reservation)
                 break
             if self.autonomy:
                 self.autonomy_tool_steps += 1
@@ -1013,7 +1022,7 @@ class ToolTurn:
             self.result_call_ids[call.id] = call_id
             if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
                 chat.autonomy_interrupted = True
-                chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+                chat.budget.release_not_sent(self.next_reservation)
                 self.final = 'Autonomous activity yielded after this step to let chat or a control action proceed.'
                 break
         batch_rows = self.summaries[batch_summary_start:]
@@ -1087,11 +1096,11 @@ class ToolTurn:
             if not self.mixed_sent_messages:
                 if (chat.reply_later_called or chat.silent_chosen) and not chat.user_stop.is_set():
                     chat.reply_displayed = True
-                    chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+                    chat.budget.release_not_sent(self.next_reservation)
                     self.final = ''
                     return False
                 self.end_turn_here()  # raises; the handler below releases the reservation
-            chat.budget.settle(self.next_reservation, self.next_cfg, 0, 0, 0)
+            chat.budget.release_not_sent(self.next_reservation)
             self.final = self.end_turn_here()
             return False
         self.loop_messages.extend(self.pending_image_messages)
@@ -1119,7 +1128,7 @@ class ToolTurn:
 
 
 def request_text_reply(chat, context, snapshots, request_id, *, autonomy, processing_batch):
-    """Run a text-only turn and return the reply with unsettled provider usage."""
+    """Settle each delivered response before steering, even if its text is discarded."""
     messages, user = context.messages, context.user
     tool_schema = context.tool_schema
     calibration, image_tokens = context.calibration, context.image_tokens
@@ -1166,25 +1175,21 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             has_images=has_images, autonomy=autonomy, request_id=request_id,
             detail=False, message_output=False, prepare_messages=prepare, precomputed_tokens=est_tokens,
         )
-        reply, prompt, completion, cached = response
-        usage_status = usage_status_for(prompt, sent_bytes)
+        billing_error = None
+        try:
+            chat.budget.settle_response(reservation, active_cfg, response, input_bytes=sent_bytes)
+        except UserError as exc:
+            billing_error = exc  # preserve usable text before surfacing the integrity failure
+        reply = response[0]
         steered = claim() if callable(claim) and not chat.user_stop.is_set() else None
         stopped = not autonomy and chat.user_stop.is_set()
         if steered is None and not stopped:
             reply = chat.separate_heart(reply)
             if not isinstance(reply, str) or (not reply.strip() and not (autonomy and chat.heart_note is not None)):
-                try:
-                    chat.budget.settle(
-                        reservation, active_cfg, prompt, completion, cached,
-                        input_bytes=sent_bytes, tolerate_over_bound=True,
-                        usage_status=usage_status,
-                    )
-                except UserError:
-                    raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
                 raise EmptyReplyError('接口没有返回文字回复；本次已按实际用量结算。')
-            break
-        chat.budget.settle(reservation, active_cfg, prompt, completion, cached, input_bytes=sent_bytes,
-                           tolerate_over_bound=True, usage_status=usage_status)
+            return reply, billing_error
+        if billing_error:
+            raise billing_error
         if steered is not None:
             append_input(steered)
         if stopped:
@@ -1192,4 +1197,3 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
         if attempt:
             raise RequestFailed('已保留补充，没有发送旧回复。')
         reservation = None
-    return reply, (reservation, prompt, completion, cached, sent_bytes, usage_status, active_cfg)

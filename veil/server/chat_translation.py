@@ -5,14 +5,13 @@ import json
 import re
 from concurrent.futures import Future, TimeoutError
 from functools import lru_cache
-from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from unicodedata import normalize
 
 from dotenv import dotenv_values
 
 from veil import prompts
-from veil.core.agent_types import UserError
+from veil.core.runtime_env import env_file
 
 _SLOT = BoundedSemaphore(3)
 _LOCK = Lock()
@@ -26,10 +25,6 @@ class TranslationBusy(Exception):
 
 class TranslationProviderRefused(Exception):
     """The provider rejected this account's request."""
-
-
-class TranslationBudgetBlocked(Exception):
-    """An upstream translation is not currently authorized to spend anything."""
 
 
 def eligible(text):
@@ -53,11 +48,7 @@ def _normalized_input(text):
 
 
 @lru_cache(maxsize=256)
-def _translate(text, key, budget, character):
-    try:
-        reservation = budget.reserve_amount(character, _MODEL, 0, "bubble-translation")
-    except (UserError, OSError) as exc:
-        raise TranslationBudgetBlocked from exc
+def _translate(text, key):
     source = _normalized_input(text)
     body = json.dumps({
         "model": _MODEL,
@@ -68,7 +59,6 @@ def _translate(text, key, budget, character):
     })
     connection = http.client.HTTPSConnection("api.siliconflow.cn", timeout=7)
     try:
-        budget.mark_dispatched(reservation[0])
         connection.request("POST", "/v1/chat/completions", body, {
             "Authorization": "Bearer " + key,
             "Content-Type": "application/json",
@@ -90,22 +80,19 @@ def _translate(text, key, budget, character):
             raise ValueError("Translation changed a protected link or code")
         return output.strip()
     finally:
-        try:
-            connection.close()
-        finally:
-            budget.settle_estimate(reservation, accounting="bubble-translation", settled_amount=0)
+        connection.close()
 
 
-def translate_bubble(text, config_root, budget, character):
+def translate_bubble(text, config_root):
     if not eligible(text):
         return 200, {"translation": ""}
     if len(text) > _MAX_BUBBLE_CHARS:
         return 413, {"code": "translation_too_long"}
-    values = dotenv_values(Path(config_root) / ".env", interpolate=False, encoding="utf-8-sig")
+    values = dotenv_values(env_file(config_root), interpolate=False, encoding="utf-8-sig")
     key = (values.get("VEIL_TRANSLATION_SILICONFLOW_KEY") or "").strip()
     if not key:
         return 503, {"code": "translation_not_configured", "error": "translation not configured"}
-    args = (text, key, budget, character)
+    args = (text, key)
     with _LOCK:
         pending = _ACTIVE.get(args)
         if pending is None:
@@ -131,13 +118,11 @@ def _translate_response(args):
         return 429, {"code": "translation_busy"}
     try:
         return 200, {"translation": _translate(*args)}
-    except TranslationBudgetBlocked:
-        return 429, {"code": "translation_budget_blocked", "error": "translation budget blocked"}
     except TranslationProviderRefused as exc:
         return exc.args[0], {"code": "translation_provider_refused", "status": exc.args[0]}
     except TranslationBusy:
         return 429, {"code": "translation_busy"}
-    except (UserError, OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError):
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError):
         return 502, {"code": "translation_unavailable"}
     finally:
         _SLOT.release()

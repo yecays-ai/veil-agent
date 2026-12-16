@@ -209,10 +209,7 @@
         if (dailyBase != null) dailyInput.value = dailyBase;
         if (monthlyBase != null) monthlyInput.value = monthlyBase;
 
-        const raiseVal = Number(data.daily.raise_cny || 0);
-        const dailyCapNote = raiseVal > 0
-          ? `上限 ${currency(data.daily.limit_cny)}（基础 ${currency(dailyBase)} + 今日临时提额 ${currency(data.daily.raise_cny)}）· 余额 ${currency(data.daily.remaining_cny)}`
-          : `上限 ${currency(data.daily.limit_cny)} · 余额 ${currency(data.daily.remaining_cny)}`;
+        const dailyCapNote = `上限 ${currency(data.daily.limit_cny)} · 余额 ${currency(data.daily.remaining_cny)}`;
 
         kpiGrid.replaceChildren();
         for (const [label, spent, limit, subText] of [
@@ -242,7 +239,7 @@
         if (data.experience_memory) expInput.value = formatCnyValue(data.experience_memory.daily_budget_cny) ?? '1';
         consCard.hidden = !cons;
         if (cons) {
-          const capText = formatCnyValue(cons.daily_cap_cny ?? '0.05') ?? '0.05';
+          const capText = formatCnyValue(cons.daily_cap_cny ?? '1') ?? '1';
           consLoaded = {
             enabled: Boolean(cons.enabled),
             daily_budget_cny: Number(capText),
