@@ -683,7 +683,8 @@ class ModelRouter:
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
         # Tight DeepSeek wakes must leave room for actual text or complete tool arguments.
-        if deepseek_wake and tokens <= 4096:
+        if deepseek_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
+            self.turn.autonomy_no_thinking = True  # Do not re-enable thinking within the tool exchange.
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)
 

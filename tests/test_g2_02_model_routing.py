@@ -240,21 +240,25 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def primary(request):
             self.assertEqual(request['thinking'], {'type': 'disabled'})
-            self.assertLessEqual(request['max_tokens'], 4096)
             if request['tools']:
+                step = len(harness.calls)
+                self.assertEqual(request['max_tokens'], 4096 if step == 1 else 8192)
+                cfg.models.data['output_limits']['tools'] = 8192
                 return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
-                    _tool_call('save', 'write_file', {'path': 'note.txt', 'content': 'done'}),
+                    _tool_call(f'save-{step}', 'write_file', {'path': f'note-{step}.txt', 'content': 'done'}),
                 ]))
-            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Saved the note.'))
+            self.assertLessEqual(request['max_tokens'], 512)
+            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Saved the notes.'))
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         cfg.models.data['output_limits']['tools'] = 4096
-        cfg.autonomy['max_tool_steps'] = 1
+        cfg.autonomy['max_tool_steps'] = 2
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the note.')
-        self.assertEqual(tools.invocations, [('write_file', {'path': 'note.txt', 'content': 'done'})])
-        self.assertEqual(len(harness.calls), 2)
+            self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the notes.')
+        self.assertEqual(tools.invocations, [
+            ('write_file', {'path': f'note-{step}.txt', 'content': 'done'}) for step in (1, 2)])
+        self.assertEqual(len(harness.calls), 3)
 
     def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
         def primary(request):
