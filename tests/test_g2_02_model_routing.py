@@ -548,6 +548,21 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertGreater(Decimal(settles[0]['amount']), 0)
         self.assertEqual(budget.totals()[2], 0)
 
+    def test_same_route_underreported_input_is_not_calibration_evidence(self):
+        replies = iter([
+            _completion_json('fake-primary', tool_calls=[
+                _tool_call('write', 'write_file', {'path': 'order.txt', 'content': 'done'}),
+            ], prompt_tokens=7500),
+            _completion_json('fake-primary', 'Done.', prompt_tokens=3000),
+        ])
+        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(200, json=next(replies))})
+        _, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Check this order: ' + 'synthetic packing list. ' * 800), 'Done.')
+        settled = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
+        observed = [(row['prompt_tokens'], row['usage_status']) for row in settled if 'prompt_tokens' in row]
+        self.assertEqual(observed, [(7500, 'reported'), (3000, 'unreliable_underreported')])
+
     def test_two_timeouts_settle_the_actual_attempt_ids(self):
         def timeout(_):
             raise httpx.ReadTimeout('test timeout')

@@ -4,7 +4,7 @@ import logging
 import os
 import threading
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -357,23 +357,38 @@ class PendingApprovals:
                 return self.take_budget_grant(row['id'], activity=activity, wake_id=wake_id) or Decimal(0)
             return Decimal(0)
 
-    def _claimed_autonomy_grant(self, data, wake_id):
+    @contextmanager
+    def grant_for_turn(self, budget, activity):
+        approved = self.next_budget_grant(activity)
+        claim_id = uuid.uuid4().hex
+        if not approved or not (amount := self.take_budget_grant(approved['id'], activity=activity, wake_id=claim_id)):
+            yield
+            return
+        with budget.granted(amount) as dispatched:
+            try:
+                yield
+            finally:
+                self.release_unsent_budget_grant(claim_id, activity, dispatched)
+
+    def _claimed_budget_grant(self, data, wake_id, activity='autonomy'):
         return next((item for item in data['items']
                      if item.get('grant_wake_id') == wake_id and item.get('kind') == 'budget'
                      and item.get('status') == approvals.STATUS_APPROVED and not item.get('revoked')
-                     and item.get('grant_used_at') and (item.get('target') or {}).get('activity') == 'autonomy'), None)
+                     and item.get('grant_used_at') and (item.get('target') or {}).get('activity') == activity), None)
 
     def autonomy_grant_for_wake(self, wake_id):
         with self.lock:
-            item = self._claimed_autonomy_grant(self._read(), wake_id)
+            item = self._claimed_budget_grant(self._read(), wake_id)
             if item and not approvals.is_expired(item.get('expires_at'), _now(), same_day_of=item.get('decided_at')):
                 return Decimal(item['amount_cny'])
             return Decimal(0)
 
-    def release_unsent_autonomy_grant(self, wake_id):
+    def release_unsent_budget_grant(self, wake_id, activity='autonomy', dispatched=()):
+        if dispatched:
+            return
         with self.lock:
             data = self._read()
-            item = self._claimed_autonomy_grant(data, wake_id)
+            item = self._claimed_budget_grant(data, wake_id, activity)
             if item:
                 item.pop('grant_wake_id', None)
                 item.update(grant_used_at='', uses_left=1)

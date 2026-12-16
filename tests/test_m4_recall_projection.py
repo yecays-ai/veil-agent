@@ -165,7 +165,8 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
             if len(model.call_args_list) == 1:
                 self.assertNotIn(QUOTE, recalled)
                 self.assertIn('memory_catalog', {tool['function']['name'] for tool in kwargs['tools']})
-                return _tool_message(('catalog', 'memory_catalog', {})), 7900, 20, 0
+                # Model reports a nearly full first request so the actual tool result forces a history trim.
+                return _tool_message(('catalog', 'memory_catalog', {})), 8300, 20, 0
             self.assertIn(QUOTE, recalled)
             self.assertTrue(memory.last_recall_debug['items'][0]['complete'])
             return _text_message('Done.'), 100, 10, 0

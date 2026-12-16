@@ -153,8 +153,9 @@ class AuthorityTests(unittest.TestCase):
         budget_calls = []
         fake_budget = SimpleNamespace(
             estimate=lambda role, model, tokens, rate: budget_calls.append(('estimate', tokens, rate)) or ('res1', 10),
-            settle_estimate=lambda res, accounting, settled_amount=None, usage_tokens=None: budget_calls.append(('settle', accounting, settled_amount)),
-            release_estimate=lambda res: budget_calls.append(('release', res))
+            mark_dispatched=lambda req: budget_calls.append(('dispatch', req)),
+            settle_estimate=lambda res, accounting, settled_amount=None, **kwargs: budget_calls.append(('settle', accounting, settled_amount)),
+            release_not_sent=lambda req, **kwargs: budget_calls.append(('release', req))
         )
         fake_embedder = SimpleNamespace(embed=lambda text: [0.3] * 1024, usage_tokens=1000)
         fake = SimpleNamespace(

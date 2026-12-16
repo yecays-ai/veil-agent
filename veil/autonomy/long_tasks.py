@@ -294,7 +294,7 @@ class LongTaskStore:
                 return self._create(args)
             return self._update(args)
         except (KeyError, TypeError, ValueError):
-            return ('The long-task arguments are invalid. For create, provide a title and goal; for update, use the current task ID.',
+            return ('Invalid long-task arguments: create needs a title and goal; update needs the current task ID.',
                     '被拒绝', '长期任务')
 
     def take_checkpoint_verified(self):

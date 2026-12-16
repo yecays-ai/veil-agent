@@ -697,7 +697,8 @@ class ModelRouter:
 
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
-                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False, short_receipt=False):
+                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False,
+                      short_receipt=False, previous_usage=(None, None)):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -806,7 +807,8 @@ class ModelRouter:
                 if tool_turn:
                     if attempt_messages is not messages:
                         messages[:] = attempt_messages
-                    chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None)
+                    chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
+                                                previous_usage=previous_usage if same else (None, None))
                 latency = round(time.monotonic() - started, 3)
                 if tool_turn:
                     self.record_success(cand_id, latency)

@@ -343,6 +343,7 @@ class ToolTurn:
                 request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
                 detail=True, message_output=True, tool_turn=True,
                 prepare_messages=self.prepare_model_step,
+                previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
                 precomputed_tokens=estimated_input_tokens, short_receipt=self.autonomy and self.text_only_recovery,
             )
         except TooLong:

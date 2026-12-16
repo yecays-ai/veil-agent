@@ -246,9 +246,10 @@ class Budget:
     def granted(self, amount):
         """One Lan-approved activity allowance: active only inside this run, never persisted."""
         previous = getattr(self.local, 'grant', None)
-        self.local.grant = self.clock()[:10], max(self.current_grant(), Decimal(str(amount)))
+        dispatched = previous[2] if previous else set()
+        self.local.grant = self.clock()[:10], max(self.current_grant(), Decimal(str(amount))), dispatched
         try:
-            yield
+            yield dispatched
         finally:
             self.local.grant = previous
 
@@ -560,7 +561,7 @@ class Budget:
         if type(tokens) is not int or tokens < 0 or not rate.is_finite() or rate < 0:
             raise UserError('向量费用配置无效。')
         return self.reserve_amount(character, model, tokens * rate / MILLION, 'embedding-estimate',
-                                   estimated_tokens=tokens)
+                                   estimated_tokens=tokens, dispatch_tracked=True)
 
     @synchronized
     def reserve_amount(self, character, model, amount, accounting, **metadata):
@@ -585,7 +586,7 @@ class Budget:
 
     @synchronized
     def settle_estimate(self, reservation, accounting='embedding-estimate', *, settled_amount=None,
-                        usage_tokens=None):
+                        usage_tokens=None, tolerate_over_bound=False):
         request_id, reserved_amount = reservation
         rows = self.store.read_incremental('costs.jsonl')
         reserve = next((row for row in rows if row.get('type') == 'reserve'
@@ -595,15 +596,15 @@ class Budget:
         if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
             return False
         settled = Decimal(reserved_amount if settled_amount is None else settled_amount)
-        # The reservation is the hard cap: a settlement above it would release a negative amount
-        # and let a recorded usage report bypass the daily and monthly limits.
-        if not settled.is_finite() or settled < 0 or settled > Decimal(reserved_amount):
+        if (not settled.is_finite() or settled < 0
+                or (settled > Decimal(reserved_amount) and not tolerate_over_bound)):
             raise UserError('预算结算金额超过预留或无效，已停止；请保留 data 文件夹。')
         if usage_tokens is not None and (type(usage_tokens) is not int or usage_tokens < 0):
             raise UserError('Embedding 接口用量无效；本次保留预算预留。')
         settlement = {'type': 'settle', 'id': request_id,
             'amount': str(settled), 'reserved_amount': str(reserved_amount),
-            'released_amount': str(Decimal(reserved_amount) - settled), 'accounting': accounting}
+            'released_amount': str(max(Decimal(0), Decimal(reserved_amount) - settled)),
+            'accounting': (f'{accounting}+usage-over-bound' if settled > Decimal(reserved_amount) else accounting)}
         if usage_tokens is not None:
             settlement['usage_tokens'] = usage_tokens
         self.store.append('costs.jsonl', settlement)
@@ -634,6 +635,8 @@ class Budget:
         so recovery releases the reservation."""
         try:
             self.store.append('costs.jsonl', {'type': 'dispatch', 'id': request_id})
+            if grant := getattr(self.local, 'grant', None):
+                grant[2].add(request_id)
         except Exception:
             self.release_not_sent(request_id)
             raise
@@ -648,15 +651,16 @@ class Budget:
         if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
             return False
         self.settle_estimate((request_id, Decimal(reserve['amount'])), accounting=accounting, settled_amount=0)
+        if grant := getattr(self.local, 'grant', None):
+            grant[2].discard(request_id)
         return True
 
     @synchronized
     def recover_interrupted(self):
         """Settle reservations left open by a stopped process, so they stop occupying the budget.
 
-        Memory/embedding/notes estimates keep their conservative full charge. Chat, autonomy and
-        glance requests are charged in full only if they were marked as dispatched; otherwise the
-        provider was never called and nothing is charged. Returns the number of settled entries."""
+        Keep untracked legacy estimates at their upper bound. Tracked requests use the
+        dispatch record to distinguish an unknown result from a request that never left."""
         if ledger_recovery.is_unverified(self.store.root):
             return 0  # never settle anything while the ledger is unverified
         self.totals()  # Validate the full ledger before recovering any entry.
@@ -669,7 +673,7 @@ class Budget:
                 continue
             reservation = (row['id'], Decimal(row['amount']))
             accounting = row.get('accounting')
-            if accounting in ESTIMATE_ACCOUNTINGS or row['id'] in dispatched:
+            if row['id'] in dispatched or (accounting in ESTIMATE_ACCOUNTINGS and not row.get('dispatch_tracked')):
                 self.settle_estimate(reservation, accounting=f"{accounting or 'chat'}-recovered")
             else:
                 self.settle_estimate(reservation, accounting='interrupted-not-sent', settled_amount=0)
@@ -689,14 +693,17 @@ class Budget:
         rows = self.store.read_incremental('costs.jsonl')
         settled = {row.get('id') for row in rows if row.get('type') == 'settle'}
         req_filter = set(request_ids) if request_ids is not None else None
+        dispatched = {row.get('id') for row in rows if row.get('type') == 'dispatch'}
         count = 0
         for row in rows:
             if (row.get('type') == 'reserve' and row.get('accounting') in accountings
                     and row.get('id') not in settled
                     and (character is None or row.get('character') == character)
                     and (req_filter is None or row.get('id') in req_filter)):
-                self.settle_estimate((row['id'], Decimal(row['amount'])),
-                                     accounting=f"{row['accounting']}-recovered")
+                if row.get('dispatch_tracked') and row['id'] not in dispatched:
+                    self.release_not_sent(row['id'], accounting='interrupted-not-sent')
+                else:
+                    self.settle_upper_bound(row['id'], accounting=f"{row['accounting']}-recovered")
                 count += 1
         return count
 
@@ -756,10 +763,13 @@ class Budget:
         self.settle_response(request_id, cfg, response, accounting=accounting)
         return response
 
-    def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None):
+    def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None,
+                        previous_usage=(None, None)):
         try:
             _, prompt, completion, cached, *_ = response
-            status = usage_status_for(prompt, input_bytes) if input_bytes else None
+            previous_tokens, previous_bytes = previous_usage
+            status = (usage_status_for(prompt, input_bytes, previous_tokens=previous_tokens,
+                                       previous_bytes=previous_bytes) if input_bytes else None)
             return self.settle(request_id, cfg, prompt, completion, cached, input_bytes=input_bytes,
                                accounting=accounting, tolerate_over_bound=True, usage_status=status)
         except Exception:

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.agent_types import BudgetExceeded
+from veil.core.agent_types import BudgetExceeded, RequestNotSent
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 from veil.tools import tool_groups
@@ -192,6 +192,22 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         deliver(self.chat, decision, Mock())  # An already queued receipt is also inert.
         self.model.assert_not_called()
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'))
+
+    def test_chat_and_glance_grants_survive_requests_that_never_leave(self):
+        self.budget.daily = self.budget.monthly = Decimal('0.000001')
+        for activity in ('chat', 'glance'):
+            self.chat.glance_mode = activity == 'glance'
+            approved = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
+                                                      target={'activity': activity})
+            self.hub.decide_pending({'id': approved['id'], 'decision': 'approved'})
+            self.chat.user_stop.set()
+            self.model.side_effect = RequestNotSent('fixture rejected before sending')
+            with self.assertRaises(RequestNotSent):
+                self.chat.send('First attempt')
+            self.assertEqual(self.chat.pending_approvals.next_budget_grant(activity)['id'], approved['id'])
+            self.model.side_effect = None
+            self.assertEqual(self.chat.send('Second attempt'), 'ok')
+            self.assertIsNone(self.chat.pending_approvals.next_budget_grant(activity))
 
     def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
         self.budget.clock = Mock(return_value='2026-12-15T23:59:59+08:00')

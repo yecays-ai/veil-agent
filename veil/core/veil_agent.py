@@ -1459,9 +1459,7 @@ class Chat(MessageDelivery):
                 if self.glance_mode or (not autonomy and kwargs.get('persist_user', True)
                                         and not kwargs.get('system_event')):
                     activity = 'glance' if self.glance_mode else 'chat'
-                    grant = self.pending_approvals.take_next_budget_grant(self.user_stop.is_set, activity=activity)
-                    if grant:
-                        stack.enter_context(self.budget.granted(grant))
+                    stack.enter_context(self.pending_approvals.grant_for_turn(self.budget, activity))
                 return self._send_with_stable_model(text, autonomy=autonomy, _peter_choice=choice, **kwargs)
             finally:
                 self._finalize_recall_delivery(autonomy)

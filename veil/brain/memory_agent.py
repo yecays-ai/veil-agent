@@ -1,5 +1,4 @@
 """Brain memory facade: recall, pages, events and write reconciliation."""
-from decimal import Decimal
 import hashlib
 import hmac
 import json
@@ -19,7 +18,7 @@ from veil.core.agent_types import UserError
 from veil.brain.recall.brain_retrieval import format_hit, load_settings as retrieval_settings, search_rows as brain_retrieval_search
 from veil.brain.recall.recall_judge import JudgeFailed
 from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
-                                                settle_vector_billing)
+                                                settle_vector_billing, start_vector_billing)
 
 RECALL_DIAGNOSTICS_KEEP = 200
 
@@ -807,10 +806,6 @@ class Memory(RecallDelivery):
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': 'FileNotFoundError'}
             return []
-        reservation = None
-        settled_amount = Decimal(0)
-        usage_tokens = None
-        accounting = 'embedding-estimate'
         shared_error = ''
         embedding_wait_ms = None
         try:
@@ -837,32 +832,18 @@ class Memory(RecallDelivery):
             embedder = self.embedder()
             if embedder is None:
                 raise RuntimeError('embedder unavailable')
+            budget = getattr(self, 'budget', None)
+            reservation = meter = rate = None
+            if budget is not None:
+                reservation, meter, rate = start_vector_billing(
+                    budget, self.cfg, embedder, max(512, len(query.encode('utf-8'))))
             # Keep the query vector for other consumers without a second embedding call.
-            capturing = _QueryVectorCapture(
-                embedder, lambda vector: setattr(self, '_turn_query_vector', vector))
-            tokens = max(512, len(query.encode('utf-8')))
-            rate = Decimal(str(self.cfg.memory['input_cny_per_million']))
-            if getattr(self, 'budget', None) is not None:
-                reservation = self.budget.estimate(
-                    self.cfg.id, self.cfg.memory['model'], tokens, rate)
-                settled_amount = Decimal(tokens) * rate / Decimal(1_000_000)
+            capture = _QueryVectorCapture(meter or embedder, lambda vector: setattr(self, '_turn_query_vector', vector))
             try:
                 rows, meta = brain_retrieval_search(
-                    brain_db, query, limit=asked, embedder=capturing,
-                    settings=settings, model=model)
-                reported = getattr(capturing, 'usage_tokens', None)
-                if type(reported) is int and reported > 0:
-                    amount = Decimal(reported) * rate / Decimal(1_000_000)
-                    if reservation is not None and amount <= reservation[1]:
-                        usage_tokens, settled_amount = reported, amount
-                        accounting = 'embedding-usage'
+                    brain_db, query, limit=asked, embedder=capture, settings=settings, model=model)
             finally:
-                # A real embedding call is charged even when
-                # the retrieval behind it fails, and a missing key never reserves anything.
-                if reservation is not None:
-                    self.budget.settle_estimate(
-                        reservation, accounting=accounting,
-                        settled_amount=settled_amount, usage_tokens=usage_tokens)
+                settle_vector_billing(budget, reservation, meter, rate)
             self.last_recall_debug['retrieval'] = {'backend': 'brain', **meta}
             return rows
         except Exception as exc:

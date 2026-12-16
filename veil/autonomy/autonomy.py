@@ -642,7 +642,7 @@ class AutonomyController:
         wake_id = active['started_at']
         if (pending is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id)
                 and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id)):
-            pending.release_unsent_autonomy_grant(wake_id)
+            pending.release_unsent_budget_grant(wake_id)
         projected_tools = {}
         for index, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
             if row.get('autonomy_run_id') != active['started_at']:
@@ -1185,7 +1185,7 @@ class AutonomyController:
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
                 record['cost_cny'] = str(cost)
                 if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
-                    pending_approvals.release_unsent_autonomy_grant(started_at)
+                    pending_approvals.release_unsent_budget_grant(started_at)
                 # Ticket 152: which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')

@@ -18,6 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from decimal import Decimal
 
 from veil import prompts
+from veil.brain.storage.brain_authority import settle_vector_billing, start_vector_billing
 from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS, request_config
 
 COST_CATEGORY = 'recall_judge'
@@ -245,23 +246,14 @@ class RecallJudge:
         a paid embedding model could not slip past the daily ceiling. A refusal by the budget is a failure of the judge only."""
         if self._embedder is None:
             self._embedder = self.make_embedder()   # kept: its connection is reused on the next turn
-        memory_cfg = self.memory.cfg.memory
-        rate = Decimal(str(memory_cfg['input_cny_per_million']))
         text = text[:QUERY_CHARS]
-        tokens = max(512, len(text.encode('utf-8')))
         budget = self.memory.budget
-        reservation = budget.estimate(self.memory.cfg.id, memory_cfg['model'], tokens, rate)
-        settled, usage, accounting = Decimal(tokens) * rate / Decimal(1_000_000), None, 'embedding-estimate'
+        reservation, meter, rate = start_vector_billing(
+            budget, self.memory.cfg, self._embedder, max(512, len(text.encode('utf-8'))))
         try:
-            vector = self._embedder.embed(text)
-            reported = getattr(self._embedder, 'usage_tokens', None)
-            if type(reported) is int and reported > 0:
-                amount = Decimal(reported) * rate / Decimal(1_000_000)
-                if amount <= reservation[1]:
-                    settled, usage, accounting = amount, reported, 'embedding-usage'
-            return vector
+            return meter.embed(text)
         finally:
-            budget.settle_estimate(reservation, accounting=accounting, settled_amount=settled, usage_tokens=usage)
+            settle_vector_billing(budget, reservation, meter, rate)
 
     def warm(self):
         """Build the embedder and open both recall connections in the background right after start,
