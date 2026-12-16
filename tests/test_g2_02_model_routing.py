@@ -205,6 +205,91 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
+    def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
+        import tomllib
+        from veil.tools.tools_agent import FilesystemTools
+
+        role_path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
+        with role_path.open('rb') as f:
+            defaults = tomllib.load(f)['tools']
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('max_steps = 6', f"max_steps = {defaults['max_steps']}"),
+                          encoding='utf-8')
+
+        def reply(request):
+            current = len(harness.calls)
+            if current <= 42 and any(t['function']['name'] == 'write_file' for t in request['tools'] or []):
+                return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                    _tool_call(f'write-{current}', 'write_file', {'path': f'part-{current}.txt', 'content': 'done'}),
+                ]))
+            return httpx.Response(200, json=_completion_json('fake-primary', 'Finished.'))
+
+        harness = FakeProviderHarness({'fake-primary': reply})
+        cfg, store, _, chat, _ = self._make_chat(harness, authorized=[])
+        files = FilesystemTools(self.root, cfg, store)
+        chat.tools = files
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Prepare all 42 parts.'), 'Finished.')
+        self.assertEqual(len(harness.calls), 43)
+        self.assertEqual((files.workspace / 'part-42.txt').read_text(encoding='utf-8'), 'done')
+
+    def test_automatic_steps_pause_a_repeated_read_without_another_request(self):
+        from veil.tools.tools_agent import FilesystemTools
+
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0'), encoding='utf-8')
+
+        def reply(_request):
+            current = len(harness.calls)
+            if current == 10:
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Gave up.'))
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                _tool_call(f'read-{current}', 'read_text_file', {'path': 'unchanged.txt'}),
+            ]))
+
+        harness = FakeProviderHarness({'fake-primary': reply})
+        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
+        files = FilesystemTools(self.root, cfg, store)
+        chat.tools = files
+        files.workspace.mkdir(parents=True, exist_ok=True)
+        (files.workspace / 'unchanged.txt').write_text('No changes.', encoding='utf-8')
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertIn('已暂停', chat.send('Find out what changed.'))
+        self.assertEqual(len(harness.calls), 7)
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
+    def test_failed_command_loop_pauses_without_publishing_the_existing_bubble_twice(self):
+        from veil.tools.tools_agent import FilesystemTools
+
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0\nhost_execution = true'),
+                          encoding='utf-8')
+        bubble = 'I started checking the files.'
+
+        def reply(request):
+            current = len(harness.calls)
+            if current == 1:
+                calls = [_tool_call('bubble', 'send_message', {'text': bubble, 'done': False})]
+            else:
+                self.assertTrue(any(t['function']['name'] == 'run_command' for t in request['tools']))
+                if current >= 3:
+                    self.assertTrue(any('positive seconds' in str(m.get('content')) for m in request['messages']))
+                if current >= 10:
+                    return httpx.Response(200, json=_completion_json('fake-primary', 'Gave up.'))
+                calls = [_tool_call(f'command-{current}', 'run_command', {'command': 'unused', 'timeout': 0})]
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=calls))
+
+        harness = FakeProviderHarness({'fake-primary': reply})
+        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
+        chat.tools = FilesystemTools(self.root, cfg, store)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Check my files.'), bubble)
+        self.assertTrue(chat.tool_stop_reason)
+        self.assertEqual(len(harness.calls), 8)
+        self.assertEqual(sum(row.get('role') == 'assistant' and row.get('content') == bubble
+                             for row in store.read('test/chat.jsonl')), 1)
+        self.assertEqual(budget.totals()[2], Decimal(0))
+
     def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
         config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
@@ -308,7 +393,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         config = self.root / 'characters' / 'test' / 'character.toml'
         config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 2')
                           .replace('[providers.primary]\n', '[providers.primary]\nmax_output_tokens = 9000\n')
-                          .replace('[providers.backup]\n', '[providers.backup]\nmax_output_tokens = 12000\n'), encoding='utf-8')
+                          .replace('[providers.backup]\n', '[providers.backup]\nmax_output_tokens = 120000\n'), encoding='utf-8')
 
         def backup(request):
             if request['tools']:
@@ -328,7 +413,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             self.assertEqual(chat.send('Write the note.'), 'Saved after switching.')
         self.assertEqual([(c['model'], c['max_tokens'], bool(c['tools'])) for c in harness.calls], [
-            ('fake-primary', 9000, True), ('fake-backup', 12000, True), ('fake-backup', 12000, False),
+            ('fake-primary', 9000, True), ('fake-backup', 120000, True), ('fake-backup', 120000, False),
         ])
         self.assertEqual(len(tools.invocations), 1)
         costs = store.read('costs.jsonl')
@@ -1395,7 +1480,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     delattr(chat.user_notices, slot)
         normal, during_child, during_job = [call['max_tokens'] for call in harness.calls]
         self.assertGreater(normal, 128)
-        self.assertEqual((during_child, during_job), (128, 128))
+        self.assertTrue(all(128 < cap < normal for cap in (during_child, during_job)))
         self.assertLess(observed[0], Decimal('0.001'))
         self.assertGreater(min(observed[1:]), Decimal('0.01'))
         self.assertEqual(budget.totals()[2], Decimal(0))

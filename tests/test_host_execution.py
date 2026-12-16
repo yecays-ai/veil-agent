@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -47,6 +47,46 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
+
+    def test_long_timeout_is_available_only_in_background(self):
+        jobs = Mock()
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
+        self.assertEqual(result[1], '成功')
+        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False)
+        invoke_run_command(self.root, {'command': 'build', 'background': True}, jobs=jobs)
+        jobs.start.assert_called_with('build', self.root, None, None, detach=False)
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
+        self.assertEqual(result[1], '被拒绝')
+
+    def test_unrepresentable_timeout_does_not_start_a_job_or_process(self):
+        jobs = Mock()
+        timeout = 10**400
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': timeout, 'background': True},
+                                    jobs=jobs)
+        self.assertEqual(result[1], '被拒绝')
+        jobs.start.assert_not_called()
+        with patch('veil.tools.host_execution.start_host_process') as start:
+            failure = run_host_command('build', cwd=self.root, timeout=timeout)
+        self.assertFalse(failure.started)
+        start.assert_not_called()
+
+    def test_runner_cleans_up_if_stop_check_raises_after_launch(self):
+        py = sys.executable
+        invocation = f'"{py}" -c "import time; time.sleep(30)"'
+        if os.name == 'nt':
+            invocation = '& ' + invocation
+        launched = []
+        def launch(*args, **kwargs):
+            proc, job = start_host_process(*args, **kwargs)
+            launched.append(proc)
+            return proc, job
+
+        check_stop = Mock(side_effect=[False, RuntimeError('stop check failed')])
+        with patch('veil.tools.host_execution.start_host_process', side_effect=launch):
+            with self.assertRaisesRegex(RuntimeError, 'stop check failed'):
+                run_host_command(invocation, cwd=self.root, timeout=60, should_stop=check_stop)
+        proc, = launched
+        self.assertIsNotNone(proc.poll())
 
     def test_shell_command_runs_in_cwd_with_utf8_and_nonzero_exit(self):
         project = self.root / '中文项目'
@@ -297,7 +337,7 @@ class HostCommandExecutionTests(unittest.TestCase):
     def test_detach_returns_while_child_still_holds_output_pipes(self):
         ready, command = self._child_command(wait=False)
         try:
-            result = run_host_command(command, cwd=self.root, timeout=5, detach=True)
+            result = run_host_command(command, cwd=self.root, timeout=None, detach=True)
             self.assertEqual(result.exit_code, 0, result)
             self.assertLess(result.duration_seconds, 4, result)
             self.assertTrue(result.cleanup_confirmed, result)
@@ -729,7 +769,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         tasks = LongTaskStore(self.store, self.cfg.id, host_jobs=True)
 
         def read(job, offset):
-            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset},
+            result, _, _ = tasks.invoke('long_task_status', {'action': 'output', 'job_id': job, 'offset': offset, 'max_bytes': 1000},
                                          files=self.tools, owner=True)
             return json.loads(result)
 

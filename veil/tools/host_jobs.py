@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 from uuid import uuid4
 
+from veil.autonomy.long_tasks import HOST_OUTPUT_PAGE_BYTES
 from veil.core.agent_types import UserError, now
 from veil.tools.host_execution import run_host_command
 from veil.tools.tool_access import current_execution_task, current_host_work, current_subagent_id
@@ -17,7 +18,6 @@ from veil.tools.tool_access import current_execution_task, current_host_work, cu
 ACTIVE = ('running', 'stopping')
 RESUME_STATES = ('done', 'failed', 'launch_failed', 'timed_out')
 LOG_LIMIT = 8 * 1024 * 1024
-PAGE_BYTES = 1000
 LOG = logging.getLogger(__name__)
 
 
@@ -245,11 +245,11 @@ class HostJobs:
                 job.cancel.set()
             return stopped
 
-    def _read_output(self, job, stream, offset, status):
+    def _read_output(self, job, stream, offset, status, size_limit):
         try:
             with self._log(job, stream).open('rb') as handle:
                 handle.seek(offset)
-                raw = handle.read(PAGE_BYTES)
+                raw = handle.read(size_limit)
                 size = os.fstat(handle.fileno()).st_size
         except FileNotFoundError:
             return '', offset, False
@@ -268,7 +268,7 @@ class HostJobs:
                                for row in self.snapshot()], ensure_ascii=False), '成功', 'host jobs'
         if (not isinstance(job, str) or not re.fullmatch(r'host-[0-9a-f]{16}', job)
                 or action not in ('status', 'stop', 'output')
-                or set(args) - ({'action', 'job_id', 'stream', 'offset'} if action == 'output' else {'action', 'job_id'})):
+                or set(args) - ({'action', 'job_id', 'stream', 'offset', 'max_bytes'} if action == 'output' else {'action', 'job_id'})):
             return 'Use a host job ID with status, output, or stop.', '被拒绝', 'host jobs'
         with self.lock:
             data = self._record(job)
@@ -289,7 +289,10 @@ class HostJobs:
             stream, offset = args.get('stream', 'stdout'), args.get('offset', 0)
             if stream not in ('stdout', 'stderr') or type(offset) is not int or not 0 <= offset <= LOG_LIMIT:
                 return 'Use stdout or stderr and a valid byte offset.', '被拒绝', job
-            output, next_offset, capped = self._read_output(job, stream, offset, data['status'])
+            size_limit = args.get('max_bytes', HOST_OUTPUT_PAGE_BYTES)
+            if type(size_limit) is not int or not 4 <= size_limit <= HOST_OUTPUT_PAGE_BYTES:
+                return f'max_bytes must be between 4 and {HOST_OUTPUT_PAGE_BYTES}.', '被拒绝', job
+            output, next_offset, capped = self._read_output(job, stream, offset, data['status'], size_limit)
             data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
                         next_offset=next_offset, output=output, capped=capped,
                         log_error=stream in data.get('log_errors', ()))

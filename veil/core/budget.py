@@ -461,8 +461,8 @@ class Budget:
 
     @synchronized
     def fit_output(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), wake_room=None,
-                   context_window=None):
-        """Translate the existing monetary room to tokens for this exact request."""
+                   context_window=None, output_budget_divisor=1):
+        """Translate monetary room to tokens, sharing the room left after input when needed."""
         room = min(self.headroom()) + reserved
         category, character = self._reserve_category(Decimal(0))
         if category in ('autonomy', 'glance'):
@@ -483,7 +483,7 @@ class Budget:
         price = cfg.provider['output_cny_per_million']
         if not price or cfg.provider.get('cny_per_call'):
             return ceiling
-        return min(ceiling, int((room - input_cost) * MILLION / price))
+        return min(ceiling, int((room - input_cost) * MILLION / (price * output_budget_divisor)))
 
     @synchronized
     def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,

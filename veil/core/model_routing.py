@@ -657,20 +657,10 @@ class ModelRouter:
         return (min(values) if values else None), (1_048_576 if official_deepseek else None)
 
     @staticmethod
-    def _foreground_work_ceiling(chat, cfg, ceiling, with_tools):
-        key = 'tools' if with_tools else 'chat'
-        if (cfg.models.data['output_limits'].get(key)
-                or cfg.models.data['request_options'].get('peter', {}).get('max_tokens')
-                or cfg.provider.get('max_output_tokens')):
-            return ceiling
+    def _share_foreground_budget(chat):
         notices = getattr(chat, 'user_notices', None)
-        if any(manager and manager.active_context()
-               for manager in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None))):
-            usual = chat.cfg.max_output_tokens
-            if with_tools:
-                usual = (chat.cfg.tools or {}).get('max_output_tokens') or usual
-            return min(ceiling, usual)
-        return ceiling
+        return any(manager and manager.active_context()
+                   for manager in (getattr(notices, 'subagents', None), getattr(notices, 'host_jobs', None)))
 
     def planning_output(self, cfg, role, *, tool_turn):
         # Reserve this provisional minimum before fitting the finalized request.
@@ -693,11 +683,10 @@ class ModelRouter:
             wake_room = run_budget - chat.budget.wake_cost(cfg.id, wake_id)
         reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
                          if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
-        if role == 'peter' and window is not None:
-            ceiling = self._foreground_work_ceiling(chat, cfg, ceiling, tool_turn or tools is not None)
+        share = 2 if role == 'peter' and self._share_foreground_budget(chat) else 1
         tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools,
                                         reserved=reserved, wake_room=wake_room,
-                                        context_window=window)
+                                        context_window=window, output_budget_divisor=share)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
         # Tight DeepSeek wakes must leave room for actual text or complete tool arguments.

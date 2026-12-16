@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -33,8 +34,8 @@ HOST_COMMAND_TOOL = SimpleNamespace(
     name=HOST_COMMAND_TOOL_NAME,
     description=(
         'Run PowerShell on this Windows host (Python, Node, npm, pip, Git, gh, tests, etc.) under the '
-        'current user environment. Returns exit code and output. background=true returns a job; timeout '
-        'still applies (default 120s, max 600s). detach=true lets an app/service started by the command '
+        'current user environment. Returns exit code and output. background=true returns a job with no '
+        'timer unless supplied. detach=true lets an app/service started by the command '
         'keep running after success; redirect app logs to a file if needed.'
     ),
     inputSchema={
@@ -44,7 +45,7 @@ HOST_COMMAND_TOOL = SimpleNamespace(
             'command': {'type': 'string', 'description': 'PowerShell command or script to run.'},
             'cwd': {'type': 'string', 'description': 'Working directory (absolute path or relative to workspace). Defaults to workspace.'},
             'detach': {'type': 'boolean', 'description': 'Keep an app or service after a successful return. Timeout, stop, and a failed launcher still clean up. Default false.'},
-            'timeout': {'type': 'integer', 'minimum': 1, 'maximum': MAX_COMMAND_TIMEOUT, 'description': 'Seconds (default 120, max 600); applies to foreground and background runs.'},
+            'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds. Foreground default 120/max 600; background has no timer unless supplied.'},
         },
         'required': ['command'],
         'additionalProperties': False,
@@ -377,6 +378,10 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     handle is closed without termination; timeout and stop still terminate the full job tree.
     """
     started = time.monotonic()
+    if timeout is not None and (type(timeout) is not int or not 1 <= timeout <= sys.float_info.max):
+        return HostCommandResult(command=command, cwd=str(cwd), exit_code=None,
+                                 error='Timeout must be a positive number of seconds representable by the clock.')
+    deadline = started + timeout if timeout is not None else float('inf')
     resolved_cwd = Path(os.path.abspath(str(cwd)))
     if not resolved_cwd.exists():
         return HostCommandResult(
@@ -415,7 +420,6 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     timed_out = False
     stopped = False
     cleanup_confirmed = True
-    deadline = started + max(0.1, float(timeout))
     finished_loop = False
     try:
         try:
@@ -492,9 +496,14 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     command = args.get('command')
     if not isinstance(command, str) or not command.strip() or '\x00' in command:
         return 'run_command requires a non-empty command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    timeout = args.get('timeout', DEFAULT_COMMAND_TIMEOUT)
-    if type(timeout) is not int or not (1 <= timeout <= MAX_COMMAND_TIMEOUT):
-        return f'timeout must be an integer between 1 and {MAX_COMMAND_TIMEOUT} seconds.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    background = args.get('background', False)
+    if type(background) is not bool or (background and jobs is None):
+        return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    timeout = args.get('timeout', None if background else DEFAULT_COMMAND_TIMEOUT)
+    if 'timeout' in args and (type(timeout) is not int or not 1 <= timeout <= sys.float_info.max):
+        return 'Use positive seconds for timeout, within the clock range.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    if not background and timeout > MAX_COMMAND_TIMEOUT:
+        return 'Use at most 600 seconds for a foreground timeout.', '被拒绝', HOST_COMMAND_TOOL_NAME
     raw_cwd = args.get('cwd')
     if raw_cwd is None or raw_cwd == '':
         cwd = Path(os.path.abspath(str(workspace)))
@@ -503,9 +512,6 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
             cwd = resolve_host_path(workspace, raw_cwd)
         except ValueError as exc:
             return f'Invalid cwd: {exc}', '被拒绝', HOST_COMMAND_TOOL_NAME
-    background = args.get('background', False)
-    if type(background) is not bool or (background and jobs is None):
-        return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
     detach = args.get('detach', False)
     if type(detach) is not bool:
         return 'detach must be boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
