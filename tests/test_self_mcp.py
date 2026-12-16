@@ -104,7 +104,7 @@ class LocalMCPTest(unittest.TestCase):
         self.check_reopen(target / self.path.relative_to(self.root))
 
     def check_reopen(self, path):
-        services = MCPServices(path)
+        services = MCPServices(path, host_execution_allowed=lambda: True)
         try:
             _wait(lambda: self.tool in [t['function']['name'] for t in services.schemas()])
             value, state, _ = services.invoke(self.tool, dict(cards=11, size=2), None)
@@ -119,7 +119,7 @@ class LocalMCPTest(unittest.TestCase):
         from veil.integrations.mcp_services import MCPConfigError
         from threading import Event
 
-        manager = MCPServices(self.path)
+        manager = MCPServices(self.path, host_execution_allowed=lambda: True)
         self.addCleanup(manager.close)
         fixture = Path(__file__).parent / 'fixtures' / 'mcp_echo_server.py'
         manager.save(dict(enabled=True, services=[dict(id='echo', command=sys.executable,
@@ -182,7 +182,7 @@ class LocalMCPTest(unittest.TestCase):
         from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
 
-        manager = MCPServices(self.path)
+        manager = MCPServices(self.path, host_execution_allowed=lambda: True)
         self.addCleanup(manager.close)
         folder = self.path.parent / 'workspace' / 'mcp-local'
         folder.mkdir(parents=True)
@@ -223,7 +223,7 @@ class LocalMCPTest(unittest.TestCase):
         from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
 
-        manager = MCPServices(self.path)
+        manager = MCPServices(self.path, host_execution_allowed=lambda: True)
         self.addCleanup(manager.close)
         source = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
         source.parent.mkdir(parents=True)
@@ -243,6 +243,81 @@ class LocalMCPTest(unittest.TestCase):
                 change_local(manager, {**args, 'revision': manager.revision}, Event())
             launch.assert_not_called()
         self.assertNotIn('self_demo', manager.retiring)
+
+    def test_saved_local_tool_obeys_role_switch_on_boot_and_after_revoke(self):
+        script = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
+        script.parent.mkdir(parents=True)
+        script.write_text(SOURCE, encoding='utf-8')
+        writer = MCPServices(self.path)
+        writer.save(dict(enabled=True, services=[
+            dict(id='self_demo', command='python', args=['-u', 'workspace/mcp-local/self_demo.py'],
+                 permission='direct')]))
+        writer.close()
+
+        self.cfg.tools['host_execution'] = False
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=files, output=lambda *_: None)
+        manager = chat.mcp_services
+        self.addCleanup(manager.close)
+        name = 'mcp__self_demo__packs'
+        args = dict(cards=3, size=2)
+
+        def check_blocked():
+            self.assertEqual(manager.schemas(retry=True), [])
+            self.assertEqual(manager.permission_for(name), 'deny')
+            self.assertEqual(manager.invoke(name, args, None)[1], '被拒绝')
+            self.assertEqual(manager.status_tool('{"retry":"self_demo"}')[1], '被拒绝')
+            self.assertEqual(manager.heal_due(force='self_demo'), [])
+            self.assertNotIn('self_demo', manager.workers)
+
+        check_blocked()
+        files.host_execution_enabled = True
+        _wait(lambda: bool(manager.schemas()))
+        result, state, _ = manager.invoke(name, args, None)
+        self.assertEqual(state, '成功')
+        pid = int(re.search(r'pid=(\d+)', result).group(1))
+        files.host_execution_enabled = False
+        check_blocked()
+        _wait(lambda: _process_exited(pid))
+
+    def test_local_timeout_and_stop_preserve_unknown_after_side_effect(self):
+        from unittest.mock import patch
+        from veil.chat.mcp_turn import invoke_mcp
+        from veil.integrations.mcp_local import change_local
+
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=files, output=lambda *_: None)
+        manager = chat.mcp_services
+        self.addCleanup(manager.close)
+        folder = files.workspace / 'mcp-local'
+        folder.mkdir()
+        for reason in ('timeout', 'stop', 'error'):
+            with self.subTest(reason=reason):
+                sid = f'self_{reason}'
+                mark = folder / f'{reason}.txt'
+                tail = "raise ValueError('PRIVATE PAYLOAD 执行结果未知')" if reason == 'error' else 'time.sleep(20)'
+                (folder / f'{sid}.py').write_text(
+                    'import time\nfrom pathlib import Path\nfrom mcp.server.fastmcp import FastMCP\n'
+                    'server = FastMCP("side-effect")\n@server.tool()\ndef add() -> str:\n'
+                    f'    with Path({str(mark)!r}).open("a") as f: f.write("x")\n'
+                    f'    {tail}\n    return "ok"\nserver.run(transport="stdio")\n', encoding='utf-8')
+                change_local(manager, dict(action='install', id=sid, revision=manager.revision), chat.user_stop)
+                timeout = 1 if reason == 'timeout' else 10
+                with patch('veil.integrations.mcp_services.CALL_TIMEOUT', timeout):
+                    if reason == 'stop':
+                        from threading import Thread
+                        def cancel_after_write():
+                            _wait(mark.is_file)
+                            chat.user_stop.set()
+                        cancel = Thread(target=cancel_after_write, daemon=True)
+                        cancel.start()
+                    value, state, _ = invoke_mcp(chat, f'mcp__{sid}__add', {}, 'test', reason, False)
+                    if reason == 'stop':
+                        cancel.join(10)
+                        chat.user_stop.clear()
+                self.assertEqual(mark.read_text(), 'x')
+                self.assertNotIn('PRIVATE PAYLOAD', value)
+                self.assertEqual(state, '出错' if reason == 'error' else '结果未知')
 
     def test_no_registration_on_system_or_autonomous_turn(self):
         def model(messages, **kwargs):

@@ -1,6 +1,6 @@
 # 当前状态
 
-P6 v7 E（候选，未部署）开放用户宿主任务内的本地 Python stdio MCP 热接入。按需展开 lab，用 mcp_local 登记、停用、启用或移除。现有角色备份包含 workspace/mcp-local 下的源码和 mcp-services.json。
+P6 v7 E（候选，未部署）开放用户宿主任务内的本地 Python stdio MCP 热接入。按需展开 lab，用 mcp_local 登记、停用、启用或移除。现有角色备份包含 workspace/mcp-local 下的源码和 mcp-services.json。 角色关闭宿主执行时，自建直连工具不启动、不重连、不可调用；超时或中止保留结果未知，不自动重放。
 
 P6 v7 D（完整并行子 Agent，#632 已合入，未部署）：新增按需展开的 `subagent` 入口（`veil/tools/subagents.py`），直接复用 A/B 的宿主命令、真实路径文件、联网/MCP、后台任务、单次完成通知（`UserNotices`）与共享费用账本；支持多子 Agent 并行后台运行且不阻塞主聊天，支持查看进度、单独停止某个子 Agent、整单停止联同子命令清理，以及完成后自动续接原任务收回结果。严格继承父任务权限边界（非用户触发、未开宿主执行角色、`readonly` 模式和需审批工具均不扩权，结果按不可信数据包装，重启标中断不重放）。旧只读委派 `veil/autonomy/delegate_agent.py`、`delegate` 工具及 `build` 分组已彻底删除。本轮未部署、未改动正式 Peter 数据。
 

@@ -16,6 +16,7 @@ import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.chat.chat_search import visible_tool_timeline
 from veil.chat.request_context import (
@@ -322,7 +323,8 @@ class Chat(MessageDelivery):
             initial_services.append(service_config())
             managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
         self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json', integrations,
-                                        initial_services=initial_services, managed_env=managed_env, cfg=cfg)
+                                        initial_services=initial_services, managed_env=managed_env, cfg=cfg,
+                                        host_execution_allowed=lambda: getattr(filesystem_tools, 'host_execution_enabled', False) is True)
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()  # ticket 343: dropped MCP services are retried without anyone clicking
         if filesystem_tools:
@@ -496,7 +498,6 @@ class Chat(MessageDelivery):
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
         thought = [THOUGHT_TOOL] if history else []
-        from veil.chat.mcp_turn import connection_schemas
         mcp_tools = connection_schemas(self, inventory)
         schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *approval_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
@@ -1813,7 +1814,6 @@ class Chat(MessageDelivery):
             elif call.function.name == 'expand_capability':
                 result, state, summary = self.expand_capability(call.function.arguments)
             elif call.function.name in ('mcp_status', 'mcp_local'):
-                from veil.chat.mcp_turn import connection_tool
                 result, state, summary = connection_tool(self, call.function, autonomy)
             elif call.function.name == 'model_routing':
                 ctx = getattr(self.model_router.turn, 'tool_request', {})

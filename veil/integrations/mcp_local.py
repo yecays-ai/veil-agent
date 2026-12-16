@@ -88,6 +88,8 @@ def change_local(services, args, stop, *, folder=None):
         if stop.is_set():
             raise MCPConfigError('Task stopped.')
         if row['enabled']:
+            if services.local_blocked(row):
+                raise MCPConfigError('Host execution is disabled.')
             if old and old['enabled']:
                 raise MCPConfigError('Already enabled. Use retry or disable first.')
             retiring = services.retiring.get(sid)
@@ -107,8 +109,15 @@ def change_local(services, args, stop, *, folder=None):
             raise MCPConfigError('Task stopped.') from None
         raise MCPConfigError('Local MCP startup or tools/list failed. Check script and retry.') from None
     try:
-        names = services.connect_local(updated, row, worker, args['revision'], stop)
-        worker = None  # ownership passed to MCPServices
+        names = [services._usable_name(row, tool) for tool in worker.tools]
+        if not names or not all(names) or len(set(names)) != len(names):
+            raise MCPConfigError('No usable tools or invalid/duplicate schema.')
+        with services.lock:
+            if services.local_blocked(row) or stop.is_set() or not worker.thread.is_alive() or sid in services.retiring:
+                raise MCPConfigError('Stopped or service closing. Retry later.')
+            # Adopt the tested worker before discovery can start another one.
+            services.save(updated, expected_revision=args['revision'])
+            services.workers[sid], worker = worker, None
         return f'Connected {sid}. Expand mcp_{sid} if hidden, then call: ' + ', '.join(names)
     finally:
         if worker:
