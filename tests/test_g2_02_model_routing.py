@@ -231,6 +231,31 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(chat.tool_stop_reason)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
+    def test_tight_deepseek_wake_can_run_a_tool_before_closing(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
+                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com'),
+                          encoding='utf-8')
+        tools = FakeTools()
+
+        def primary(request):
+            self.assertEqual(request['thinking'], {'type': 'disabled'})
+            self.assertLessEqual(request['max_tokens'], 4096)
+            if request['tools']:
+                return httpx.Response(200, json=_completion_json('deepseek-flash', tool_calls=[
+                    _tool_call('save', 'write_file', {'path': 'note.txt', 'content': 'done'}),
+                ]))
+            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Saved the note.'))
+
+        harness = FakeProviderHarness({'deepseek-flash': primary})
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
+        cfg.models.data['output_limits']['tools'] = 4096
+        cfg.autonomy['max_tool_steps'] = 1
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Write the note.', autonomy=True), 'Saved the note.')
+        self.assertEqual(tools.invocations, [('write_file', {'path': 'note.txt', 'content': 'done'})])
+        self.assertEqual(len(harness.calls), 2)
+
     def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
         def primary(request):
             if len(harness.calls) == 1:

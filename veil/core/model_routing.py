@@ -659,21 +659,18 @@ class ModelRouter:
 
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation, short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        if (role == 'autonomy' and tool_turn and tools is None
-                and cfg.provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')):
-            # A final receipt only reports confirmed work, not another long reasoning step.
-            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
-            short_receipt = True
+        deepseek_wake = role == 'autonomy' and tool_turn and cfg.provider.get('model') in (
+            'deepseek-flash', 'deepseek-v4-pro')
+        short_receipt = short_receipt or (deepseek_wake and tools is None)
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
             return cfg
         wake_room = None
-        start = getattr(chat, 'autonomy_run_spend_start', None)
+        wake_id = getattr(chat, 'autonomy_run_id', None)
         run_budget = getattr(chat, 'autonomy_run_budget', None)
-        if role == 'autonomy' and run_budget is not None and start:
-            today, spent = chat.budget.clock()[:10], chat.budget.category_totals(cfg.id)[0]
-            wake_room = run_budget - (spent - (start[1] if start[0] == today else 0))
+        if role == 'autonomy' and run_budget is not None and wake_id:
+            wake_room = run_budget - chat.budget.wake_cost(cfg.id, wake_id)
         reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
                          if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
         tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools,
@@ -681,6 +678,9 @@ class ModelRouter:
                                         context_window=window)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
+        # Tight DeepSeek wakes must leave room for actual text or complete tool arguments.
+        if deepseek_wake and tokens <= 4096:
+            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)
 
     def _call_with_candidate(self, chat, cand_cfg, model_messages, *, tools, detail, message_output):

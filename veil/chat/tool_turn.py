@@ -88,7 +88,7 @@ class ToolTurn:
         self.pending_image_messages = self.context.pending_image_messages
         self.result_summaries = self.context.result_summaries
         self.result_call_ids = self.context.result_call_ids
-        self.run_cap, self.autonomy_tool_limit, self.run_spend_start, self.max_steps = chat._tool_step_limits(self.autonomy)
+        self.run_cap, self.autonomy_tool_limit, self.max_steps = chat._tool_step_limits(self.autonomy)
         self.force_text_only_reply = False
         self.active_candidate_id = None
         self.active_cfg = chat.cfg
@@ -278,13 +278,8 @@ class ToolTurn:
         autonomy_limit_reached = self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit
         if autonomy_limit_reached:
             chat.autonomy_step_limited = True
-        elif self.run_cap is not None and not chat.autonomy_cost_limited:
-            # The day total restarts at midnight; a wake that crosses it counts from zero on the new day.
-            start_day, start_total = self.run_spend_start
-            spent = chat.budget.category_totals(chat.cfg.id)[0] - (
-                start_total if chat.budget.clock()[:10] == start_day else 0)
-            if spent >= self.run_cap:
-                chat.autonomy_cost_limited = True
+        elif self.run_cap is not None and chat.autonomy_run_id:
+            chat.autonomy_cost_limited |= chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id) >= self.run_cap
         if self.run_cap is not None and chat.autonomy_cost_limited:
             autonomy_limit_reached = True
         if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():

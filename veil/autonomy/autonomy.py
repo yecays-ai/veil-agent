@@ -1086,7 +1086,6 @@ class AutonomyController:
             os.fsync(handle.fileno())
         os.replace(temporary, self.active_path)
         old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
-        old_run_start = getattr(self.chat, 'autonomy_run_spend_start', None)
         delivery = ExitStack()
         deferred = []
         grant = Decimal(0)
@@ -1095,7 +1094,6 @@ class AutonomyController:
             deferred = delivery.enter_context(self.chat.background_turn(
                 started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
                 should_yield=self.should_yield, approval=self._capture_approval))
-            spent, _ = self.chat.budget.category_totals(self.chat.cfg.id)
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
                 grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield)
@@ -1104,7 +1102,6 @@ class AutonomyController:
             self.chat.autonomy_run_budget = self.activity.wake_budget(
                 self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
-            self.chat.autonomy_run_spend_start = (self.chat.budget.clock()[:10], spent)
             wake_situation = self._wake_situation(wake_reason)
             with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
                 self.chat.long_tasks.begin_tool_run()
@@ -1191,7 +1188,6 @@ class AutonomyController:
             finally:
                 delivery.close()
                 self.chat.autonomy_run_budget = old_run_budget
-                self.chat.autonomy_run_spend_start = old_run_start
                 self.active = False
                 self.hub.autonomy_busy = False
                 self.hub.autonomy_interrupted.clear()
