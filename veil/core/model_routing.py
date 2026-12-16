@@ -165,6 +165,12 @@ def capabilities_of(provider):
     }
 
 
+def _without_reasoning(messages):
+    # Preserve tool IDs and receipts, not provider-private continuation fields.
+    return [{k: v for k, v in row.items() if k not in ('reasoning', 'reasoning_content')}
+            if row.get('role') == 'assistant' else row for row in messages]
+
+
 def messages_have_images(messages):
     for msg in messages or ():
         content = msg.get('content') if isinstance(msg, dict) else None
@@ -720,9 +726,11 @@ class ModelRouter:
             if total_attempts >= MAX_TOTAL_ATTEMPTS:
                 break
             cand_id = candidate['id']
-            same = cand_id == active_candidate_id if active_candidate_id else candidate.get('is_default')
+            same = (cand_id == active_candidate_id if hasattr(self.turn, 'candidate_id') or active_candidate_id
+                    else candidate.get('is_default'))
+            attempt_messages = _without_reasoning(messages) if tool_turn and not same else messages
             ok, reason, cand_cfg, tokens = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
+                chat, candidate, role=role, messages=attempt_messages, tools=tools,
                 check_key=has_real_models, precomputed_tokens=precomputed_tokens if same else None, dispatch=True,
             )
             if not ok:
@@ -730,7 +738,7 @@ class ModelRouter:
                 continue
 
             model_messages, sent_bytes = (
-                prepare_messages(cand_cfg) if callable(prepare_messages) else (messages, 0)
+                prepare_messages(attempt_messages) if callable(prepare_messages) else (attempt_messages, 0)
             )
             paused_id = getattr(self.turn, 'paused_task_id', None)
             if ((not autonomy or paused_id) and chat.user_stop.is_set()
@@ -796,6 +804,8 @@ class ModelRouter:
                     break
             else:
                 if tool_turn:
+                    if attempt_messages is not messages:
+                        messages[:] = attempt_messages
                     chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None)
                 latency = round(time.monotonic() - started, 3)
                 self.record_success(cand_id, latency)

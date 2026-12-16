@@ -502,6 +502,32 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
         self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
 
+    def test_switched_route_keeps_tool_receipts_but_not_other_routes_reasoning(self):
+        def tool_reply(model, call_id, field):
+            result = _completion_json(model, tool_calls=[
+                _tool_call(call_id, 'write_file', {'path': call_id + '.txt', 'content': 'ok'})])
+            result['choices'][0]['message'][field] = call_id + '-fixture'
+            return httpx.Response(200, json=result)
+
+        replies = iter([
+            tool_reply('fake-primary', 'first', 'reasoning_content'),
+            httpx.Response(503, json={'error': {'message': 'offline'}}),
+            tool_reply('fake-backup', 'second', 'reasoning'),
+            httpx.Response(200, json=_completion_json('fake-backup', 'Done.')),
+        ])
+        harness = FakeProviderHarness({name: lambda _: next(replies) for name in ('fake-primary', 'fake-backup')})
+        cfg, _, _, chat, _ = self._make_chat(harness)
+        cfg.models.save({'builtin_overrides': {'backup': {'reasoning_field': 'reasoning'}}})
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Write both notes.'), 'Done.')
+        self.assertEqual([m['model'] for m in harness.calls],
+                         ['fake-primary', 'fake-primary', 'fake-backup', 'fake-backup'])
+        self.assertIn('first-fixture', json.dumps(harness.calls[1]['messages']))
+        for request in harness.calls[2:]:
+            self.assertNotIn('first-fixture', json.dumps(request['messages']))
+            self.assertTrue(any(m.get('tool_call_id') == 'first' for m in request['messages']))
+        self.assertTrue(any(m.get('reasoning') == 'second-fixture' for m in harness.calls[3]['messages']))
+
     def test_two_timeouts_settle_the_actual_attempt_ids(self):
         def timeout(_):
             raise httpx.ReadTimeout('test timeout')
@@ -1174,6 +1200,22 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
         self.assertIsNone(chat.paused_tasks.paused_task())
+
+    def test_image_fallback_skips_explicit_text_only_without_charging_it(self):
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(503, json={'error': {'message': 'offline'}}),
+            'fake-unknown-caps': lambda _: httpx.Response(200, json=_completion_json('fake-unknown-caps', 'OK')),
+        })
+        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup', 'builtin:unknown_caps'])
+        cfg.models.save({'builtin_overrides': {'backup': {'input_modalities': ['text']}}})
+        content = [{'type': 'text', 'text': 'photo'},
+                   {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}]
+        with (patch.object(chat, '_photo_content', return_value=content),
+              patch('openai.OpenAI', side_effect=harness.openai_factory)):
+            self.assertEqual(chat.send('Look', media={'filename': 'fake.png', 'mime': 'image/png'}), 'OK')
+        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-unknown-caps'])
+        self.assertEqual(sum(r['type'] == 'dispatch' for r in store.read('costs.jsonl')), 2)
+        self.assertEqual(budget.totals()[2], 0)
 
     def test_fallback_tries_the_same_photo_without_image_capability_metadata(self):
         photo = 'data:image/png;base64,AAAA'

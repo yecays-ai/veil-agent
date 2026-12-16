@@ -211,12 +211,11 @@ class ToolTurn:
         chat.reply_displayed = False
         self.steer_sent_boundary = len(self.mixed_sent_messages)
 
-    def prepare_model_step(self, offered):
+    def prepare_model_step(self, messages):
         chat = self.chat
-        sent_bytes = self.context.request_bytes(offered)
-        model_messages = alias_system_messages(self.loop_messages, chat.tool_aliases, tuple(chat.tool_groups or ()))
-        self.take_snapshot(model_messages, offered)
-        return model_messages, sent_bytes
+        model_messages = alias_system_messages(messages, chat.tool_aliases, tuple(chat.tool_groups or ()))
+        self.take_snapshot(model_messages, self.offered)
+        return model_messages, request_byte_size(model_messages, self.offered)
 
     def interrupt_at_output_limit(self):
         if not self.autonomy:
@@ -343,7 +342,7 @@ class ToolTurn:
                 initial_reservation=reservation, has_images=has_images, autonomy=self.autonomy,
                 request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
                 detail=True, message_output=True, tool_turn=True,
-                prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
+                prepare_messages=self.prepare_model_step,
                 precomputed_tokens=estimated_input_tokens, short_receipt=self.autonomy and self.text_only_recovery,
             )
         except TooLong:
@@ -1160,12 +1159,12 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             if reservation is not None:
                 chat.budget.release_not_sent(reservation)
             raise
-        def prepare(_cand_cfg):
+        def prepare(attempt_messages):
             nonlocal step, sent_bytes
             step += 1
-            sent_bytes = request_byte_size(messages)
-            snapshots.tool_step(step, messages, tool_schema)
-            return messages, sent_bytes
+            sent_bytes = request_byte_size(attempt_messages)
+            snapshots.tool_step(step, attempt_messages, tool_schema)
+            return attempt_messages, sent_bytes
 
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         has_images = has_user_uploaded_photo or bool(valid_transient) or messages_have_images(messages)
