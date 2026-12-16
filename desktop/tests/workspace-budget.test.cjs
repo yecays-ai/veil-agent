@@ -87,6 +87,9 @@ test('category and experience budgets save through existing endpoints', async ()
   payload.experience_memory = { daily_budget_cny: '0.5' };
   const view = setup(payload);
   await view.render();
+  const auto = setup({...payload, autonomy_limits: {...payload.autonomy_limits, max_tool_steps: 0}});
+  await auto.render();
+  assert.match(auto.descendants('p').map(node => node.textContent).join(' '), /自主按预算运行/);
   const stale = setup({...payload, autonomy_limits: {...payload.autonomy_limits, wake_active: true}});
   await stale.render();
   const activeNote = stale.descendants('p').map(node => node.textContent).join(' ');

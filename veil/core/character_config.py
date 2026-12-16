@@ -77,6 +77,10 @@ def positive_int(value):
     return value
 
 
+def step_limit(value):
+    return 0 if type(value) is int and value == 0 else positive_int(value)
+
+
 def parse_quiet_hours(value):
     """'01:00-06:00' -> ((1, 0), (6, 0)); an empty value means no quiet hours."""
     if value in (None, ''):
@@ -224,7 +228,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'host_execution': host_execution,
             'split_bubbles': split_paragraphs,
             'folder': str(tools.get('folder', f'data/{character_id}/workspace')),
-            'max_steps': positive_int(tools.get('max_steps', 6)),
+            'max_steps': step_limit(tools.get('max_steps', 6)),
             'max_result_bytes': positive_int(tools.get('max_result_bytes', 8192)),
             'max_output_tokens': tools_output_limit,
             'persistent_append_file': tools.get('persistent_append_file'),
@@ -241,7 +245,7 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
             raise ValueError('tools.tool_groups may only list: ' + ', '.join(TOOL_GROUPS))
         tools['tool_groups'] = groups
-        if tools['max_steps'] < 2:
+        if tools['max_steps'] == 1:
             raise ValueError('tools.max_steps must allow a tool call and a final response')
         folder = Path(tools['folder'])
         if folder.is_absolute() or '..' in folder.parts:
@@ -344,7 +348,7 @@ def load_character(root, character_id):
         if run_budget is not None:
             autonomy['run_budget_cny'] = price(run_budget)
         if max_tool_steps is not None or run_budget is not None:
-            autonomy['max_tool_steps'] = positive_int(max_tool_steps if max_tool_steps is not None else 60)
+            autonomy['max_tool_steps'] = step_limit(max_tool_steps if max_tool_steps is not None else 60)
         glance_config = dict(cfg.get('glance') or {})
         glance = None
         if glance_config:

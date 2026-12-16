@@ -349,7 +349,7 @@ class Chat(MessageDelivery):
         from veil.autonomy.thoughts import ThoughtIndex
         self.thoughts = ThoughtIndex(store, cfg.id)
         self.autonomy_controller = None
-        self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) > 1)
+        self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools)
                               or self.task_tools_enabled)
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
@@ -594,7 +594,7 @@ class Chat(MessageDelivery):
 
     def current_request_tool_schemas(self):
         config = self.cfg.tools or {}
-        if self.tool_mode and config.get('max_steps', 1) > 1:
+        if self.tool_mode and config.get('max_steps', 1) != 1:
             return self.tool_schemas()
         return []
 
@@ -2030,7 +2030,7 @@ class Chat(MessageDelivery):
                 'mcp_services': self.mcp_services if (self.cfg.tools or {}).get('enabled') else None,
                 'workspace': workspace,
                 'host_access': bool(host_access and getattr(files, 'host_execution_enabled', False) is True),
-                'max_steps': (self.cfg.tools or {}).get('max_steps', 20),
+                'max_steps': (self.cfg.tools or {}).get('max_steps', 0),
                 'parse_args': self.tool_arguments,
             }
             return subagents.start(
@@ -2081,6 +2081,7 @@ class Chat(MessageDelivery):
             run_cap = owner.wake_budget(self.cfg, self.budget)['next_run_budget_cny'] if run_cap is None else run_cap
             configured_steps = autonomy_config.get('max_tool_steps', configured_steps)
         self.autonomy_run_budget = run_cap
+        configured_steps = configured_steps or float('inf')
         autonomy_tool_limit = min(configured_steps, self.glance_tool_limit) if self.glance_mode else configured_steps
         # Keep one final model turn after the last autonomous tool so Peter can
         # leave the four-line handoff without sacrificing a usable tool step.

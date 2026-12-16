@@ -3,6 +3,7 @@
 import json
 import time
 from dataclasses import replace
+from itertools import count
 
 from veil import prompts
 from veil.core.facts import autonomy_tool_refs, stable_hash, tool_arguments_hash
@@ -250,7 +251,8 @@ class ToolTurn:
 
     def _run_steps(self):
         try:
-            for step in range(self.max_steps + 1):
+            steps = count() if self.max_steps == float('inf') else range(self.max_steps + 1)
+            for step in steps:
                 if not self._begin_step(step):
                     break
                 response = self._request_step(step)
@@ -1056,6 +1058,20 @@ class ToolTurn:
                                   'content': prompts.text('chat.loop.no_progress')})
             self.no_progress_batches = 0
             self.no_progress_nudges += 1
+        if (self.max_steps == float('inf') and self.no_progress_batches >= 2
+                and (self.autonomy or self.no_progress_nudges >= 2)
+                and not chat.turn_done and not chat.user_stop.is_set() and not chat.autonomy_interrupted):
+            chat.tool_stop_reason = '工具结果反复没有变化，已暂停；已有进度保留。'
+            self.final = self.mixed_sent_messages[-1] if self.mixed_sent_messages else chat.tool_stop_reason
+            if not self.autonomy:
+                chat.investigation.interrupt('tool_failure', self.request_id, self.checkpoint_resuming)
+                self.checkpoint_interrupted = True
+            if self.next_reservation:
+                chat.budget.release_not_sent(self.next_reservation)
+                self.next_reservation = None
+            if self.mixed_sent_messages:
+                chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
+            return False
         if chat.autonomy_interrupted or chat.autonomy_step_limited:
             self.pending_image_messages.clear()
             return False

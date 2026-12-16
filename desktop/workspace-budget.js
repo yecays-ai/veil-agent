@@ -269,7 +269,7 @@
         capInputs.daily_max_runs.value = activity.daily_max_runs ?? '';
         const nextWake = activity.wake_active ? '本次结束后更新还可醒来的次数和额度。'
           : `今日还可醒来 ${activity.remaining_runs ?? '—'} 次，下一轮工具预算约 ${currency(activity.next_run_budget_cny)}。`;
-        autonomyNote.textContent = nextWake + ' 自主最多 ' + (activity.max_tool_steps ?? '—') + ' 步 · 瞄一眼最多 ' + (activity.glance_max_steps ?? '—') + ' 步。';
+        autonomyNote.textContent = nextWake + (activity.max_tool_steps === 0 ? ' 自主按预算运行 · 瞄一眼最多 ' : ' 自主最多 ' + (activity.max_tool_steps ?? '—') + ' 步 · 瞄一眼最多 ') + (activity.glance_max_steps ?? '—') + ' 步。';
         for (const item of data.categories) {
           if (capInputs[item.id] && item.limit_cny != null) {
             capInputs[item.id].value = formatCnyValue(item.limit_cny) ?? String(item.limit_cny);

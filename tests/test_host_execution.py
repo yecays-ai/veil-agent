@@ -48,9 +48,11 @@ class HostCommandExecutionTests(unittest.TestCase):
 
     def test_long_timeout_is_available_only_in_background(self):
         jobs = Mock()
-        result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800, 'background': True}, jobs=jobs)
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
         self.assertEqual(result[1], '成功')
-        jobs.start.assert_called_once_with('build', self.root, 1800, None)
+        jobs.start.assert_called_once_with('build', self.root, 7200, None)
+        invoke_run_command(self.root, {'command': 'build', 'background': True}, jobs=jobs)
+        jobs.start.assert_called_with('build', self.root, None, None)
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
         self.assertEqual(result[1], '被拒绝')
 

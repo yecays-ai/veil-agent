@@ -27,7 +27,6 @@ from veil.windows.windows_process import hidden_subprocess_kwargs
 HOST_COMMAND_TOOL_NAME = 'run_command'
 DEFAULT_COMMAND_TIMEOUT = 120
 MAX_COMMAND_TIMEOUT = 600
-MAX_BACKGROUND_TIMEOUT = 3600
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 
 HOST_COMMAND_TOOL = SimpleNamespace(
@@ -43,8 +42,7 @@ HOST_COMMAND_TOOL = SimpleNamespace(
             'background': {'type': 'boolean', 'description': 'Return a job ID without waiting.'},
             'command': {'type': 'string', 'description': 'PowerShell command or script to run.'},
             'cwd': {'type': 'string', 'description': 'Working directory (absolute path or relative to workspace). Defaults to workspace.'},
-            'timeout': {'type': 'integer', 'minimum': 1, 'maximum': MAX_BACKGROUND_TIMEOUT,
-                        'description': 'Seconds: foreground default 120/max 600; background default 600/max 3600.'},
+            'timeout': {'type': 'integer', 'minimum': 1, 'description': 'Seconds. Foreground default 120/max 600; background has no timer unless supplied.'},
         },
         'required': ['command'],
         'additionalProperties': False,
@@ -400,7 +398,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     timed_out = False
     stopped = False
     cleanup_confirmed = True
-    deadline = started + max(0.1, float(timeout))
+    deadline = started + timeout if timeout is not None else float('inf')
     try:
         try:
             for args in streams:
@@ -467,10 +465,10 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     background = args.get('background', False)
     if type(background) is not bool or (background and jobs is None):
         return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    timeout = args.get('timeout', MAX_COMMAND_TIMEOUT if background else DEFAULT_COMMAND_TIMEOUT)
-    limit = MAX_BACKGROUND_TIMEOUT if background else MAX_COMMAND_TIMEOUT
-    if type(timeout) is not int or not 1 <= timeout <= limit:
-        return f'timeout must be an integer between 1 and {limit} seconds.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    timeout = args.get('timeout', None if background else DEFAULT_COMMAND_TIMEOUT)
+    if 'timeout' in args and (type(timeout) is not int or timeout < 1 or
+                              (not background and timeout > MAX_COMMAND_TIMEOUT)):
+        return 'Use positive seconds for timeout (max 600 in foreground).', '被拒绝', HOST_COMMAND_TOOL_NAME
     raw_cwd = args.get('cwd')
     if raw_cwd is None or raw_cwd == '':
         cwd = Path(os.path.abspath(str(workspace)))

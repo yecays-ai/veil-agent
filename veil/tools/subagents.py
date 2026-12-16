@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import count
 import json
 import logging
 import os
@@ -32,8 +33,6 @@ SUBAGENT_ID_RE = re.compile(r'sub-[0-9a-f]{16}')
 MAX_TASK_CHARS = 4000
 MAX_LABEL_CHARS = 60
 MAX_CONCURRENT_SUBAGENTS = 6
-DEFAULT_MAX_STEPS = 24
-MAX_SUBAGENT_SECONDS = 600
 MAX_RESULT_CHARS = 16000
 MAX_TOOL_RESULT_BYTES = 12000
 MAX_RECENT_TOOLS = 12
@@ -333,13 +332,12 @@ class Subagents:
         step_cfg = deps['step_cfg']
         budget = deps['budget']
         host_access = bool(deps['host_access'] and data['mode'] != 'readonly')
-        max_steps = max(4, int(deps.get('max_steps') or DEFAULT_MAX_STEPS))
-        deadline = time.monotonic() + MAX_SUBAGENT_SECONDS
+        max_steps = deps.get('max_steps') or float('inf')
         stopped = lambda: cancel.is_set() or (work is not None and not work.valid(self.role))
         try:
             with execution_task(task_id), host_work_scope(work), subagent_scope(sub_id):
                 status, result_text, error_text = self._run_loop(
-                    data, task, offered, deps, step_cfg, budget, host_access, max_steps, deadline, stopped)
+                    data, task, offered, deps, step_cfg, budget, host_access, max_steps, stopped)
             data.update(status=status, result=result_text[:MAX_RESULT_CHARS],
                         summary=(error_text or result_text or status)[:300], error=error_text)
         except Exception:
@@ -372,7 +370,7 @@ class Subagents:
                     self.active.pop(sub_id, None)
                 done.set()
 
-    def _run_loop(self, data, task, offered, deps, step_cfg, budget, host_access, max_steps, deadline, stopped):
+    def _run_loop(self, data, task, offered, deps, step_cfg, budget, host_access, max_steps, stopped):
         user_text = f'Working directory: {data["cwd"]}\n\n{task}' if data['cwd'] else task
         messages = [
             {'role': 'system', 'content': prompts.text('subagent.system')},
@@ -380,21 +378,13 @@ class Subagents:
         ]
         allowed_names = {schema['function']['name'] for schema in offered}
         max_in = int(step_cfg.provider.get('max_input_tokens') or 32768)
-        def expired():
-            return time.monotonic() >= deadline
-
-        def interrupted():
-            return stopped() or expired()
-
-        def interruption_result():
-            return ('stopped', '', 'Stopped.') if stopped() else ('timed_out', '', 'Time limit reached.')
-
-        for step in range(max_steps):
+        previous_batch = None
+        repeated = 0
+        for step in count():
             if stopped():
                 return 'stopped', '', 'Stopped.'
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return 'timed_out', '', 'Time limit reached.'
+            if step >= max_steps:
+                return 'failed', '', 'Step limit reached.'
             step_tools = offered if step < max_steps - 1 else None
             _trim_messages_to_fit(messages, step_tools, max_in)
             if estimate_request_tokens(messages, tools=step_tools) > max_in:
@@ -415,33 +405,33 @@ class Subagents:
                 return 'failed', '', 'Budget reservation failed: ' + str(exc)[:240]
             try:
                 with self.lock:
-                    if interrupted():
+                    if stopped():
                         budget.release_not_sent(reservation)
-                        return interruption_result()
+                        return 'stopped', '', 'Stopped.'
                     budget.mark_dispatched(reservation)
                 response = _call_model_cancellable(
                     deps['model'], messages, tools=step_tools,
                     max_tokens=request_cfg.max_output_tokens, provider=request_cfg.provider,
-                    purpose=deps.get('purpose', 'delegate'), stopped=interrupted,
-                    timeout=min(MODEL_REQUEST_TIMEOUT, remaining),
+                    purpose=deps.get('purpose', 'delegate'), stopped=stopped,
+                    timeout=MODEL_REQUEST_TIMEOUT,
                 )
             except RequestNotSent as exc:
                 budget.release_not_sent(reservation)
-                return interruption_result() if interrupted() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
+                return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:
                 budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
-                return interruption_result() if interrupted() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
+                return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
             if response is None:
                 budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
-                return interruption_result()
+                return 'stopped', '', 'Stopped.'
             message, prompt, completion, cached, finish = _unpack_model_response(response)
             try:
                 budget.settle(reservation, request_cfg, prompt, completion, cached,
                               accounting='subagent', category='delegate', tolerate_over_bound=True)
             except Exception as exc:
                 return 'failed', '', 'Cost settlement failed: ' + str(exc)[:240]
-            if interrupted():
-                return interruption_result()
+            if stopped():
+                return 'stopped', '', 'Stopped.'
             if finish == 'length':
                 return 'failed', (getattr(message, 'content', None) or '').strip(), 'Model reply was truncated; task incomplete.'
             data['steps'] = step + 1
@@ -456,22 +446,24 @@ class Subagents:
             assistant_record = message.model_dump(exclude_none=True)
             copy_reasoning(assistant_record, message, reasoning_field_for(step_cfg.provider))
             messages.append(assistant_record)
-            pending_images = []
+            pending_images, batch = [], []
             for index, call in enumerate(calls):
                 if stopped():
                     return 'stopped', '', 'Stopped.'
-                if time.monotonic() > deadline:
-                    return 'timed_out', '', 'Time limit reached.'
                 data['tool_calls'] += 1
                 result_text, state, summary, images = self._invoke_tool(
-                    call, allowed_names, deps, host_access, interrupted, data, step, index)
+                    call, allowed_names, deps, host_access, stopped, data, step, index)
+                batch.append((call.function.name, call.function.arguments, result_text))
                 data['recent_tools'] = [*data['recent_tools'][-(MAX_RECENT_TOOLS - 1):],
                                         {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}]
                 self._checkpoint(data)
                 messages.append({'role': 'tool', 'tool_call_id': call.id, 'content': result_text})
                 pending_images.extend(images)
             messages.extend(pending_images)
-        return 'failed', '', 'Step limit reached.'
+            repeated = repeated + 1 if batch == previous_batch else 0
+            if repeated >= 2:
+                return 'failed', '', 'Repeated the same tool results without progress.'
+            previous_batch = batch
 
     def _invoke_tool(self, call, allowed_names, deps, host_access, stopped, data, step, index):
         name = call.function.name

@@ -205,7 +205,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
 
-    def test_role_tool_defaults_leave_room_to_deliver_after_twenty_steps(self):
+    def test_automatic_steps_deliver_after_forty_real_tool_calls(self):
         import tomllib
         from veil.tools.tools_agent import FilesystemTools
 
@@ -218,7 +218,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def reply(request):
             current = len(harness.calls)
-            if current <= 22 and any(t['function']['name'] == 'write_file' for t in request['tools'] or []):
+            if current <= 42 and any(t['function']['name'] == 'write_file' for t in request['tools'] or []):
                 return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
                     _tool_call(f'write-{current}', 'write_file', {'path': f'part-{current}.txt', 'content': 'done'}),
                 ]))
@@ -229,9 +229,34 @@ class G202ModelRoutingTests(unittest.TestCase):
         files = FilesystemTools(self.root, cfg, store)
         chat.tools = files
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Prepare all 22 parts.'), 'Finished.')
-        self.assertEqual(len(harness.calls), 23)
-        self.assertEqual((files.workspace / 'part-22.txt').read_text(encoding='utf-8'), 'done')
+            self.assertEqual(chat.send('Prepare all 42 parts.'), 'Finished.')
+        self.assertEqual(len(harness.calls), 43)
+        self.assertEqual((files.workspace / 'part-42.txt').read_text(encoding='utf-8'), 'done')
+
+    def test_automatic_steps_pause_a_repeated_read_without_another_request(self):
+        from veil.tools.tools_agent import FilesystemTools
+
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 0'), encoding='utf-8')
+
+        def reply(_request):
+            current = len(harness.calls)
+            if current == 10:
+                return httpx.Response(200, json=_completion_json('fake-primary', 'Gave up.'))
+            return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
+                _tool_call(f'read-{current}', 'read_text_file', {'path': 'unchanged.txt'}),
+            ]))
+
+        harness = FakeProviderHarness({'fake-primary': reply})
+        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
+        files = FilesystemTools(self.root, cfg, store)
+        chat.tools = files
+        files.workspace.mkdir(parents=True, exist_ok=True)
+        (files.workspace / 'unchanged.txt').write_text('No changes.', encoding='utf-8')
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertIn('已暂停', chat.send('Find out what changed.'))
+        self.assertEqual(len(harness.calls), 7)
+        self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
