@@ -1,9 +1,56 @@
 """Bounded host process output capture and formatting."""
 
+import os
+
+
 DEFAULT_MAX_RESULT_BYTES = 8192
 
 
-def _drain_stream(stream, cap_bytes, on_chunk=None):
+def pipe_reader_until(stream, closing):
+    """Read available bytes only; detached apps may retain their write handles."""
+    fd = stream.fileno()
+    if os.name == 'nt':
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(fd)
+        peek = ctypes.WinDLL('kernel32', use_last_error=True).PeekNamedPipe
+        peek.argtypes = (wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                         wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD)
+        peek.restype = wintypes.BOOL
+
+        def available():
+            size = wintypes.DWORD()
+            if not peek(handle, None, 0, None, ctypes.byref(size), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return size.value
+    else:
+        from select import POLLIN, poll
+
+        readable = poll()
+        readable.register(fd, POLLIN)
+
+        def available():
+            return 65536 if readable.poll(0) else 0
+
+    final_read = False
+
+    def read():
+        nonlocal final_read
+        while not final_read:
+            final_read = closing.is_set()
+            size = available()
+            if size:
+                return os.read(fd, min(size, 65536))
+            if not final_read:
+                closing.wait(0.02)
+        return b''
+
+    return read
+
+
+def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None):
     """Read stream to EOF keeping head+tail within cap_bytes; return (bytes_kept, total_bytes)."""
     head_limit = max(1024, cap_bytes // 2)
     tail_limit = max(1024, cap_bytes - head_limit)
@@ -13,7 +60,7 @@ def _drain_stream(stream, cap_bytes, on_chunk=None):
     truncated = False
     try:
         while True:
-            chunk = stream.read1(8192) if on_chunk else stream.read(8192)
+            chunk = read_chunk() if read_chunk else (stream.read1(8192) if on_chunk else stream.read(8192))
             if not chunk:
                 break
             if on_chunk:

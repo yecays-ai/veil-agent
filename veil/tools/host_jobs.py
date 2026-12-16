@@ -43,7 +43,11 @@ class HostJobs:
             if data is None:
                 continue
             if data['status'] in ACTIVE:
-                data.update(status='interrupted', ended_at=now())
+                if data.get('detach_state') == 'pending':
+                    data.update(status='unknown', ended_at=now(),
+                                error='Interrupted during app handoff. Check the app before restarting it.')
+                else:
+                    data.update(status='interrupted', ended_at=now())
                 self._save(data)
             if not data.get('notified'):
                 self._notify(data)
@@ -85,7 +89,7 @@ class HostJobs:
             ids = ', '.join(self.active)
         return f'Active host jobs: {ids}. Use long_task_status; completion will arrive automatically.' if ids else ''
 
-    def start(self, command, cwd, timeout, should_stop):
+    def start(self, command, cwd, timeout, should_stop, *, detach=False):
         task = current_execution_task()
         if not task:
             raise ValueError('Background execution needs an active owner chat task.')
@@ -110,7 +114,8 @@ class HostJobs:
             if not sub_id and (work := current_host_work()) and work.valid(self.root.parent.name):
                 self.resumable[job] = (task, work)
             thread = threading.Thread(target=self._run,
-                                      args=(dict(data), command, cwd, timeout, active, should_stop if sub_id else None),
+                                      args=(dict(data), command, cwd, timeout, active,
+                                            should_stop if sub_id else None, detach),
                                       daemon=True, name=job)
             try:
                 thread.start()
@@ -123,7 +128,19 @@ class HostJobs:
                 raise ValueError('The background worker did not start.') from exc
         return json.dumps({'job_id': job, 'status': 'submitted', 'cwd': str(cwd)})
 
-    def _run(self, data, command, cwd, timeout, active, should_stop):
+    def _detach_handoff(self, data, active, release):
+        with self.lock:
+            if active.cancel.is_set():
+                return 'stopped'
+            # After a crash this marker must not be mistaken for a confirmed stop or launch.
+            self._save(dict(data, detach_state='pending'))
+            if not release():
+                return 'failed'
+            data['detach_state'] = 'released'
+            active.status = 'detached'
+            return 'released'
+
+    def _run(self, data, command, cwd, timeout, active, should_stop, detach=False):
         job = data['job_id']
         try:
             with self._log(job, 'stdout').open('xb') as out, self._log(job, 'stderr').open('xb') as err:
@@ -143,7 +160,8 @@ class HostJobs:
                 result = run_host_command(
                     command, cwd=cwd, timeout=timeout,
                     should_stop=lambda: active.cancel.is_set() or bool(should_stop and should_stop()),
-                    output_chunk=capture,
+                    output_chunk=capture, detach=detach,
+                    detach_handoff=(lambda release: self._detach_handoff(data, active, release)) if detach else None,
                 )
             if result.error:
                 status = 'unknown' if result.started else 'launch_failed'
@@ -238,9 +256,10 @@ class HostJobs:
                 work.cancelled.set()
             for work in self.claimed_resumes.values():
                 work.cancelled.set()
-            stopped = bool(self.active or self.resumable or self.claimed_resumes)
+            managed = [job for job in self.active.values() if job.status != 'detached']
+            stopped = bool(managed or self.resumable or self.claimed_resumes)
             self.resumable.clear()
-            for job in self.active.values():
+            for job in managed:
                 job.cancel.set()
             return stopped
 
@@ -276,14 +295,19 @@ class HostJobs:
             same_sub = bool(subagent_id and data and data.get('subagent_id') == subagent_id)
             if not data or not (owner or same_sub or (same_task and action != 'stop')):
                 return 'Unknown or unavailable job.', '被拒绝', job
-            if job in self.active and self.active[job].cancel.is_set():
+            active = self.active.get(job)
+            if active and active.status == 'detached':
+                data['detach_state'] = 'released'
+            elif active and active.cancel.is_set():
                 data['status'] = 'stopping'
             if action == 'stop':
                 self.resumable.pop(job, None)
-            if action == 'stop' and job in self.active:
-                self.active[job].cancel.set()
-                data.update(status='stopping')
-                self._save(data)
+                if data.get('detach_state') == 'released':
+                    data['stop_outcome'] = 'app_already_detached'
+                elif active:
+                    active.cancel.set()
+                    data.update(status='stopping')
+                    self._save(data)
         if action == 'output':
             stream, offset = args.get('stream', 'stdout'), args.get('offset', 0)
             if stream not in ('stdout', 'stderr') or type(offset) is not int or not 0 <= offset <= LOG_LIMIT:

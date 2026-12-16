@@ -628,6 +628,8 @@ class FilesystemTools:
         return target if follow_leaf else resolve_host_path(workspace, raw, follow_leaf=False)
 
     def _file_path(self, workspace, raw, *, follow_leaf=True):
+        # Mistouch guard for file tools only. Host commands keep the Windows user's rights and
+        # are not OS-isolated from this data directory.
         target = resolve_host_path(workspace, raw, follow_leaf=follow_leaf)
         data_root = Path(self.store.root).resolve()
         if target.is_relative_to(data_root) and not target.is_relative_to(workspace):

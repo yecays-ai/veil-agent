@@ -116,6 +116,13 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     base = permitted_tools(tools.tools if tools else [], host_execution=allow_host)
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
     schemas = [schema for schema in base if schema['function']['name'] in allowed]
+    for index, schema in enumerate(schemas):
+        function = schema['function']
+        if function['name'] == 'run_command':
+            parameters = function['parameters']
+            props = {key: prop for key, prop in parameters['properties'].items() if key != 'detach'}
+            schemas[index] = {**schema, 'function': {**function, 'parameters': {**parameters, 'properties': props}}}
+            break
     if allow_host and has_host_jobs:
         schemas.append(SUBAGENT_JOB_STATUS_SCHEMA)
     if mcp_services is not None:
@@ -483,7 +490,11 @@ class Subagents:
             return 'Arguments must be a JSON object.', '被拒绝', name, [], False
         summary = name
         if data['cwd'] and name == 'run_command':
-            args.setdefault('cwd', data['cwd'])
+            raw_cwd = args.get('cwd')
+            if raw_cwd is None or raw_cwd == '':
+                args['cwd'] = data['cwd']
+            elif isinstance(raw_cwd, str) and not Path(raw_cwd).is_absolute():
+                args['cwd'] = str(Path(data['cwd']) / raw_cwd)
         if data['cwd'] and name in HOST_FILE_TOOL_NAMES:
             base = Path(data['cwd'])
             def from_cwd(value):

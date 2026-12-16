@@ -2,6 +2,8 @@
 
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -50,9 +52,9 @@ class HostCommandExecutionTests(unittest.TestCase):
         jobs = Mock()
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
         self.assertEqual(result[1], '成功')
-        jobs.start.assert_called_once_with('build', self.root, 7200, None)
+        jobs.start.assert_called_once_with('build', self.root, 7200, None, detach=False)
         invoke_run_command(self.root, {'command': 'build', 'background': True}, jobs=jobs)
-        jobs.start.assert_called_with('build', self.root, None, None)
+        jobs.start.assert_called_with('build', self.root, None, None, detach=False)
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
         self.assertEqual(result[1], '被拒绝')
 
@@ -172,6 +174,21 @@ class HostCommandExecutionTests(unittest.TestCase):
             command = command.replace('; p.wait()', '')
         return ready, command
 
+    def _app_command(self):
+        ready = self.root / 'app-ready'
+        writer = self.root / 'app with spaces.py'
+        writer.write_text(
+            f'import os, time\nfrom pathlib import Path\n'
+            f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
+            'time.sleep(60)\n', encoding='utf-8')
+        marker = str(ready).replace("'", "''")
+        script = str(writer).replace("'", "''")
+        return ready, (
+            f"Start-Process -FilePath '{sys.executable}' -ArgumentList '\"{script}\"' -WindowStyle Hidden; "
+            f"while (!(Test-Path -LiteralPath '{marker}') -or "
+            f"(Get-Item -LiteralPath '{marker}').Length -eq 0) {{ Start-Sleep -Milliseconds 20 }}"
+        )
+
     def _assert_child_exited(self, ready):
         self.assertTrue(ready.exists(), 'child never started')
         pid = int(ready.read_text(encoding='ascii'))
@@ -205,6 +222,49 @@ class HostCommandExecutionTests(unittest.TestCase):
                     return
                 time.sleep(0.02)
             self.fail(f'child {pid} was still running')
+
+    def _assert_child_alive(self, ready):
+        self.assertTrue(ready.exists(), 'child never started')
+        pid = int(ready.read_text(encoding='ascii'))
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            self.assertTrue(handle, f'could not open child {pid}')
+            try:
+                self.assertEqual(kernel.WaitForSingleObject(handle, 0), 0x102, f'child {pid} exited')
+            finally:
+                kernel.CloseHandle(handle)
+        else:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                self.fail(f'child {pid} exited')
+
+    def _stop_child(self, ready):
+        if not ready.exists():
+            return
+        pid = int(ready.read_text(encoding='ascii'))
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def _wait_ready(self, ready):
+        deadline = time.monotonic() + 6
+        while (not ready.exists() or not ready.stat().st_size) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists() and ready.stat().st_size, 'child never wrote its pid')
 
     def test_output_reader_start_failure_stops_the_real_process_tree(self):
         import threading
@@ -261,6 +321,160 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertTrue(result.stopped, result)
         self.assertIsNone(result.exit_code)
         self._assert_child_exited(ready)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
+    def test_detach_keeps_started_app_and_cleans_output_threads(self):
+        ready, cmd = self._app_command()
+        try:
+            result = run_host_command(cmd, cwd=self.root, timeout=4, detach=True)
+            self.assertEqual(result.exit_code, 0, result)
+            self.assertFalse(result.timed_out, result)
+            self.assertTrue(result.cleanup_confirmed, result)
+            self._wait_ready(ready)
+            self._assert_child_alive(ready)
+        finally:
+            self._stop_child(ready)
+
+    def test_detach_returns_while_child_still_holds_output_pipes(self):
+        ready, command = self._child_command(wait=False)
+        try:
+            result = run_host_command(command, cwd=self.root, timeout=None, detach=True)
+            self.assertEqual(result.exit_code, 0, result)
+            self.assertLess(result.duration_seconds, 4, result)
+            self.assertTrue(result.cleanup_confirmed, result)
+            self._wait_ready(ready)
+            self._assert_child_alive(ready)
+        finally:
+            self._stop_child(ready)
+
+    def test_detach_does_not_release_children_after_a_failed_launcher(self):
+        ready, _ = self._child_command()
+        launcher = self.root / 'failed-launch.py'
+        launcher.write_text(
+            "import subprocess, sys, time\nfrom pathlib import Path\n"
+            "subprocess.Popen([sys.executable, 'child.py'])\n"
+            "while not Path('child-ready').exists(): time.sleep(0.02)\n"
+            "print('fixture failed', flush=True)\nsys.exit(7)\n", encoding='utf-8')
+        command = f'"{sys.executable}" failed-launch.py'
+        if os.name == 'nt':
+            command = '& ' + command
+        try:
+            result = run_host_command(command, cwd=self.root, timeout=5, detach=True)
+            self.assertEqual(result.exit_code, 7, result)
+            self.assertIn('fixture failed', result.stdout)
+            self._assert_child_exited(ready)
+        finally:
+            self._stop_child(ready)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows job cleanup')
+    def test_managed_normal_exit_still_cleans_children(self):
+        ready, cmd = self._app_command()
+        try:
+            result = run_host_command(cmd, cwd=self.root, timeout=4)
+            self.assertEqual(result.exit_code, 0, result)
+            self.assertFalse(result.timed_out, result)
+            self._wait_ready(ready)
+            self._assert_child_exited(ready)
+        finally:
+            self._stop_child(ready)
+
+    def test_detach_still_cleans_tree_on_timeout(self):
+        ready, cmd = self._child_command()
+        result = run_host_command(cmd, cwd=self.root, timeout=4, detach=True)
+        self.assertTrue(result.timed_out, result)
+        self.assertIsNone(result.exit_code)
+        self._assert_child_exited(ready)
+
+    def test_background_detach_is_forwarded_to_job_manager(self):
+        jobs = Mock()
+        jobs.start.return_value = '{"job_id": "host-test"}'
+        _, state, _ = invoke_run_command(self.root, {'command': 'echo ok', 'background': True, 'detach': True},
+                                         jobs=jobs)
+        self.assertEqual(state, '成功')
+        jobs.start.assert_called_once()
+        self.assertTrue(jobs.start.call_args.kwargs['detach'])
+
+    def test_subagent_cannot_detach_a_process(self):
+        from veil.tools.tool_access import subagent_scope
+
+        with subagent_scope('sub-test'), patch('veil.tools.host_execution.run_host_command') as run:
+            for background in (False, True):
+                text, state, _ = invoke_run_command(
+                    self.root, {'command': 'echo ok', 'detach': True, 'background': background}, jobs=Mock())
+                self.assertEqual(state, '被拒绝')
+                self.assertIn('parent task', text)
+        run.assert_not_called()
+
+    def test_background_handoff_and_stop_agree_and_restart_does_not_claim_a_stop(self):
+        from veil.tools.host_jobs import ActiveJob, HostJobs
+
+        notices = SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None)
+        jobs = HostJobs(notices)
+        jobs.root.mkdir()
+        job = 'host-' + 'a' * 16
+        data = {'job_id': job, 'execution_task_id': 'test', 'status': 'running'}
+        active = jobs.active[job] = ActiveJob()
+        jobs._save(data)
+        release = Mock(return_value=True)
+
+        def stop():
+            return json.loads(jobs.control({'action': 'stop', 'job_id': job}, owner=True)[0])
+
+        self.assertEqual(stop()['status'], 'stopping')
+        self.assertEqual(jobs._detach_handoff(data, active, release), 'stopped')
+        release.assert_not_called()
+        active.cancel.clear()
+        self.assertEqual(jobs._detach_handoff(data, active, release), 'released')
+        self.assertEqual(stop()['stop_outcome'], 'app_already_detached')
+        self.assertFalse(active.cancel.is_set())
+        self.assertFalse(jobs.stop_all())
+        restarted = HostJobs(notices)
+        record = restarted.snapshot()[0]
+        self.assertEqual(record['status'], 'unknown')
+        self.assertIn('Check the app', record['error'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
+    def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.tool_access import execution_task
+
+        ready, command = self._app_command()
+        jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
+        try:
+            with execution_task('test'):
+                job = json.loads(jobs.start(command, self.root, 8, None, detach=True))['job_id']
+            active = jobs.active.get(job)
+            if active:
+                self.assertTrue(active.done.wait(12), 'background launcher did not finish')
+            row = jobs.snapshot()[0]
+            self.assertEqual(row['status'], 'done', row)
+            self.assertEqual(row['detach_state'], 'released')
+            stop, _, _ = jobs.control({'action': 'stop', 'job_id': job}, owner=True)
+            self.assertEqual(json.loads(stop)['stop_outcome'], 'app_already_detached')
+            self._assert_child_alive(ready)
+        finally:
+            self._stop_child(ready)
+
+    def test_background_runner_uses_the_same_timeout_result(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.tool_access import execution_task
+
+        notices = SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None)
+        jobs = HostJobs(notices)
+        sleep = ('import time; time.sleep(20)')
+        command = (f'& "{sys.executable}" -c "{sleep}"' if os.name == 'nt'
+                   else f'"{sys.executable}" -c "{sleep}"')
+        with execution_task('host-timeout-test'):
+            job = json.loads(jobs.start(command, self.root, 3, None))['job_id']
+        deadline = time.monotonic() + 20
+        row = None
+        while time.monotonic() < deadline:
+            row = next((item for item in jobs.snapshot() if item['job_id'] == job), None)
+            if row and row['status'] != 'running':
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(row, 'background job record missing')
+        self.assertEqual(row['status'], 'timed_out', row)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX pipe lifetime tested separately from Windows Job Objects')
     def test_exited_shell_is_timed_out_while_child_still_holds_pipe(self):
