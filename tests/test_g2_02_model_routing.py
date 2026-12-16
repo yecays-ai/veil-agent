@@ -231,6 +231,27 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(chat.tool_stop_reason)
         self.assertEqual(budget.totals()[2], Decimal(0))
 
+    def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
+        def primary(request):
+            if len(harness.calls) == 1:
+                cut = _completion_json('fake-primary')
+                cut['choices'][0]['finish_reason'] = 'length'
+                return httpx.Response(200, json=cut)
+            self.assertIsNone(request['tools'])
+            self.assertLessEqual(request['max_tokens'], 512)
+            return httpx.Response(429, json={'error': {'message': 'rate limited'}})
+
+        harness = FakeProviderHarness({
+            'fake-primary': primary,
+            'fake-backup': lambda _: self.fail('A short receipt must not try the backup provider.'),
+        })
+        _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Check what can be done.', autonomy=True)
+        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-primary'])
+        self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
+
     def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
         config.write_text(CHARACTER_TOML.replace('max_steps = 6', 'max_steps = 2')

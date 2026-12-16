@@ -331,7 +331,7 @@ class ToolTurn:
                 request_id=self.request_id, active_candidate_id=getattr(chat.model_router.turn, 'candidate_id', self.active_candidate_id),
                 detail=True, message_output=True, tool_turn=True,
                 prepare_messages=lambda _cfg: self.prepare_model_step(self.offered),
-                precomputed_tokens=estimated_input_tokens,
+                precomputed_tokens=estimated_input_tokens, short_receipt=self.autonomy and self.text_only_recovery,
             )
         except TooLong:
             # The router alone checks what fits each candidate and releases its unsent reservation.

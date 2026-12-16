@@ -1075,7 +1075,6 @@ class AutonomyController:
         self.chat.last_tool_summaries = []
         self.chat.tool_stop_reason = ''
         self.active = True
-        before = None
         record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '',
                   'tools': [], 'lab_files_changed': [], 'result': '失败', 'result_reason': '',
                   'current_focus': '', 'next_step': '', 'cost_cny': '0'}
@@ -1096,8 +1095,7 @@ class AutonomyController:
             deferred = delivery.enter_context(self.chat.background_turn(
                 started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
                 should_yield=self.should_yield, approval=self._capture_approval))
-            spent, pending = self.chat.budget.category_totals(self.chat.cfg.id)
-            before = spent + pending
+            spent, _ = self.chat.budget.category_totals(self.chat.cfg.id)
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
                 grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield)
@@ -1108,7 +1106,7 @@ class AutonomyController:
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
             self.chat.autonomy_run_spend_start = (self.chat.budget.clock()[:10], spent)
             wake_situation = self._wake_situation(wake_reason)
-            with self.chat.budget.autonomous(self.chat.cfg.id):
+            with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
                 self.chat.long_tasks.begin_tool_run()
                 import inspect
                 send_kwargs = {'autonomy': True, 'memory_query': self._recall_query()}
@@ -1138,6 +1136,7 @@ class AutonomyController:
                 record['result'] = '被打断'
                 record['result_reason'] = '在当前工具步骤后让位给聊天、暂停或服务退出。'
             elif self.chat.autonomy_budget_limited:
+                budget_exhausted = True
                 record['result'] = '搁置'
                 record['result_reason'] = self.chat.autonomy_budget_reason or '后台预算池或程序总预算已到上限。'
             elif self.chat.autonomy_cost_limited and not self.chat.autonomy_step_limited:
@@ -1160,7 +1159,7 @@ class AutonomyController:
             record['result_reason'] = str(exc)
             record['decision'] = '后台预算不足，本次没有继续调用。'
             budget_exhausted = True
-            if not grant and before is not None and sum(self.chat.budget.category_totals(self.chat.cfg.id)) <= before:
+            if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
                 self._request_budget_approval()
         except (RequestFailed, TooLong) as exc:
             record['result'] = '失败'
@@ -1181,9 +1180,8 @@ class AutonomyController:
                     record['tools'] = list(run_snap.get('tools') or [])
                 record['lab_files_changed'] = lab_files_changed(record['tools'], self.chat.canonical_tool_name)
                 finish_result(record, self.chat.tool_stop_reason, budget_exhausted)
-                after = sum(self.chat.budget.category_totals(self.chat.cfg.id))
                 record['finished_at'] = now()
-                record['cost_cny'] = str(max(after - before, 0)) if before is not None else '0'
+                record['cost_cny'] = str(self.chat.budget.wake_cost(self.chat.cfg.id, started_at))
                 # Ticket 152: which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')

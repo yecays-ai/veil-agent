@@ -160,9 +160,12 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'))
 
     def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
+        self.budget.clock = Mock(return_value='2026-12-15T23:59:59+08:00')
+
         def interrupted(*args, **kwargs):
             reservation = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')
             self.budget.settle_estimate(reservation, 'test')
+            self.budget.clock.return_value = '2026-12-16T00:00:00+08:00'
             raise BudgetExceeded('Test: no budget for the next step.')
 
         self.chat.send = interrupted
@@ -171,6 +174,13 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertEqual(Decimal(record['cost_cny']), Decimal('0.01'))
         self.assertEqual(record['result_reason'], 'Test: no budget for the next step.')
         self.assertEqual(self.chat.pending_approvals.list()['pending'], 0)
+
+    def test_stopping_a_wake_does_not_revoke_the_approved_grant(self):
+        item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
+                                              target={'activity': 'autonomy'})
+        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
+        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: True), 0)
+        self.assertEqual(self.chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False), 1)
 
     def test_unscoped_denial_receipt_is_system_event_and_never_grants(self):
         from veil.server.settings_notices import deliver

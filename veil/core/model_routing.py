@@ -657,12 +657,14 @@ class ModelRouter:
         ceiling, _ = self._output_capacity(cfg, role, tool_turn)
         return replace(cfg, max_output_tokens=1) if ceiling else cfg
 
-    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation):
+    def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation, short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
         if (role == 'autonomy' and tool_turn and tools is None
                 and cfg.provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')):
             # A final receipt only reports confirmed work, not another long reasoning step.
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
+            short_receipt = True
+        if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
             return cfg
@@ -761,7 +763,7 @@ class ModelRouter:
 
     def dispatch_step(self, chat, *, role, messages, tools, initial_reservation, has_images,
                       autonomy, request_id, active_candidate_id=None, detail=True,
-                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False):
+                      message_output=True, prepare_messages=None, precomputed_tokens=None, tool_turn=False, short_receipt=False):
         """Dispatch one model step with bounded retries, authorized failover, and independent billing."""
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
@@ -814,7 +816,7 @@ class ModelRouter:
                 if unused_reservation and not self._same_reservation(chat, unused_reservation, cand_cfg):
                     release_unused()
                 cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
-                                                    tool_turn=tool_turn, reservation=unused_reservation)
+                                                    tool_turn=tool_turn, reservation=unused_reservation, short_receipt=short_receipt)
                 attempt_res = (chat.budget.ensure_reserve(unused_reservation, cand_cfg, messages=model_messages, tools=tools)
                                if unused_reservation else chat.budget.reserve(cand_cfg, messages=model_messages, tools=tools)[0])
                 unused_reservation = None
@@ -836,7 +838,7 @@ class ModelRouter:
             except RequestNotSent as exc:
                 chat.budget.release_not_sent(attempt_res)
                 total_attempts -= 1
-                if not has_real_models or len(ordered) == 1:
+                if short_receipt or not has_real_models or len(ordered) == 1:
                     raise
                 failed_reasons.append({'id': cand_id, 'reason': 'not_sent'})
                 last_exc = exc
@@ -859,7 +861,7 @@ class ModelRouter:
                     retry_after=retry_after,
                 )
                 failed_reasons.append({'id': cand_id, 'reason': kind})
-                if not allow_failover:
+                if short_receipt or not allow_failover:
                     break
                 # Before trying another candidate, settle this dispatched failed attempt at upper bound
                 # so its unknown cost stays charged and the next candidate gets an independent reservation.
@@ -909,7 +911,7 @@ class ModelRouter:
         err.failed_candidates = failed_reasons
         if total_attempts == MAX_TOTAL_ATTEMPTS:
             err.chat_message = '\u5df2\u8bd5\u8fc7\u4e09\u6761\u6a21\u578b\u7ebf\u8def\uff0c\u672c\u8f6e\u5df2\u505c\u6b62\u3002' + str(err)
-        err.all_candidates_unavailable = total_attempts < MAX_TOTAL_ATTEMPTS and not (
+        err.all_candidates_unavailable = not short_receipt and total_attempts < MAX_TOTAL_ATTEMPTS and not (
             failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
         )
         raise err
