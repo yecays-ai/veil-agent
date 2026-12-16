@@ -1,5 +1,7 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
 from veil.core.character_config import identity_text
+from veil.integrations.mcp_local import local_script, local_source, wait_for_local_worker
+from veil.integrations.mcp_schema import normalize_schema
 import asyncio
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
 from datetime import datetime
@@ -84,6 +86,10 @@ class MCPConfigError(ValueError):
 
 
 class MCPConflict(MCPConfigError):
+    pass
+
+
+class MCPCallUncertain(RuntimeError):
     pass
 
 
@@ -250,9 +256,10 @@ class _Worker:
                         if job is None:
                             break
                         name, args, reply = job
-                        if reply.done():
-                            continue
-                        self.active_reply = reply
+                        with self.pending_lock:
+                            if reply.done() or self.closing.is_set():
+                                continue
+                            self.active_reply = reply
                         try:
                             async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
                                 response = await session.call_tool(name, args)
@@ -270,7 +277,7 @@ class _Worker:
                                 value = printer_image_result(value, response.content)
                             self._finish(reply, value=value)
                         except TimeoutError:
-                            self._finish(reply, error=RuntimeError('MCP 工具调用超时，执行结果未知。'))
+                            self._finish(reply, error=MCPCallUncertain('MCP 工具调用超时，执行结果未知。'))
                             if not self.survive_timeout:
                                 self.closing.set()
                                 return
@@ -331,14 +338,14 @@ class _Worker:
                     with self.pending_lock:
                         reply.cancel()
                     self.close()
-                    raise RuntimeError('MCP 调用已停止，执行结果未知。')
+                    raise MCPCallUncertain('MCP 调用已停止，执行结果未知。')
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     with self.pending_lock:
                         reply.cancel()
                     if not self.survive_timeout:
                         self.close()
-                    raise RuntimeError('MCP 工具调用超时，执行结果未知。')
+                    raise MCPCallUncertain('MCP 工具调用超时，执行结果未知。')
                 try:
                     return reply.result(timeout=min(0.2, remaining))
                 except FutureTimeout:
@@ -352,7 +359,8 @@ class _Worker:
         with self.pending_lock:
             for reply in self.pending:
                 if not reply.done():
-                    reply.set_exception(RuntimeError('MCP 服务已停用。'))
+                    reply.set_exception(MCPCallUncertain('MCP 调用已停止，执行结果未知。')
+                                        if reply is self.active_reply else RuntimeError('MCP 服务已停用。'))
         if self.thread.is_alive() and self.loop and self.jobs:
             try:
                 if self.main_task:
@@ -369,16 +377,18 @@ class _Worker:
 
 
 def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_timeout=None,
-                      call_timeout=None, survive_timeout=False, result_limit=None):
+                      call_timeout=None, survive_timeout=False, result_limit=None, should_stop=None):
     """Start one MCP server for a built-in feature (web fetch, filesystem) and wait until it is ready.
 
     Built-in features share the worker used for user-added MCP services, so process start, hidden
     cmd.exe handling, shutdown and error text live in one place."""
+    if should_stop and should_stop():
+        raise MCPConfigError('Task stopped.')
     worker = _Worker({'id': name, 'command': command, 'args': list(args), 'cwd': cwd}, environment,
                      start_timeout=start_timeout, call_timeout=call_timeout,
                      survive_timeout=survive_timeout, result_limit=result_limit)
     try:
-        worker.ready.result(timeout=(start_timeout or START_TIMEOUT) + 5)
+        wait_for_local_worker(worker, (start_timeout or START_TIMEOUT) + 5, should_stop)
     except BaseException:
         worker.close()
         raise
@@ -386,8 +396,9 @@ def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_
 
 
 class MCPServices:
-    def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None):
+    def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None, *, host_execution_allowed=None):
         self.cfg = cfg
+        self.host_execution_allowed = host_execution_allowed or (lambda: False)
         self.path = Path(path)
         self.lock = threading.RLock()
         self.workers = {}
@@ -486,6 +497,9 @@ class MCPServices:
         """Record an MCP error while keeping the original occurrence timestamp."""
         if not overwrite and service_id in self.errors:
             return
+        if any(row['id'] == service_id and local_script(row) for row in self.config['services']):
+            message = ('Local MCP disconnected. Retry with mcp_status.' if service_id in self.failed
+                       else 'Local MCP failure. Check the script and retry.')
         text = str(message)[:300]
         if self.errors.get(service_id) != text or service_id not in self.error_times:
             self.error_times[service_id] = datetime.now().astimezone().isoformat(timespec='seconds')
@@ -603,6 +617,9 @@ class MCPServices:
         with self.lock:
             self.adapters[service_id] = adapter
 
+    def local_blocked(self, service):
+        return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None
+
     def _worker(self, service, retry=False):
         if service.get('builtin'):
             return None
@@ -610,6 +627,12 @@ class MCPServices:
             if next((item for item in self.config['services'] if item['id'] == service['id']), None) != service:
                 return None
             if not self.config['enabled'] or not service['enabled']:
+                return None
+            if self.local_blocked(service):
+                worker = self.workers.pop(service['id'], None)
+                if worker:
+                    worker.stop()
+                    self.retiring[service['id']] = worker
                 return None
             if service['cwd'] and not Path(service['cwd']).is_dir():
                 self._record_error(service['id'], '工作目录不存在。')
@@ -657,42 +680,20 @@ class MCPServices:
                         self.failed.discard(service['id'])
                     return None
                 self.workers.pop(service['id'], None)
+            if local_script(service):
+                try:
+                    source = local_source(self.path.parent.resolve(), service)
+                except ValueError as exc:
+                    self._record_error(service['id'], str(exc))
+                    self.failed.add(service['id'])
+                    return None
+                service = {**service, 'command': sys.executable, 'args': ['-u', str(source)],
+                           'cwd': str(self.path.parent.resolve())}
             worker = _Worker(service, environment=self.managed_env.get(service.get('managed')))
             self.workers[service['id']] = worker
             self._clear_error(service['id'])
             self.failed.discard(service['id'])
             return worker
-
-    @classmethod
-    def _normalize_schema(cls, schema):
-        """Normalize MCP JSON Schema so strict providers accept nullable fields."""
-        if not isinstance(schema, dict):
-            return schema
-        node = {key: value for key, value in schema.items() if key != '$schema'}
-        for key in ('anyOf', 'oneOf'):
-            variants = node.get(key)
-            if not isinstance(variants, list):
-                continue
-            # The relay rejects a missing outer type for T|null. Don't discard
-            # legal alternatives when the schema really is a union.
-            typed = [v for v in variants if isinstance(v, dict)
-                     and isinstance(v.get('type'), str) and v['type'] != 'null']
-            if 'type' not in node and len(variants) == 2 and {'type': 'null'} in variants and len(typed) == 1:
-                node.pop(key)
-                node = {**cls._normalize_schema(typed[0]), **node, 'nullable': True}
-            else:
-                node[key] = [cls._normalize_schema(v) for v in variants]
-        for field in ('properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas', 'dependencies'):
-            if isinstance(node.get(field), dict):
-                node[field] = {k: cls._normalize_schema(v) for k, v in node[field].items()}
-        for field in ('items', 'prefixItems', 'allOf'):
-            if isinstance(node.get(field), list):
-                node[field] = [cls._normalize_schema(v) for v in node[field]]
-        for field in ('items', 'additionalItems', 'additionalProperties', 'unevaluatedProperties',
-                      'unevaluatedItems', 'propertyNames', 'contains', 'not', 'if', 'then', 'else', 'contentSchema'):
-            if isinstance(node.get(field), dict):
-                node[field] = cls._normalize_schema(node[field])
-        return node
 
     def schemas(self, retry=False):
         result = []
@@ -705,7 +706,7 @@ class MCPServices:
                     result.append({'type': 'function', 'function': {
                         'name': f"{TOOL_PREFIX}{service['id']}__{tool.name}",
                         'description': f"MCP 服务 {service['id']}：{tool.description}",
-                        'parameters': self._normalize_schema(tool.inputSchema)}})
+                        'parameters': normalize_schema(tool.inputSchema)}})
                 continue
             worker = self._worker(service, retry=retry)
             if not worker or not worker.ready.done():
@@ -716,7 +717,7 @@ class MCPServices:
                     self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                     continue
                 params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
-                params = self._normalize_schema(params)
+                params = normalize_schema(params)
                 if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
                     props = dict(params.get('properties') or {})
                     props['capture'] = {
@@ -755,6 +756,8 @@ class MCPServices:
             service = next((item for item in self.config['services'] if item['id'] == match.group(1)), None)
             if service and service.get('builtin') and service['enabled'] and self.config['enabled']:
                 return 'allow'
+            if service and self.local_blocked(service):
+                return 'deny'
             return 'allow' if service and service['permission'] == 'direct' else 'ask'
 
     def needs_checkpoint(self, name):
@@ -779,7 +782,8 @@ class MCPServices:
     # Ticket 343: automatic reconnect, status for Peter, and the status tool.
     def _stateful_services(self):
         return [item for item in self.config['services']
-                if not item.get('builtin') and item['enabled'] and self.config['enabled']]
+                if not item.get('builtin') and item['enabled'] and self.config['enabled']
+                and not self.local_blocked(item)]
 
     def _is_up(self, service_id):
         worker = self.workers.get(service_id)
@@ -856,7 +860,7 @@ class MCPServices:
     def _heal_loop(self):
         while not self.healer_stop.wait(HEAL_POLL):
             try:
-                if not self.has_stateful_services():
+                if not self.has_stateful_services() and not self.workers:
                     continue  # nothing to watch: stay idle (and never touch clocks other code may be mocking)
                 self.schemas()  # starts services that are not running yet and refreshes failure state
                 self.heal_due()
@@ -968,6 +972,9 @@ class MCPServices:
                                  'error': self.errors.get(service['id']),
                                  'error_at': self.error_times.get(service['id'])})
                     continue
+                if self.local_blocked(service):
+                    rows.append({**service, 'status': 'off', 'tools': [], 'error': 'Host execution is disabled.'})
+                    continue
                 worker = self.workers.get(service['id'])
                 retiring = self.retiring.get(service['id'])
                 if retiring and not retiring.thread.is_alive():
@@ -1018,6 +1025,8 @@ class MCPServices:
                     return 'MCP 工具不可用。', '被拒绝', name
             else:
                 adapter = None
+                if self.local_blocked(service):
+                    return 'Host execution is disabled.', '被拒绝', name
                 worker = self.workers.get(service_id)
                 if service_id in self.failed or not worker or not worker.thread.is_alive() or not any(
                         tool.name == tool_name and self._usable_name(service, tool) == name
@@ -1050,6 +1059,8 @@ class MCPServices:
             current = next((item for item in self.config['services'] if item['id'] == service_id), None)
             if not self.config['enabled'] or not current or not current['enabled']:
                 return 'MCP 服务已停用。', '被拒绝', name
+            if self.local_blocked(current):
+                return 'Host execution is disabled.', '被拒绝', name
             if service_id in self.failed or self.workers.get(service_id) is not worker:
                 return 'MCP 工具不可用。', '被拒绝', name
         if permission == 'ask':
@@ -1078,11 +1089,14 @@ class MCPServices:
                 return self._attach_garden_capture(result, name, capture_floor)
             return result, '成功', name
         except Exception as exc:
+            uncertain = isinstance(exc, MCPCallUncertain)
+            detail = (str(exc)[:300] if uncertain or not local_script(service)
+                      else 'Local tool failed. Check its arguments or script.')
             with self.lock:
-                self._record_error(service_id, str(exc))
                 if worker.closing.is_set() or not worker.thread.is_alive():
                     self.failed.add(service_id)
-            return 'MCP 服务调用失败：' + str(exc)[:300], '出错', name
+                self._record_error(service_id, detail)
+            return 'MCP 服务调用失败：' + detail, '结果未知' if uncertain and local_script(service) else '出错', name
 
     def _attach_garden_capture(self, result, name, capture_floor):
         from veil.chat.attachment_utils import (

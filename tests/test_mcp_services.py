@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from veil.integrations import mcp_services
+from veil.integrations.mcp_schema import normalize_schema
 from veil.integrations.mcp_services import MCPConfigError, MCPConflict, MCPServices
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
@@ -612,7 +613,7 @@ class GardenCaptureTests(unittest.TestCase):
         sample = {'$defs': {'field': optional},
                   'allOf': [{'properties': {'value': optional}}],
                   'prefixItems': [optional], 'default': optional}
-        fixed = MCPServices._normalize_schema(sample)
+        fixed = normalize_schema(sample)
         self.assertEqual(fixed['$defs']['field'], {'type': 'string', 'nullable': True})
         self.assertEqual(fixed['allOf'][0]['properties']['value'], fixed['prefixItems'][0])
         self.assertEqual(fixed['default'], optional)
@@ -635,7 +636,7 @@ class GardenCaptureTests(unittest.TestCase):
             },
             'additionalProperties': False,
         }
-        normalized = MCPServices._normalize_schema(raw)
+        normalized = normalize_schema(raw)
         self.assertNotIn('$schema', normalized)
         self.assertEqual(normalized['properties']['to']['type'], 'string')
         self.assertNotIn('anyOf', normalized['properties']['to'])

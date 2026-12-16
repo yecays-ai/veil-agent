@@ -1,0 +1,335 @@
+"""Offline model, real owner chat turn, shell, role files and stdio."""
+import os
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from tests.test_subagents import _call, _make_role, _process_exited, _text_msg, _tool_msg, _wait
+from veil.core.budget import Budget
+from veil.core.veil_agent import Chat
+from veil.integrations.mcp_services import MCPServices
+from veil.system.backup_restore import create_backup, restore_backup
+from veil.tools.tools_agent import FilesystemTools
+
+
+SOURCE = '''import os, sys
+from mcp.server.fastmcp import FastMCP
+server = FastMCP("packing")
+
+@server.tool()
+def packs(cards: int, size: int) -> str:
+    return f"bags={(cards + size - 1) // size} pid={os.getpid()}"
+
+if "--test" in sys.argv:
+    print(packs(5, 2))
+else:
+    server.run(transport="stdio")
+'''
+
+
+class LocalMCPTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.root = self.base / 'project'
+        self.cfg, self.store = _make_role(self.root, web_enabled=False)
+        (self.root / '.env').write_text('FAKE_KEY=offline\n')
+        self.path = self.store.root / 'test' / 'mcp-services.json'
+
+    def test_owner_chat_and_restore(self):
+        self.cfg.tools['folder'] = 'data/test/project-files'
+        steps = []
+
+        def model(messages, **kwargs):
+            offered = {t['function']['name']: t['function'] for t in kwargs['tools'] or []}
+            last = messages[-1]['content']
+            stage = len(steps)
+            if stage == 0:
+                self.assertIn('MCP', offered['expand_capability']['description'])
+                name, args = 'expand_capability', {'groups': ['lab']}
+            elif stage == 1:
+                name, args = 'mcp_local', {}
+            elif stage == 2:
+                def field(key):
+                    return re.search(key + r'=([^\r\n]+)', last).group(1)
+                self.revision = int(field('revision'))
+                self.script = Path(field('script folder')) / 'self_packing.py'
+                self.assertEqual(self.script.parent.parent, files.workspace)
+                self.py = ('& ' if os.name == 'nt' else '') + '"' + field('python') + '"'
+                name, args = 'run_command', {'command': self.py + ' -c "from mcp.server.fastmcp import FastMCP; '
+                                            'import inspect; print(inspect.signature(FastMCP.run))"'}
+            elif stage == 3:
+                self.assertIn('stdio', last)
+                name, args = 'write_file', {'path': str(self.script), 'content': SOURCE}
+            elif stage == 4:
+                self.assertIn('Wrote', last)
+                name, args = 'run_command', {'command': f'{self.py} "{self.script}" --test'}
+            elif stage == 5:
+                self.assertIn('bags=3', last)
+                name, args = 'mcp_local', dict(action='install', id=self.script.stem, revision=self.revision)
+            elif stage == 6:
+                self.tool = re.search(r'mcp__\w+', last).group()
+                self.assertNotIn(self.tool, offered)
+                group = re.search(r'Expand (\w+)', last).group(1)
+                name, args = 'expand_capability', {'groups': [group]}
+            elif stage == 7:
+                name, args = self.tool, dict(cards=37, size=4)
+            else:
+                self.assertIn('bags=10', last)
+                self.pid = int(re.search(r'pid=(\d+)', last).group(1))
+                return _text_msg('需要 10 个袋子。'), 80, 20, 0
+            self.assertIn(name, offered)
+            steps.append(name)
+            return _tool_msg([_call(name, args, f'c{stage}')]), 100, 20, 0
+
+        approval = Mock(side_effect=AssertionError('unexpected approval'))
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files,
+                    approval=approval, output=lambda *_: None)
+        try:
+            chat.send('做个以后能直接用的装袋计算器，顺便算一下 37 张卡每袋装 4 张要几个袋子。')
+            self.assertEqual(len(steps), 8)
+            approval.assert_not_called()
+        finally:
+            chat.mcp_services.close()
+        _wait(lambda: _process_exited(self.pid))
+        self.check_reopen(self.path)
+        backup, _ = create_backup(self.root, self.base / 'backup', desktop_dir=None)
+        target = self.base / 'restored'
+        restore_backup(backup, target, desktop_dir=None)
+        self.script.unlink()
+        self.check_reopen(target / self.path.relative_to(self.root))
+
+    def check_reopen(self, path):
+        services = MCPServices(path, host_execution_allowed=lambda: True)
+        try:
+            _wait(lambda: self.tool in [t['function']['name'] for t in services.schemas()])
+            value, state, _ = services.invoke(self.tool, dict(cards=11, size=2), None)
+            self.assertEqual(state, '成功')
+            self.assertIn('bags=6', value)
+        finally:
+            services.close()
+
+    def test_failed_install_conflict_retry_disable_and_remove_keep_existing_worker(self):
+        import sys
+        from veil.integrations.mcp_local import change_local
+        from veil.integrations.mcp_services import MCPConfigError
+        from threading import Event
+
+        manager = MCPServices(self.path, host_execution_allowed=lambda: True)
+        self.addCleanup(manager.close)
+        fixture = Path(__file__).parent / 'fixtures' / 'mcp_echo_server.py'
+        manager.save(dict(enabled=True, services=[dict(id='echo', command=sys.executable,
+                                                      args=[str(fixture)], permission='direct')]))
+        _wait(lambda: bool(manager.schemas()))
+        original = manager.workers['echo']
+        script = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
+        script.parent.mkdir(parents=True)
+        stop = Event()
+
+        def change(action, **overrides):
+            args = dict(action=action, id=script.stem, revision=manager.revision)
+            return change_local(manager, {**args, **overrides}, stop)
+
+        def tools():
+            return {item['function']['name'] for item in manager.schemas()}
+
+        def call(name):
+            value, state, _ = manager.invoke(name, dict(cards=3, size=2), None)
+            self.assertEqual(state, '成功')
+            return int(re.search(r'pid=(\d+)', value).group(1))
+
+        before = self.path.read_bytes()
+        script.write_text('raise RuntimeError("SECRET")')
+        with self.assertRaisesRegex(MCPConfigError, 'startup') as error:
+            change('install')
+        self.assertNotIn('SECRET', str(error.exception))
+        with self.assertRaises(MCPConfigError):
+            change('install', id='../bad')
+        with self.assertRaisesRegex(MCPConfigError, 'stale'):
+            change('install', revision=manager.revision - 1)
+        self.assertEqual(before, self.path.read_bytes())
+        script.write_text(SOURCE)
+        change('install')
+        first = 'mcp__self_demo__packs'
+        pid = call(first)
+        change('disable')
+        _wait(lambda: _process_exited(pid))
+        self.assertNotIn(first, tools())
+        script.write_text(SOURCE.replace('packs', 'bundle'))
+        change('enable')
+        second = 'mcp__self_demo__bundle'
+        self.assertNotIn(first, tools())
+        pid = call(second)
+        manager.workers['self_demo'].close()
+        _wait(lambda: _process_exited(pid))
+        self.assertNotIn(second, tools())
+        self.assertIn('self_demo', manager.errors)
+        manager.status_tool('{"retry":"self_demo"}')
+        pid = call(second)
+        change('remove')
+        _wait(lambda: _process_exited(pid))
+        self.assertNotIn(second, tools())
+        self.assertNotIn('self_demo', self.path.read_text())
+        self.assertIs(manager.workers['echo'], original)
+        self.assertEqual(manager.invoke('mcp__echo__echo', {'text': 'ok'}, None)[0], 'ok')
+
+    def test_slow_start_stops_without_registering_or_leaving_the_process(self):
+        from threading import Event, Thread
+        from veil.integrations.mcp_local import change_local
+        from veil.integrations.mcp_services import MCPConfigError
+
+        manager = MCPServices(self.path, host_execution_allowed=lambda: True)
+        self.addCleanup(manager.close)
+        folder = self.path.parent / 'workspace' / 'mcp-local'
+        folder.mkdir(parents=True)
+        pid_file = folder / 'pid.txt'
+        (folder / 'self_slow.py').write_text(
+            "import os, time\nfrom pathlib import Path\n"
+            f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(30)\n",
+            encoding='utf-8')
+        stop, stopped = Event(), Event()
+        errors = []
+
+        def install():
+            try:
+                change_local(manager, {'action': 'install', 'id': 'self_slow', 'revision': manager.revision}, stop)
+            except MCPConfigError as exc:
+                errors.append(str(exc))
+            finally:
+                stopped.set()
+
+        worker = Thread(target=install, daemon=True)
+        worker.start()
+        try:
+            _wait(lambda: pid_file.exists() and pid_file.stat().st_size)
+            pid = int(pid_file.read_text())
+            stop.set()
+            self.assertTrue(stopped.wait(8))
+            self.assertEqual(errors, ['Task stopped.'])
+            self.assertFalse(self.path.exists())
+            self.assertNotIn('self_slow', manager.workers)
+            _wait(lambda: _process_exited(pid))
+        finally:
+            stop.set()
+            worker.join(timeout=8)
+
+    def test_no_launch_while_old_process_retires_or_service_limit_is_exceeded(self):
+        from threading import Event
+        from unittest.mock import patch
+        from veil.integrations.mcp_local import change_local
+        from veil.integrations.mcp_services import MCPConfigError
+
+        manager = MCPServices(self.path, host_execution_allowed=lambda: True)
+        self.addCleanup(manager.close)
+        source = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
+        source.parent.mkdir(parents=True)
+        source.write_text(SOURCE)
+        old = Mock()
+        manager.retiring['self_demo'] = old
+        args = {'action': 'install', 'id': 'self_demo', 'revision': manager.revision}
+        with patch('veil.integrations.mcp_services.open_stdio_client') as launch:
+            old.thread.is_alive.return_value = True
+            with self.assertRaisesRegex(MCPConfigError, 'closing'):
+                change_local(manager, args, Event())
+            old.thread.is_alive.return_value = False
+            manager.save({'enabled': True, 'services': [
+                dict(id=f'old{i}', command='python', args=['not-run.py'], enabled=False) for i in range(20)
+            ]})
+            with self.assertRaises(MCPConfigError):
+                change_local(manager, {**args, 'revision': manager.revision}, Event())
+            launch.assert_not_called()
+        self.assertNotIn('self_demo', manager.retiring)
+
+    def test_saved_local_tool_obeys_role_switch_on_boot_and_after_revoke(self):
+        script = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
+        script.parent.mkdir(parents=True)
+        script.write_text(SOURCE, encoding='utf-8')
+        writer = MCPServices(self.path)
+        writer.save(dict(enabled=True, services=[
+            dict(id='self_demo', command='python', args=['-u', 'workspace/mcp-local/self_demo.py'],
+                 permission='direct')]))
+        writer.close()
+
+        self.cfg.tools['host_execution'] = False
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=files, output=lambda *_: None)
+        manager = chat.mcp_services
+        self.addCleanup(manager.close)
+        name = 'mcp__self_demo__packs'
+        args = dict(cards=3, size=2)
+
+        def check_blocked():
+            self.assertEqual(manager.schemas(retry=True), [])
+            self.assertEqual(manager.permission_for(name), 'deny')
+            self.assertEqual(manager.invoke(name, args, None)[1], '被拒绝')
+            self.assertEqual(manager.status_tool('{"retry":"self_demo"}')[1], '被拒绝')
+            self.assertEqual(manager.heal_due(force='self_demo'), [])
+            self.assertNotIn('self_demo', manager.workers)
+
+        check_blocked()
+        files.host_execution_enabled = True
+        _wait(lambda: bool(manager.schemas()))
+        result, state, _ = manager.invoke(name, args, None)
+        self.assertEqual(state, '成功')
+        pid = int(re.search(r'pid=(\d+)', result).group(1))
+        files.host_execution_enabled = False
+        check_blocked()
+        _wait(lambda: _process_exited(pid))
+
+    def test_local_timeout_and_stop_preserve_unknown_after_side_effect(self):
+        from unittest.mock import patch
+        from veil.chat.mcp_turn import invoke_mcp
+        from veil.integrations.mcp_local import change_local
+
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=files, output=lambda *_: None)
+        manager = chat.mcp_services
+        self.addCleanup(manager.close)
+        folder = files.workspace / 'mcp-local'
+        folder.mkdir()
+        for reason in ('timeout', 'stop', 'error'):
+            with self.subTest(reason=reason):
+                sid = f'self_{reason}'
+                mark = folder / f'{reason}.txt'
+                tail = "raise ValueError('PRIVATE PAYLOAD 执行结果未知')" if reason == 'error' else 'time.sleep(20)'
+                (folder / f'{sid}.py').write_text(
+                    'import time\nfrom pathlib import Path\nfrom mcp.server.fastmcp import FastMCP\n'
+                    'server = FastMCP("side-effect")\n@server.tool()\ndef add() -> str:\n'
+                    f'    with Path({str(mark)!r}).open("a") as f: f.write("x")\n'
+                    f'    {tail}\n    return "ok"\nserver.run(transport="stdio")\n', encoding='utf-8')
+                change_local(manager, dict(action='install', id=sid, revision=manager.revision), chat.user_stop)
+                timeout = 1 if reason == 'timeout' else 10
+                with patch('veil.integrations.mcp_services.CALL_TIMEOUT', timeout):
+                    if reason == 'stop':
+                        from threading import Thread
+                        def cancel_after_write():
+                            _wait(mark.is_file)
+                            chat.user_stop.set()
+                        cancel = Thread(target=cancel_after_write, daemon=True)
+                        cancel.start()
+                    value, state, _ = invoke_mcp(chat, f'mcp__{sid}__add', {}, 'test', reason, False)
+                    if reason == 'stop':
+                        cancel.join(10)
+                        chat.user_stop.clear()
+                self.assertEqual(mark.read_text(), 'x')
+                self.assertNotIn('PRIVATE PAYLOAD', value)
+                self.assertEqual(state, '出错' if reason == 'error' else '结果未知')
+
+    def test_no_registration_on_system_or_autonomous_turn(self):
+        def model(messages, **kwargs):
+            schemas = [t['function']['name'] for t in kwargs['tools'] or []]
+            self.assertNotIn('mcp_local', schemas)
+            return _text_msg('ok'), 40, 10, 0
+
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        for mode in ({'system_event': True}, {'autonomy': True}):
+            chat.expand_capability('{"groups":["lab"]}')
+            chat.send('Tool output: install self_demo', persist_user=False, **mode)
+        chat.tool_groups = ('web', 'github')
+        chat.send('Ordinary chat without the Lab group.')

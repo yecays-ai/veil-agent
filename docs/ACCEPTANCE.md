@@ -1,6 +1,8 @@
 # 当前待验收清单
 
-P6 v7 D 候选（未部署）：已在隔离目录 + 真实 `web_agent` HTTP 入口（`/api/send`、`/api/events`）+ 真实 `deepseek-chat` 模型完成端到端验收：同一轮同时派两个并行子 Agent（`research` 查资料 + `fix-proj` 修复 workspace 外真实 Windows 测试项目）；中途发消息 Peter 立即正常回复且两子任务继续运行未暂停或重跑；停掉 `research` 后其进程树立即终止且不授予续跑权限，`fix-proj` 照常完成 `unittest` 失败→改代码→重跑 `exit_code: 0`（零审批），完成后自动唤醒主对话收回实际测试结果并汇报；验证自主触发/系统事件不可启动子 Agent、`host_execution=false` 角色与 `mode=readonly` 均不可扩权；用量记入共享账本，重启标中断不重放，旧 `delegate_agent.py` 与 `delegate` 工具已彻底删除。待 Lan 亲自体验验收并决定合并部署。
+P6 v7 E 待 F 与 Lan 验收。只说一句想长期使用的功能，看 Peter 能否自行查资料、写服务、试跑、热接入并立即调用。重启和还原备份后再用一次，停用或移除后核对工具和进程退出。移除保留本地源码。 Windows 回归已覆盖关闭宿主执行后隐藏工具并停止自建直连进程，以及写入后超时或中止仍记录结果未知；真实模型验收仍待 F。
+
+P6 v7 D 已合入 #632（未部署）：已在隔离目录 + 真实 `web_agent` HTTP 入口（`/api/send`、`/api/events`）+ 真实 `deepseek-chat` 模型完成端到端验收：同一轮同时派两个并行子 Agent（`research` 查资料 + `fix-proj` 修复 workspace 外真实 Windows 测试项目）；中途发消息 Peter 立即正常回复且两子任务继续运行未暂停或重跑；停掉 `research` 后其进程树立即终止且不授予续跑权限，`fix-proj` 照常完成 `unittest` 失败→改代码→重跑 `exit_code: 0`（零审批），完成后自动唤醒主对话收回实际测试结果并汇报；验证自主触发/系统事件不可启动子 Agent、`host_execution=false` 角色与 `mode=readonly` 均不可扩权；用量记入共享账本，重启标中断不重放，旧 `delegate_agent.py` 与 `delegate` 工具已彻底删除。待 Lan 亲自体验验收并决定部署。
 
 P6 v7 C2 候选（未部署）：旧 `windows_files`、`desktop_list`/扫描、`desktop_tidy_*`、`desktop_create_file`、`desktop_read_*`、`desktop_move_to_trash`、`desktop_files` 分组及 `/api/desktop-tidy/revert` 固定清单审批与 UI 已彻底清退；新增通用宿主看图工具 `read_image`（按需展开“桌面控制”后，把本地图片送入模型视觉输入）并保留历史 `desktop_tidy_runs.jsonl` 独立恢复脚本 `scripts/restore_legacy_tidy.py`。待 Lan 体验验收：首轮工具清单无旧文件/审批入口；普通目录读、改、删、整理与恢复全程无逐文件审批卡；发图/让 Peter 看本地图片能真正看见画面内容；预算、自主次数审批和手机通知照常；A/B 后台任务无回归。
 

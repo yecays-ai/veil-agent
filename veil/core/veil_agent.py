@@ -16,6 +16,7 @@ import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.chat.chat_search import visible_tool_timeline
 from veil.chat.request_context import (
@@ -322,7 +323,8 @@ class Chat(MessageDelivery):
             initial_services.append(service_config())
             managed_env['nowhere'] = service_environment(store.root / cfg.id / 'nowhere')
         self.mcp_services = MCPServices(store.root / cfg.id / 'mcp-services.json', integrations,
-                                        initial_services=initial_services, managed_env=managed_env, cfg=cfg)
+                                        initial_services=initial_services, managed_env=managed_env, cfg=cfg,
+                                        host_execution_allowed=lambda: getattr(filesystem_tools, 'host_execution_enabled', False) is True)
         if (cfg.tools or {}).get('enabled', True):
             self.mcp_services.start_healing()  # ticket 343: dropped MCP services are retried without anyone clicking
         if filesystem_tools:
@@ -496,10 +498,7 @@ class Chat(MessageDelivery):
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
         thought = [THOUGHT_TOOL] if history else []
-        mcp_tools = self.mcp_services.schemas() if (self.cfg.tools or {}).get('enabled', True) else []
-        if mcp_tools or (self.cfg.tools or {}).get('enabled', True) and self.mcp_services.has_stateful_services(include_disabled=True) is True:
-            from veil.integrations.mcp_services import STATUS_TOOL_SCHEMA
-            mcp_tools = [*mcp_tools, STATUS_TOOL_SCHEMA]
+        mcp_tools = connection_schemas(self, inventory)
         schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *approval_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
         if (self.tool_mode and not self.autonomy_mode and not self.glance_mode
@@ -538,7 +537,7 @@ class Chat(MessageDelivery):
             'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
             'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit',
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
-            'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'model_routing', 'subagent', 'experience_reflect',
+            'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent', 'experience_reflect',
         })
         schemas, self.active_tool_aliases = alias_tool_schemas(
             schemas, self.tool_aliases, reserved_names)
@@ -1814,8 +1813,8 @@ class Chat(MessageDelivery):
                 summary = 'recall_message'
             elif call.function.name == 'expand_capability':
                 result, state, summary = self.expand_capability(call.function.arguments)
-            elif call.function.name == 'mcp_status':
-                result, state, summary = self.mcp_services.status_tool(call.function.arguments)
+            elif call.function.name in ('mcp_status', 'mcp_local'):
+                result, state, summary = connection_tool(self, call.function, autonomy)
             elif call.function.name == 'model_routing':
                 ctx = getattr(self.model_router.turn, 'tool_request', {})
                 result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'), has_images=bool(ctx.get('has_images')))
