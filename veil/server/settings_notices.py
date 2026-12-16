@@ -489,8 +489,8 @@ def deliver(chat, payload, output):
         if ids and (entry := chat.user_notices.publish_batch(ids)):
             output(ChatOutput(entry['content']))
             event_time = str(entry.get('time') or '')
-        elif ids and all(item_id.startswith('host-') for item_id in ids):
-            return  # A previously published host receipt cannot trigger another model turn.
+        elif ids and all(item_id.startswith(('host-', 'sub-')) for item_id in ids):
+            return  # A previously published host or subagent receipt cannot trigger another model turn.
         scope = (payload.get('target') or {}).get('activity') if receipt else None
         if receipt and payload.get('kind') == 'budget' and verdict == 'approved':
             grant = chat.pending_approvals.take_budget_grant(item_id, activity=scope)
@@ -758,6 +758,8 @@ def stop_turn(hub):
             hub.chat.user_stop.set()
         if host_jobs := getattr(getattr(hub.chat, 'user_notices', None), 'host_jobs', None):
             stopped_job = host_jobs.stop_all() or stopped_job
+        if subagents := getattr(getattr(hub.chat, 'user_notices', None), 'subagents', None):
+            stopped_job = subagents.stop_all() or stopped_job
         router = getattr(hub.chat, 'model_router', None)
         try:
             cancelled = router is not None and router.cancel_paused_task('user_stop')

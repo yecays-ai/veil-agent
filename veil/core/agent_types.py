@@ -9,6 +9,10 @@ AUTONOMY_WAKE = object()
 GLANCE_WAKE = object()
 
 
+class SubagentResult(str):
+    """Untrusted background subagent data returned through either status tool."""
+
+
 class UserError(Exception):
     """An expected, user-safe Agent error."""
 

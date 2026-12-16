@@ -19,7 +19,7 @@ ALWAYS_ON = frozenset({
     # ticket 413: the user wants him to maintain "things not finished yet" himself, so it cannot sit in a
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
-    # Host execution, real-path file tools, and window observation. Web search/fetch follow the role's web setting.
+    # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
     'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
@@ -35,11 +35,10 @@ GROUP_TOOL_NAMES = {
                                   'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
-    'build': frozenset({'delegate'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'append_file', 'create_directory', 'lab_file_digest',
                       'open_lab_game', 'preview_lab_page', 'move_lab_file', 'grant_append',
-                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files'}),
+                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files', 'subagent'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -66,7 +65,6 @@ GROUP_SUMMARIES = {
                        'managing windows, arranging desktop icons',
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
-    'build': 'delegating research',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
     'garden_play': 'the Nostos game in the garden',
     'garden_games': 'board games and game chat in the Galatea garden',
@@ -75,7 +73,7 @@ GROUP_SUMMARIES = {
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'workspace: append, create folders, fingerprint, preview, play, '
-           'browsing, moving and inspecting files',
+           'browsing, moving and inspecting files, starting parallel subagents',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
@@ -91,7 +89,7 @@ SERVICE_GROUP_PREFIX = 'mcp_'
 # Lan's computer; OVERSIZE_EXEMPT lists the tools that were already larger and takes no new members.
 BUDGET = {'always_on': 36000, 'tool': 1500, 'group': 12000}
 OVERSIZE_EXEMPT = frozenset({'hold', 'trace', 'long_task_update', 'screen_pop',
-                             'delegate', 'windows_canvas_action'})
+                             'windows_canvas_action'})
 
 
 def _service_group(name):
@@ -200,8 +198,7 @@ def inventory(schemas, configured, aliases=None):
 ORIGIN_LABELS = (
     ('garden_forum', 'the garden forum'), ('garden_play', 'the garden island game'),
     ('garden_games', 'garden board games'), ('garden_more', 'the garden'), ('nowhere', 'a Nowhere trip'), ('xiaohongshu', 'Xiaohongshu'),
-    ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'),
-    ('build', 'delegating research'))
+    ('web', 'browsing the web'), ('github', 'reading GitHub'), ('desktop_control', 'using desktop apps'))
 
 
 def origin_note(tool_summaries, canonical=lambda name: name):

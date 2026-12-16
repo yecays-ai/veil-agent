@@ -576,6 +576,9 @@ class FilesystemTools:
             browser = getattr(self, 'browser_tools', None)
             if browser is None or not self.enabled:
                 return 'Isolated browsing is disabled.', '被拒绝', name
+            from veil.tools.tool_access import current_subagent_id
+            if current_subagent_id():
+                return browser.invoke(name, args, approval, should_stop=should_stop, background=True)
             return browser.invoke(name, args, approval, should_stop=should_stop)
         if name == 'preview_lab_page':
             if self.lab_preview is None:

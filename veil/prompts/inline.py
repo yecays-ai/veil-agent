@@ -28,7 +28,6 @@ PROMPT_MODULES = (
     'veil/autonomy/autonomy.py',
     'veil/persona/background.py',
     'veil/life/calendar_agreements.py',
-    'veil/autonomy/delegate_agent.py',
     'veil/brain/experience_memory.py',
     'veil/brain/learned_context.py',
     'veil/brain/learned_evidence.py',

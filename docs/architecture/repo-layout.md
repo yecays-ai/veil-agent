@@ -90,10 +90,10 @@ veil-agent/
 | `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
 
 P8 将被多个记忆模块复用但原先藏在产品功能里的通用代码拆成 `background_tick`、`json_response`、`content_safety`；短期便签、关系二次语义核验和独立自然/闲暇联想分类器已删除，不再是运行路径。
-| `veil/autonomy/`（6） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint`, `delegate_agent` |
+| `veil/autonomy/`（5） | `autonomy`, `thoughts`, `long_tasks`, `work_checkpoint`, `investigation_checkpoint` |
 | `veil/life/`（7） | `life_state`, `life_records`, `calendar_agreements`, `virtual_cards`, `lab_games`, `lab_preview`, `nowhere_integration` |
 | `veil/chat/`（5） | `bubble_split`, `chat_search`, `attachment_utils`, `stickers`, `voice_output` |
-| `veil/tools/`（14） | `approval_requests`, `approvals`, `host_execution`, `host_files`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
+| `veil/tools/`（15） | `approval_requests`, `approvals`, `host_execution`, `host_files`, `host_jobs`, `host_output`, `learned_tools`, `pending_approvals`, `subagents`, `tool_access`, `tool_aliases`, `tool_failures`, `tool_groups`, `tools_agent`, `user_notices` |
 | `veil/integrations/`（8） | `web_tools`, `browser_tools`, `mcp_services`, `mcp_hidden_stdio`, `github_readonly`, `xiaohongshu_tools`, `xiaohongshu_setup`, `setup_fetch` |
 | `veil/windows/`（8） | `windows_process`, `windows_discovery`, `windows_interaction`, `windows_observer`, `desktop_access`, `desktop_icons`, `guest_profiles`, `screen_pop` |
 | `veil/system/`（6） | `diagnostics`, `backup_restore`, `data_repair`, `ledger_recovery`, `request_snapshots`, `runtime_monitor` |

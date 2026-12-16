@@ -854,10 +854,11 @@ class ToolTurn:
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
-            background_job = (checkpoint_name == 'long_task_status' and isinstance(args, dict)
-                              and ('job_id' in args or args.get('action') == 'list'))
+            background_job = ((checkpoint_name == 'long_task_status' and isinstance(args, dict)
+                               and ('job_id' in args or args.get('action') == 'list'))
+                              or (checkpoint_name == 'subagent' and isinstance(args, dict)))
             if background_job:
-                classified_side_effect = args.get('action') == 'stop'
+                classified_side_effect = args.get('action') in ('start', 'stop')
             record_investigation = not (self.autonomy or private_print or background_job)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)

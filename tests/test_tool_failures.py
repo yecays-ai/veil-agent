@@ -157,7 +157,7 @@ class EveryOfferedToolContractTests(unittest.TestCase):
         | {'send_message', 'stay_silent', 'reply_later', 'expand_capability', 'hold',
            'breath_search', 'memory_catalog', 'memory_read', 'windows_list',
            'windows_foreground', 'windows_observe', 'desktop_icons_read', 'open_lab_game',
-           'browser', 'screen_pop', 'delegate', 'life_record', 'thought', 'set_my_alarm',
+           'browser', 'screen_pop', 'subagent', 'life_record', 'thought', 'set_my_alarm',
            'what_did_i_do', 'search_chat_history', 'long_task_status', 'long_task_update',
            'autonomy_history', 'mcp_status', 'recall_message', 'card_action'})
 

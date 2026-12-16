@@ -257,7 +257,9 @@ class ModelRouter:
         turn.owner_host_turn = bool(eligible and (
             (work and work.valid(chat.cfg.id)) if system_event else (owner_resume or kwargs.get('persist_user', True))))
         turn.host_work_followup = bool(system_event and turn.owner_host_turn)
-        if turn.owner_host_turn and not system_event and getattr(getattr(chat, 'user_notices', None), 'host_jobs', None):
+        notices = getattr(chat, 'user_notices', None)
+        if turn.owner_host_turn and not system_event and (
+                getattr(notices, 'host_jobs', None) or getattr(notices, 'subagents', None)):
             work = HostWork(chat.cfg.id, text)
         try:
             with host_work_scope(work if turn.owner_host_turn else None):

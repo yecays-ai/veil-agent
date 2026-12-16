@@ -11,7 +11,7 @@ from veil.chat.chat_search import project_search_history, recent_tool_facts_cont
 from veil.chat.delivery import project_open_read_receipts
 from veil.chat.interactions import project_open_interaction_states
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
-from veil.core.agent_types import identity_text, identity_names, TooLong, UserError, now
+from veil.core.agent_types import identity_text, identity_names, SubagentResult, TooLong, UserError, now
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
@@ -401,7 +401,7 @@ class ToolRequestContext:
             content = message['content']
             prefix = content[:600]
             match = re.search(
-                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|web_history)'
+                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|web_history|subagent)'
                 r'(?:_[1-9][0-9]*)?>\s*$', content)
             closing_tag = match.group().strip() if match and match.group() not in prefix else None
             shortened = prefix + notice + (f'\n{closing_tag}' if closing_tag else '')
@@ -437,12 +437,13 @@ class ToolRequestContext:
                 '{character_name} has not seen the page.', self.cfg),
             )
         marker = '\n[结果已截断，完整内容未提供。]'
+        result_type = SubagentResult if isinstance(execution.result, SubagentResult) else str
         low, high = 0, len(raw)
         best = None
         while low <= high:
             mid = (low + high) // 2
             candidate = self.render_result(name,
-                                          raw[:mid] + marker, execution.state)
+                                          result_type(raw[:mid] + marker), execution.state)
             message['content'] = candidate
             if self.request_size(offered) <= self.limit:
                 best = mid
@@ -453,7 +454,7 @@ class ToolRequestContext:
             return None
         prefix = raw[:best]
         message['content'] = self.render_result(name,
-                                               prefix + marker, execution.state)
+                                               result_type(prefix + marker), execution.state)
         return prefix + marker
 
     def append_tool_result(self, call, execution, name, next_offered, *, reply_note=""):
@@ -626,6 +627,9 @@ def model_tool_result(name, result, state):
     """Preserve tool data and failures, wrapping untrusted external results."""
     if not isinstance(result, str):
         return result
+    if name == 'subagent' or isinstance(result, SubagentResult):
+        return wrap_untrusted_tool_data(
+            'subagent', prompts.text('safety.untrusted_subagent'), result)
     if name in ('run_command', 'long_task_status'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)

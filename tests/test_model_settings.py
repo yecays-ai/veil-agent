@@ -153,24 +153,32 @@ class ModelSettingsTests(unittest.TestCase):
         with self.assertRaises(SettingsError):
             cfg.models.chosen('delegate')
 
-    def test_delegate_tool_is_only_offered_when_model_is_selected(self):
+    def test_subagent_follows_chat_model_by_default_and_uses_selected_delegate_model(self):
         from dataclasses import replace
         cfg, model_id = self.add_relay()
-        chat_cfg = replace(cfg, tools={'enabled': True, 'max_steps': 2})
-        chat = Chat(chat_cfg, Store(self.root / 'data'), Budget(Store(self.root / 'data')), Mock())
-        names = {schema['function']['name'] for schema in chat.tool_schemas()}
-        self.assertNotIn('delegate', names)
-        main_model = chat_cfg.models.chosen('peter')[0]
-        chat_cfg.models.use('delegate', model_id)
-        schemas = chat.tool_schemas()
-        self.assertIn('delegate', {schema['function']['name'] for schema in schemas})
-        delegate_schema = next(s for s in schemas if s['function']['name'] == 'delegate')
-        self.assertIn('Sonnet', delegate_schema['function']['description'])
-        self.assertIn('¥0.06/次', delegate_schema['function']['description'])
-        self.assertIn('完整任务最多预留', delegate_schema['function']['description'])
-        self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
-        chat_cfg.models.use('delegate', '')
-        self.assertNotIn('delegate', {schema['function']['name'] for schema in chat.tool_schemas()})
+        chat_cfg = replace(cfg, tools={'enabled': True, 'max_steps': 2, 'tool_groups': ('lab',)})
+        from veil.tools.tools_agent import FilesystemTools
+        store = Store(self.root / 'data')
+        tools = FilesystemTools(self.root, chat_cfg, store)
+        chat = Chat(chat_cfg, store, Budget(store), Mock(), tools=tools)
+        chat.model_router.turn.owner_host_turn = True
+        try:
+            chat.expand_capability('{"groups":["lab"]}')
+            names = {schema['function']['name'] for schema in chat.tool_schemas()}
+            self.assertNotIn('delegate', names)
+            self.assertIn('subagent', names)
+            _, provider, purpose = chat._subagent_model_choice()
+            self.assertEqual((provider['model'], purpose), ('fake-model', 'peter'))
+            main_model = chat_cfg.models.chosen('peter')[0]
+            chat_cfg.models.use('delegate', model_id)
+            _, provider, purpose = chat._subagent_model_choice()
+            self.assertEqual((provider['model'], purpose), ('[k]fake-sonnet', 'delegate'))
+            self.assertEqual(chat_cfg.models.chosen('peter')[0], main_model)
+            chat_cfg.models.use('delegate', '')
+            _, provider, purpose = chat._subagent_model_choice()
+            self.assertEqual((provider['model'], purpose), ('fake-model', 'peter'))
+        finally:
+            chat.model_router.turn.owner_host_turn = False
 
     def test_corrupt_existing_config_never_falls_back_or_changes_file(self):
         path = self.root / 'data' / 'test' / 'models.json'

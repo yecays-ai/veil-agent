@@ -3,8 +3,8 @@
 Three places used to keep their own lists (long tasks: read-only and side-effect; delegated investigations:
 read-only). They are now derived from this table, so a new tool is classified once.
 
-Flags: r = read-only inside a long task, w = has side effects inside a long task, d = a delegated investigation
-may use it. This table decides nothing about permission: asking, allowing and refusing stay in tools_agent.tool_policy
+Flags: r = read-only inside a long task, w = has side effects inside a long task, d = read-only subagent
+mode may use it. This table decides nothing about permission: asking, allowing and refusing stay in tools_agent.tool_policy
 and in each tool.
 """
 
@@ -17,6 +17,7 @@ import time
 
 _execution_task = ContextVar('execution_task', default='')
 _host_work = ContextVar('host_work', default=None)
+_subagent_id = ContextVar('subagent_id', default='')
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,20 @@ def execution_task(task_id):
         yield
     finally:
         _execution_task.reset(token)
+
+
+def current_subagent_id():
+    return _subagent_id.get()
+
+
+@contextmanager
+def subagent_scope(sub_id):
+    """Tag background work launched inside one subagent so stopping it stops only its own jobs."""
+    token = _subagent_id.set(sub_id or '')
+    try:
+        yield
+    finally:
+        _subagent_id.reset(token)
 
 
 TOOL_ACCESS = {
@@ -174,15 +189,36 @@ def capability_policy_label(policy, canonical_name, cfg):
 
 
 def task_jobs(files, task_id):
-    host = getattr(getattr(files, 'files', files), 'host_jobs', None)
-    data = tuple(host.snapshot()) if host else ()
-    return [{key: record[key] for key in ('job_id', 'status', 'files', 'native_outputs') if key in record}
+    target = getattr(files, 'files', files)
+    host = getattr(target, 'host_jobs', None)
+    subs = getattr(target, 'subagents', None)
+    data = (*(host.snapshot() if host else ()), *(subs.snapshot() if subs else ()))
+    return [{key: record[key] for key in ('job_id', 'subagent_id', 'label', 'status', 'files', 'native_outputs')
+             if key in record}
             for record in data if record.get('execution_task_id') == task_id]
 
 
 def job_control(files, args, *, owner=False):
-    host = getattr(getattr(files, 'files', files), 'host_jobs', None)
-    if host and (args.get('action') == 'list' or str(args.get('job_id', '')).startswith('host-')):
+    target = getattr(files, 'files', files)
+    host = getattr(target, 'host_jobs', None)
+    subs = getattr(target, 'subagents', None)
+    job_id = str(args.get('job_id', ''))
+    if subs and job_id.startswith('sub-'):
+        return subs.control({**args, 'action': args.get('action', 'status')}, owner=owner)
+    if args.get('action') == 'list' and set(args) == {'action'} and owner:
+        if host and subs:
+            import json
+            rows = [
+                *({k: row.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')} for row in host.snapshot()),
+                *({k: row.get(k) for k in ('job_id', 'subagent_id', 'label', 'status', 'started_at')}
+                  for row in subs.snapshot()),
+            ]
+            return json.dumps(rows, ensure_ascii=False), '成功', 'background jobs'
+        if host:
+            return host.control(args, owner=owner)
+        if subs:
+            return subs.control(args, owner=owner)
+    if host and job_id.startswith('host-'):
         return host.control(args, owner=owner)
     job_id, action = args.get('job_id'), args.get('action', 'status')
     if set(args) - {'job_id', 'action'} or not isinstance(job_id, str) or action not in ('status', 'stop'):

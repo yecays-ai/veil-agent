@@ -10,7 +10,7 @@ from pathlib import Path
 from veil.core.agent_types import identity_text, UserError, timeline_time
 
 # Pending Lab receipts from older installs are display-only.
-JOB_NOTICE_KINDS = frozenset({'host_job', 'lab_job'})
+JOB_NOTICE_KINDS = frozenset({'host_job', 'subagent', 'lab_job'})
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
 MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget',
@@ -52,9 +52,13 @@ class UserNotices:
 
     def bind_background_jobs(self, tools):
         files = getattr(tools, 'files', tools)
-        if getattr(files, 'host_execution_enabled', False):
+        enabled = getattr(files, 'host_execution_enabled', None)
+        if enabled is True:
             from veil.tools.host_jobs import HostJobs
             self.host_jobs = files.host_jobs = HostJobs(self)
+        if isinstance(enabled, bool):
+            from veil.tools.subagents import Subagents
+            self.subagents = files.subagents = Subagents(self, host_jobs=getattr(self, 'host_jobs', None))
 
     def _empty(self):
         return {'version': 1, 'items': []}
@@ -218,19 +222,24 @@ class UserNotices:
     def execution_task_for_batch(self, ids):
         with self.lock:
             matched = {item.get('execution_task_id') for item in self._read()['items']
-                       if item['id'] in ids and item.get('kind') == 'host_job'}
+                       if item['id'] in ids and item.get('kind') in ('host_job', 'subagent')}
         return (matched.pop() or '') if len(matched) == 1 else ''
 
     def host_resume(self, ids, task_id):
         host = getattr(self, 'host_jobs', None)
-        if not host or not task_id:
+        subs = getattr(self, 'subagents', None)
+        if not task_id or (not host and not subs):
             return nullcontext()
         with self.lock:
             items = [item for item in self._read()['items'] if item['id'] in ids]
-        if len(items) != len(ids) or not all(item['kind'] == 'host_job' and item.get('execution_task_id') == task_id
-                                            for item in items):
+        if len(items) != len(ids) or not all(item.get('execution_task_id') == task_id for item in items):
             return nullcontext()
-        return host.resume(ids, task_id)
+        kinds = {item.get('kind') for item in items}
+        if kinds == {'host_job'} and host:
+            return host.resume(ids, task_id)
+        if kinds == {'subagent'} and subs:
+            return subs.resume(ids, task_id)
+        return nullcontext()
 
     def publish_batch(self, ids):
         """Record the visible timeline entry once, independently of provider success."""
@@ -298,7 +307,11 @@ class UserNotices:
     def chat_context(self, *, jobs_only=False):
         """Deliver completion on the next available model step or a single idle wake."""
         host = getattr(self, 'host_jobs', None)
-        active = host.active_context() if host and not jobs_only else ''
+        subs = getattr(self, 'subagents', None)
+        active = '\n'.join(filter(None, (
+            host.active_context() if host and not jobs_only else '',
+            subs.active_context() if subs and not jobs_only else '',
+        )))
         with self.lock:
             if jobs_only and not self._job_pending:
                 return ''
@@ -307,7 +320,8 @@ class UserNotices:
                        or (not jobs_only and item.get('wake_attempted'))]
             self._job_pending = any(item.get('kind') in JOB_NOTICE_KINDS for item in pending)
             pending = [item for item in pending if item['id'] not in self._publishing
-                       and not (host and item['kind'] == 'host_job' and host.has_resume(item['id']))]
+                       and not (host and item['kind'] == 'host_job' and host.has_resume(item['id']))
+                       and not (subs and item['kind'] == 'subagent' and subs.has_resume(item['id']))]
             if not pending:
                 return active
             lines = [BLOCK_TITLE]

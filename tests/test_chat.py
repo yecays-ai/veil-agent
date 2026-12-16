@@ -1109,73 +1109,19 @@ output_cny_per_million = "8"
         self.assertIn('80%', self.budget.cache_display())
         self.assertIn('委派', self.budget.cache_display())
 
-    def test_api_tool_loop_can_call_selected_delegate_with_cost_guidance(self):
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2})
-        delegate = {'model': 'fixture-delegate', 'label': 'Fixture Delegate',
-            'max_input_tokens': 10000, 'cny_per_call': Decimal('0.06'),
-            'input_cny_per_million': Decimal(0), 'cached_input_cny_per_million': Decimal(0),
-            'output_cny_per_million': Decimal(0)}
-        call = SimpleNamespace(id='delegate-call', function=SimpleNamespace(
-            name='delegate', arguments='{"task":"Find a public travel article."}'))
-        first = SimpleNamespace(content=None, tool_calls=[call], model_dump=lambda exclude_none=True: {
-            'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'delegate-call', 'type': 'function',
-                'function': {'name': 'delegate', 'arguments': call.function.arguments}}]})
-        final = SimpleNamespace(content='A fictional sourced summary.', tool_calls=[], model_dump=lambda exclude_none=True: {
-            'role': 'assistant', 'content': 'A fictional sourced summary.'})
-        model = Mock(side_effect=[(first, 100, 20, 0), (final, 130, 12, 0)])
-        chat = Chat(cfg, self.store, self.budget, model, output=lambda _: None)
-        delegated = Mock(return_value=SimpleNamespace(text='Fictional source result.', state='成功'))
-        chat._run_delegate = delegated
-        selected, chosen = cfg.models.selected, cfg.models.chosen
-
-        with (patch.object(cfg.models, 'selected', side_effect=lambda role: 'fixture-id'
-                           if role == 'delegate' else selected(role)),
-              patch.object(cfg.models, 'chosen', side_effect=lambda role: ('fixture-id', 'fixture', delegate)
-                           if role == 'delegate' else chosen(role))):
-            chat.send('Find a public travel article.')
-
-        self.assertEqual(cfg.provider['model'], 'fake-model')
-        offered = {item['function']['name']: item for item in model.call_args_list[0].kwargs['tools']}
-        self.assertIn('delegate', offered)
-        self.assertIn('Fixture Delegate', offered['delegate']['function']['description'])
-        self.assertIn('¥0.06/次', offered['delegate']['function']['description'])
-        delegated.assert_called_once()
-
-    def test_delegate_model_request_timeout_is_45_seconds(self):
-        from veil.autonomy.delegate_agent import DelegateResult, READ_ONLY_TOOLS
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2})
-        chat = Chat(cfg, self.store, self.budget, self.model)
-        chat.tools = SimpleNamespace(tools=[
-            SimpleNamespace(name='read_text_file', description='Read file.', inputSchema={'type': 'object'}),
-            SimpleNamespace(name='write_file', description='Write file.', inputSchema={'type': 'object'}),
-        ])
-        provider = {'model': 'fixture-delegate', 'max_input_tokens': 10000,
-                    'cny_per_call': Decimal('0.06'), 'input_cny_per_million': Decimal(0),
-                    'cached_input_cny_per_million': Decimal(0), 'output_cny_per_million': Decimal(0)}
-        client = SimpleNamespace(close=Mock())
-        with (patch.object(cfg.models, 'chosen', return_value=('fixture-id', 'fixture', provider)),
-              patch('veil.core.veil_agent.make_model', return_value=(client, Mock())) as make_model,
-              patch('veil.autonomy.delegate_agent.run', return_value=DelegateResult('Fixture result.', '成功')) as run_delegate):
-            result = chat._run_delegate('Find a public article.', 'parent-request')
-        self.assertEqual(result.text, 'Fixture result.')
-        self.assertEqual(make_model.call_args.kwargs['timeout'], 45)
-        offered = {schema['function']['name'] for schema in run_delegate.call_args.args[4]}
-        self.assertTrue(offered <= READ_ONLY_TOOLS)
-        self.assertIn('read_text_file', offered)
-        self.assertNotIn('write_file', offered)
-        client.close.assert_called_once()
-
-    def test_delegate_startup_failure_is_not_logged_as_success(self):
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2})
-        chat = Chat(cfg, self.store, self.budget, self.model)
-        provider = {'model': 'fixture-delegate', 'max_input_tokens': 10000,
-                    'cny_per_call': Decimal('0.06'), 'input_cny_per_million': Decimal(0),
-                    'cached_input_cny_per_million': Decimal(0), 'output_cny_per_million': Decimal(0)}
-        with (patch.object(cfg.models, 'chosen', return_value=('fixture-id', 'fixture', provider)),
-              patch('veil.core.veil_agent.make_model', side_effect=RuntimeError('fixture startup failure'))):
-            result = chat._run_delegate('Find a public article.', 'parent-request')
-        self.assertEqual(result.state, '出错')
-        self.assertIn('无法启动', result.text)
+    def test_api_tool_loop_offers_subagent_and_retires_old_delegate(self):
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'tool_groups': ('lab',)},
+                      provider={**self.cfg.provider, 'max_input_tokens': 12000})
+        from veil.tools.tools_agent import FilesystemTools
+        tools = FilesystemTools(self.root, cfg, self.store)
+        chat = Chat(cfg, self.store, self.budget, Mock(return_value=(
+            SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **kw: {'role': 'assistant', 'content': 'ok'}),
+            100, 20, 0)), tools=tools, output=lambda _: None)
+        chat.expand_capability('{"groups":["lab"]}')
+        chat.send('Check tools.')
+        offered = {item['function']['name'] for item in chat.model.call_args_list[0].kwargs['tools']}
+        self.assertIn('subagent', offered)
+        self.assertNotIn('delegate', offered)
 
     def test_daily_and_monthly_limits_block_before_request(self):
         for daily, monthly in [('0.001', '300'), ('10', '0.001')]:

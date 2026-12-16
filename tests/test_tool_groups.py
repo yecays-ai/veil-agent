@@ -111,20 +111,25 @@ tool_groups = ["web", "github"]
         self.assertNotIn('mcp__printer__preview_image', schemas)
         self.assertNotIn('printing a note', schemas['expand_capability']['description'])
 
-    def test_delegate_guidance_lists_only_tools_offered_after_group_collapsing(self):
-        provider = {'model': 'fixture-delegate', 'label': 'Fixture Delegate',
-                    'max_input_tokens': 10000, 'cny_per_call': 0.06,
-                    'input_cny_per_million': 0, 'cached_input_cny_per_million': 0,
-                    'output_cny_per_million': 0}
-        with (patch.object(self.cfg.models, 'selected', return_value='fixture-id'),
-              patch.object(self.cfg.models, 'chosen', return_value=('fixture-id', 'fixture', provider))):
-            schema = next(item for item in self.chat.tool_schemas()
-                          if item['function']['name'] == 'delegate')
-
-        description = schema['function']['description']
-        self.assertIn('read_text_file', description)
-        self.assertNotIn('web_search', description)
-        self.assertNotIn('github_read', description)
+    def test_subagent_is_available_on_demand_without_old_delegate(self):
+        from veil.tools.tools_agent import FilesystemTools
+        root = Path(self.tmp.name)
+        store = Store(root / 'data')
+        self.cfg.tools['tool_groups'] = ('lab',)
+        chat = Chat(self.cfg, store, Budget(store), Mock(), tools=FilesystemTools(root, self.cfg, store))
+        chat.model_router.turn.owner_host_turn = True
+        names = lambda: {item['function']['name'] for item in chat.tool_schemas()}
+        self.assertNotIn('subagent', names())
+        self.assertIn('subagent', chat.expand_capability('{"groups":["lab"]}')[0])
+        self.assertIn('subagent', names())
+        self.assertNotIn('delegate', names())
+        chat.tool_groups = ('web', 'github')
+        self.assertNotIn('subagent', names())
+        chat.tool_groups = ('lab',)
+        chat.cfg.tools['enabled'] = False
+        self.assertNotIn('subagent', names())
+        _, state, _ = chat._invoke_subagent_tool({'action': 'start', 'task': 'Inspect'}, autonomy=False)
+        self.assertEqual(state, '被拒绝')
 
     def test_opening_a_group_offers_its_tools_and_keeps_permissions(self):
         result, state, _ = self.chat.expand_capability(json.dumps({'groups': ['web'], 'reason': 'look up'}))
