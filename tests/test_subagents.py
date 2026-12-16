@@ -502,6 +502,8 @@ class ParallelSubagentTests(unittest.TestCase):
         sub_turn = {'n': 0}
         def model(messages, **kwargs):
             if messages and 'background subagent' in messages[0].get('content', ''):
+                run_schema = next(s['function'] for s in kwargs['tools'] if s['function']['name'] == 'run_command')
+                self.assertNotIn('detach', run_schema['parameters']['properties'])
                 sub_turn['n'] += 1
                 if sub_turn['n'] == 1:
                     return _tool_msg([

@@ -176,14 +176,15 @@ class HostCommandExecutionTests(unittest.TestCase):
 
     def _app_command(self):
         ready = self.root / 'app-ready'
-        writer = self.root / 'app.py'
+        writer = self.root / 'app with spaces.py'
         writer.write_text(
             f'import os, time\nfrom pathlib import Path\n'
             f'Path({str(ready)!r}).write_text(str(os.getpid()), encoding="ascii")\n'
             'time.sleep(60)\n', encoding='utf-8')
         marker = str(ready).replace("'", "''")
+        script = str(writer).replace("'", "''")
         return ready, (
-            f'Start-Process -FilePath "{sys.executable}" -ArgumentList "{writer}" -WindowStyle Hidden; '
+            f"Start-Process -FilePath '{sys.executable}' -ArgumentList '\"{script}\"' -WindowStyle Hidden; "
             f"while (!(Test-Path -LiteralPath '{marker}') -or "
             f"(Get-Item -LiteralPath '{marker}').Length -eq 0) {{ Start-Sleep -Milliseconds 20 }}"
         )
@@ -392,6 +393,67 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         jobs.start.assert_called_once()
         self.assertTrue(jobs.start.call_args.kwargs['detach'])
+
+    def test_subagent_cannot_detach_a_process(self):
+        from veil.tools.tool_access import subagent_scope
+
+        with subagent_scope('sub-test'), patch('veil.tools.host_execution.run_host_command') as run:
+            for background in (False, True):
+                text, state, _ = invoke_run_command(
+                    self.root, {'command': 'echo ok', 'detach': True, 'background': background}, jobs=Mock())
+                self.assertEqual(state, '被拒绝')
+                self.assertIn('parent task', text)
+        run.assert_not_called()
+
+    def test_background_handoff_and_stop_agree_and_restart_does_not_claim_a_stop(self):
+        from veil.tools.host_jobs import ActiveJob, HostJobs
+
+        notices = SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None)
+        jobs = HostJobs(notices)
+        jobs.root.mkdir()
+        job = 'host-' + 'a' * 16
+        data = {'job_id': job, 'execution_task_id': 'test', 'status': 'running'}
+        active = jobs.active[job] = ActiveJob()
+        jobs._save(data)
+        release = Mock(return_value=True)
+
+        def stop():
+            return json.loads(jobs.control({'action': 'stop', 'job_id': job}, owner=True)[0])
+
+        self.assertEqual(stop()['status'], 'stopping')
+        self.assertEqual(jobs._detach_handoff(data, active, release), 'stopped')
+        release.assert_not_called()
+        active.cancel.clear()
+        self.assertEqual(jobs._detach_handoff(data, active, release), 'released')
+        self.assertEqual(stop()['stop_outcome'], 'app_already_detached')
+        self.assertFalse(active.cancel.is_set())
+        self.assertFalse(jobs.stop_all())
+        restarted = HostJobs(notices)
+        record = restarted.snapshot()[0]
+        self.assertEqual(record['status'], 'unknown')
+        self.assertIn('Check the app', record['error'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows app launch')
+    def test_background_app_handoff_leaves_app_running_and_reports_late_stop(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.tool_access import execution_task
+
+        ready, command = self._app_command()
+        jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
+        try:
+            with execution_task('test'):
+                job = json.loads(jobs.start(command, self.root, 8, None, detach=True))['job_id']
+            active = jobs.active.get(job)
+            if active:
+                self.assertTrue(active.done.wait(12), 'background launcher did not finish')
+            row = jobs.snapshot()[0]
+            self.assertEqual(row['status'], 'done', row)
+            self.assertEqual(row['detach_state'], 'released')
+            stop, _, _ = jobs.control({'action': 'stop', 'job_id': job}, owner=True)
+            self.assertEqual(json.loads(stop)['stop_outcome'], 'app_already_detached')
+            self._assert_child_alive(ready)
+        finally:
+            self._stop_child(ready)
 
     def test_background_runner_uses_the_same_timeout_result(self):
         from veil.tools.host_jobs import HostJobs

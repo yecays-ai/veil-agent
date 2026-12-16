@@ -116,6 +116,13 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     base = permitted_tools(tools.tools if tools else [], host_execution=allow_host)
     allowed = SUBAGENT_READONLY_NAMES if mode == 'readonly' else SUBAGENT_FULL_TOOL_NAMES
     schemas = [schema for schema in base if schema['function']['name'] in allowed]
+    for index, schema in enumerate(schemas):
+        function = schema['function']
+        if function['name'] == 'run_command':
+            parameters = function['parameters']
+            props = {key: prop for key, prop in parameters['properties'].items() if key != 'detach'}
+            schemas[index] = {**schema, 'function': {**function, 'parameters': {**parameters, 'properties': props}}}
+            break
     if allow_host and has_host_jobs:
         schemas.append(SUBAGENT_JOB_STATUS_SCHEMA)
     if mcp_services is not None:

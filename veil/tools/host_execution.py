@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from veil.tools.host_files import HOST_FILE_TOOLS, resolve_host_path
 from veil.tools.host_output import (DEFAULT_MAX_RESULT_BYTES, _decode_host_bytes, _drain_stream,
                                    format_command_result, pipe_reader_until)
+from veil.tools.tool_access import current_subagent_id
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 HOST_COMMAND_TOOL_NAME = 'run_command'
@@ -36,7 +37,7 @@ HOST_COMMAND_TOOL = SimpleNamespace(
         'Run PowerShell on this Windows host (Python, Node, npm, pip, Git, gh, tests, etc.) under the '
         'current user environment. Returns exit code and output. background=true returns a job with no '
         'timer unless supplied. detach=true lets an app/service started by the command '
-        'keep running after success; redirect app logs to a file if needed.'
+        'keep running after success, outside job stop controls; redirect app logs to a file if needed.'
     ),
     inputSchema={
         'type': 'object',
@@ -371,7 +372,8 @@ def _group_exited(pid):
 
 
 def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_stop=None, env=None,
-                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None, detach=False):
+                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None, detach=False,
+                     detach_handoff=None):
     """Run a host shell command; clean managed children on timeout/stop and normal exit.
 
     `detach=True` leaves children started by the command alive when it finishes normally. The job
@@ -451,9 +453,18 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
             if detach and exited:
                 if proc.returncode != 0:
                     cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
-                elif job is not None and not job.release_children():
-                    read_error = 'Could not release the app from the Windows job; the process tree was stopped.'
-                    cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
+                else:
+                    release = job.release_children if job is not None else lambda: True
+                    try:
+                        outcome = detach_handoff(release) if detach_handoff else ('released' if release() else 'failed')
+                    except OSError as exc:
+                        outcome = 'failed'
+                        read_error = f'Could not save the app handoff: {exc}'
+                    if outcome != 'released':
+                        stopped = outcome == 'stopped'
+                        if not stopped and not read_error:
+                            read_error = 'Could not release the app from the Windows job.'
+                        cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
                 job = None
                 break
             time.sleep(0.05)
@@ -515,6 +526,8 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     detach = args.get('detach', False)
     if type(detach) is not bool:
         return 'detach must be boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    if detach and current_subagent_id():
+        return 'Only the owner task can leave an app running. Ask the parent task to launch it.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if background:
         try:
             return jobs.start(command, cwd, timeout, should_stop, detach=detach), '成功', 'host job submitted'
