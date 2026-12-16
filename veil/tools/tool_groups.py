@@ -38,7 +38,7 @@ GROUP_TOOL_NAMES = {
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'append_file', 'create_directory', 'lab_file_digest',
                       'open_lab_game', 'preview_lab_page', 'move_lab_file', 'grant_append',
-                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files', 'subagent'}),
+                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files', 'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -73,7 +73,7 @@ GROUP_SUMMARIES = {
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
     'lab': 'workspace: append, create folders, fingerprint, preview, play, '
-           'browsing, moving and inspecting files, starting parallel subagents',
+           'browsing, moving and inspecting files, starting parallel subagents, building and managing local MCP tools',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.

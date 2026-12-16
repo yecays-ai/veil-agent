@@ -385,6 +385,15 @@ def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_
     return worker
 
 
+def local_script(service):
+    """Self-written scripts travel with role data. Leave other stdio commands untouched."""
+    sid = service['id']
+    script = f'workspace/mcp-local/{sid}.py'
+    if (sid.startswith('self_') and service.get('command') == 'python'
+            and service.get('args') == ['-u', script] and not service.get('cwd')):
+        return script
+
+
 class MCPServices:
     def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None):
         self.cfg = cfg
@@ -486,6 +495,9 @@ class MCPServices:
         """Record an MCP error while keeping the original occurrence timestamp."""
         if not overwrite and service_id in self.errors:
             return
+        if any(row['id'] == service_id and local_script(row) for row in self.config['services']):
+            message = ('Local MCP disconnected. Retry with mcp_status.' if service_id in self.failed
+                       else 'Local MCP failure. Check the script and retry.')
         text = str(message)[:300]
         if self.errors.get(service_id) != text or service_id not in self.error_times:
             self.error_times[service_id] = datetime.now().astimezone().isoformat(timespec='seconds')
@@ -580,6 +592,19 @@ class MCPServices:
                     self.retiring.pop(key, None)
         return self.view()
 
+    def connect_local(self, updated, row, worker, revision, stop):
+        """Adopt the tested connection atomically so discovery cannot spawn a second process."""
+        names = [self._usable_name(row, tool) for tool in worker.tools]
+        if not names or not all(names) or len(set(names)) != len(names):
+            raise MCPConfigError('No usable tools or invalid/duplicate schema.')
+        sid = row['id']
+        with self.lock:
+            if stop.is_set() or not worker.thread.is_alive() or sid in self.retiring:
+                raise MCPConfigError('Stopped or service closing. Retry later.')
+            self.save(updated, expected_revision=revision)
+            self.workers[sid] = worker
+        return names
+
     def can_enable(self, service_id):
         with self.lock:
             return self.config['enabled'] and any(
@@ -657,6 +682,8 @@ class MCPServices:
                         self.failed.discard(service['id'])
                     return None
                 self.workers.pop(service['id'], None)
+            if local_script(service):
+                service = {**service, 'command': sys.executable, 'cwd': str(self.path.parent.resolve())}
             worker = _Worker(service, environment=self.managed_env.get(service.get('managed')))
             self.workers[service['id']] = worker
             self._clear_error(service['id'])
@@ -1082,7 +1109,8 @@ class MCPServices:
                 self._record_error(service_id, str(exc))
                 if worker.closing.is_set() or not worker.thread.is_alive():
                     self.failed.add(service_id)
-            return 'MCP 服务调用失败：' + str(exc)[:300], '出错', name
+            detail = 'Local tool failed. Check its arguments or script.' if local_script(service) else str(exc)[:300]
+            return 'MCP 服务调用失败：' + detail, '出错', name
 
     def _attach_garden_capture(self, result, name, capture_floor):
         from veil.chat.attachment_utils import (

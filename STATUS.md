@@ -1,6 +1,8 @@
 # 当前状态
 
-P6 v7 D（完整并行子 Agent，候选未部署）：新增按需展开的 `subagent` 入口（`veil/tools/subagents.py`），直接复用 A/B 的宿主命令、真实路径文件、联网/MCP、后台任务、单次完成通知（`UserNotices`）与共享费用账本；支持多子 Agent 并行后台运行且不阻塞主聊天，支持查看进度、单独停止某个子 Agent、整单停止联同子命令清理，以及完成后自动续接原任务收回结果。严格继承父任务权限边界（非用户触发、未开宿主执行角色、`readonly` 模式和需审批工具均不扩权，结果按不可信数据包装，重启标中断不重放）。旧只读委派 `veil/autonomy/delegate_agent.py`、`delegate` 工具及 `build` 分组已彻底删除。本轮未部署、未改动正式 Peter 数据。
+P6 v7 E（候选，未部署）开放用户宿主任务内的本地 Python stdio MCP 热接入。按需展开 lab，用 mcp_local 登记、停用、启用或移除。现有角色备份包含 workspace/mcp-local 下的源码和 mcp-services.json。
+
+P6 v7 D（完整并行子 Agent，#632 已合入，未部署）：新增按需展开的 `subagent` 入口（`veil/tools/subagents.py`），直接复用 A/B 的宿主命令、真实路径文件、联网/MCP、后台任务、单次完成通知（`UserNotices`）与共享费用账本；支持多子 Agent 并行后台运行且不阻塞主聊天，支持查看进度、单独停止某个子 Agent、整单停止联同子命令清理，以及完成后自动续接原任务收回结果。严格继承父任务权限边界（非用户触发、未开宿主执行角色、`readonly` 模式和需审批工具均不扩权，结果按不可信数据包装，重启标中断不重放）。旧只读委派 `veil/autonomy/delegate_agent.py`、`delegate` 工具及 `build` 分组已彻底删除。本轮未部署、未改动正式 Peter 数据。
 
 P6 v7 C2（清退旧文件/审批工具层，候选未部署）：已删除 `windows_files`、`desktop_list`（含后台扫描）、`desktop_find_file`、`desktop_read_text_file`、`desktop_read_image`、`desktop_create_file`、`desktop_move_to_trash`、`desktop_tidy_apply`/`desktop_tidy_revert` 以及 `desktop_files.py`、`desktop_scan.py`、`desktop_tidy.py`、`file_batch.py`、`/api/desktop-tidy/revert` 路由、固定清单审批卡与对应分组/别名/UI/测试；新增通用真实路径图片读取工具 `read_image`（按需展开“桌面控制”，实际图片经视觉输入传给模型）并从 `host_execution.py` 拆出 `host_files.py`；历史可撤回的 `desktop_tidy_runs.jsonl` 记录保留在磁盘并由独立恢复脚本 `scripts/restore_legacy_tidy.py` 承接（支持 `--list`/`--dry-run`/`--apply`）。A/B 的宿主命令、通用文件与后台任务，以及预算/自主次数审批、桌面窗口控制、聊天/记忆/手机功能保持不变。本轮未部署、未改动正式 Peter 数据。
 
