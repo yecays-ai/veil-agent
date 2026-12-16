@@ -304,9 +304,6 @@ class ToolTurn:
             self.take_steer(steered)
         self.offered = (None if step >= self.max_steps - 1 or autonomy_limit_reached or self.continuation_prefix or self.text_only_recovery
                    else chat.tool_schemas())
-        if not self.autonomy and step == self.max_steps - 1 and self.summaries and not self.continuation_prefix:
-            self.loop_messages.append({'role': 'system', 'content':
-                'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.'})
         return True
 
     def _request_step(self, step):
@@ -505,6 +502,8 @@ class ToolTurn:
                 return True
         chat.tool_stop_reason = '模型回复达到输出上限，结果不完整。'
         if not self.autonomy:
+            chat.investigation.interrupt('output_limit', self.request_id, self.checkpoint_resuming)
+            self.checkpoint_interrupted = True
             chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
         else:
             chat.output(chat.tool_stop_reason)
@@ -682,6 +681,9 @@ class ToolTurn:
         try:
             assistant_record = message.model_dump(exclude_none=True)
             copy_reasoning(assistant_record, message, reasoning_field_for(chat.cfg.provider))
+            if not self.autonomy and step + 1 == self.max_steps - 1:
+                self.loop_messages.append({'role': 'system', 'content':
+                    'Tool steps are finished. Reply with confirmed results and say what is unfinished. No more tools.'})
             self.loop_messages.append(assistant_record)
             next_offered = (None if step + 1 == self.max_steps - 1
                             else chat.tool_schemas())
