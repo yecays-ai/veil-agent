@@ -480,6 +480,55 @@ class ParallelSubagentTests(unittest.TestCase):
         _wait(lambda: subs._record(sub_id)['status'] == 'failed')
         self.assertIn('budget', subs._record(sub_id)['error'].lower())
 
+    def test_explicit_relative_working_directory_uses_the_subagent_project(self):
+        cfg, store = _make_role(self.root, host_execution=True)
+        files = FilesystemTools(self.root, cfg, store)
+        budget = Budget(store)
+        project = self.root / 'cwd-project'
+        (project / 'src').mkdir(parents=True)
+        probe = self.root / 'cwd_probe.py'
+        probe.write_text('import os, sys\nfrom pathlib import Path\n'
+                         'Path(sys.argv[1]).write_text(os.getcwd(), encoding="utf-8")\n', encoding='utf-8')
+        markers = {name: self.root / f'{name}.cwd' for name in ('default', 'dot', 'src', 'absolute')}
+        quote = lambda value: f'"{value}"'
+        def command(marker):
+            if os.name == 'nt':
+                return f'& {quote(sys.executable)} {quote(probe)} {quote(marker)}'
+            return f'{quote(sys.executable)} {quote(probe)} {quote(marker)}'
+
+        sub_turn = {'n': 0}
+        def model(messages, **kwargs):
+            if messages and 'background subagent' in messages[0].get('content', ''):
+                sub_turn['n'] += 1
+                if sub_turn['n'] == 1:
+                    return _tool_msg([
+                        _call('run_command', {'command': command(markers['default']), 'timeout': 30}, 'c1'),
+                        _call('run_command', {'command': command(markers['dot']), 'cwd': '.', 'timeout': 30}, 'c2'),
+                        _call('run_command', {'command': command(markers['src']), 'cwd': 'src', 'timeout': 30}, 'c3'),
+                        _call('run_command', {'command': command(markers['absolute']), 'cwd': str(project), 'timeout': 30}, 'c4'),
+                    ]), 80, 20, 0
+                return _text_msg('Working directories checked.'), 40, 10, 0
+            if not any(msg.get('role') == 'tool' for msg in messages):
+                return _tool_msg([_call('subagent', {'action': 'start', 'label': 'cwd',
+                                                    'cwd': str(project), 'task': 'Check working directories.'}, 'm1')]), 60, 15, 0
+            return _text_msg('Started.'), 40, 10, 0
+
+        chat = Chat(cfg, store, budget, model, tools=files, output=lambda *_: None)
+        subs = chat.user_notices.subagents
+        try:
+            chat.expand_capability('{"groups":["lab"]}')
+            chat.send('Check the subagent working directory.')
+            _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'done')
+            for name in markers:
+                self.assertTrue(markers[name].is_file(), name)
+            self.assertEqual(Path(markers['default'].read_text(encoding='utf-8')).resolve(), project.resolve())
+            self.assertEqual(Path(markers['dot'].read_text(encoding='utf-8')).resolve(), project.resolve())
+            self.assertEqual(Path(markers['src'].read_text(encoding='utf-8')).resolve(), (project / 'src').resolve())
+            self.assertEqual(Path(markers['absolute'].read_text(encoding='utf-8')).resolve(), project.resolve())
+        finally:
+            subs.stop_all()
+            _wait(lambda: not subs.active)
+
     def test_readonly_does_not_take_third_party_mcp_hints_as_permission(self):
         known, unknown = 'mcp__github__github_read', 'mcp__third_party__unknown'
         mcp = Mock()

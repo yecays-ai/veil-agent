@@ -32,9 +32,10 @@ MAX_CAPTURE_BYTES = 2 * 1024 * 1024
 HOST_COMMAND_TOOL = SimpleNamespace(
     name=HOST_COMMAND_TOOL_NAME,
     description=(
-        'Run a PowerShell command directly on this Windows host (Python, Node, npm, pip, '
-        'Git, gh, tests, etc.) under the current user environment. Supports working directory '
-        'and timeout; returns exit code and output. For long runs set background=true, then use long_task_status.'
+        'Run PowerShell on this Windows host (Python, Node, npm, pip, Git, gh, tests, etc.) under the '
+        'current user environment. Returns exit code and output. background=true returns a job; timeout '
+        'still applies (default 120s, max 600s). detach=true lets an app/service started by the command '
+        'keep running after it returns.'
     ),
     inputSchema={
         'type': 'object',
@@ -42,7 +43,8 @@ HOST_COMMAND_TOOL = SimpleNamespace(
             'background': {'type': 'boolean', 'description': 'Return a job ID without waiting.'},
             'command': {'type': 'string', 'description': 'PowerShell command or script to run.'},
             'cwd': {'type': 'string', 'description': 'Working directory (absolute path or relative to workspace). Defaults to workspace.'},
-            'timeout': {'type': 'integer', 'minimum': 1, 'maximum': MAX_COMMAND_TIMEOUT, 'description': 'Timeout in seconds (default 120, max 600).'},
+            'detach': {'type': 'boolean', 'description': 'Let child processes survive after a normal return (e.g. Start-Process an app or service). Timeout and stop still terminate the whole tree. Default false.'},
+            'timeout': {'type': 'integer', 'minimum': 1, 'maximum': MAX_COMMAND_TIMEOUT, 'description': 'Seconds (default 120, max 600); applies to foreground and background runs.'},
         },
         'required': ['command'],
         'additionalProperties': False,
@@ -115,7 +117,7 @@ if os.name == 'nt':
 
 
 class _WinJobObject:
-    """Windows Job Object that guarantees killing the entire child process tree."""
+    """Windows Job Object for process-tree cleanup; kill-on-close is opt-in."""
 
     _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
@@ -126,7 +128,7 @@ class _WinJobObject:
         self.assigned = False
 
     @classmethod
-    def create(cls):
+    def create(cls, *, kill_on_close=True):
         if os.name != 'nt':
             return None
         kernel32 = ctypes.windll.kernel32
@@ -138,7 +140,8 @@ class _WinJobObject:
         if not handle:
             return None
         info = _WinJobExtendedLimit()
-        info.BasicLimitInformation.LimitFlags = cls._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if kill_on_close:
+            info.BasicLimitInformation.LimitFlags = cls._JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         ok = kernel32.SetInformationJobObject(
             handle, cls._JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
             ctypes.byref(info), ctypes.sizeof(info),
@@ -270,12 +273,12 @@ class _LaunchUncertain(OSError):
     pass
 
 
-def start_host_process(command, *, cwd, env=None, platform=None):
+def start_host_process(command, *, cwd, env=None, platform=None, detach=False):
     """Launch a host shell command attached to a process-tree handle (reusable by B)."""
     windows = (os.name == 'nt') if platform is None else platform == 'nt'
     argv = build_shell_command(command, platform=platform, wait_for_job=windows)
     kwargs = host_process_kwargs(cwd=cwd, env=env, platform=platform)
-    job = _WinJobObject.create() if windows else None
+    job = _WinJobObject.create(kill_on_close=not detach) if windows else None
     if windows and job is None:
         raise OSError('Could not create the Windows process job; the command was not run.')
     if job is not None:
@@ -359,8 +362,12 @@ def _group_exited(pid):
 
 
 def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_stop=None, env=None,
-                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None):
-    """Run a host shell command synchronously and clean up its full process tree on timeout or stop."""
+                     max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None, detach=False):
+    """Run a host shell command; clean managed children on timeout/stop and normal exit.
+
+    `detach=True` leaves children started by the command alive when it finishes normally. The job
+    handle is closed without termination; timeout and stop still terminate the full job tree.
+    """
     started = time.monotonic()
     resolved_cwd = Path(os.path.abspath(str(cwd)))
     if not resolved_cwd.exists():
@@ -378,7 +385,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
             command=command, cwd=str(resolved_cwd), exit_code=None, stopped=True,
         )
     try:
-        proc, job = start_host_process(command, cwd=resolved_cwd, env=env, platform=platform)
+        proc, job = start_host_process(command, cwd=resolved_cwd, env=env, platform=platform, detach=detach)
     except (OSError, ValueError) as exc:
         return HostCommandResult(
             command=command, cwd=str(resolved_cwd), exit_code=None,
@@ -399,6 +406,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
     stopped = False
     cleanup_confirmed = True
     deadline = started + max(0.1, float(timeout))
+    detach_exit_at = None
     try:
         try:
             for args in streams:
@@ -411,8 +419,28 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         while read_error is None:
             exited = proc.poll() is not None
             if exited and job is not None:
-                cleanup_confirmed = job.terminate()
-                job = None
+                if detach:
+                    job.close()
+                    job = None
+                else:
+                    cleanup_confirmed = job.terminate()
+                    job = None
+            if exited and detach:
+                if detach_exit_at is None:
+                    detach_exit_at = time.monotonic()
+                if not any(reader.is_alive() for reader in readers):
+                    break
+                if time.monotonic() - detach_exit_at >= 0.25:
+                    # A deliberately detached process may inherit the shell's output handles.
+                    # Stop waiting for its EOF and return what the shell itself wrote.
+                    for stream, _, _ in streams:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                    break
+                time.sleep(0.02)
+                continue
             if exited and not any(reader.is_alive() for reader in readers):
                 break
             if should_stop and should_stop():
@@ -456,7 +484,7 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     """Execute the `run_command` tool directly with no approval gate."""
     if not isinstance(args, dict):
         return 'run_command expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
-    unknown = set(args) - {'command', 'cwd', 'timeout', 'background'}
+    unknown = set(args) - {'command', 'cwd', 'timeout', 'background', 'detach'}
     if unknown:
         return f'Unknown run_command argument(s): {", ".join(sorted(unknown))}.', '被拒绝', HOST_COMMAND_TOOL_NAME
     command = args.get('command')
@@ -476,12 +504,15 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     background = args.get('background', False)
     if type(background) is not bool or (background and jobs is None):
         return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
+    detach = args.get('detach', False)
+    if type(detach) is not bool:
+        return 'detach must be boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if background:
         try:
-            return jobs.start(command, cwd, timeout, should_stop), '成功', 'host job submitted'
+            return jobs.start(command, cwd, timeout, should_stop, detach=detach), '成功', 'host job submitted'
         except (OSError, ValueError) as exc:
             return str(exc), '被拒绝', HOST_COMMAND_TOOL_NAME
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME
-    result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop)
+    result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop, detach=detach)
     text, state = format_command_result(result, max_result_bytes=max_result_bytes)
     return text, state if result.started else '被拒绝', summary

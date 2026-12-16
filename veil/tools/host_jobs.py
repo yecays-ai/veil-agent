@@ -85,7 +85,7 @@ class HostJobs:
             ids = ', '.join(self.active)
         return f'Active host jobs: {ids}. Use long_task_status; completion will arrive automatically.' if ids else ''
 
-    def start(self, command, cwd, timeout, should_stop):
+    def start(self, command, cwd, timeout, should_stop, *, detach=False):
         task = current_execution_task()
         if not task:
             raise ValueError('Background execution needs an active owner chat task.')
@@ -110,7 +110,8 @@ class HostJobs:
             if not sub_id and (work := current_host_work()) and work.valid(self.root.parent.name):
                 self.resumable[job] = (task, work)
             thread = threading.Thread(target=self._run,
-                                      args=(dict(data), command, cwd, timeout, active, should_stop if sub_id else None),
+                                      args=(dict(data), command, cwd, timeout, active,
+                                            should_stop if sub_id else None, detach),
                                       daemon=True, name=job)
             try:
                 thread.start()
@@ -123,7 +124,7 @@ class HostJobs:
                 raise ValueError('The background worker did not start.') from exc
         return json.dumps({'job_id': job, 'status': 'submitted', 'cwd': str(cwd)})
 
-    def _run(self, data, command, cwd, timeout, active, should_stop):
+    def _run(self, data, command, cwd, timeout, active, should_stop, detach=False):
         job = data['job_id']
         try:
             with self._log(job, 'stdout').open('xb') as out, self._log(job, 'stderr').open('xb') as err:
@@ -143,7 +144,7 @@ class HostJobs:
                 result = run_host_command(
                     command, cwd=cwd, timeout=timeout,
                     should_stop=lambda: active.cancel.is_set() or bool(should_stop and should_stop()),
-                    output_chunk=capture,
+                    output_chunk=capture, detach=detach,
                 )
             if result.error:
                 status = 'unknown' if result.started else 'launch_failed'

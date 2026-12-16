@@ -124,7 +124,8 @@ tool_groups = ["web", "github"]
         self.assertIn('subagent', names())
         self.assertNotIn('delegate', names())
         chat.tool_groups = ('web', 'github')
-        self.assertNotIn('subagent', names())
+        # Discovery no longer depends on the Lab group existing in role config.
+        self.assertIn('subagent', names())
         chat.tool_groups = ('lab',)
         chat.cfg.tools['enabled'] = False
         self.assertNotIn('subagent', names())

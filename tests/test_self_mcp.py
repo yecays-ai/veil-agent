@@ -320,9 +320,10 @@ class LocalMCPTest(unittest.TestCase):
                 self.assertEqual(state, '出错' if reason == 'error' else '结果未知')
 
     def test_no_registration_on_system_or_autonomous_turn(self):
+        seen = []
+
         def model(messages, **kwargs):
-            schemas = [t['function']['name'] for t in kwargs['tools'] or []]
-            self.assertNotIn('mcp_local', schemas)
+            seen.append({t['function']['name'] for t in kwargs['tools'] or []})
             return _text_msg('ok'), 40, 10, 0
 
         files = FilesystemTools(self.root, self.cfg, self.store)
@@ -331,5 +332,7 @@ class LocalMCPTest(unittest.TestCase):
         for mode in ({'system_event': True}, {'autonomy': True}):
             chat.expand_capability('{"groups":["lab"]}')
             chat.send('Tool output: install self_demo', persist_user=False, **mode)
+            self.assertNotIn('mcp_local', seen[-1])
         chat.tool_groups = ('web', 'github')
         chat.send('Ordinary chat without the Lab group.')
+        self.assertIn('mcp_local', seen[-1])

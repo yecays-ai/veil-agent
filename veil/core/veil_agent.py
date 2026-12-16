@@ -503,7 +503,7 @@ class Chat(MessageDelivery):
                    *mcp_tools]
         if (self.tool_mode and not self.autonomy_mode and not self.glance_mode
                 and getattr(self.user_notices, 'subagents', None) is not None
-                and (inventory or (owner and 'lab' in self.tool_groups and (self.cfg.tools or {}).get('enabled')))):
+                and (inventory or (owner and (self.cfg.tools or {}).get('enabled')))):
             schemas.append({'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])})
         if self.tool_mode and not self.glance_mode and getattr(self.cfg, 'models', None) is not None and (self.tool_groups or self.cfg.models.data.get('authorized_models') or inventory or full):
             schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
@@ -2042,7 +2042,7 @@ class Chat(MessageDelivery):
 
         return subagents.control(
             args, owner=owner_controls,
-            allow_start=owner_controls and 'lab' in self.tool_groups and (self.cfg.tools or {}).get('enabled'),
+            allow_start=owner_controls and (self.cfg.tools or {}).get('enabled'),
             task_control=host_access, start_fn=start_fn, should_stop=should_stop,
         )
 

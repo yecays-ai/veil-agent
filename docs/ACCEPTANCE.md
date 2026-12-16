@@ -2,6 +2,8 @@
 
 P6 v7 E 待 F 与 Lan 验收。只说一句想长期使用的功能，看 Peter 能否自行查资料、写服务、试跑、热接入并立即调用。重启和还原备份后再用一次，停用或移除后核对工具和进程退出。移除保留本地源码。 Windows 回归已覆盖关闭宿主执行后隐藏工具并停止自建直连进程，以及写入后超时或中止仍记录结果未知；真实模型验收仍待 F。
 
+P6 v7 宿主修复候选（未部署，待 Lan 验收）：`run_command` 的 `detach=true` 让有意启动的应用/服务在命令正常返回后继续运行；默认受管命令仍清理遗留子进程，超时和停止仍清理整棵进程树。子 Agent 的 `cwd=.`、`cwd=src` 等相对路径按子 Agent 的项目目录解析。`subagent` 与 `mcp_local` 不再依赖角色配置里写有 `lab` 才能被发现，仍只对当前用户任务和启用了相应宿主/工具开关的角色开放；系统事件和自主唤醒不获得宿主执行。工具说明写明前后台超时（默认 120 秒、最大 600 秒）与子 Agent 600 秒上限。待用真实 Peter 聊天验证显式开应用/服务、默认受管清理、停止/超时清理与带相对 `cwd` 的子 Agent。
+
 P6 v7 D 已合入 #632（未部署）：已在隔离目录 + 真实 `web_agent` HTTP 入口（`/api/send`、`/api/events`）+ 真实 `deepseek-chat` 模型完成端到端验收：同一轮同时派两个并行子 Agent（`research` 查资料 + `fix-proj` 修复 workspace 外真实 Windows 测试项目）；中途发消息 Peter 立即正常回复且两子任务继续运行未暂停或重跑；停掉 `research` 后其进程树立即终止且不授予续跑权限，`fix-proj` 照常完成 `unittest` 失败→改代码→重跑 `exit_code: 0`（零审批），完成后自动唤醒主对话收回实际测试结果并汇报；验证自主触发/系统事件不可启动子 Agent、`host_execution=false` 角色与 `mode=readonly` 均不可扩权；用量记入共享账本，重启标中断不重放，旧 `delegate_agent.py` 与 `delegate` 工具已彻底删除。待 Lan 亲自体验验收并决定部署。
 
 P6 v7 C2 候选（未部署）：旧 `windows_files`、`desktop_list`/扫描、`desktop_tidy_*`、`desktop_create_file`、`desktop_read_*`、`desktop_move_to_trash`、`desktop_files` 分组及 `/api/desktop-tidy/revert` 固定清单审批与 UI 已彻底清退；新增通用宿主看图工具 `read_image`（按需展开“桌面控制”后，把本地图片送入模型视觉输入）并保留历史 `desktop_tidy_runs.jsonl` 独立恢复脚本 `scripts/restore_legacy_tidy.py`。待 Lan 体验验收：首轮工具清单无旧文件/审批入口；普通目录读、改、删、整理与恢复全程无逐文件审批卡；发图/让 Peter 看本地图片能真正看见画面内容；预算、自主次数审批和手机通知照常；A/B 后台任务无回归。
@@ -14,7 +16,7 @@ P6 v7 B 候选：Windows 产品聊天入口、真实子进程和临时项目验�
 
 P6 v7 交付单 A（宿主执行核心，本地候选，未部署）：已在隔离数据 + 真实 `web_agent` 聊天入口 + 真实 `deepseek-chat` 完成盲测（workspace 外真实 Windows Git 仓库读文件→跑原测试非零报错→修改代码→重跑全绿→核对 `git diff` 留盘；workspace 外中文临时目录列/读/写/改/删全程 0 审批；聊天 `/api/stop` 与超时均结束整棵子进程树且标记文件不再增长）。宿主命令仅由启用宿主执行的角色在用户聊天回合使用；系统事件、自主唤醒和旧只读委派不继承宿主访问。
 请求回复只在续接已绑定的用户任务时恢复宿主权限；重新生成只重写回复，不重跑宿主操作。
-原生文件工具仍保护 VEIL 数据目录；宿主 PowerShell 使用当前用户身份，不是目录沙箱。
+原生文件工具仍保护 VEIL 数据目录；这是文件工具的防误触，不是 OS 隔离。宿主 PowerShell 使用当前 Windows 用户身份，可直接访问该目录；是否让无用户交办的自主唤醒获得宿主执行仍由 Lan 决定。
 待 Lan 亲自在真实聊天体验验收：在任意本机项目目录直接让 Peter 查改代码、跑测试并核对无逐文件审批弹窗；旧 `windows_files`/审批链已由 C2 清退；旧工作台/Lab 执行/maintenance 已由 C1 清退，Lab 预览/小游戏入口保留。
 
 P6-2 / P6-3 v5 的旧扫描与固定清单整理条目已由 v7 A/B/C1/C2 取代，历史内容见 Git。
