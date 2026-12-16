@@ -821,19 +821,32 @@ class G202ModelRoutingTests(unittest.TestCase):
             200, json=_completion_json('fake-primary', 'Finished.'))})
         _, store, budget, chat, _ = self._make_chat(harness)
         wake_id = 'wake-original'
-        with chat.background_turn(wake_id):
-            chat.model_router.save_paused_task(
-                chat, role='autonomy', autonomy=True, request_id='original-request',
-                goal='Finish the note', input_text='Finish the note', completed_results=[],
-                failure_reason='retry after cooldown',
-            )
+        item = chat.pending_approvals.add('Wake grant', kind='budget', amount_cny='1',
+                                          target={'activity': 'autonomy'})
+        chat.pending_approvals.decide(item['id'], 'approved')
+        grant = chat.pending_approvals.take_next_autonomy_budget_grant(lambda: False, wake_id=wake_id)
+        self.assertEqual(grant, 1)
+        with chat.background_turn(wake_id), budget.autonomous(chat.cfg.id, daily=Decimal('0.01'), wake_id=wake_id):
+            reserve = budget.reserve_amount(chat.cfg.id, 'fake-primary', Decimal('0.01'), 'test')
+            budget.settle_estimate(reserve, 'test')
+            chat.autonomy_run_budget = Decimal('0.05')
+            with budget.granted(grant):
+                chat.model_router.save_paused_task(
+                    chat, role='autonomy', autonomy=True, request_id='original-request',
+                    goal='Finish the note', input_text='Finish the note', completed_results=[],
+                    failure_reason='retry after cooldown',
+                )
+        chat.autonomy_run_budget = None
         task = chat.model_router.paused_task()
+        self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             settings_notices.paused_task_due(chat, task, lambda *_: None)
         self.assertEqual(len(harness.calls), 1)
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
-        self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), 0)
+        self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
+        self.assertEqual(budget.current_grant(), 0)
+        self.assertIsNone(chat.autonomy_run_budget)
 
     def test_recalled_message_is_not_resent_when_model_recovers(self):
         from veil.core.veil_agent import ActivityState

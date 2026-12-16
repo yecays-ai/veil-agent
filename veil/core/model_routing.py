@@ -978,6 +978,10 @@ class ModelRouter:
                 'role': role,
                 'autonomy': bool(autonomy),
                 'autonomy_run_id': getattr(chat, 'autonomy_run_id', None) if autonomy else None,
+                'autonomy_base_budget': (
+                    str(max(Decimal(0), chat.autonomy_run_budget - chat.budget.current_grant()))
+                    if autonomy and getattr(chat, 'autonomy_run_budget', None) is not None else None
+                ),
                 'request_id': str(request_id or ''),
                 'task_id': str(task_id or ''),
                 'goal': str(goal or '')[:500],

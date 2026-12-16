@@ -883,13 +883,21 @@ def paused_task_due(chat, task, output, *, runner=None):
                     run_id, on_message=output, gate=runner.hub.cond if runner else None,
                     is_composing=runner.hub.is_user_composing if runner else None,
                     should_yield=runner.should_yield if runner else None):
-                with chat.budget.autonomous(chat.cfg.id, wake_id=run_id):
-                    chat.send(
-                        task.get('input_text') or task.get('goal') or 'continue',
-                        autonomy=True, persist_user=False,
-                        retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                        extra_context=extra,
-                    )
+                pending = getattr(chat, 'pending_approvals', None)
+                grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
+                old_cap = getattr(chat, 'autonomy_run_budget', None)
+                base_cap = task.get('autonomy_base_budget')
+                try:
+                    with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
+                        chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
+                        chat.send(
+                            task.get('input_text') or task.get('goal') or 'continue',
+                            autonomy=True, persist_user=False,
+                            retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                            extra_context=extra,
+                        )
+                finally:
+                    chat.autonomy_run_budget = old_cap
                 attempts = [row for row in chat.last_tool_summaries
                             if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
                 if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:

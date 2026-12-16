@@ -252,8 +252,11 @@ class Budget:
         finally:
             self.local.grant = previous
 
+    def current_grant(self):
+        return getattr(self.local, 'grant', Decimal(0))
+
     def daily_limit(self):
-        return self.daily + self._raised() + getattr(self.local, 'grant', Decimal(0))
+        return self.daily + self._raised() + self.current_grant()
 
     def monthly_limit(self):
         return self.monthly + self._raised()
@@ -291,6 +294,7 @@ class Budget:
                     and row.get('wake_id') == wake_id and row.get('character') == character}
         return any(row.get('type') == 'dispatch' and row['id'] in requests for row in rows)
 
+    @synchronized
     def wake_cost(self, character, wake_id):
         rows = self.store.read_incremental('costs.jsonl')
         attempts = {row['id']: Decimal(row['amount']) for row in rows

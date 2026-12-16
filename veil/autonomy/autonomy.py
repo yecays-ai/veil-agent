@@ -638,6 +638,11 @@ class AutonomyController:
         if any(row.get('started_at') == active['started_at'] for row in self.rows):
             self.active_path.unlink(missing_ok=True)
             return
+        pending = getattr(self.chat, 'pending_approvals', None)
+        wake_id = active['started_at']
+        if (pending is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id)
+                and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id)):
+            pending.release_unsent_autonomy_grant(wake_id)
         projected_tools = {}
         for index, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
             if row.get('autonomy_run_id') != active['started_at']:
@@ -1088,7 +1093,7 @@ class AutonomyController:
         old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
         delivery = ExitStack()
         deferred = []
-        grant_id, grant = None, Decimal(0)
+        grant = Decimal(0)
         budget_exhausted = False
         try:
             deferred = delivery.enter_context(self.chat.background_turn(
@@ -1096,7 +1101,7 @@ class AutonomyController:
                 should_yield=self.should_yield, approval=self._capture_approval))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
-                grant_id, grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield)
+                grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield, wake_id=started_at)
             if grant:
                 delivery.enter_context(self.chat.budget.granted(grant))
             self.chat.autonomy_run_budget = self.activity.wake_budget(
@@ -1180,8 +1185,8 @@ class AutonomyController:
                 record['finished_at'] = now()
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
                 record['cost_cny'] = str(cost)
-                if grant_id and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
-                    pending_approvals.release_unsent_autonomy_grant(grant_id)
+                if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
+                    pending_approvals.release_unsent_autonomy_grant(started_at)
                 # Ticket 152: which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
