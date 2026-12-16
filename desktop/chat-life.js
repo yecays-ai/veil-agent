@@ -128,7 +128,7 @@ const lifeSplitEmoji=text=>{try{return [...new Intl.Segmenter('zh',{granularity:
 function lifeRecentEmoji(){try{const list=JSON.parse(localStorage.getItem('veil-life-recent-emoji')||'[]');return Array.isArray(list)?list.filter(x=>typeof x==='string'&&x).slice(0,16):[]}catch(e){return []}}
 function lifeRememberEmoji(emoji){try{localStorage.setItem('veil-life-recent-emoji',JSON.stringify([emoji,...lifeRecentEmoji().filter(x=>x!==emoji)].slice(0,16)))}catch(e){}}
 function closeMoodPicker(){const open=document.querySelector('.mood-picker');if(open)open.remove();document.removeEventListener('pointerdown',moodPickerOutside,true);document.removeEventListener('keydown',moodPickerKey,true);lifePicker=null;if(lifeRenderDeferred){lifeRenderDeferred=false;renderLife()}}
-function moodPickerOutside(event){const picker=document.querySelector('.mood-picker');if(picker&&!picker.contains(event.target)&&!event.target.closest?.('.mood-slot.lan'))closeMoodPicker()}
+function moodPickerOutside(event){const picker=document.querySelector('.mood-picker');if(picker&&!picker.contains(event.target)&&!event.target.closest?.('.mood-slot[data-person="user"]'))closeMoodPicker()}
 function moodPickerKey(event){if(event.key==='Escape'){event.preventDefault();closeMoodPicker()}}
 async function saveMood(day,emoji,picker){
   const status=picker.querySelector('.mood-picker-status');status.textContent='正在保存…';picker.querySelectorAll('button').forEach(b=>b.disabled=true);

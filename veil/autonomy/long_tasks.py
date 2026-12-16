@@ -102,6 +102,9 @@ class LongTaskStore:
             raise UserError('Long-task state is corrupted and processing stopped. Keep the data folder intact.') from exc
         if not self._valid(value):
             raise UserError('Long-task state is incomplete and processing stopped. Keep the data folder intact.')
+        pending = value['pending_action']
+        if pending and self._legacy_receipt_key(value, pending) in self._legacy_verified_keys():
+            value['pending_action'] = None
         return value
 
     @staticmethod
@@ -414,20 +417,39 @@ class LongTaskStore:
                 return memory_id
         return fallback
 
-    def legacy_replay_refusal(self, name, target):
-        """Read a legacy unknown receipt without restoring its task authority."""
-        normalized = self._normalized_target(target)
-        task = self.read()
-        records = self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl')
-        from itertools import chain
+    @staticmethod
+    def _legacy_receipt_key(record, pending):
+        task_id = record['task_id']
+        return 'legacy-long-task:' + task_id, LongTaskStore._operation_id(task_id, pending)
 
-        for record in chain((task,), records):
-            pending = record and record.get('pending_action')
-            if not pending or pending.get('tool') != name:
-                continue
-            stored = pending.get('normalized_target') or self._normalized_target(pending['target'])
-            if stored and normalized == stored:
-                return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'
+    def _legacy_verified_keys(self):
+        return {(row.get('request_id'), row.get('call_id'))
+                for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
+                if isinstance(row, dict) and row.get('verified_by') == 'user'
+                and str(row.get('request_id') or '').startswith('legacy-long-task:')}
+
+    def legacy_unknown_actions(self):
+        """Project unresolved historical receipts from live and archived tasks."""
+        task = self.read()
+        history = self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl')
+        pending_actions = [(record, record['pending_action']) for record in [task, *history]
+                           if isinstance(record, dict) and record.get('pending_action')]
+        if not pending_actions:
+            return
+        verified = self._legacy_verified_keys()
+        for record, pending in pending_actions:
+            request_id, call_id = self._legacy_receipt_key(record, pending)
+            if (request_id, call_id) not in verified:
+                yield {'request_id': request_id, 'call_id': call_id, 'time': pending['started_at'],
+                       'tool': pending['tool'], 'target': pending['target'],
+                       'target_key': pending.get('normalized_target') or self._normalized_target(pending['target'])}
+
+    def legacy_replay_refusal(self, name, target):
+        """A historical unknown receipt blocks only its operation, not new work."""
+        normalized = self._normalized_target(target)
+        if any(item['tool'] == name and item['target_key'] == normalized
+               for item in self.legacy_unknown_actions()):
+            return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'
         return None
 
     def summary(self):

@@ -462,7 +462,7 @@ class MCPServicesTest(unittest.TestCase):
         self.assertFalse(slow.is_alive())
         self.assertFalse(queued.is_alive())
         self.assertEqual(len(results), 2)
-        self.assertCountEqual([result[1] for result in results], ['结果未知', '出错'])
+        self.assertCountEqual([result[1] for result in results], ['结果未知', '被拒绝'])
 
 
 class MCPSelfHealTest(unittest.TestCase):

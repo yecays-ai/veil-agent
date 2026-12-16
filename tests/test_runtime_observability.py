@@ -142,6 +142,59 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_MEMORY_BODY', json.dumps(row))
         self.assertNotIn('FICTIONAL_KEY', json.dumps(row))
 
+    def test_archived_legacy_unknown_append_can_be_verified_by_owner_http_only(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+
+        tasks = LongTaskStore(self.store, 'fixture')
+        tasks.invoke('long_task_update', {'action': 'create', 'title': 'Before', 'goal': 'Append once'})
+        old = tasks.read()
+        target = self.root / 'journal.txt'
+        target.write_text('already present', encoding='utf-8')
+        old['pending_action'] = {'tool': 'append_file', 'target': str(target),
+                                 'started_at': old['created_at'], 'verified_in_step': 0}
+        tasks.path.write_text(json.dumps(old), encoding='utf-8')
+        pending = json.loads(tasks.status_text())['pending_action']
+        claim = {'action': 'update', 'task_id': old['task_id'],
+                 'resolve_pending': True, 'pending_operation_id': pending['operation_id']}
+        self.assertEqual(tasks.invoke('long_task_update', claim)[1], '被拒绝')
+        tasks.invoke('long_task_update', {'action': 'update', 'task_id': old['task_id'], 'status': 'blocked'})
+        self.assertEqual(tasks.invoke('long_task_update', {
+            'action': 'create', 'title': 'After', 'goal': 'A different task'})[1], '成功')
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store,
+                                   user_notices=UserNotices(self.store.root, 'fixture'),
+                                   budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor)
+        server = start_server(hub, 'fictional', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_address[1]}'
+        def request(path, body=None, token='fictional'):
+            req = Request(origin + path, data=None if body is None else json.dumps(body).encode(),
+                          headers={'X-Token': token, 'Content-Type': 'application/json'})
+            with urlopen(req, timeout=3) as response:
+                return json.load(response)
+
+        guard = InvestigationCheckpoint(self.store, 'fixture', tasks).tool_replay_guard(
+            autonomy=False, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None)
+        args = {'operation': 'append', 'path': str(target), 'content': 'fresh authorised content'}
+        self.assertIn('unknown outcome', guard('write_file', args, 'write_file', True, str(target)))
+        receipts = request('/api/diagnostics/overview')['unverified_actions']
+        self.assertEqual(len(receipts), 1)
+        body = {'request_id': receipts[0]['request_id'], 'call_id': receipts[0]['call_id'],
+                'outcome': 'executed', 'evidence': 'I saw the previous append in the fixture.'}
+        with self.assertRaises(HTTPError):
+            request('/api/diagnostics/verify-tool', body, token='invalid')
+        self.assertTrue(request('/api/diagnostics/verify-tool', body)['ok'])
+        self.assertEqual(request('/api/diagnostics/overview')['unverified_actions'], [])
+        self.assertIsNone(guard('write_file', args, 'write_file', True, str(target)))
+        self.assertEqual(target.read_text(encoding='utf-8'), 'already present')
+        self.assertNotEqual(tasks.read()['task_id'], old['task_id'])
+        with self.assertRaises(HTTPError) as error:
+            request('/api/diagnostics/verify-tool', body)
+        self.assertEqual(error.exception.code, 409)
+
     def test_maintenance_http_handoff_and_tool_verification_survive_restart(self):
         def make_hub():
             hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)

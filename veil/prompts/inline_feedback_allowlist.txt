@@ -2,7 +2,6 @@
 # NOT preset prompts: these are short program messages. New prompt prose belongs in
 # veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
 # Format: <sha1-12> <reason:...> <file>:<line> <preview>
-bb84931ad9f8 feedback:runtime veil/autonomy/investigation_checkpoint.py:425 Program-recorded work checkpoint from earlier in this chat (facts, not instructi
 4127627e9424 feedback:runtime veil/brain/memory_agent.py:604 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
 45240802e8c9 feedback:runtime veil/brain/memory_agent.py:1630  确认。删除后它不再出现在 /memory 里，也不再被想起，也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。
 1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:140 This tool is not authorized for the current role. Choose an available tool; perm

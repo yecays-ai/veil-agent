@@ -534,16 +534,26 @@ class ParallelSubagentTests(unittest.TestCase):
             subs.stop_all()
             _wait(lambda: not subs.active)
 
-    def test_readonly_does_not_take_third_party_mcp_hints_as_permission(self):
-        known, unknown = 'mcp__github__github_read', 'mcp__third_party__unknown'
-        mcp = Mock()
-        mcp.schemas.return_value = [{'function': {'name': name}} for name in (known, unknown)]
-        mcp.permission_for.return_value = 'allow'
-        mcp.needs_checkpoint.return_value = False
-        args = {'host_access': True, 'has_host_jobs': False}
-        for mode, expected in (('full', [known, unknown]), ('readonly', [known])):
-            offered = _build_subagent_tools(None, mcp, mode=mode, **args)
-            self.assertEqual([item['function']['name'] for item in offered], expected)
+    def test_readonly_requires_actual_builtin_adapter_not_a_service_hint(self):
+        from veil.integrations.mcp_services import MCPServices
+        from unittest.mock import patch
+
+        safe = 'mcp__role_xiaohongshu__xiaohongshu'
+        known_id = 'mcp__github__github_read'
+        unknown = 'mcp__third_party__unknown'
+        mcp = MCPServices(self.root / 'readonly-mcp.json')
+        self.addCleanup(mcp.close)
+        mcp.save({'enabled': True, 'services': [
+            {'id': 'role_xiaohongshu', 'builtin': True, 'adapter': 'xiaohongshu', 'enabled': True},
+            {'id': 'github', 'command': 'example', 'args': [], 'permission': 'direct'},
+            {'id': 'third_party', 'command': 'example', 'args': [], 'permission': 'direct'},
+        ]})
+        mcp.register_adapter('xiaohongshu', Mock())
+        with patch.object(mcp, 'schemas', return_value=[{'function': {'name': name}}
+                                                       for name in (safe, known_id, unknown)]):
+            for mode, expected in (('full', [safe, known_id, unknown]), ('readonly', [safe])):
+                offered = _build_subagent_tools(None, mcp, mode=mode, host_access=True, has_host_jobs=False)
+                self.assertEqual([item['function']['name'] for item in offered], expected)
 
     def test_subagent_receives_real_image_bytes_after_read(self):
         import base64

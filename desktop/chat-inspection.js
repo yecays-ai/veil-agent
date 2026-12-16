@@ -422,4 +422,9 @@ function applyIdentity(state){
     if(attr==='text')node.textContent=value;else node.setAttribute(attr,value);
   }
 }
-function semanticRole(value){return ({Lan:'user',lan:'user',Peter:'character',peter:'character',assistant:'character'})[value]||value}
+function semanticRole(value){
+  if(value==='user'||value==='character')return value;
+  if(value===userName())return 'user';
+  if(value===characterName())return 'character';
+  return ({Lan:'user',lan:'user',Peter:'character',peter:'character',assistant:'character'})[value]||value;
+}

@@ -426,8 +426,13 @@ def autonomous_receipt_metadata(tasks, name, target, autonomy):
 
 
 def unresolved_autonomous_actions(store, character, active_run=None):
+    from veil.autonomy.long_tasks import LongTaskStore
+
+    for row in LongTaskStore(store, character).legacy_unknown_actions():
+        yield {**{k: row[k] for k in ('request_id', 'call_id', 'time', 'tool')},
+               'target': safe_tool_activity_detail(row['target'], limit=180)}
     for row, uncertain in autonomous_action_receipts(store, character):
-        if (uncertain and row.get('autonomy_run_id') != active_run and not row.get('task_id')
+        if (uncertain and row.get('autonomy_run_id') != active_run
                 and row.get('request_id') and row.get('call_id')):
             yield {
                 'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
@@ -437,7 +442,7 @@ def unresolved_autonomous_actions(store, character, active_run=None):
 
 
 def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,
-                             active_run=None, verified_by='user'):
+                             active_run=None):
     from veil.core.agent_types import UserError, now as clock
 
     states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
@@ -445,15 +450,27 @@ def verify_autonomous_action(store, character, request_id, call_id, outcome, evi
     if outcome not in states or not evidence:
         raise UserError('请填写目标核实依据，并选择已执行或未执行。')
     with store.mutex:
+        if request_id.startswith('legacy-long-task:'):
+            from veil.autonomy.long_tasks import LongTaskStore
+
+            for row in LongTaskStore(store, character).legacy_unknown_actions():
+                if (row['request_id'], row['call_id']) == (request_id, call_id):
+                    store.append(f'{character}/tools.jsonl', {
+                        'request_id': request_id, 'call_id': call_id, 'tool': row['tool'],
+                        'path': row['target'], 'state': states[outcome], 'time': clock(),
+                        'detail': evidence, 'side_effect': True, 'verified_by': 'user',
+                    })
+                    return True
+            return False
         for row, uncertain in autonomous_action_receipts(store, character):
             if (not uncertain or row.get('autonomy_run_id') == active_run
-                    or row.get('task_id') or row.get('request_id') != request_id
+                    or row.get('request_id') != request_id
                     or row.get('call_id') != call_id):
                 continue
             # This is a user observation of a past receipt, with no invocation or new approval.
             store.append(f'{character}/tools.jsonl', {
                 **row, 'state': states[outcome], 'time': clock(), 'detail': evidence,
-                'verified_by': verified_by,
+                'verified_by': 'user',
             })
             return True
     return False

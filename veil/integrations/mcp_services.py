@@ -1,6 +1,6 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
 from veil.chat.attachment_utils import printer_image_result
-from veil.core.agent_types import identity_text
+from veil.core.agent_types import RequestNotSent, identity_text
 from veil.integrations.mcp_local import local_failure, local_script, local_source, wait_for_local_worker
 from veil.integrations.mcp_schema import normalize_schema
 import asyncio
@@ -258,7 +258,7 @@ class _Worker:
                             break
                         name, args, reply = job
                         with self.pending_lock:
-                            if reply.done() or self.closing.is_set():
+                            if reply.done() or self.closing.is_set() or not reply.set_running_or_notify_cancel():
                                 continue
                             self.active_reply = reply
                         try:
@@ -304,7 +304,7 @@ class _Worker:
                 while not self.jobs.empty():
                     job = self.jobs.get_nowait()
                     if job is not None:
-                        self._finish(job[2], error=RuntimeError('MCP 服务已断开。'))
+                        self._finish(job[2], error=RequestNotSent('MCP 服务已断开，调用未发出。'))
 
     def _finish(self, reply, value=None, error=None):
         with self.pending_lock:
@@ -320,35 +320,38 @@ class _Worker:
 
     def call(self, name, args, should_stop=None):
         if not self.thread.is_alive() or self.loop is None or self.closing.is_set():
-            raise RuntimeError('MCP 服务已断开。')
+            raise RequestNotSent('MCP 服务已断开，调用未发出。')
         reply = Future()
         with self.pending_lock:
             if self.closing.is_set():
-                raise RuntimeError('MCP 服务已停用。')
+                raise RequestNotSent('MCP 服务已停用，调用未发出。')
             self.pending.add(reply)
         try:
             self.loop.call_soon_threadsafe(self.jobs.put_nowait, (name, args, reply))
         except RuntimeError as exc:
             with self.pending_lock:
                 self.pending.discard(reply)
-            raise RuntimeError('MCP 服务已断开。') from exc
+            raise RequestNotSent('MCP 服务已断开，调用未发出。') from exc
         deadline = time.monotonic() + (self.call_timeout or CALL_TIMEOUT) + 3
         try:
             while True:
                 if reply.done():
                     return reply.result()
-                if should_stop and should_stop():
-                    with self.pending_lock:
-                        reply.cancel()
-                    self.close()
-                    raise MCPCallUncertain('MCP 调用已停止，执行结果未知。')
+                stopping = should_stop and should_stop()
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if stopping or remaining <= 0:
                     with self.pending_lock:
-                        reply.cancel()
-                    if not self.survive_timeout:
+                        if reply.done():
+                            return reply.result()
+                        dispatched = reply.running()
+                        if not dispatched:
+                            reply.cancel()
+                    if not dispatched:
+                        raise RequestNotSent('MCP 调用尚未发出。')
+                    if stopping or not self.survive_timeout:
                         self.close()
-                    raise MCPCallUncertain('MCP 工具调用超时，执行结果未知。')
+                    message = 'MCP 调用已停止' if stopping else 'MCP 工具调用超时'
+                    raise MCPCallUncertain(message + '，执行结果未知。')
                 try:
                     return reply.result(timeout=min(0.2, remaining))
                 except FutureTimeout:
@@ -363,7 +366,7 @@ class _Worker:
             for reply in self.pending:
                 if not reply.done():
                     reply.set_exception(MCPCallUncertain('MCP 调用已停止，执行结果未知。')
-                                        if reply is self.active_reply else RuntimeError('MCP 服务已停用。'))
+                                        if reply.running() else RequestNotSent('MCP 服务已停用，调用未发出。'))
         if self.thread.is_alive() and self.loop and self.jobs:
             try:
                 if self.main_task:
@@ -1088,6 +1091,8 @@ class MCPServices:
             if capture_requested:
                 return self._attach_garden_capture(result, name, capture_floor)
             return result, '成功', name
+        except RequestNotSent:
+            return 'MCP 调用未发出。', '被拒绝', name
         except Exception as exc:
             uncertain = isinstance(exc, MCPCallUncertain)
             is_local = local_script(service) is not None

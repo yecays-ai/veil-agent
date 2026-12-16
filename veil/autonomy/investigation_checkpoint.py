@@ -216,7 +216,9 @@ class InvestigationCheckpoint:
             return
         with self.store.mutex:
             task = self._read()
-            if not task or task['status'] == 'completed' or (request_id != task['request_id'] and not resuming):
+            if task and task['status'] != 'completed' and request_id != task['request_id'] and not resuming:
+                return
+            if not task or task['status'] == 'completed':
                 previous_work = task.get('work') if isinstance(task, dict) else None
                 task = {'id': uuid.uuid4().hex, 'goal': goal[:2000], 'request_id': request_id,
                         'status': 'active', 'reason': '', 'evidence': [], 'updated_at': now()}
