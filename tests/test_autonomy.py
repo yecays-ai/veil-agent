@@ -459,6 +459,12 @@ daily_budget_cny = "2"
         self.activity.path.write_text(json.dumps({**settings, 'daily_max_runs': '1.5'}), encoding='utf-8')
         self.assertEqual(self.controller.daily_max_runs, self.cfg.autonomy['daily_max_runs'])
 
+    def test_unreadable_activity_state_keeps_scheduled_wakes_at_zero(self):
+        self.activity.set(True)
+        self.activity.path.write_text('{', encoding='utf-8')
+        self.assertEqual(self.controller.daily_max_runs, 0)
+        self.assertEqual(self.activity.wake_budget(self.cfg, self.budget)['remaining_runs'], 0)
+
     def test_activity_log_identifies_global_day_and_month_limits(self):
         self.cfg = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000,
                                                'output_cny_per_million': Decimal('800')})

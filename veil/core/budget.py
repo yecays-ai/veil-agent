@@ -77,22 +77,28 @@ class ActivityState:
             return {}
         except (ValueError, UnicodeError, OSError):
             pass
-        return {'autonomy': 0, 'glance': 0}
+        return None
 
-    def budget_limit(self, category, fallback, *, saved=None):
+    @staticmethod
+    def _limit_from(saved, category, fallback):
         if category not in ('autonomy', 'glance', 'daily_max_runs'):
             raise ValueError('invalid budget category')
+        if saved is None:
+            return 0 if category == 'daily_max_runs' else Decimal(0)
+        raw = saved.get(category)
+        if raw is None:
+            return fallback
+        try:
+            value = Decimal(str(raw))
+            if category == 'daily_max_runs':
+                return int(value) if value.is_finite() and value == value.to_integral_value() and 1 <= value <= 1000 else fallback
+            return value if value.is_finite() and 0 <= value <= 1000 else Decimal(0)
+        except (ArithmeticError, ValueError):
+            return fallback if category == 'daily_max_runs' else Decimal(0)
+
+    def budget_limit(self, category, fallback):
         with self.lock:
-            raw = (self._saved_limits() if saved is None else saved).get(category)
-            if raw is None:
-                return fallback
-            try:
-                value = Decimal(str(raw))
-                if category == 'daily_max_runs':
-                    return int(value) if value.is_finite() and value == value.to_integral_value() and 1 <= value <= 1000 else fallback
-                return value if value.is_finite() and 0 <= value <= 1000 else Decimal(0)
-            except (ArithmeticError, ValueError):
-                return fallback if category == 'daily_max_runs' else Decimal(0)
+            return self._limit_from(self._saved_limits(), category, fallback)
 
     def set_budget_limits(self, amounts):
         if (not isinstance(amounts, dict) or not amounts
@@ -124,7 +130,7 @@ class ActivityState:
             settings = dict(cfg.autonomy or {})
             saved = self._saved_limits()
             for key, stored in (('daily_budget_cny', 'autonomy'), ('daily_max_runs', 'daily_max_runs')):
-                value = self.budget_limit(stored, settings.get(key), saved=saved)
+                value = self._limit_from(saved, stored, settings.get(key))
                 if value is not None:
                     settings[key] = value
             return settings
