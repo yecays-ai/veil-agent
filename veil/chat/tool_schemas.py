@@ -1,5 +1,5 @@
 """Program-defined tool schemas kept out of the chat core (B1 2.2)."""
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 
 
 def render_tool_identity(schema, cfg):

@@ -281,3 +281,12 @@ def register_tool_captures(chat, result):
         image_data_uris=getattr(result, 'image_data_uris', ()),
         image_prompt=getattr(result, 'image_prompt', ''),
     )
+
+
+def printer_image_result(text, blocks):
+    for block in blocks:
+        if getattr(block, 'type', None) == 'image' and block.mimeType == 'image/png':
+            uri = 'data:image/png;base64,' + block.data
+            if decode_image_data_uri(uri) is not None:
+                return CaptureToolResult(text, image_data_uris=[uri], image_prompt='Private printer proof.')
+    raise RuntimeError('No usable printer proof image was returned.')

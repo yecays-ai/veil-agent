@@ -60,6 +60,16 @@ class FinalizeTests(unittest.TestCase):
                     self.assertNotIn(leaked, surface)
                 self.assertIn('已隐藏', surface)
 
+    def test_nested_sensitive_argument_has_no_unsafe_fallback(self):
+        with unittest.mock.patch('veil.tools.tool_failures.safe_tool_activity_detail',
+                                 side_effect=ValueError('raw nested secret')):
+            text, ledger = finalize(refusal('Bad call.', received={'nested': {'password': 'sensitive'}}),
+                                    '被拒绝')
+        for surface in (text, ledger):
+            self.assertIn('[arguments withheld]', surface)
+            self.assertNotIn('sensitive', surface)
+            self.assertNotIn('raw nested secret', surface)
+
     def test_a_secret_in_malformed_json_is_redacted(self):
         text, _ledger = finalize(refusal('no', received='{"token": "abc def, ghi"'),
                                  '被拒绝', None)
@@ -153,7 +163,7 @@ class EveryOfferedToolContractTests(unittest.TestCase):
     """Malformed model arguments and backend exceptions stay readable and redacted."""
 
     NAMES = sorted(
-        tools_agent.ALLOW | tools_agent.ASK | tools_agent.LAB_ONLY | tools_agent.OWN_WORK
+        tools_agent.ALLOW | tools_agent.LAB_ONLY | tools_agent.OWN_WORK
         | {'send_message', 'stay_silent', 'reply_later', 'expand_capability', 'hold',
            'breath_search', 'memory_catalog', 'memory_read', 'windows_list',
            'windows_foreground', 'windows_observe', 'desktop_icons_read', 'open_lab_game',
@@ -286,7 +296,7 @@ max_result_bytes = 200
         manager.lab_max_write_bytes = 200000
         manager.workspace_operation_lock = threading.RLock()
         manager.store = self.store
-        manager.client = Mock()
+        manager.host_ready = True
         manager.capability_event = None
         manager.capability_event_model = None
         manager.tools = [SimpleNamespace(name=name, description='tool', inputSchema={})

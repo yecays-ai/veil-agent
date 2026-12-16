@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import shutil
@@ -12,9 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from tests.timeline_support import timeline_payload, without_time
-from veil.integrations.mcp_services import filesystem_server_command
 from veil.tools import tool_failures
-from veil.tools.tools_agent import (ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
+from veil.tools.tools_agent import (ALLOW, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
                          permitted_tools, tool_policy)
 from veil.chat.request_context import model_tool_result
 from veil.chat.bubble_split import join_reply_continuation
@@ -22,38 +20,6 @@ from veil.autonomy.investigation_checkpoint import stable_hash
 from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, load_character,
                         UserError, request_byte_size,
                         run_chat)
-
-
-class FilesystemServerLaunchTests(unittest.TestCase):
-    def test_windows_filesystem_server_uses_consoleless_local_package(self):
-        with tempfile.TemporaryDirectory() as temp:
-            scripts = Path(temp) / 'Scripts'
-            scripts.mkdir()
-            python = scripts / 'python.exe'
-            pythonw = scripts / 'pythonw.exe'
-            python.write_bytes(b'python')
-            pythonw.write_bytes(b'pythonw')
-            server = Path(temp) / '.deps' / 'filesystem' / 'node_modules' / '@modelcontextprotocol' / 'server-filesystem' / 'dist' / 'index.js'
-            server.parent.mkdir(parents=True)
-            server.write_text('fixture')
-            (server.parent.parent / 'package.json').write_text('{"version":"1.0.0"}')
-            command, args = filesystem_server_command(
-                Path(temp) / 'workspace', executable=python, platform='nt', root=temp)
-
-        self.assertEqual(Path(command), pythonw)
-        self.assertEqual(Path(args[0]).name, 'mcp_hidden_stdio.py')
-        self.assertEqual(args[1], 'node')
-        self.assertEqual(Path(args[2]), server)
-
-    def test_windows_filesystem_server_fails_closed_when_package_is_missing(self):
-        with tempfile.TemporaryDirectory() as temp:
-            scripts = Path(temp) / 'Scripts'
-            scripts.mkdir()
-            python = scripts / 'python.exe'
-            python.write_bytes(b'python')
-            with self.assertRaises(FileNotFoundError):
-                filesystem_server_command(
-                    Path(temp) / 'workspace', executable=python, platform='nt', root=temp)
 
 
 class ToolPolicyTests(unittest.TestCase):
@@ -72,16 +38,16 @@ class ToolPolicyTests(unittest.TestCase):
         item.lab_max_write_bytes = 200000
         item.workspace_operation_lock = threading.RLock()
         item.store = SimpleNamespace(root=self.root / 'data')
-        item.tools = [SimpleNamespace(name=name) for name in ALLOW | ASK | DENY | OWN_WORK]
-        item.client = Mock()
+        item.tools = [SimpleNamespace(name=name) for name in ALLOW | {'move_file'} | OWN_WORK]
+        item.host_ready = True
         return item
 
     def test_only_explicitly_allowed_tools_are_offered_to_model(self):
         server = [SimpleNamespace(name=name, description='desc', inputSchema={})
-                  for name in sorted(ALLOW | ASK | DENY | LAB_ONLY | OWN_WORK | {'unknown'})]
+                  for name in sorted(ALLOW | {'move_file'} | LAB_ONLY | OWN_WORK | {'unknown'})]
         result = permitted_tools(server)
         names = {item['function']['name'] for item in result}
-        self.assertEqual(names, ALLOW | ASK | LAB_ONLY | OWN_WORK)
+        self.assertEqual(names, ALLOW | LAB_ONLY | OWN_WORK)
         self.assertEqual(tool_policy('preview_lab_page'), 'lab')
         self.assertEqual(tool_policy('run_command'), 'allow')
         self.assertEqual(tool_policy('write_file'), 'allow')
@@ -163,8 +129,15 @@ class ToolPolicyTests(unittest.TestCase):
         manager.cfg = SimpleNamespace(id='test', user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
-        manager.tools += [SimpleNamespace(name='grant_append')]
         return manager
+
+    @staticmethod
+    def seed_legacy_grant(manager, target):
+        stat = target.stat()
+        manager.grant_path.write_text(json.dumps({
+            'version': 1, 'path': target.name, 'device': stat.st_dev, 'inode': stat.st_ino,
+            'ctime_ns': stat.st_ctime_ns, 'size': stat.st_size,
+        }), encoding='utf-8')
 
     def test_ordinary_workspace_files_are_written_without_asking(self):
         manager = self.manager()
@@ -174,7 +147,6 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two')
         self.assertEqual(manager.invoke('write_file', {'operation': 'append', 'path': 'summary.txt', 'content': '!'}, no_prompt)[1], '成功')
         self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two!')
-        manager.client.call.assert_not_called()
 
     def test_lab_write_reports_invalid_text_instead_of_invalid_path(self):
         manager = self.manager()
@@ -187,27 +159,22 @@ class ToolPolicyTests(unittest.TestCase):
 
     def test_journal_write_requires_consent_and_never_overwrites(self):
         manager = self.journal_manager()
-        manager.client.call.return_value = 'written'
         asked = Mock(return_value='n')
         result, state, path = manager.invoke('write_file',
             {'path': 'growth-journal.md', 'content': 'fictional'}, asked)
         self.assertIn('Lan did not approve', result)
         self.assertEqual(state, '被拒绝')
-        manager.client.call.assert_not_called()
         asked.assert_called_once()
         allowed = Mock(return_value='y')
         result, state, path = manager.invoke('write_file',
             {'path': 'growth-journal.md', 'content': 'fictional'}, allowed)
         self.assertEqual((result, state, path), ('The new file was created.', '成功', 'growth-journal.md'))
         self.assertEqual((self.workspace / 'growth-journal.md').read_text(encoding='utf-8'), 'fictional')
-        manager.client.call.assert_not_called()
         (self.workspace / 'growth-journal.md').write_text('old', encoding='utf-8')
-        manager.client.call.reset_mock()
         manager.invoke('write_file', {'path': 'growth-journal.md', 'content': 'new'}, allowed)
-        manager.client.call.assert_not_called()
         self.assertEqual((self.workspace / 'growth-journal.md').read_text(encoding='utf-8'), 'old')
 
-    def test_append_grant_is_scoped_persistent_and_keeps_original_bytes(self):
+    def test_legacy_append_grant_is_scoped_and_keeps_original_bytes(self):
         target = self.workspace / 'growth-journal.md'
         original = b'# Growth Journal\n\n## 2026-10-19\nfirst\n'
         target.write_bytes(original)
@@ -215,16 +182,10 @@ class ToolPolicyTests(unittest.TestCase):
         manager.cfg = SimpleNamespace(user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
-        manager.tools += [SimpleNamespace(name='grant_append')]
-        asked = Mock(return_value='y')
-        result, state, _ = manager.invoke('grant_append', {'path': 'growth-journal.md'}, asked)
-        self.assertEqual(state, '成功', result)
-        self.assertTrue(manager.grant_path.exists())
-        asked.assert_called_once()
+        self.seed_legacy_grant(manager, target)
         restarted = self.manager()
         restarted.cfg = manager.cfg
         restarted.grant_path = manager.grant_path
-        restarted.tools += [SimpleNamespace(name='grant_append')]
         no_prompt = Mock(side_effect=AssertionError('grant should survive restart'))
         result, state, _ = restarted.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': '\n## 2026-10-20\nsecond\n'}, no_prompt)
         self.assertEqual(state, '成功')
@@ -261,13 +222,12 @@ class ToolPolicyTests(unittest.TestCase):
         manager.cfg = SimpleNamespace(user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
-        manager.tools += [SimpleNamespace(name='grant_append')]
         target = self.workspace / 'growth-journal.md'
         for path in ('missing.md', '../outside.md', 'growth-journal.md'):
             result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': path, 'content': 'new'}, lambda _: 'y')
             self.assertEqual(state, '被拒绝')
         target.write_text('old', encoding='utf-8')
-        self.assertEqual(manager.invoke('grant_append', {'path': 'growth-journal.md'}, lambda _: 'y')[1], '成功')
+        self.seed_legacy_grant(manager, target)
         target.unlink()
         target.write_text('replacement', encoding='utf-8')
         result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'new'}, lambda _: 'n')
@@ -282,8 +242,7 @@ class ToolPolicyTests(unittest.TestCase):
         result, state, _ = manager.invoke('write_file', {'path': 'growth-journal.md', 'content': 'replace'})
         self.assertEqual(state, '被拒绝', result)
         self.assertEqual(target.read_text(encoding='utf-8'), 'keep')
-        result, state, _ = manager.invoke('grant_append', {'path': 'growth-journal.md'}, lambda _: 'y')
-        self.assertEqual(state, '成功', result)
+        self.seed_legacy_grant(manager, target)
         result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'Growth-Journal.md', 'content': ' note'},
             Mock(side_effect=AssertionError('grant should cover this path')))
         self.assertEqual(state, '成功', result)
@@ -296,14 +255,14 @@ class ToolPolicyTests(unittest.TestCase):
             'max_result_bytes': 64, 'persistent_append_file': 'growth-journal.md'})
         manager = FilesystemTools(self.root, cfg, store)
         names = {tool.name for tool in manager.tools}
-        self.assertLessEqual({'run_command', 'list_directory', 'read_text_file', 'write_file', 'grant_append',
+        self.assertLessEqual({'run_command', 'list_directory', 'read_text_file', 'write_file',
                               'move_lab_file', 'lab_file_digest',
                               'preview_lab_page'}, names)
         self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)},
                          names)
         manager.attach_game_manager(object())
         self.assertIn('open_lab_game', {tool.name for tool in manager.tools})
-        self.assertEqual(manager.grant_path, self.root / 'data/test/append-grant.json')
+        self.assertNotIn('grant_append', names)
 
     def test_append_refuses_file_replaced_between_check_and_open(self):
         manager = self.journal_manager()
@@ -391,7 +350,6 @@ class ToolPolicyTests(unittest.TestCase):
         manager = FilesystemTools(self.root, cfg, store)
         names = {tool.name for tool in manager.tools}
         self.assertLessEqual({'run_command', 'read_text_file', 'write_file', 'list_directory'}, names)
-        self.assertIsNone(manager.client)
         self.assertTrue(manager.host_ready)
         self.assertIsNone(manager.startup_notice)
         self.assertTrue((self.root / 'data' / 'test' / 'capabilities.json').exists())
@@ -467,7 +425,7 @@ max_result_bytes = 200
         self.assertEqual(assistant.get('reasoning'), 'provider words')
         self.assertNotIn('reasoning_content', assistant)
 
-    def test_chat_can_grant_then_append_without_second_terminal_prompt(self):
+    def test_chat_appends_to_journal_with_one_off_approval(self):
         self.cfg.tools['persistent_append_file'] = 'growth-journal.md'
         tools = FilesystemTools.__new__(FilesystemTools)
         tools.workspace = self.root / 'workspace'
@@ -476,12 +434,10 @@ max_result_bytes = 200
         target.write_text('first', encoding='utf-8')
         tools.cfg = self.cfg
         tools.grant_path = self.root / 'append-grant.json'
+        tools.host_ready = True
         tools.capability_event = None
-        tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={})
-                       for name in ('grant_append', 'write_file')]
+        tools.tools = [SimpleNamespace(name='write_file', description='write_file', inputSchema={})]
         model = Mock(side_effect=[
-            (self.message([self.tool_call('grant_append',
-                '{"path":"growth-journal.md"}', 'grant')]), 100, 20, 0),
             (self.message([self.tool_call('write_file',
                 '{"operation":"append","path":"growth-journal.md","content":"\\n## 2026-10-20\\nsecond"}', 'append')]), 120, 30, 0),
             (self.message(content='Second entry added.'), 120, 20, 0)])
@@ -492,7 +448,7 @@ max_result_bytes = 200
         self.assertEqual(chat.send('Please continue the journal'), 'Second entry added.')
         self.assertEqual(target.read_text(encoding='utf-8'), 'first\n## 2026-10-20\nsecond')
         approval.assert_called_once()
-        self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 2)
+        self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 1)
 
     def test_tool_log_records_argument_and_result_hashes(self):
         first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
@@ -1681,14 +1637,8 @@ class MultiMessageTests(unittest.TestCase):
         self.assertEqual((self.root / 'data/test/chat.jsonl').read_bytes(), before)
 
 
-@unittest.skipUnless(shutil.which('node') and shutil.which('npx'),
-                     'optional filesystem MCP integration requires Node.js LTS with npm/npx')
-class FilesystemServerTests(unittest.TestCase):
-    def test_real_filesystem_server_lists_only_the_sandbox_folder(self):
-        if os.name == 'nt' and not (Path(__file__).resolve().parents[1] / '.deps' / 'filesystem' /
-                                    'node_modules' / '@modelcontextprotocol' / 'server-filesystem' /
-                                    'dist' / 'index.js').is_file():
-            self.skipTest('setup installs the Windows filesystem MCP package')
+class NativeFileToolTests(unittest.TestCase):
+    def test_native_tools_list_write_append_and_read_without_node(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -1717,50 +1667,17 @@ class FilesystemServerTests(unittest.TestCase):
             self.assertEqual(manager.invoke('write_file',
                 {'path': 'lab/research/v1.md', 'content': 'rewritten'}, no_prompt)[1], '成功')
             self.assertEqual(manager.invoke('read_text_file', {'path': 'lab/research/v1.md'})[0], 'rewritten')
+            missing, missing_state, _ = manager.invoke('read_text_file', {'path': 'lab/research/missing.md'})
+            self.assertEqual(missing_state, '出错')
+            self.assertIn('File not found', missing)
+            retired, retired_state, _ = manager.invoke('move_file',
+                {'source': 'lab/research/v1.md', 'destination': 'lab/research/wrong.md'})
+            self.assertEqual(retired_state, '被拒绝')
+            self.assertIn('not authorized', retired)
+            self.assertFalse((manager.workspace / 'lab/research/wrong.md').exists())
+
         self.assertEqual((state, summary), ('成功', '.'))
         self.assertIn('fiction.txt', result)
-
-
-    def test_tool_failure_source_strings_are_english(self):
-        root = Path(__file__).resolve().parents[1]
-        paths = ('veil/autonomy/long_tasks.py', 'veil/brain/memory_native.py', 'veil/tools/tools_agent.py', 'veil/core/veil_agent.py', 'veil/brain/memory_agent.py')
-        failure_states = {'被拒绝', '出错', False}
-        found = 0
-
-        def literal_text(node):
-            parts = []
-            for child in ast.walk(node):
-                if isinstance(child, ast.Constant) and isinstance(child.value, str):
-                    parts.append(child.value)
-            return ''.join(parts)
-
-        for relative_path in paths:
-            source = (root / relative_path).read_text(encoding='utf-8')
-            tree = ast.parse(source, filename=relative_path)
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Tuple):
-                    continue
-                if len(node.value.elts) < 2:
-                    continue
-                state = node.value.elts[1]
-                if not isinstance(state, ast.Constant) or state.value not in failure_states:
-                    continue
-                found += 1
-                reason = literal_text(node.value.elts[0])
-                self.assertNotRegex(
-                    reason, r'[\u3400-\u9fff]',
-                    f'{relative_path}:{node.lineno} has a non-English tool failure reason')
-            if relative_path == 'veil/brain/memory_agent.py':
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.ClassDef) and node.name == 'MemoryToolError':
-                        diagnostics = ''.join(
-                            child.value for child in ast.walk(node)
-                            if isinstance(child, ast.Constant) and isinstance(child.value, str))
-                        self.assertNotRegex(
-                            diagnostics, r'[\u3400-\u9fff]',
-                            'MemoryToolError diagnostics must be authored in English')
-
-        self.assertGreater(found, 0, 'the scan must inspect tool failure returns')
 
 
 if __name__ == '__main__':

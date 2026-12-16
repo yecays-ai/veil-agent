@@ -25,7 +25,6 @@ cd veil-agent
 
 - `setup.bat` 需要联网；它只更新 `.venv` 依赖和文件工具，不安装本地大模型，也不会自动下载模型。
 - 项目更新后需要重新运行 `setup.bat`，聊天、人设与记忆数据会保留。
-- 文件工具依赖 `@modelcontextprotocol/server-filesystem`，由 `setup.bat` 装到 `.deps/filesystem/`；安装失败时聊天、记忆仍可用，网络恢复后重跑即可。
 
 ## 3. 两份本机私有文件
 

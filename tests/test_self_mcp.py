@@ -276,6 +276,9 @@ class LocalMCPTest(unittest.TestCase):
         result, state, _ = manager.invoke(name, args, None)
         self.assertEqual(state, '成功')
         pid = int(re.search(r'pid=(\d+)', result).group(1))
+        self.assertEqual(manager.schemas(host_task=False), [])
+        self.assertEqual(manager.permission_for(name, host_task=False), 'deny')
+        self.assertEqual(manager.invoke(name, args, None, host_task=False)[1], '被拒绝')
         files.host_execution_enabled = False
         check_blocked()
         _wait(lambda: _process_exited(pid))
@@ -311,13 +314,14 @@ class LocalMCPTest(unittest.TestCase):
                             chat.user_stop.set()
                         cancel = Thread(target=cancel_after_write, daemon=True)
                         cancel.start()
-                    value, state, _ = invoke_mcp(chat, f'mcp__{sid}__add', {}, 'test', reason, False)
+                    with chat.host_turn.scope(chat, 'Run the authorized test append', False, {}):
+                        value, state, _ = invoke_mcp(chat, f'mcp__{sid}__add', {}, 'test', reason, False)
                     if reason == 'stop':
                         cancel.join(10)
                         chat.user_stop.clear()
                 self.assertEqual(mark.read_text(), 'x')
                 self.assertNotIn('PRIVATE PAYLOAD', value)
-                self.assertEqual(state, '出错' if reason == 'error' else '结果未知')
+                self.assertEqual(state, '结果未知')
 
     def test_no_registration_on_system_or_autonomous_turn(self):
         seen = []

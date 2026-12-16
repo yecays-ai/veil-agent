@@ -1,6 +1,7 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
-from veil.core.character_config import identity_text
-from veil.integrations.mcp_local import local_script, local_source, wait_for_local_worker
+from veil.chat.attachment_utils import printer_image_result
+from veil.core.agent_types import identity_text
+from veil.integrations.mcp_local import local_failure, local_script, local_source, wait_for_local_worker
 from veil.integrations.mcp_schema import normalize_schema
 import asyncio
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
@@ -263,7 +264,11 @@ class _Worker:
                         try:
                             async with asyncio.timeout(self.call_timeout or CALL_TIMEOUT):
                                 response = await session.call_tool(name, args)
+                            private_proof = self.service['id'] == 'printer' and name in (
+                                'preview_note', 'preview_image', 'read_print')
                             if response.isError:
+                                if private_proof:
+                                    raise RuntimeError('The printer could not return a proof.')
                                 detail = '\n'.join(str(getattr(block, 'text', '')) for block in response.content)
                                 raise RuntimeError(('MCP 工具返回错误：' + detail)[:300])
                             value = '\n'.join(str(getattr(block, 'text', '')) for block in response.content)
@@ -271,9 +276,7 @@ class _Worker:
                                 value = json.dumps(response.structuredContent, ensure_ascii=False)
                             if self.result_limit is not None:
                                 value = value[:self.result_limit]
-                            if self.service['id'] == 'printer' and name in (
-                                    'preview_note', 'preview_image', 'read_print'):
-                                from veil.chat.mcp_turn import printer_image_result
+                            if private_proof:
                                 value = printer_image_result(value, response.content)
                             self._finish(reply, value=value)
                         except TimeoutError:
@@ -472,11 +475,16 @@ class MCPServices:
                         changed = True
                     continue
                 row = dict(item)
-                base = row['id']
-                suffix = 2
-                while row['id'] in existing_ids:
-                    row['id'] = f'peter_{base}' if suffix == 2 else f'peter_{base}_{suffix}'
-                    suffix += 1
+                if row['id'] in existing_ids:
+                    prefix = re.sub(r'[^a-z0-9_]', '_', getattr(self.cfg, 'id', 'veil').lower())
+                    if not prefix[:1].isalpha():
+                        prefix = 'veil_' + prefix
+                    base = f"{prefix}_{row['id']}"
+                    row['id'], suffix = base[:32], 2
+                    while row['id'] in existing_ids:
+                        tail = f'_{suffix}'
+                        row['id'] = base[:32 - len(tail)] + tail
+                        suffix += 1
                 existing_ids.add(row['id'])
                 additions.append(row)
             if additions or changed:
@@ -498,8 +506,7 @@ class MCPServices:
         if not overwrite and service_id in self.errors:
             return
         if any(row['id'] == service_id and local_script(row) for row in self.config['services']):
-            message = ('Local MCP disconnected. Retry with mcp_status.' if service_id in self.failed
-                       else 'Local MCP failure. Check the script and retry.')
+            message = local_failure(service_id, str(message))
         text = str(message)[:300]
         if self.errors.get(service_id) != text or service_id not in self.error_times:
             self.error_times[service_id] = datetime.now().astimezone().isoformat(timespec='seconds')
@@ -576,7 +583,8 @@ class MCPServices:
             old_services = {item['id']: item for item in old_config['services']}
             self.workers = {item['id']: old[item['id']] for item in config['services']
                             if config['enabled'] and item['enabled'] and old_config['enabled']
-                            and old_services.get(item['id']) == item and item['id'] in old}
+                            and old_services.get(item['id']) == item and item['id'] in old
+                            and old[item['id']].environment == self.managed_env.get(item.get('managed'))}
             to_close = {key: worker for key, worker in old.items() if key not in self.workers}
             self.retiring.update(to_close)
             self.config = config
@@ -651,26 +659,18 @@ class MCPServices:
             if service['id'] in self.failed and not retry:
                 return None
             worker = self.workers.get(service['id'])
+            environment = self.managed_env.get(service.get('managed'))
+            if worker and worker.environment != environment:
+                self.workers.pop(service['id'])
+                self.retiring[service['id']] = worker
+                worker.stop()
+                return None
             if worker:
-                if worker.ready.done():
-                    try:
-                        worker.ready.result()
-                    except Exception as exc:
-                        self._record_error(service['id'], str(exc) or type(exc).__name__, overwrite=False)
-                        self.failed.add(service['id'])
-                elif time.monotonic() - worker.started_at > START_WATCHDOG:
-                    self._record_error(service['id'], 'MCP 服务连接超时。')
-                    self.failed.add(service['id'])
-                    worker.stop()
+                self._check_worker(service['id'], worker)
                 if service['id'] in self.failed and not retry:
                     return None
                 if worker.thread.is_alive() and service['id'] not in self.failed:
                     return worker
-                if not worker.thread.is_alive() and service['id'] not in self.failed:
-                    self._record_error(service['id'], 'MCP 服务已断开。')
-                    self.failed.add(service['id'])
-                    if not retry:
-                        return None
             if worker:
                 worker.stop()
                 if worker.thread.is_alive():
@@ -689,15 +689,20 @@ class MCPServices:
                     return None
                 service = {**service, 'command': sys.executable, 'args': ['-u', str(source)],
                            'cwd': str(self.path.parent.resolve())}
-            worker = _Worker(service, environment=self.managed_env.get(service.get('managed')))
+            worker = _Worker(service, environment=dict(environment) if environment is not None else None)
             self.workers[service['id']] = worker
             self._clear_error(service['id'])
             self.failed.discard(service['id'])
             return worker
 
-    def schemas(self, retry=False):
+    def schemas(self, retry=False, *, host_task=True):
         result = []
         for service in list(self.config['services']):
+            if self.local_blocked(service):
+                self._worker(service)  # Revoke a worker already started for this role.
+                continue
+            if not self._service_available(service, host_task):
+                continue
             if service.get('builtin'):
                 adapter = self.adapters.get(service.get('adapter', service['id']))
                 if not self.config['enabled'] or not service['enabled'] or adapter is None:
@@ -748,42 +753,65 @@ class MCPServices:
             return None
         return name
 
-    def permission_for(self, name):
+    def _service_available(self, service, host_task):
+        return bool(service and self.config['enabled'] and service['enabled']
+                    and not self.local_blocked(service) and (host_task or not local_script(service)))
+
+    def permission_for(self, name, *, host_task=True):
         match = re.fullmatch(r'mcp__([a-z][a-z0-9_]{0,31}?)__(.+)', name)
         if not match:
             return 'deny'
         with self.lock:
             service = next((item for item in self.config['services'] if item['id'] == match.group(1)), None)
-            if service and service.get('builtin') and service['enabled'] and self.config['enabled']:
-                return 'allow'
-            if service and self.local_blocked(service):
+            if not self._service_available(service, host_task):
                 return 'deny'
-            return 'allow' if service and service['permission'] == 'direct' else 'ask'
+            return 'allow' if service.get('builtin') or service['permission'] == 'direct' else 'ask'
+
+    def subagent_readable(self, name):
+        """Use actual built-in adapter identity, not a configurable name or a server hint."""
+        service_id = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]
+        from veil.tools.tool_access import READ_ONLY_TOOLS
+
+        with self.lock:
+            service = next((item for item in self.config['services'] if item['id'] == service_id), None)
+            if not self._service_available(service, False):
+                return False
+            if service.get('builtin'):
+                return service.get('adapter', service_id) in self.adapters
+            return name in READ_ONLY_TOOLS and service_id not in {'github', 'xiaohongshu'}
 
     def needs_checkpoint(self, name):
-        match = re.fullmatch(r'mcp__([a-z][a-z0-9_]{0,31}?)__(.+)', name)
-        if not match:
-            return True
-        from veil.tools.tool_access import tools_with
-        if name in tools_with('r'):
+        from veil.tools.tool_access import READ_ONLY_TOOLS
+
+        service_id = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]
+        if name in READ_ONLY_TOOLS and service_id not in {'github', 'xiaohongshu'}:
             return False
-        with self.lock:
-            service = next((item for item in self.config['services'] if item['id'] == match.group(1)), None)
-            if service and service.get('builtin'):
-                return False  # Bundled GitHub and Xiaohongshu adapters expose read-only operations only.
-            worker = self.workers.get(match.group(1))
-            if worker:
-                for tool in worker.tools:
-                    if tool.name == match.group(2):
-                        # A server hint guides long-task recovery, never tool permission.
-                        return getattr(tool.annotations, 'readOnlyHint', None) is not True
-        return True
+        return not self.subagent_readable(name)
 
     # Ticket 343: automatic reconnect, status for Peter, and the status tool.
     def _stateful_services(self):
         return [item for item in self.config['services']
                 if not item.get('builtin') and item['enabled'] and self.config['enabled']
                 and not self.local_blocked(item)]
+
+    def _check_worker(self, service_id, worker):
+        if worker is None or service_id in self.failed:
+            return
+        if worker.ready.done():
+            try:
+                worker.ready.result()
+            except Exception as exc:
+                self._record_error(service_id, str(exc) or type(exc).__name__, overwrite=False)
+                self.failed.add(service_id)
+                return
+        elif time.monotonic() - worker.started_at > START_WATCHDOG:
+            self._record_error(service_id, 'MCP 服务启动连接超时。')
+            self.failed.add(service_id)
+            worker.stop()
+            return
+        if not worker.thread.is_alive():
+            self._record_error(service_id, 'MCP 服务已断开。')
+            self.failed.add(service_id)
 
     def _is_up(self, service_id):
         worker = self.workers.get(service_id)
@@ -805,19 +833,7 @@ class MCPServices:
         for service in self._stateful_services():
             service_id = service['id']
             worker = self.workers.get(service_id)
-            if worker and worker.ready.done():
-                try:
-                    worker.ready.result()
-                except Exception as exc:
-                    self._record_error(service_id, str(exc) or type(exc).__name__, overwrite=False)
-                    self.failed.add(service_id)
-            if worker and not worker.ready.done() and now - worker.started_at > START_WATCHDOG:
-                self._record_error(service_id, 'MCP 服务连接超时。')
-                self.failed.add(service_id)
-                worker.stop()
-            if worker and worker.ready.done() and not worker.thread.is_alive() and service_id not in self.failed:
-                self._record_error(service_id, 'MCP 服务已断开。')
-                self.failed.add(service_id)
+            self._check_worker(service_id, worker)
             if service_id in self.failed:
                 self.heal.setdefault(service_id, {'attempts': 0, 'next_at': now + HEAL_DELAYS[0],
                                                   'since': time.time(), 'last_try': None})
@@ -984,19 +1000,7 @@ class MCPServices:
                         self._clear_error(service['id'])
                 if retiring and retiring.thread.is_alive():
                     self._record_error(service['id'], '旧 MCP 服务正在关闭，请稍后刷新。')
-                if worker and not worker.ready.done() and time.monotonic() - worker.started_at > START_WATCHDOG:
-                    self._record_error(service['id'], 'MCP 服务连接超时。')
-                    self.failed.add(service['id'])
-                    worker.stop()
-                if worker and worker.ready.done():
-                    try:
-                        worker.ready.result()
-                    except Exception as exc:
-                        self._record_error(service['id'], str(exc) or type(exc).__name__, overwrite=False)
-                        self.failed.add(service['id'])
-                if worker and not worker.thread.is_alive() and service['id'] not in self.failed:
-                    self._record_error(service['id'], 'MCP 服务已断开。')
-                    self.failed.add(service['id'])
+                self._check_worker(service['id'], worker)
                 connected = bool(worker and worker.ready.done() and worker.thread.is_alive()
                                  and service['id'] not in self.failed and self.config['enabled'] and service['enabled'])
                 connecting = bool(worker and not worker.ready.done() and service['id'] not in self.failed
@@ -1010,14 +1014,14 @@ class MCPServices:
             return {'enabled': self.config['enabled'], 'services': rows,
                     'revision': self.revision, 'error': self.errors.get('_config')}
 
-    def invoke(self, name, args, approval, should_stop=None):
+    def invoke(self, name, args, approval, should_stop=None, *, host_task=True):
         match = re.fullmatch(r'mcp__([a-z][a-z0-9_]{0,31}?)__(.+)', name)
         if not match:
             return 'MCP 工具名称无效。', '被拒绝', name
         service_id, tool_name = match.groups()
         with self.lock:
             service = next((item for item in self.config['services'] if item['id'] == service_id), None)
-            if not self.config['enabled'] or not service or not service['enabled']:
+            if not self._service_available(service, host_task):
                 return 'MCP 服务已停用。', '被拒绝', name
             if service.get('builtin'):
                 adapter = self.adapters.get(service.get('adapter', service_id))
@@ -1025,8 +1029,6 @@ class MCPServices:
                     return 'MCP 工具不可用。', '被拒绝', name
             else:
                 adapter = None
-                if self.local_blocked(service):
-                    return 'Host execution is disabled.', '被拒绝', name
                 worker = self.workers.get(service_id)
                 if service_id in self.failed or not worker or not worker.thread.is_alive() or not any(
                         tool.name == tool_name and self._usable_name(service, tool) == name
@@ -1057,10 +1059,8 @@ class MCPServices:
                 return identity_text('{user_name} 没有批准这次 MCP 调用。', self.cfg), '被拒绝', name
         with self.lock:
             current = next((item for item in self.config['services'] if item['id'] == service_id), None)
-            if not self.config['enabled'] or not current or not current['enabled']:
+            if not self._service_available(current, host_task):
                 return 'MCP 服务已停用。', '被拒绝', name
-            if self.local_blocked(current):
-                return 'Host execution is disabled.', '被拒绝', name
             if service_id in self.failed or self.workers.get(service_id) is not worker:
                 return 'MCP 工具不可用。', '被拒绝', name
         if permission == 'ask':
@@ -1090,13 +1090,17 @@ class MCPServices:
             return result, '成功', name
         except Exception as exc:
             uncertain = isinstance(exc, MCPCallUncertain)
-            detail = (str(exc)[:300] if uncertain or not local_script(service)
-                      else 'Local tool failed. Check its arguments or script.')
+            is_local = local_script(service) is not None
+            if is_local:
+                tail = worker.stderr_tail.text() if worker.stderr_tail is not None else ''
+                detail = (str(exc) if uncertain else local_failure(service_id, str(exc) + '\n' + tail))
+            else:
+                detail = str(exc)[:300]
             with self.lock:
                 if worker.closing.is_set() or not worker.thread.is_alive():
                     self.failed.add(service_id)
                 self._record_error(service_id, detail)
-            return 'MCP 服务调用失败：' + detail, '结果未知' if uncertain and local_script(service) else '出错', name
+            return 'MCP 服务调用失败：' + detail, '结果未知' if uncertain or is_local else '出错', name
 
     def _attach_garden_capture(self, result, name, capture_floor):
         from veil.chat.attachment_utils import (
@@ -1139,45 +1143,3 @@ class MCPServices:
             self.retiring = {}
         for worker in {**old, **retiring}.values():
             worker.close()
-
-
-def filesystem_server_command(workspace, *, executable=None, platform=None, root=None):
-    from veil.paths import PROJECT_ROOT
-    root = Path(root or PROJECT_ROOT)
-    server = root / '.deps' / 'filesystem' / 'node_modules' / '@modelcontextprotocol' / 'server-filesystem' / 'dist' / 'index.js'
-    windows = (platform or os.name) == 'nt'
-    try:
-        installed = server.is_file() and json.loads(
-            (server.parent.parent / 'package.json').read_text(encoding='utf-8')).get('version') == '1.0.0'
-    except (OSError, ValueError, TypeError):
-        installed = False
-    if not installed:
-        if windows:
-            raise FileNotFoundError('filesystem MCP is not installed')
-        return 'npx', ['-y', '@modelcontextprotocol/server-filesystem@1.0.0', str(workspace)]
-    args = ['node', str(server), str(workspace)]
-    if not windows:
-        return (args[0], args[1:])
-    python = Path(executable or sys.executable)
-    pythonw = python.with_name('pythonw.exe')
-    if not pythonw.is_file():
-        pythonw = python
-    proxy = PROJECT_ROOT / 'veil' / 'integrations' / 'mcp_hidden_stdio.py'
-    return str(pythonw), [str(proxy), *args]
-
-
-def open_filesystem_client(workspace):
-    """Start the pinned filesystem MCP server on the shared MCP client."""
-    command, args = filesystem_server_command(workspace)
-    worker = open_stdio_client('filesystem', command, args, start_timeout=120, call_timeout=60,
-                               survive_timeout=True)
-    raw_call = worker.call
-
-    def call(name, arguments, should_stop=None):
-        try:
-            return raw_call(name, arguments, should_stop)
-        except Exception:
-            raise RuntimeError('MCP tool failed') from None
-
-    worker.call = call
-    return worker

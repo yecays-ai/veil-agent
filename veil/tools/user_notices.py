@@ -1,6 +1,4 @@
 """Single-delivery notices for settings and background work."""
-import json
-import os
 import threading
 import uuid
 from contextlib import nullcontext
@@ -8,6 +6,8 @@ from datetime import datetime
 from pathlib import Path
 
 from veil.core.agent_types import identity_text, UserError, timeline_time
+
+from veil.tools.approvals import read_items, write_items
 
 # Pending Lab receipts from older installs are display-only.
 JOB_NOTICE_KINDS = frozenset({'host_job', 'subagent', 'lab_job'})
@@ -60,37 +60,6 @@ class UserNotices:
             from veil.tools.subagents import Subagents
             self.subagents = files.subagents = Subagents(self, host_jobs=getattr(self, 'host_jobs', None))
 
-    def _empty(self):
-        return {'version': 1, 'items': []}
-
-    def _read(self):
-        try:
-            data = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return self._empty()
-        except (OSError, ValueError) as exc:
-            raise UserError(f'{self.path.name} 读不出来：{exc}') from exc
-        if not isinstance(data, dict) or not isinstance(data.get('items'), list):
-            raise UserError(f'{self.path.name} 结构不对。')
-        return data
-
-    def _write(self, data):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + f'.{uuid.uuid4().hex}.tmp')
-        try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                json.dump(data, handle, ensure_ascii=False, indent=2)
-                handle.write('\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
-        except OSError as exc:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise UserError(f'写 {self.path.name} 失败：{exc}') from exc
-
     @staticmethod
     def _pending_items(data):
         return [item for item in data['items']
@@ -102,7 +71,7 @@ class UserNotices:
         if not normalized:
             return None
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             now = _now()
             if notice_id and any(item['id'] == notice_id for item in data['items']):
                 return None
@@ -112,7 +81,7 @@ class UserNotices:
             if execution_task_id:
                 item['execution_task_id'] = execution_task_id
             data['items'].append(item)
-            self._write(data)
+            write_items(self.path, data)
             if kind in JOB_NOTICE_KINDS:
                 self._job_pending = True
             return item
@@ -123,7 +92,7 @@ class UserNotices:
         if not normalized:
             return None
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             now = _now()
             item_id = event_id or uuid.uuid4().hex[:12]
             if event_id and any(item['id'] == event_id for item in data['items']):
@@ -137,13 +106,13 @@ class UserNotices:
             })
             data['items'] = [item for item in data['items']
                              if item.get('state') == 'pending' or item in data['items'][-20:]]
-            self._write(data)
+            write_items(self.path, data)
             return entry
 
     def maintenance_transition(self, source, state, text):
         """Keep actionable maintenance state in diagnostics, not the conversation."""
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             states = _maintenance(data)
             data['maintenance'] = states
             previous = states.get(source) or {}
@@ -154,12 +123,12 @@ class UserNotices:
                                   'at': _now().isoformat(), 'handled_at': ''}
             else:
                 states.pop(source, None)
-            self._write(data)
+            write_items(self.path, data)
 
     def maintenance_items(self):
         with self.lock:
             return [{**item, 'source': source}
-                    for source, item in _maintenance(self._read()).items()]
+                    for source, item in _maintenance(read_items(self.path)).items()]
 
     def maintenance_attention(self):
         """Number of actionable diagnostic categories, without parsing the ledger each poll."""
@@ -176,7 +145,7 @@ class UserNotices:
 
     def take_maintenance(self, item_id):
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             for item in _maintenance(data).values():
                 if item['id'] == item_id:
                     if not item['handled_at']:
@@ -184,19 +153,19 @@ class UserNotices:
                         for notice in data['items']:
                             if notice.get('id') == item_id and notice.get('state') == 'pending':
                                 notice['state'] = 'handled'
-                        self._write(data)
+                        write_items(self.path, data)
                     return item
         return None
 
     def pending(self):
         with self.lock:
-            return list(self._pending_items(self._read()))
+            return list(self._pending_items(read_items(self.path)))
 
     def due_wake(self, now=None):
         """One fixed window, starting at the first undelivered change."""
         now = now or _now()
         with self.lock:
-            waiting = [item for item in self._pending_items(self._read())
+            waiting = [item for item in self._pending_items(read_items(self.path))
                        if not item.get('wake_attempted')]
             jobs = [item for item in waiting if item.get('kind') in JOB_NOTICE_KINDS]
             if jobs:
@@ -221,7 +190,7 @@ class UserNotices:
 
     def execution_task_for_batch(self, ids):
         with self.lock:
-            matched = {item.get('execution_task_id') for item in self._read()['items']
+            matched = {item.get('execution_task_id') for item in read_items(self.path)['items']
                        if item['id'] in ids and item.get('kind') in ('host_job', 'subagent')}
         return (matched.pop() or '') if len(matched) == 1 else ''
 
@@ -231,7 +200,7 @@ class UserNotices:
         if not task_id or (not host and not subs):
             return nullcontext()
         with self.lock:
-            items = [item for item in self._read()['items'] if item['id'] in ids]
+            items = [item for item in read_items(self.path)['items'] if item['id'] in ids]
         if len(items) != len(ids) or not all(item.get('execution_task_id') == task_id for item in items):
             return nullcontext()
         kinds = {item.get('kind') for item in items}
@@ -244,7 +213,7 @@ class UserNotices:
     def publish_batch(self, ids):
         """Record the visible timeline entry once, independently of provider success."""
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             batch = [item for item in data['items'] if item.get('id') in ids]
             if not batch or batch[-1].get('timeline'):
                 return None
@@ -255,14 +224,14 @@ class UserNotices:
                     item['wake_attempted'] = True
                     self._publishing.add(item['id'])
             batch[-1]['timeline'] = entry
-            self._write(data)
+            write_items(self.path, data)
             return entry
 
     def with_history(self, history, *, after=''):
         """Project the notice ledger into the chat window without writing a new chat row."""
         try:
             with self.lock:
-                rows = self._read()['items']
+                rows = read_items(self.path)['items']
         except UserError:
             return history
         cutoff = timeline_time(after)
@@ -279,18 +248,18 @@ class UserNotices:
         """The wake request did not complete: keep the facts for the next ordinary chat."""
         self._publishing.difference_update(ids)
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             changed = False
             for item in data['items']:
                 if item.get('id') in ids and item.get('state') == 'pending':
                     item['wake_attempted'] = True
                     changed = True
             if changed:
-                self._write(data)
+                write_items(self.path, data)
 
     def _finish(self, ids, *, delivered):
         with self.lock:
-            data = self._read()
+            data = read_items(self.path)
             changed = False
             now = _now().isoformat(timespec='seconds')
             for item in data['items']:
@@ -302,7 +271,7 @@ class UserNotices:
             if changed:
                 data['items'] = [item for item in data['items']
                                  if item.get('state') == 'pending' or item in data['items'][-20:]]
-                self._write(data)
+                write_items(self.path, data)
 
     def chat_context(self, *, jobs_only=False):
         """Deliver completion on the next available model step or a single idle wake."""
@@ -315,7 +284,7 @@ class UserNotices:
         with self.lock:
             if jobs_only and not self._job_pending:
                 return ''
-            pending = [item for item in self._pending_items(self._read())
+            pending = [item for item in self._pending_items(read_items(self.path))
                        if (item.get('kind') in JOB_NOTICE_KINDS and not item.get('timeline'))
                        or (not jobs_only and item.get('wake_attempted'))]
             self._job_pending = any(item.get('kind') in JOB_NOTICE_KINDS for item in pending)

@@ -1,6 +1,7 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
 from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -25,11 +26,28 @@ def local_source(root, row):
         raise ValueError('Invalid local MCP source path.')
     source = root / relative
     try:
-        if source.resolve(strict=True) != source or not source.is_file():
+        resolved = source.resolve(strict=True)
+        if (not resolved.is_relative_to(root)
+                or resolved.relative_to(root).as_posix().casefold() != relative.casefold()
+                or not resolved.is_file()):
             raise ValueError('Local MCP source must be a regular file in its recorded folder.')
     except (OSError, RuntimeError):
         raise ValueError('Local MCP source is unavailable.') from None
-    return source
+    return resolved
+
+
+def local_failure(service_id, diagnostic):
+    """Project only known Python error kinds and the registered script's line."""
+    kinds = (
+        'IndentationError', 'SyntaxError', 'NameError', 'TypeError', 'ValueError',
+        'AttributeError', 'ImportError', 'ModuleNotFoundError', 'KeyError',
+        'IndexError', 'FileNotFoundError', 'PermissionError', 'RuntimeError',
+    )
+    lines = re.findall(r'File "[^"\n]*[/\\]?' + re.escape(service_id)
+                       + r'\.py", line ([1-9][0-9]{0,6})\b', diagnostic)
+    errors = re.findall(r'(?m)^(' + '|'.join(kinds) + r')(?=[:\s]|$)', diagnostic)
+    kind = errors[-1] if errors else 'Local MCP error'
+    return f'{kind}, script line {lines[-1]}.' if lines else f'{kind}.'
 
 
 def wait_for_local_worker(worker, timeout, should_stop):
@@ -104,10 +122,10 @@ def change_local(services, args, stop, *, folder=None):
     try:
         worker = open_stdio_client(sid, sys.executable, ['-u', str(source)],
                                    cwd=str(services.path.parent.resolve()), should_stop=stop.is_set)
-    except Exception:
+    except Exception as exc:
         if stop.is_set():
             raise MCPConfigError('Task stopped.') from None
-        raise MCPConfigError('Local MCP startup or tools/list failed. Check script and retry.') from None
+        raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
     try:
         names = [services._usable_name(row, tool) for tool in worker.tools]
         if not names or not all(names) or len(set(names)) != len(names):

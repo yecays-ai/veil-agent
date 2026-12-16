@@ -174,7 +174,7 @@ class StickerToolTests(unittest.TestCase):
         text, state = run_tool(self.library, {'pack': '我的', 'add': '红圆', 'svg': SVG})
         self.assertEqual(state, '成功')
         self.assertIn('我的/红圆', text)
-        self.assertEqual(self.library.find('我的', '红圆')['by'], 'peter')
+        self.assertEqual(self.library.find('我的', '红圆')['by'], 'character')
         source, _ = run_tool(self.library, {'pack': '我的', 'look': '红圆'})
         self.assertIn('<circle', source)
 

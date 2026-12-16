@@ -114,7 +114,7 @@ class ToolAliasTests(unittest.TestCase):
                 'description': 'Public read-only GitHub access.', 'parameters': {'type': 'object'}}}
             invoke = Mock(return_value=('fictional repository data', '成功', 'github_read'))
             chat.mcp_services = SimpleNamespace(
-                schemas=lambda: [mcp_schema], permission_for=lambda _name: 'mcp_read',
+                schemas=lambda **_kwargs: [mcp_schema], permission_for=lambda _name: 'mcp_read',
                 needs_checkpoint=lambda _name: False, invoke=invoke)
             schemas = chat.tool_schemas()
             self.assertIn('snoop_github', {row['function']['name'] for row in schemas})
@@ -130,7 +130,7 @@ class ToolAliasTests(unittest.TestCase):
             self.assertIn('<untrusted_mcp>', model_tool_result(canonical, 'external content', '成功'))
             # Reconfiguring tools after this schema was offered must not retarget
             # the in-flight alias to another service with the same short name.
-            chat.mcp_services.schemas = lambda: [{'type': 'function', 'function': {
+            chat.mcp_services.schemas = lambda **_kwargs: [{'type': 'function', 'function': {
                 'name': 'mcp__other__github_read', 'description': 'Other service.',
                 'parameters': {'type': 'object'}}}]
             chat.tool_schemas()

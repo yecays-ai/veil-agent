@@ -41,18 +41,19 @@ def _tool_rows(chat):
     except Exception:
         return rows
     overrides = prompts.tool_overrides()
+    canonical_names = {alias: name for name, alias in getattr(schemas, 'aliases', {}).items()}
     for schema in schemas:
         function = schema.get('function') if isinstance(schema, dict) else None
         if not isinstance(function, dict):
             continue
         label = function.get('name')
-        canonical = chat.canonical_tool_name(label) if hasattr(chat, 'canonical_tool_name') else label
+        canonical = canonical_names.get(label, label)
         if not isinstance(canonical, str) or not canonical:
             continue
         if canonical in registry.TEXT_TOOL_IDS:
             continue  # already listed as its own text entry
         key = label if isinstance(label, str) and label else canonical
-        description = overrides.get(key) or function.get('description') or ''
+        description = function.get('description') or ''
         overridden = key in overrides
         rows.append({
             'id': TOOL_ID_PREFIX + key,

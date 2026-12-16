@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
-from veil.autonomy.long_tasks import READ_ONLY_TOOLS
+from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tools_agent import tool_policy
 from veil.core.veil_agent import Store
 from veil.server.web_agent import _get_desktop_icons_manager

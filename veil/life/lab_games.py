@@ -1,6 +1,6 @@
 """Character-scoped Lab game pages and bounded, durable score receipts."""
 from __future__ import annotations
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 
 import ctypes
 import json

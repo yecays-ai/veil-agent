@@ -311,7 +311,7 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
 
 def execute_chat_search(chat, args, wrap_untrusted_tool_data):
     from veil.chat.interactions import record_character_chat_review
-    from veil.core.character_config import user_name
+    from veil.core.agent_types import user_name
 
     if not isinstance(args, dict) or not set(args) <= {'keywords', 'since', 'until', 'tool', 'message_id'}:
         return 'Give a chat message ID, keywords or a tool name, optionally since and until.', '被拒绝'
@@ -418,49 +418,11 @@ def side_effect_receipts(rows):
                 yield row, orphaned or row.get('state') not in ('成功', '已核实执行')
 
 
-def autonomous_receipt_metadata(tasks, name, args, target, autonomy):
-    if not autonomy:
+def autonomous_receipt_metadata(tasks, name, target, autonomy):
+    if not autonomy or target == name:
         return {}
     from veil.core.facts import stable_hash
-    values = {'target_hash': stable_hash(tasks._normalized_target(target))} if target != name else {}
-    path = args.get('path') if isinstance(args, dict) else None
-    if name == 'write_file' and isinstance(path, str) and path.replace('\\', '/').lower().startswith('lab/'):
-        effect = tasks._expected_effect(name, args)
-        if effect and effect['byte_length'] <= 1024 * 1024:
-            values.update(lab_write_target=path, lab_write_effect=effect)
-    return values
-
-
-def verify_saved_lab_writes(chat, checked):
-    """A matching complete Lab file is positive evidence, never evidence to re-run a write."""
-    tools = getattr(chat, 'tools', None)
-    files = getattr(tools, 'files', None) or tools
-    if not callable(getattr(files, '_checked_own_path', None)):
-        return set()
-    candidates = [(row, (row.get('request_id'), row.get('call_id'))) for row, unknown in
-                  autonomous_action_receipts(chat.store, chat.cfg.id) if unknown and
-                  row.get('lab_write_effect') and not row.get('task_id') and
-                  row.get('autonomy_run_id') != getattr(chat, 'autonomy_run_id', None)][-8:]
-    for row, key in candidates:
-        if key in checked or not all(key):
-            continue
-        target, expected = row['lab_write_target'], row['lab_write_effect']
-        try:
-            if files._checked_own_path(target).stat().st_size != expected['byte_length']:
-                continue
-            result, state, _ = files.invoke('lab_file_digest', {'path': target})
-            observed = json.loads(result) if state == '成功' else {}
-        except (OSError, TypeError, ValueError):
-            continue
-        if all(observed.get(k) == expected[k] for k in ('byte_length', 'sha256')):
-            active = getattr(chat, 'autonomy_run_id', None)
-            if verify_autonomous_action(chat.store, chat.cfg.id, *key, 'executed',
-                                        'Lab 文件的长度和摘要与原写入一致；没有再次写入。',
-                                        active_run=active, verified_by='readback'):
-                monitor = getattr(chat, 'runtime_monitor', None)
-                if monitor is not None:
-                    monitor.verify_tool_receipt(f'receipt:{key[0]}:{key[1]}')
-    return {key for _, key in candidates}
+    return {'target_hash': stable_hash(tasks._normalized_target(target))}
 
 
 def unresolved_autonomous_actions(store, character, active_run=None):

@@ -25,7 +25,7 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           files="$(git diff --name-only "$BASE" "$HEAD")"
-          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qviE '\.md$'; then
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qviE '\.md$' && ! printf '%s\n' "$files" | grep -qE '^veil/prompts/defaults/'; then
             echo 'docs_only=true' >> "$GITHUB_OUTPUT"
           else
             echo 'docs_only=false' >> "$GITHUB_OUTPUT"
@@ -41,18 +41,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Return successful check for unselected matrix entry
-        if: (needs.changes.outputs.docs_only == 'true' && !(matrix.os == 'windows-latest' && matrix.python == '3.12')) || (github.event_name == 'pull_request' && !((matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11')))
+        if: (needs.changes.outputs.docs_only == 'true' && !(matrix.os == 'ubuntu-latest' && matrix.python == '3.11')) || (needs.changes.outputs.docs_only != 'true' && github.event_name == 'pull_request' && !((matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11')))
         run: echo 'Full regression runs on Windows 3.12 and Ubuntu 3.11 for daily PRs; all four environments run nightly and on demand.'
       - uses: actions/checkout@v4
-        if: (needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))) || (needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12')
+        if: (needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))) || (needs.changes.outputs.docs_only == 'true' && matrix.os == 'ubuntu-latest' && matrix.python == '3.11')
         with:
           fetch-depth: ${{ (needs.changes.outputs.docs_only == 'true' || (github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' && matrix.python == '3.11')) && '0' || '1' }}
-      - name: Check Markdown diff
-        if: needs.changes.outputs.docs_only == 'true' && matrix.os == 'windows-latest' && matrix.python == '3.12'
+      - name: Check PR diff
+        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: git diff --check "$env:BASE" "$env:HEAD"
+        run: git -c core.whitespace=cr-at-eol diff --check "$BASE" "$HEAD"
       - uses: actions/setup-python@v5
         if: needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || (matrix.os == 'windows-latest' && matrix.python == '3.12') || (matrix.os == 'ubuntu-latest' && matrix.python == '3.11'))
         with:
@@ -162,12 +162,6 @@ jobs:
         run: |
           test "$CHANGES" = success
           if [ "$DOCS_ONLY" != true ]; then test "$SHARDS" = success; fi
-      - name: Check Markdown diff
-        if: needs.changes.outputs.docs_only == 'true'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: git diff --check "$BASE" "$HEAD"
       - uses: actions/download-artifact@v4
         if: needs.changes.outputs.docs_only != 'true'
         with:

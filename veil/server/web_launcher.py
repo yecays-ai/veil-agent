@@ -1,5 +1,5 @@
 """Short-lived launcher for the detached local web chat service."""
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 import ctypes
 import argparse
 import json

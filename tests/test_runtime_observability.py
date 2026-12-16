@@ -316,33 +316,18 @@ class RuntimeMonitorTests(unittest.TestCase):
             request(action)
         self.assertEqual(error.exception.code, 409)
 
-    def test_readback_verifies_only_a_matching_completed_lab_write(self):
-        from veil.autonomy.long_tasks import LongTaskStore
-        from veil.chat.chat_search import autonomous_receipt_metadata, verify_saved_lab_writes, unresolved_autonomous_actions
-        from veil.tools.tools_agent import FilesystemTools
+    def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
+        from veil.chat.chat_search import unresolved_autonomous_actions
 
-        cfg = SimpleNamespace(id='fixture')
-        files = FilesystemTools.__new__(FilesystemTools)
-        files.workspace = self.root
-        tools = SimpleNamespace(_checked_own_path=files._checked_own_path,
-                                invoke=lambda _, args: files._lab_file_digest(args))
-        chat = SimpleNamespace(cfg=cfg, tools=tools, store=self.store)
+        target = 'lab/journal.txt'
         (self.root / 'lab').mkdir()
-        for stem, expected, actual in [('same', 'fixture', 'fixture'), ('other', 'fixture', 'changed')]:
-            target = f'lab/{stem}.txt'
-            (self.root / target).write_text(actual, encoding='utf-8')
-            args = {'path': target, 'content': expected}
-            self.store.append('fixture/tools.jsonl', {
-                'request_id': 'r', 'call_id': stem, 'autonomy_run_id': 'past',
-                'state': '结果未知', 'tool': 'write_file', 'path': target, 'side_effect': True,
-                **autonomous_receipt_metadata(LongTaskStore, 'write_file', args, target, True)
-            })
-        checked = verify_saved_lab_writes(chat, set())
-        self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['other'])
-        verify_saved_lab_writes(chat, checked)
-        rows = self.store.read('fixture/tools.jsonl')
-        self.assertEqual([row['verified_by'] for row in rows if row.get('verified_by')], ['readback'])
-        self.assertEqual((self.root / 'lab/other.txt').read_text(), 'changed')
+        (self.root / target).write_text('existing repeated line', encoding='utf-8')
+        self.store.append('fixture/tools.jsonl', {
+            'request_id': 'r', 'call_id': 'old-append', 'autonomy_run_id': 'past',
+            'state': '进行中', 'tool': 'append_file', 'path': target, 'side_effect': True,
+        })
+        self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['old-append'])
+        self.assertEqual((self.root / target).read_text(encoding='utf-8'), 'existing repeated line')
 
     def test_web_snapshot_reuses_local_component_state(self):
         hub = Hub('Fixture', self.activity)

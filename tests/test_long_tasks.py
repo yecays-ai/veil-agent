@@ -1,5 +1,4 @@
 import json
-import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +9,7 @@ from unittest.mock import patch
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.tools.tools_agent import FilesystemTools
 from veil.chat.request_context import model_tool_result
+from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
 
 
@@ -62,27 +62,6 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual(saved['progress'][0]['text'], 'Part one is in lab/part-one.md.')
         self.assertEqual(saved['next_step'], 'Write part two.')
 
-    def test_checkpoint_verified_signal_requires_persisted_readback_resolution(self):
-        task_id = self.create()
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'progress_update': 'Ordinary progress only.'})
-        self.assertEqual(state, '成功')
-        self.assertFalse(self.tasks.take_checkpoint_verified())
-
-        self.assertEqual(self.tasks.before_tool('write_file', 'fixture.txt', True,
-            {'content': 'FICTIONAL_EXPECTED'}), (None, True))
-        self.tasks.finish_tool('write_file', 'fixture.txt', '出错', 'written')
-        self.tasks.set_tool_step(1)
-        self.tasks.observe_tool_result('read_text_file', 'fixture.txt', '成功', 'FICTIONAL_EXPECTED')
-        operation_id = self.tasks.read()['pending_action']['operation_id']
-        self.tasks.set_tool_step(2)
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': operation_id, 'progress_update': 'Readback matched exactly.'})
-        self.assertEqual(state, '成功')
-        self.assertTrue(self.tasks.take_checkpoint_verified())
-        self.assertFalse(self.tasks.take_checkpoint_verified())
-
     def test_tasks_are_separated_by_role(self):
         self.create()
         ghost = LongTaskStore(self.store, 'ghost')
@@ -102,29 +81,6 @@ class LongTaskTests(unittest.TestCase):
                                     'progress_update': 'This update cannot be committed.'})
         self.assertEqual(self.tasks.read(), previous)
 
-    def test_nonfile_effect_can_be_verified_by_exact_target_readback(self):
-        task_id = self.create()
-        directory = Path(self.temp.name) / 'lab' / 'new-folder'
-        self.assertEqual(self.tasks.before_tool(
-            'create_directory', 'lab/new-folder', autonomy=True, args={}), (None, True))
-        operation_id = self.tasks.read()['pending_action']['operation_id']
-        directory.mkdir(parents=True)
-        self.tasks.finish_tool('create_directory', 'lab/new-folder', '出错')
-
-        self.tasks.set_tool_step(1)
-        self.tasks.observe_tool_result('get_file_info', 'lab/new-folder-copy', '成功',
-                                       '{"type":"directory"}')
-        self.assertIsNone(self.tasks.read()['pending_action']['verified_in_step'])
-        self.tasks.observe_tool_result('get_file_info', 'lab/new-folder', '成功',
-                                       '{"type":"directory"}')
-        self.assertEqual(self.tasks.read()['pending_action']['verified_in_step'], 1)
-        self.tasks.set_tool_step(2)
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': operation_id, 'progress_update': 'The folder exists.'})
-        self.assertEqual(state, '成功')
-        self.assertIsNone(self.tasks.read()['pending_action'])
-
     def test_full_progress_rolls_oldest_into_archive_instead_of_refusing(self):
         from veil.autonomy.long_tasks import MAX_PROGRESS_ITEMS
         task_id = self.create()
@@ -139,164 +95,35 @@ class LongTaskTests(unittest.TestCase):
         self.assertEqual([row['text'] for row in archive], ['Step 0 done.', 'Step 1 done.'])
         self.assertEqual(archive[0]['task_id'], task_id)
 
-    def test_pending_can_be_resolved_in_the_same_step_as_its_read(self):
+    def test_legacy_unknown_append_blocks_only_its_target_without_restoring_authority(self):
         task_id = self.create()
-        self.assertEqual(self.tasks.before_tool(
-            'create_directory', 'lab/same-step', autonomy=True, args={}), (None, True))
-        operation_id = self.tasks.read()['pending_action']['operation_id']
-        (Path(self.temp.name) / 'lab' / 'same-step').mkdir(parents=True)
-        self.tasks.finish_tool('create_directory', 'lab/same-step', '出错')
-        self.tasks.set_tool_step(1)
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': operation_id})
-        self.assertEqual(state, '被拒绝')
-        self.tasks.observe_tool_result('get_file_info', 'lab/same-step', '成功', '{"type":"directory"}')
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': operation_id, 'progress_update': 'The folder exists.'})
-        self.assertEqual(state, '成功')
-        self.assertIsNone(self.tasks.read()['pending_action'])
-
-    def test_legacy_nonfile_pending_remains_recoverable_with_stable_id(self):
-        task_id = self.create()
-        self.assertEqual(self.tasks.before_tool(
-            'create_directory', 'lab/archive', autonomy=True, args={}), (None, True))
-        directory = Path(self.temp.name) / 'lab' / 'archive'
-        directory.mkdir(parents=True)
-        self.tasks.finish_tool('create_directory', 'lab/archive', '出错')
-        saved = self.tasks.read()
-        for key in ('operation_id', 'normalized_target', 'expected_effect'):
-            saved['pending_action'].pop(key, None)
-        self.tasks._save(saved)
-
+        legacy = self.tasks.read()
+        legacy['pending_action'] = {
+            'tool': 'append_file', 'target': 'lab/old.txt', 'started_at': legacy['created_at'],
+            'state': '结果未知', 'verified_in_step': 1,
+        }
+        self.tasks.path.write_text(json.dumps(legacy), encoding='utf-8')
         reopened = LongTaskStore(self.store, 'peter')
         pending = json.loads(reopened.status_text())['pending_action']
-        operation_id = pending['operation_id']
-        reopened.set_tool_step(1)
-        reopened.observe_tool_result('get_file_info', 'lab/archive', '成功',
-                                     '{"type":"directory"}')
-        reopened.set_tool_step(2)
+
+        self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
+        self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new.txt'))
+        self.assertIsNone(reopened.legacy_replay_refusal('read_text_file', 'lab/old.txt'))
         _, state, _ = reopened.invoke('long_task_update', {
             'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': operation_id, 'progress_update': 'The directory exists.'})
-        self.assertEqual(state, '成功')
-        self.assertIsNone(reopened.read()['pending_action'])
-
-    def test_pending_file_write_requires_exact_path_and_actual_contents_after_restart(self):
-        self.create()
-        task_id = self.tasks.read()['task_id']
-        lab = Path(self.temp.name) / 'lab'
-        lab.mkdir()
-        target = lab / 'test-a.txt'
-        requested = 'Fictional verified content.'
-        self.assertEqual(self.tasks.before_tool(
-            'write_file', 'lab/test-a.txt', autonomy=True, args={'content': requested}), (None, True))
-        operation_id = self.tasks.read()['pending_action']['operation_id']
-        target.write_text(requested, encoding='utf-8')
-        with self.assertRaises(UserError):
-            self.tasks.finish_tool('write_file', 'lab/test-a-copy.txt', '出错')
-        self.assertEqual(self.tasks.read()['pending_action']['operation_id'], operation_id)
-        self.tasks.finish_tool('write_file', 'lab/test-a.txt', '出错')
-
-        reopened = LongTaskStore(self.store, 'peter')
-        reopened.begin_tool_run()
-        pending = reopened.read()['pending_action']
-        self.assertEqual(pending['operation_id'], operation_id)
-        self.assertEqual(pending['target'], 'lab/test-a.txt')
-        self.assertIn('is still unverified', reopened.before_tool(
-            'write_file', 'lab/test-a.txt', autonomy=False)[0])
-
-        reopened.set_tool_step(1)
-        reopened.observe_tool_result('read_text_file', 'lab/test-a-copy.txt', '成功', target.read_text())
-        reopened.observe_tool_result('read_multiple_files', 'lab/test-a.txt', '成功', target.read_text())
-        reopened.observe_tool_result('read_text_file', 'lab/test-a.txt', '成功', 'Wrong contents.')
-        self.assertIsNone(reopened.read()['pending_action']['verified_in_step'])
-
-        reopened.observe_tool_result('read_text_file', 'lab/test-a.txt', '成功', target.read_text(encoding='utf-8'))
-        self.assertEqual(reopened.read()['pending_action']['verified_in_step'], 1)
-        self.assertEqual(reopened.read()['pending_action']['verified_by'], 'read_text_file')
-        reopened.set_tool_step(2)
-        _, state, _ = reopened.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'active',
-            'resolve_pending': True, 'pending_operation_id': 'wrong-id',
-            'progress_update': 'The stored file has the requested content.'})
+            'pending_operation_id': pending['operation_id'],
+        })
         self.assertEqual(state, '被拒绝')
         _, state, _ = reopened.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'active',
-            'resolve_pending': True, 'pending_operation_id': operation_id,
-            'progress_update': 'The stored file has the requested content.'})
+            'action': 'update', 'task_id': task_id, 'status': 'blocked',
+        })
         self.assertEqual(state, '成功')
-        self.assertIsNone(reopened.read()['pending_action'])
-        event = reopened.read()['tool_events'][-1]
-        self.assertEqual(event['state'], '经检查确认')
-        self.assertIn(operation_id, event['evidence'])
-
-    def test_reported_success_needs_no_readback_but_uncertain_results_do(self):
-        # Ticket 152: Lab writes, notes and memories that the tool reports as saved do not block
-        # the next action; only an uncertain result waits for a read-back.
-        self.create()
-        for name, target in (('append_file', 'lab/notes.txt'), ('move_lab_file', 'lab/b.txt'),
-                             ('hold', 'A fictional memory'), ('write_file', 'lab/a.txt')):
-            self.assertEqual(self.tasks.before_tool(name, target, True, {'content': 'x'}), (None, True))
-            self.tasks.finish_tool(name, target, '成功', 'done')
-            saved = self.tasks.read()
-            self.assertIsNone(saved['pending_action'])
-            self.assertEqual(saved['tool_events'][-1]['state'], '成功')
-        self.assertEqual(self.tasks.before_tool('write_file', 'lab/c.txt', True, {'content': 'x'}), (None, True))
-        self.tasks.finish_tool('write_file', 'lab/c.txt', '出错')
-        self.assertEqual(self.tasks.read()['pending_action']['state'], '结果不确定')
-        blocked, _ = self.tasks.before_tool('write_file', 'lab/d.txt', True, {'content': 'y'})
-        self.assertIn('is still unverified', blocked)
-
-    def test_uncertain_edit_and_delete_can_be_verified(self):
-        self.create()
-        target = 'lab/notes.txt'
-        self.assertEqual(self.tasks.before_tool('edit_file', target, True,
-            {'edits': [{'oldText': 'before', 'newText': 'after'}]}), (None, True))
-        self.tasks.finish_tool('edit_file', target, '出错')
-        self.tasks.set_tool_step(1)
-        self.tasks.observe_tool_result('read_text_file', target, '成功', 'after')
-        pending = self.tasks.read()['pending_action']
-        self.assertEqual((pending['verified_in_step'], pending['verified_by']), (1, 'read_text_file'))
-
-        task_id = self.tasks.read()['task_id']
-        self.tasks.invoke('long_task_update', {'action': 'update', 'task_id': task_id,
-            'status': 'active', 'resolve_pending': True,
-            'pending_operation_id': pending['operation_id'], 'progress_update': 'edit verified'})
-        self.assertEqual(self.tasks.before_tool('delete_file', target, True, {}), (None, True))
-        self.tasks.finish_tool('delete_file', target, '出错')
-        self.tasks.set_tool_step(2)
-        self.tasks.observe_tool_result('lab_file_digest', target, '成功',
-                                       json.dumps({'path': target, 'exists': False}))
-        pending = self.tasks.read()['pending_action']
-        self.assertEqual((pending['verified_in_step'], pending['verified_by']), (2, 'lab_file_digest'))
-
-    def test_ambiguous_append_with_preexisting_matching_suffix_stays_pending(self):
-        self.create()
-        lab = Path(self.temp.name) / 'lab'
-        lab.mkdir()
-        target = lab / 'notes.txt'
-        chunk = 'Already present\n'
-        target.write_text(chunk, encoding='utf-8')
-        self.assertEqual(self.tasks.before_tool(
-            'append_file', 'lab/notes.txt', autonomy=True, args={'content': chunk}), (None, True))
-        self.tasks.finish_tool('append_file', 'lab/notes.txt', '出错')
-        self.tasks.set_tool_step(1)
-        self.tasks.observe_tool_result('read_text_file', 'lab/notes.txt', '成功',
-                                       target.read_text(encoding='utf-8'))
-        self.assertIsNone(self.tasks.read()['pending_action']['verified_in_step'])
-
-    def test_pending_effect_prevents_completion_and_paused_tasks_stop_side_effects(self):
-        task_id = self.create()
-        self.assertIsNone(self.tasks.begin_tool('write_file', 'lab/part-one.md'))
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'completed'})
-        self.assertEqual(state, '被拒绝')
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'paused'})
-        self.assertEqual(state, '成功')
-        self.assertIn('is still unverified', self.tasks.begin_tool('write_file', 'lab/part-two.md'))
+        self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
+        self.assertEqual(reopened.invoke('long_task_update', {
+            'action': 'create', 'title': 'Different target', 'goal': 'Write a new fixture.'})[1], '成功')
+        self.assertNotEqual(reopened.read()['task_id'], task_id)
+        self.assertIn('unknown outcome', reopened.legacy_replay_refusal('append_file', 'lab/old.txt'))
+        self.assertIsNone(reopened.legacy_replay_refusal('append_file', 'lab/new.txt'))
 
     def test_status_tool_returns_only_current_role_state(self):
         self.create()
@@ -363,12 +190,12 @@ max_result_bytes = 4096
 
         saved = chat.long_tasks.read()
         self.assertEqual(result, 'Saved the first part.')
-        # Ticket 152: the tool reported success, so nothing waits for a read-back.
         self.assertIsNone(saved['pending_action'])
-        self.assertIsNone(chat.long_tasks.begin_tool('append_file', 'lab/part-one.md'))
-        self.assertEqual(saved['tool_events'][-1]['tool'], 'append_file')
-        self.assertEqual(saved['tool_events'][-1]['state'], '成功')
-        self.assertEqual(saved['tool_events'][-1]['target'], 'lab/part-one.md')
+        receipts = [row for row in self.store.read('peter/tools.jsonl')
+                    if row.get('canonical_name') == 'write_file']
+        self.assertTrue(receipts)
+        self.assertEqual(receipts[-1]['state'], '成功')
+        self.assertEqual(receipts[-1]['path'], 'lab/part-one.md')
 
     def test_autonomous_trace_checkpoints_the_memory_id_not_changed_display_title(self):
         (self.store.root.parent / 'characters' / 'peter').mkdir(parents=True)
@@ -426,8 +253,13 @@ max_result_bytes = 4096
         saved = chat.long_tasks.read()
         self.assertEqual(result, 'Memory updated.')
         self.assertIsNone(saved['pending_action'])
-        self.assertEqual(saved['tool_events'][-1]['target'], 'memory-001')
-        self.assertEqual(saved['tool_events'][-1]['state'], '成功')
+        from veil.core.facts import stable_hash
+
+        receipts = [row for row in self.store.read('peter/tools.jsonl')
+                    if row.get('canonical_name') == 'trace']
+        self.assertTrue(receipts)
+        self.assertEqual(receipts[0]['target_hash'], stable_hash('memory-001'))
+        self.assertEqual(receipts[-1]['state'], '成功')
 
     def test_completion_at_progress_limit_persists_evidence_and_allows_next_task(self):
         task_id = self.create()
@@ -465,31 +297,6 @@ max_result_bytes = 4096
         self.assertEqual(state, '成功')
         self.assertEqual(reopened.read()['title'], 'Next fictional task')
 
-    def test_verification_at_progress_limit_records_existing_readback_without_41st_progress(self):
-        task_id = self.create()
-        for index in range(40):
-            _, state, _ = self.tasks.invoke('long_task_update', {
-                'action': 'update', 'task_id': task_id,
-                'progress_update': f'Fictional verified step {index + 1}.'})
-            self.assertEqual(state, '成功')
-        self.assertEqual(self.tasks.before_tool(
-            'trace', 'memory-001', autonomy=True, args={'bucket_id': 'memory-001'}), (None, True))
-        operation_id = self.tasks.read()['pending_action']['operation_id']
-        self.tasks.finish_tool('trace', 'memory-001', '出错')
-        reopened = LongTaskStore(self.store, 'peter')
-        reopened.set_tool_step(1)
-        reopened.observe_tool_result('memory_read', 'memory-001', '成功',
-                                     '{"memory_id":"memory-001","text":"corrected"}')
-        reopened.set_tool_step(2)
-        _, state, _ = reopened.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'resolve_pending': True,
-            'pending_operation_id': operation_id})
-        self.assertEqual(state, '成功')
-        saved = reopened.read()
-        self.assertEqual(len(saved['progress']), 40)
-        self.assertIsNone(saved['pending_action'])
-        self.assertEqual(saved['tool_events'][-1]['state'], '经检查确认')
-
     def test_completion_save_failure_keeps_full_active_snapshot(self):
         task_id = self.create()
         for index in range(40):
@@ -524,7 +331,7 @@ max_output_tokens = 80
 model = "fake-model"
 base_url = "https://example.invalid/v1"
 api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
+max_input_tokens = 32768
 input_cny_per_million = "2"
 cached_input_cny_per_million = "1"
 output_cny_per_million = "8"
@@ -537,16 +344,7 @@ max_result_bytes = 4096
         cfg = load_character(root, 'peter')
         workspace = self.store.root / 'peter' / 'workspace'
         workspace.mkdir(parents=True)
-        files = FilesystemTools.__new__(FilesystemTools)
-        files.workspace, files.cfg, files.lab = workspace, cfg, None
-        files.lab_max_write_bytes, files.store = 200000, self.store
-        files.tools = [
-            SimpleNamespace(name='write_file', description='Write a fictional file.', inputSchema={}),
-            SimpleNamespace(name='read_text_file', description='Read a fictional file.', inputSchema={}),
-        ]
-        files.client = Mock()
-        files.client.call.side_effect = lambda name, args: Path(args['path']).read_text(encoding='utf-8')
-        files.capability_event = None
+        files = FilesystemTools(root, cfg, self.store)
 
         def call(name, args, call_id):
             return SimpleNamespace(id=call_id, function=SimpleNamespace(
@@ -576,17 +374,19 @@ max_result_bytes = 4096
                 'action': 'update', 'task_id': task_id,
                 'progress_update': f'Fictional prior progress {index + 1}.'})[1], '成功')
         request_id, _ = budget.reserve(cfg)
-        with self.assertRaises(Exception):
+        with self.assertRaisesRegex(RequestFailed, 'RuntimeError'):
             chat._tool_chat([{'role': 'user', 'content': 'Run fictional task.'}], request_id, 0,
                             history_start=0, autonomy=True)
+        self.assertTrue((workspace / 'checkpoint.txt').exists(), self.store.read('peter/tools.jsonl'))
         self.assertEqual((workspace / 'checkpoint.txt').read_text(encoding='utf-8'), 'FICTIONAL_EFFECT')
         # Ticket 152: the write returned success before the provider failed, so it is recorded
         # as done and the next run can finish the task without a read-back.
         self.assertIsNone(chat.long_tasks.read()['pending_action'])
-        self.assertEqual(chat.long_tasks.read()['tool_events'][-1]['state'], '成功')
+        writes = [row for row in self.store.read('peter/tools.jsonl')
+                  if row.get('canonical_name') == 'write_file' and row.get('state') == '成功']
+        self.assertEqual(len(writes), 1)
 
         resumed = Chat(cfg, self.store, budget, None, tools=files, approval=lambda _prompt: 'y', output=lambda *_: None)
-        files.client.call.reset_mock()
         resumed.model = Mock(side_effect=[
             (Message([call('long_task_update', {'action': 'update', 'task_id': task_id, 'status': 'completed',
                 'progress_update': 'The fictional file was written and reported saved.'}, 'complete')]), 100, 10, 0),
@@ -600,7 +400,8 @@ max_result_bytes = 4096
         self.assertEqual(len(saved['progress']), 40)
         self.assertEqual(saved['completion_evidence'], 'The fictional file was written and reported saved.')
         self.assertIsNone(saved['pending_action'])
-        self.assertEqual(files.client.call.call_count, 0)
+        self.assertEqual([row for row in self.store.read('peter/tools.jsonl')
+                          if row.get('canonical_name') == 'write_file' and row.get('state') == '成功'], writes)
         reopened = LongTaskStore(self.store, 'peter')
         self.assertEqual(reopened.read(), saved)
         self.assertEqual(reopened.invoke('long_task_update', {
@@ -615,30 +416,7 @@ max_result_bytes = 4096
         saved = self.tasks.read()
         self.assertEqual(saved['completion_evidence'], '')
         self.assertEqual(saved['progress'][-1]['text'], 'All three verified sections are in the lab.')
-        self.assertEqual(self.tasks.before_tool('append_file', 'lab/new-note.md', autonomy=True),
-                         (None, False))
-
-
-    def test_marking_blocked_releases_an_unverifiable_pending_operation(self):
-        task_id = self.create()
-        self.assertEqual(self.tasks.before_tool('hold', 'Legacy title target', True,
-            {'title': 'Legacy title target', 'content': 'Fictional body.'}), (None, True))
-        self.tasks.finish_tool('hold', 'Legacy title target', '出错', '已保存。')
-        self.assertIn('status=blocked', self.tasks.begin_tool('append_file', 'lab/journal.md'))
-        result, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'blocked'})
-        self.assertEqual(state, '成功', result)
-        saved = self.tasks.read()
-        self.assertIsNone(saved['pending_action'])
-        self.assertEqual(saved['tool_events'][-1]['state'], '无法核实，已阻塞')
-        self.assertIn('unverifiable', self.tasks.status_text())
-        self.assertEqual(self.tasks.before_tool('append_file', 'lab/journal.md', True,
-            {'content': 'x'}), (None, False))
-        _, state, _ = self.tasks.invoke('long_task_update', {
-            'action': 'update', 'task_id': task_id, 'status': 'active'})
-        self.assertEqual(state, '成功')
-        self.assertEqual(self.tasks.before_tool('append_file', 'lab/journal.md', True,
-            {'content': 'x'}), (None, True))
+        self.assertIsNone(self.tasks.legacy_replay_refusal('append_file', 'lab/new-note.md'))
 
 
 if __name__ == '__main__':

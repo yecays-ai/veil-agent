@@ -8,7 +8,7 @@ Failure rule: the judge answering "none" means no memory this turn (nothing is f
 Only a technical failure (timeout, request error, broken JSON, no embedding, budget) falls back
 to the candidate pool. Three failures in a row switch the judge off for a few minutes.
 """
-from veil.core.character_config import identity_text, user_name, character_name
+from veil.core.agent_types import identity_text, user_name, character_name
 import hashlib
 import json
 import re

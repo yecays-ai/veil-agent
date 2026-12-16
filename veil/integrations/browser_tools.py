@@ -1,5 +1,5 @@
 """Public browsing in a fresh Playwright context, never a user's browser profile."""
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 import asyncio
 import concurrent.futures
 import contextlib

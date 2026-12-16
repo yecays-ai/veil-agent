@@ -3,6 +3,8 @@ import json
 import re
 import secrets
 
+from veil.brain.content_safety import safe_tool_activity_detail
+
 class ArgumentError(ValueError):
     """The tool arguments could not be parsed at all (a ValueError, as before)."""
 
@@ -83,15 +85,9 @@ def redact(value):
         text = value if isinstance(value, str) else str(value)
     text = _redact_text(text)
     try:
-        from veil.chat.chat_search import safe_tool_activity_detail
-    except Exception:
-        safe_tool_activity_detail = None
-    if safe_tool_activity_detail is not None:
-        try:
-            text = safe_tool_activity_detail(text, limit=1000)
-        except Exception:
-            pass
-    return text
+        return safe_tool_activity_detail(text, limit=1000)
+    except (ValueError, RecursionError):
+        return '[arguments withheld]'
 
 
 def _short(value, limit=160):

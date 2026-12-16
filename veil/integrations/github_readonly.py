@@ -3,7 +3,7 @@
 No developer Git credentials, generic URLs, HTTP methods or MCP names are accepted.
 Local improvement proposals use ordinary host file tools, never this adapter.
 """
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 import asyncio
 import base64
 import json
@@ -13,9 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
-from veil.integrations.web_tools import _clip_utf8
+from veil.integrations.web_tools import _NoRedirect, _clip_utf8
 
 
 GITHUB_TOOL_NAMES = frozenset({'github_read'})
@@ -34,10 +34,6 @@ class _GitHubStopped(Exception):
     pass
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        # Do not follow server-supplied URLs, even for renamed repositories.
-        return None
 
 
 def public_get(path, params=None):

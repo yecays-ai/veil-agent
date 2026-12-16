@@ -43,10 +43,18 @@ tool_groups = ["web", "github"]
         self.cfg = load_character(root, 'test')
         store = Store(root / 'data')
         self.tools = SimpleNamespace(
-            tools=[tool('read_text_file'), tool('web_search'), tool('github_read')],
+            tools=[tool('read_text_file'), tool('web_search')],
             capability_event=None, capability_event_model=None, description='Tools. ',
             preview_summary=Mock(return_value='x'), invoke=Mock(return_value=('ok', '成功', 'x')))
         self.chat = Chat(self.cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
+        self.addCleanup(self.chat.mcp_services.close)
+        schemas = patch.object(self.chat.mcp_services, 'schemas', return_value=[{
+            'type': 'function',
+            'function': {'name': 'mcp__github__github_read', 'description': 'Read fixture GitHub',
+                         'parameters': {'type': 'object', 'properties': {}}},
+        }])
+        schemas.start()
+        self.addCleanup(schemas.stop)
 
     def names(self):
         return {schema['function']['name'] for schema in self.chat.tool_schemas()}
@@ -54,8 +62,8 @@ tool_groups = ["web", "github"]
     def test_group_membership(self):
         self.assertEqual(group_of('web_search'), 'web')
         self.assertEqual(group_of('browser'), 'web')
-        self.assertEqual(group_of('github_read'), 'github')
-        self.assertEqual(group_of('xiaohongshu'), 'xiaohongshu')
+        for retired in ('github_read', 'xiaohongshu', 'grant_append'):
+            self.assertEqual(group_of(retired), 'other')
         self.assertEqual(group_of('mcp__github__github_read'), 'github')
         self.assertEqual(group_of('mcp__xiaohongshu__xiaohongshu'), 'xiaohongshu')
         self.assertEqual(group_of('desktop_icons_arrange'), 'desktop_control')
@@ -63,7 +71,7 @@ tool_groups = ["web", "github"]
         self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
         # Phase 2b: rarer lab/workspace tools are opened on demand.
         for name in ('lab_file_digest',
-                     'preview_lab_page', 'open_lab_game', 'move_lab_file', 'grant_append',
+                     'preview_lab_page', 'open_lab_game', 'move_lab_file',
                      'subagent', 'mcp_local'):
             self.assertEqual(group_of(name), 'lab', name)
         self.assertEqual(group_of('read_image'), 'desktop_control')
@@ -93,7 +101,7 @@ tool_groups = ["web", "github"]
         self.assertIn('read_text_file', names)
         self.assertIn('expand_capability', names)
         self.assertNotIn('web_search', names)
-        self.assertNotIn('github_read', names)
+        self.assertNotIn('mcp__github__github_read', names)
         expand = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0]
         self.assertIn('Their tools become callable on your next step.', expand['function']['description'])
         self.assertEqual(expand['function']['parameters']['properties']['groups']['items']['enum'],
@@ -116,6 +124,7 @@ tool_groups = ["web", "github"]
         root = Path(self.tmp.name)
         store = Store(root / 'data')
         self.cfg.tools['tool_groups'] = ('lab',)
+        self.cfg.tools['host_execution'] = True
         chat = Chat(self.cfg, store, Budget(store), Mock(), tools=FilesystemTools(root, self.cfg, store))
         chat.host_turn.owner_host_turn = True
         names = lambda: {item['function']['name'] for item in chat.tool_schemas()}
@@ -138,12 +147,14 @@ tool_groups = ["web", "github"]
         self.assertIn('web_search', result)
         names = self.names()
         self.assertIn('web_search', names)
-        self.assertNotIn('github_read', names)
+        self.assertNotIn('mcp__github__github_read', names)
         enum = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0][
             'function']['parameters']['properties']['groups']['items']['enum']
         self.assertEqual(enum, ['github'])
         self.chat.expand_capability(json.dumps({'groups': ['github']}))
         self.assertNotIn('expand_capability', self.names())
+        self.assertIn('mcp__github__github_read', self.names())
+        self.assertNotIn('github_read', self.names())
 
     def test_model_call_to_expand_runs_through_the_normal_dispatch(self):
         call = SimpleNamespace(id='c1', function=SimpleNamespace(
@@ -151,7 +162,7 @@ tool_groups = ["web", "github"]
         execution = self.chat._execute_tool_call(call, 'req', 'step:0', False, self.chat.tool_schemas())
         self.assertEqual(execution.state, '成功')
         self.assertIn('web_search', self.names())
-        hidden = SimpleNamespace(id='c2', function=SimpleNamespace(name='github_read', arguments='{}'))
+        hidden = SimpleNamespace(id='c2', function=SimpleNamespace(name='mcp__github__github_read', arguments='{}'))
         refused = self.chat._execute_tool_call(hidden, 'req', 'step:1', False, self.chat.tool_schemas())
         self.assertEqual(refused.state, '被拒绝')
         self.tools.invoke.assert_not_called()

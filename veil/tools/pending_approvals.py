@@ -1,7 +1,6 @@
 """Ticket 397 / B5-1: persistent deferred requests backed by unified approval rules."""
 import json
 import logging
-import os
 import threading
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -93,37 +92,6 @@ class PendingApprovals:
         self.on_request = None
         self.request_guard = nullcontext()
 
-    def _empty(self):
-        return {'version': 1, 'items': []}
-
-    def _read(self):
-        try:
-            data = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return self._empty()
-        except (OSError, ValueError) as exc:
-            raise UserError(f'{self.path.name} 读不出来：{exc}') from exc
-        if not isinstance(data, dict) or not isinstance(data.get('items'), list):
-            raise UserError(f'{self.path.name} 结构不对。')
-        return data
-
-    def _write(self, data):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + f'.{uuid.uuid4().hex}.tmp')
-        try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                json.dump(data, handle, ensure_ascii=False, indent=2)
-                handle.write('\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
-        except OSError as exc:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise UserError(f'写 {self.path.name} 失败：{exc}') from exc
-
     def _expire(self, data):
         now = _now()
         changed = False
@@ -138,9 +106,9 @@ class PendingApprovals:
         return changed
 
     def _read_current(self):
-        data = self._read()
+        data = approvals.read_items(self.path)
         if self._expire(data):
-            self._write(data)
+            approvals.write_items(self.path, data)
         return data
 
     def add(self, prompt, run_id='', *, kind='', amount_cny='', target=None, dedupe_key='',
@@ -154,7 +122,7 @@ class PendingApprovals:
         if not text:
             return None
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             self._expire(data)
             today = _now().date().isoformat()
             last_budget_denial = data.get('autonomy_budget_denial') or {}
@@ -207,7 +175,7 @@ class PendingApprovals:
                 'revoked': False, 'revoked_at': '',
             }
             data['items'].append(item)
-            self._write(data)
+            approvals.write_items(self.path, data)
         if self.on_request:
             self.on_request(self.timeline_row(item))
         return item
@@ -216,16 +184,16 @@ class PendingApprovals:
         if decision not in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED):
             raise UserError('只能同意或拒绝。')
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             expired_changed = self._expire(data)
             item = next((row for row in data['items'] if row.get('id') == item_id), None)
             if item is None:
                 if expired_changed:
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 raise UserError('这条请求已经不在了。')
             if item.get('revoked') or item.get('status') != approvals.STATUS_PENDING:
                 if expired_changed:
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 raise UserError('这条请求已经处理过或过期了。')
             now = _now()
             if (decision == approvals.STATUS_APPROVED and item.get('kind') == 'extra_wake'
@@ -247,7 +215,7 @@ class PendingApprovals:
                     now_fn=lambda: now,
                 )
                 _sync_item_from_grant(item, grant)
-            self._write(data)
+            approvals.write_items(self.path, data)
             if approved and apply is not None:
                 # Never change the setting if the approval was not durably consumed.
                 apply(item)
@@ -256,24 +224,24 @@ class PendingApprovals:
     def revoke(self, item_id, *, reason='revoked'):
         """Revoke a pending or unused approved request; never rolls back already-executed actions."""
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             expired_changed = self._expire(data)
             item = next((row for row in data['items'] if row.get('id') == item_id), None)
             if item is None:
                 if expired_changed:
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 raise UserError('这条请求已经不在了。')
             grant = _grant_from_item(item)
             try:
                 approvals.revoke(grant, reason=reason, now_fn=_now)
             except approvals.ApprovalDenied as exc:
                 if expired_changed:
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 raise UserError(str(exc)) from exc
             _sync_item_from_grant(item, grant)
             if not item.get('decided_at'):
                 item['decided_at'] = grant.revoked_at
-            self._write(data)
+            approvals.write_items(self.path, data)
             return item
 
     def consume(self, item_id, *, expected_kind=None, expected_scope=None, should_stop=None, same_day_only=False, wake_id=None):
@@ -281,12 +249,12 @@ class PendingApprovals:
         if not item_id:
             raise approvals.ApprovalDenied('unavailable', '缺少请求 id。')
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             expired_changed = self._expire(data)
             item = next((row for row in data['items'] if row.get('id') == item_id), None)
             if item is None:
                 if expired_changed:
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 raise approvals.ApprovalDenied('unavailable', '这条请求已经不在了。')
             grant = _grant_from_item(item)
             try:
@@ -307,14 +275,14 @@ class PendingApprovals:
                 if (grant.status != item.get('status') or grant.revoked != bool(item.get('revoked'))
                         or grant.uses_left != item.get('uses_left')):
                     _sync_item_from_grant(item, grant)
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 elif expired_changed:
-                    self._write(data)
+                    approvals.write_items(self.path, data)
                 raise
             _sync_item_from_grant(item, consumed)
             if wake_id:
                 item['grant_wake_id'] = wake_id
-            self._write(data)
+            approvals.write_items(self.path, data)
             return consumed
 
     @staticmethod
@@ -326,12 +294,12 @@ class PendingApprovals:
 
     def extra_wakes(self, day):
         with self.lock:
-            return sum(self._extra_wake_today(item, day) for item in self._read()['items'])
+            return sum(self._extra_wake_today(item, day) for item in approvals.read_items(self.path)['items'])
 
     def pending_for(self, kind, activity=''):
         """An open request of this kind (and activity, for budget); never asks the same gap twice."""
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             self._expire(data)
             for row in data['items']:
                 if row.get('status') != approvals.STATUS_PENDING or row.get('kind') != kind or row.get('revoked'):
@@ -344,7 +312,7 @@ class PendingApprovals:
     def next_budget_grant(self, activity):
         with self.lock:
             now = _now()
-            return next((row for row in self._read()['items']
+            return next((row for row in approvals.read_items(self.path)['items']
                          if row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
                          and not row.get('grant_used_at') and not row.get('revoked')
                          and (row.get('target') or {}).get('activity') == activity
@@ -373,7 +341,7 @@ class PendingApprovals:
 
     def recover_model_grants(self, budget):
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             previous = [item for item in data['items']
                         if (claim := str(item.get('grant_wake_id') or '')).startswith('model:')
                         and not claim.startswith(_MODEL_GRANT_PROCESS) and item.get('grant_used_at')
@@ -391,7 +359,7 @@ class PendingApprovals:
                 item.pop('grant_wake_id', None)
                 item.update(grant_used_at='', uses_left=1)
             if unused:
-                self._write(data)
+                approvals.write_items(self.path, data)
 
     def _claimed_budget_grant(self, data, wake_id, activity='autonomy'):
         return next((item for item in data['items']
@@ -401,7 +369,7 @@ class PendingApprovals:
 
     def autonomy_grant_for_wake(self, wake_id):
         with self.lock:
-            item = self._claimed_budget_grant(self._read(), wake_id)
+            item = self._claimed_budget_grant(approvals.read_items(self.path), wake_id)
             if item and not approvals.is_expired(item.get('expires_at'), _now(), same_day_of=item.get('decided_at')):
                 return Decimal(item['amount_cny'])
             return Decimal(0)
@@ -410,12 +378,12 @@ class PendingApprovals:
         if dispatched:
             return
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             item = self._claimed_budget_grant(data, wake_id, activity)
             if item:
                 item.pop('grant_wake_id', None)
                 item.update(grant_used_at='', uses_left=1)
-                self._write(data)
+                approvals.write_items(self.path, data)
 
     def take_budget_grant(self, item_id, *, activity=None, wake_id=None):
         """Consume an approved budget grant for this exact request ID and activity (today only)."""
@@ -516,7 +484,7 @@ class PendingApprovals:
     def mark_told(self, shown_ids):
         """Confirm decisions only after the wake request actually went out."""
         with self.lock:
-            data = self._read()
+            data = approvals.read_items(self.path)
             unseen = [item for item in data['items']
                       if item.get('id') in shown_ids
                       and item.get('status') in (approvals.STATUS_APPROVED, approvals.STATUS_DENIED,
@@ -527,4 +495,4 @@ class PendingApprovals:
             now = _now().isoformat(timespec='seconds')
             for item in unseen:
                 item['told_at'] = now
-            self._write(data)
+            approvals.write_items(self.path, data)

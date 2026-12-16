@@ -35,6 +35,20 @@ class XiaohongshuTests(unittest.TestCase):
     def invoke(self, **args):
         return self.tools.invoke('xiaohongshu', args)
 
+    def test_setup_passes_selected_role_to_private_account_binding(self):
+        from veil.integrations import xiaohongshu_setup as setup
+
+        with patch('veil.paths.PROJECT_ROOT', self.root), patch('sys.argv', ['setup', '--character', 'ghost']), (
+                patch('veil.core.character_config.load_character', return_value=SimpleNamespace(
+                    id='ghost', name='Ghost'))) as load, patch('builtins.input', return_value='LOGIN'), (
+                patch.object(setup, 'install')), patch.object(setup, 'login_and_bind') as bind:
+            if os.name != 'nt':
+                self.skipTest('the setup entry point is Windows-only')
+            setup.main()
+            load.assert_called_once_with(self.root, 'ghost')
+            self.assertEqual(bind.call_args.args[1], private_folder(self.root, 'ghost'))
+            self.assertEqual(bind.call_args.args[2].id, 'ghost')
+
     def test_wrong_or_missing_account_never_reaches_feed(self):
         for status in [{'is_logged_in': False}, {'is_logged_in': True, 'user_id': 'personal'},
                        {'is_logged_in': True}]:
@@ -53,8 +67,8 @@ class XiaohongshuTests(unittest.TestCase):
         self.sidecar.request.assert_not_called()
 
     def test_schema_and_runtime_refuse_all_writes_and_custom_endpoints(self):
-        self.assertEqual(tool_policy('xiaohongshu'), 'allow')
-        self.assertEqual(len(permitted_tools([TOOL])), 1)
+        self.assertEqual(tool_policy('xiaohongshu'), 'deny')
+        self.assertEqual(permitted_tools([TOOL]), [])
         for args in [{'action': action} for action in ['publish', 'comment', 'message', 'follow', 'like', 'login']]+[
             {'action': 'feed', 'url': 'http://127.0.0.1/publish'},
             {'action': 'search', 'query': 'x', 'cookies': 'secret'},
@@ -332,7 +346,7 @@ class XiaohongshuTests(unittest.TestCase):
                 patch('veil.integrations.xiaohongshu_setup.subprocess.Popen') as process, \
                 patch('veil.integrations.xiaohongshu_setup.Sidecar', return_value=self.sidecar):
             process.return_value.wait.return_value = 0
-            login_and_bind(self.root, self.folder)
+            login_and_bind(self.root, self.folder, self.cfg)
         self.assertIn('不是登录问题', ' '.join(str(c) for c in printed.call_args_list))
         self.assertEqual(json.loads((self.folder / 'account.json').read_text())['user_id'], 'dedicated')
 
@@ -346,7 +360,7 @@ class XiaohongshuTests(unittest.TestCase):
                 patch('veil.integrations.xiaohongshu_setup.Sidecar', return_value=self.sidecar):
             process.return_value.wait.return_value = 0
             with self.assertRaises(ValueError):
-                login_and_bind(self.root, self.folder)
+                login_and_bind(self.root, self.folder, self.cfg)
 
     def test_logged_out_account_pauses_reads_with_a_clear_reason(self):
         self.sidecar.request.return_value = {'is_logged_in': False}
@@ -395,7 +409,7 @@ class XiaohongshuTests(unittest.TestCase):
                 patch('veil.integrations.xiaohongshu_setup.subprocess.Popen') as process, \
                 patch('veil.integrations.xiaohongshu_setup.Sidecar', return_value=self.sidecar):
             process.return_value.wait.return_value = 0
-            login_and_bind(self.root, self.folder)
+            login_and_bind(self.root, self.folder, self.cfg)
         self.assertFalse(cookies.exists())
         self.assertEqual(json.loads((self.folder / 'account.json').read_text())['user_id'], 'dedicated')
         self.assertEqual(json.loads(quota.read_text())['count'], 60)
@@ -410,7 +424,7 @@ class XiaohongshuTests(unittest.TestCase):
                 patch('veil.integrations.xiaohongshu_setup.subprocess.Popen', return_value=process), \
                 patch('veil.integrations.xiaohongshu_setup.stop_process_tree') as cleanup:
             with self.assertRaises(subprocess.TimeoutExpired):
-                login_and_bind(self.root, self.folder)
+                login_and_bind(self.root, self.folder, self.cfg)
         cleanup.assert_called_once_with(process)
         self.assertEqual(json.loads((self.folder / 'account.json').read_text())['user_id'], 'dedicated')
 

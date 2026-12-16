@@ -5,7 +5,7 @@ import json
 import re
 
 from veil.core.agent_types import UserError, now
-from veil.core.character_config import user_name
+from veil.core.agent_types import user_name
 
 PROCESSING_LOG = 'message-processing.jsonl'
 MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')

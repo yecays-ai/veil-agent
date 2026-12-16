@@ -9,6 +9,7 @@ from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import BudgetExceeded, RequestNotSent
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
+from veil.tools.approvals import read_items
 from veil.tools import tool_groups
 from veil.tools.pending_approvals import PendingApprovals
 from veil.tools.tools_agent import AUTONOMY_DIRECT, tool_policy
@@ -61,7 +62,7 @@ class ApprovalBindingTests(unittest.TestCase):
                                   target={'activity': 'autonomy'})
         self.approvals.decide(item['id'], 'approved')
         self.assertIsNone(self.approvals.take_budget_grant(item['id'], activity='autonomy'))
-        self.assertEqual(self.approvals._read()['items'][0]['uses_left'], 1)
+        self.assertEqual(read_items(self.approvals.path)['items'][0]['uses_left'], 1)
 
     def test_denied_or_legacy_items_grant_nothing(self):
         legacy = self.approvals.add('旧条目')

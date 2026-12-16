@@ -215,8 +215,8 @@ class ModelRouter:
         self.turn = threading.local()
 
     def send_with_input_limit(self, chat, text, *, autonomy=False, input_ceiling=None,
-                              owner_resume=False, **kwargs):
-        with chat.host_turn.scope(chat, text, autonomy, owner_resume, kwargs):
+                              **kwargs):
+        with chat.host_turn.scope(chat, text, autonomy, kwargs):
             limit = (chat.cfg.autonomy or {}).get('max_input_tokens') if autonomy else None
             if input_ceiling is not None:
                 limit = min(limit or input_ceiling, input_ceiling)

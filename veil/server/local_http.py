@@ -45,8 +45,8 @@ def _get_desktop_icons_manager(hub):
     if store is None:
         store_root = getattr(hub, 'store_root', 'data')
         store = Store(store_root)
-    char_id = getattr(hub, 'character_id', None) or getattr(getattr(hub, 'cfg', None), 'id', None) or getattr(hub, 'name', 'peter').lower()
-    mgr = DesktopIconsManager(store=store, character_id=char_id, backend=backend, cfg=hub.chat.cfg)
+    cfg = hub.chat.cfg
+    mgr = DesktopIconsManager(store=store, character_id=cfg.id, backend=backend, cfg=cfg)
     hub.desktop_icons_manager = mgr
     return mgr
 
@@ -295,7 +295,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         from veil.chat.stickers import StickerError
         try:
-            library.add_bytes(pack, name, raw, by='lan')
+            library.add_bytes(pack, name, raw)
         except StickerError as exc:
             self._send(400, {'error': str(exc)})
             return

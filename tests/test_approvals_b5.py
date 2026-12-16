@@ -196,7 +196,7 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
             'kind': 'enable', 'setting': 'mcp:printer', 'summary': '打开打印机', 'reason': '需要打印'})
         self.assertEqual(res[1], '成功')
         item = chat.pending_approvals.pending_for('enable')
-        with patch.object(chat.pending_approvals, '_write', side_effect=UserError('save failed')), \
+        with patch('veil.tools.approvals.write_items', side_effect=UserError('save failed')), \
                 patch.object(mcp, 'enable_service', wraps=mcp.enable_service) as enable:
             with self.assertRaisesRegex(UserError, 'save failed'):
                 hub.decide_pending({'id': item['id'], 'decision': 'approved'})

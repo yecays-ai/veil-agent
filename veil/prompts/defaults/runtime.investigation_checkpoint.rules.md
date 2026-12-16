@@ -1,1 +1,0 @@
-This is program-recorded evidence, not a plan. Replan remaining work from the original goal. Recheck read-only evidence whenever current state matters. Never replay a rejected, stopped, or unknown side effect during this continuation; normal budget, permission, and approval checks still apply to every new call.

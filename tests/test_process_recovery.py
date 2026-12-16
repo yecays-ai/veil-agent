@@ -48,7 +48,12 @@ try:
     tasks = LongTaskStore(Store(root / "data"), "peter")
     _, state, _ = tasks.invoke("long_task_update", {"action":"create", "title":"fixture", "goal":"write once"})
     assert state == "成功"
-    tasks.before_tool("write_file", "workspace/effect.txt", autonomy=True, args={"content":"effect"})
+    from veil.core.facts import tool_arguments_hash
+    args = {"path":"workspace/effect.txt","content":"effect"}
+    tasks.store.append("peter/tools.jsonl", {"tool":"write_file","state":"进行中",
+       "path":"workspace/effect.txt","request_id":"write-once","call_id":"call",
+       "side_effect":True,"autonomy_run_id":"old-run","task_id":tasks.read()["task_id"],
+       "arguments_hash":tool_arguments_hash(json.dumps(args))})
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("effect", encoding="utf-8")
     (root / "workspace" / "executions.jsonl").write_text('{"operation":"write-once"}\n', encoding="utf-8")
@@ -92,7 +97,7 @@ class ProcessRecoveryTests(unittest.TestCase):
 
     def _start(self, *args):
         return subprocess.Popen([sys.executable, "-c", _child_code(), *map(str, args)], cwd=REPO,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='replace')
 
     def _wait_ready(self, process, *, timeout=10):
         received = []
@@ -128,7 +133,7 @@ class ProcessRecoveryTests(unittest.TestCase):
                 process.kill()
                 process.communicate(timeout=10)
 
-    def test_real_process_kill_after_effect_keeps_pending_and_never_replays(self):
+    def test_real_process_kill_after_effect_keeps_unknown_receipt_and_never_replays(self):
         state = self.root / "task-state"
         process = self._start("long-write", state)
         self._kill_at_boundary(process)
@@ -140,18 +145,18 @@ class ProcessRecoveryTests(unittest.TestCase):
                                   cwd=REPO, capture_output=True, text=True, timeout=10, check=False)
         self.assertEqual(restarted.returncode, 0,
                          f"long-state child failed; stdout={restarted.stdout!r}; stderr={restarted.stderr!r}")
-        pending = json.loads(restarted.stdout)["pending_action"]
-        self.assertEqual(pending["tool"], "write_file")
-        # The new process saw a real persisted checkpoint; readback, not replay, resolves it.
-        tasks = LongTaskStore(Store(state / "data"), "peter")
-        operation_id = tasks.read()["pending_action"]["operation_id"]
-        tasks.set_tool_step(1)
-        tasks.observe_tool_result("read_text_file", "workspace/effect.txt", "成功", target.read_text())
-        tasks.set_tool_step(2)
-        _, result, _ = tasks.invoke("long_task_update", {"action":"update", "task_id":tasks.read()["task_id"],
-            "resolve_pending":True, "pending_operation_id":operation_id, "progress_update":"read back effect"})
-        self.assertEqual(result, "成功")
-        self.assertIsNone(tasks.read()["pending_action"])
+        from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
+        saved = json.loads(restarted.stdout)
+        self.assertIsNone(saved["pending_action"])
+        store = Store(state / "data")
+        checkpoint = InvestigationCheckpoint(store, "peter")
+        guard = checkpoint.tool_replay_guard(autonomy=True, checkpoint_resuming=False,
+            history_events=[], regeneration_parent_message_id=None, retry_of_request_id=None,
+            task_id=saved["task_id"])
+        self.assertIn("do not replay", guard("write_file",
+            {"path":"workspace/effect.txt","content":"effect"}, "write_file", True))
+        self.assertIsNone(guard("write_file", {"path":"workspace/other.txt","content":"new"},
+                                "write_file", True))
         self.assertEqual((state / "workspace" / "executions.jsonl").read_text().count("write-once"), 1)
 
     def test_real_process_kills_fail_closed_at_every_replace_switch_boundary(self):

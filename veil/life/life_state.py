@@ -4,7 +4,7 @@ Pure functions over data VEIL already keeps (chat log timestamps, long task, lif
 No model call, no new storage. Ordinary chat puts the result in the per-turn tail (after history,
 so the cached prefix is untouched); the autonomous wake uses the same task/life text.
 """
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 import json
 from datetime import date as calendar_date, datetime
 

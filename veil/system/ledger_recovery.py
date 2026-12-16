@@ -472,7 +472,7 @@ def _stamp():
     return datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
 
 
-def _terminated(raw):
+def terminated_line(raw):
     return raw if raw.endswith((b'\n', b'\r')) or not raw else raw + b'\n'
 
 
@@ -519,7 +519,7 @@ def merge_cost_ledgers(backup_raw, current_raw):
                                           detail='the backup ledger repeats this step with different content'))
         known[key] = line.row
     backup_ids = {key[0] for key in known}
-    merged = [_terminated(backup_raw)]
+    merged = [terminated_line(backup_raw)]
     new_ids, completed, seen = set(), 0, {}
     for line in read_lines(current_raw):
         problem = line.problem if line.problem != 'no-newline' else None
@@ -541,7 +541,7 @@ def merge_cost_ledgers(backup_raw, current_raw):
                 evidence.append(_evidence_row('conflict', line, id=row['id'], type=row['type'],
                                               kept=known[key], detail='backup and current ledger disagree'))
             continue
-        merged.append(_terminated(line.raw))
+        merged.append(terminated_line(line.raw))
         if row['id'] in backup_ids:
             completed += 1
         else:
@@ -663,7 +663,7 @@ def _carry_evidence_file(source_data, target_data, name):
         with open(target, 'rb') as handle:
             existing_raw = handle.read()
         existing = {line.rstrip(b'\r\n') for line in existing_raw.splitlines(keepends=True)}
-    fresh = [_terminated(line) for line in source_lines if line.rstrip(b'\r\n') not in existing]
+    fresh = [terminated_line(line) for line in source_lines if line.rstrip(b'\r\n') not in existing]
     if fresh:
         with open(target, 'ab', buffering=0) as handle:
             if existing_raw and not existing_raw.endswith((b'\n', b'\r')):

@@ -397,7 +397,7 @@ def load_character(root, character_id):
                     if type(raw_budget) is not int or not 100 <= raw_budget <= 10000:
                         raise ValueError('profile.evidence_budget_ms must be an integer from 100 to 10000')
                     profile['evidence_budget_ms'] = raw_budget
-                legacy = profile.get('legacy_file', 'about-lan.md')
+                legacy = raw_profile.get('legacy_file', 'about-user.md')
                 if (not isinstance(legacy, str) or Path(legacy).name != legacy
                         or not legacy.endswith('.md')):
                     raise ValueError('profile.legacy_file must be a .md filename')

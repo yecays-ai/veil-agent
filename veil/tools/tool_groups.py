@@ -30,14 +30,13 @@ ALWAYS_ON = frozenset({
 
 GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
-    'github': frozenset({'github_read'}),
     'desktop_control': frozenset({'read_image', 'windows_foreground', 'windows_list', 'desktop_icons_read',
                                   'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'lab_file_digest', 'open_lab_game', 'preview_lab_page', 'move_lab_file',
-                      'grant_append', 'subagent', 'mcp_local'}),
+                      'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -47,7 +46,6 @@ GROUP_TOOL_NAMES = {
         'list_games', 'join_game', 'leave_waiting_game', 'start_game', 'get_my_status', 'submit_action',
         'get_game_summary', 'send_game_chat', 'get_chat_messages', 'send_chat_message',
         'withdraw_chat_message')),
-    'xiaohongshu': frozenset({'xiaohongshu'}),
 }
 # Built-in adapters and MCP services reach the model as mcp__<service>__<tool>. The longest prefix wins.
 GROUP_TOOL_PREFIXES = {
@@ -122,7 +120,7 @@ def effective_group(name, configured):
         return None
     if group in configured:
         return group
-    if name in ('web_research', 'browser') and 'other' in configured:
+    if group == 'web' and 'other' in configured:
         return 'web'
     if group in SOCIAL_PARTS and 'social' in configured:
         return 'social'
@@ -170,13 +168,14 @@ def expand_schema(hidden):
 def inventory(schemas, configured, aliases=None):
     """Every tool definition with its size and where it sits, for the context page and the budget check."""
     import json
-    aliases = aliases or {}
+    originals = {alias: name for name, alias in (aliases or {}).items()}
     rows, always_on, group_bytes = [], 0, {}
     for schema in schemas:
-        name = schema['function']['name']
+        exposed_name = schema['function']['name']
+        name = originals.get(exposed_name, exposed_name)
         size = len(json.dumps(schema, ensure_ascii=False).encode('utf-8'))
         group = effective_group(name, configured)
-        rows.append({'name': aliases.get(name, name), 'tool': name, 'bytes': size, 'group': group})
+        rows.append({'name': exposed_name, 'tool': name, 'bytes': size, 'group': group})
         if group is None:
             always_on += size
         else:
@@ -207,7 +206,7 @@ def origin_note(tool_summaries, canonical=lambda name: name):
         if isinstance(item, dict) and item.get('state') == '成功':
             name = canonical(item.get('tool'))
             group = group_of(name) or _service_group(name)
-            if group is None and name in ('write_file', 'append_file', 'edit_file', 'create_directory'):
+            if group is None and name in ('write_file',):
                 seen.add('your lab')
             elif group:
                 seen.add(next((label for key, label in ORIGIN_LABELS if key == group), None)

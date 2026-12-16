@@ -12,7 +12,7 @@ import uuid
 from veil.core.agent_types import identity_text, UserError, format_cny, now
 from veil.core.model_routing import RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact
 from veil.system import ledger_recovery
-from veil.tools.tool_access import READ_ONLY_TOOLS, SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
+from veil.tools.tool_access import SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
 
 
 TASK_STATUS = ('active', 'paused', 'blocked', 'completed')
@@ -49,9 +49,7 @@ TASK_UPDATE_TOOL = SimpleNamespace(name='long_task_update', description=(
     'Create or update your single current long task. action=create with title and goal starts one '
     '(an unfinished task cannot be replaced); action=update with its task_id adds confirmed progress, sets the '
     'next step, pauses, marks a blocker, or completes the whole goal. Ending a session is not completion. '
-    'If long_task_status shows a pending operation, first read its target (read_text_file, memory_read, or '
-    'lab_file_digest for large files), then resolve it with that operation_id; if it cannot be confirmed, '
-    'mark the task blocked rather than repeating it. '
+    'Do not replay unknown operations. If you cannot confirm the outcome, record that uncertainty. '
     'This state does not grant file or memory permissions.'), inputSchema={
         'type': 'object', 'additionalProperties': False,
         'properties': {
@@ -78,24 +76,11 @@ class LongTaskStore:
         self._checkpoint_verified = False
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.tools = [HOST_TASK_STATUS_TOOL if host_jobs else TASK_STATUS_TOOL, TASK_UPDATE_TOOL]
-        self.current_tool_step = -1
 
     def offered_tools(self, *, owner):
         if self.tools[0] is HOST_TASK_STATUS_TOOL and not owner:
             return [HOST_RECEIPT_STATUS_TOOL, TASK_UPDATE_TOOL]
         return self.tools
-
-    def begin_tool_run(self):
-        self.current_tool_step = -1
-        with self.store.mutex:
-            task = self._read_file()
-            if task and task['pending_action'] and task['pending_action'].get('verified_in_step') is not None:
-                task['pending_action']['verified_in_step'] = None
-                task['updated_at'] = now()
-                self._save(task)
-
-    def set_tool_step(self, step):
-        self.current_tool_step = step
 
     def handles(self, name):
         return name in ('long_task_status', 'long_task_update')
@@ -141,25 +126,6 @@ class LongTaskStore:
             return False
         if value['pending_action'] is not None:
             pending = value['pending_action']
-            effect = pending.get('expected_effect') if isinstance(pending, dict) else None
-            if effect is not None:
-                incomplete_move_effect = (
-                    pending.get('tool') == 'move_lab_file'
-                    and isinstance(effect, dict)
-                    and effect.get('kind') == 'exact'
-                    and effect.get('sha256') is None
-                    and effect.get('byte_length') is None)
-                valid_effect = (
-                    isinstance(effect, dict)
-                    and ((effect.get('kind') in ('exact', 'suffix', 'memory_body')
-                          and isinstance(effect.get('sha256'), str)
-                          and type(effect.get('byte_length')) is int and effect['byte_length'] >= 0)
-                         or effect.get('kind') == 'deleted'
-                         or (effect.get('kind') == 'edits' and isinstance(effect.get('edits'), list)
-                             and all(isinstance(item, dict) and isinstance(item.get('oldText'), str)
-                                     and isinstance(item.get('newText'), str) for item in effect['edits']))))
-                if not (valid_effect or incomplete_move_effect):
-                    return False
             if (not isinstance(pending, dict)
                     or not all(isinstance(pending.get(key), str)
                                for key in ('started_at', 'tool', 'target'))
@@ -313,10 +279,12 @@ class LongTaskStore:
             return 'The goal must contain 1 to 2,000 characters.', '被拒绝', title[:40]
         with self.store.mutex:
             existing = self._read_file()
-            if existing and existing['status'] != 'completed':
+            archived = existing and (existing['status'] == 'completed'
+                                     or (existing['status'] == 'blocked' and existing['pending_action']))
+            if existing and not archived:
                 return (f"An unfinished task already exists ({existing['task_id']}: {existing['title']}, "
                         f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
-            if existing and existing['status'] == 'completed':
+            if archived:
                 history = f'{self.character_id}/long-task-history.jsonl'
                 if not any(row.get('task_id') == existing['task_id'] for row in self.store.read(history)):
                     self.store.append(history, existing)
@@ -371,14 +339,11 @@ class LongTaskStore:
                 return 'There is no pending operation to verify.', '被拒绝', task['title']
             if resolve and args.get('pending_operation_id') != self._operation_id(task['task_id'], task['pending_action']):
                 return 'The pending operation ID does not match.', '被拒绝', task['title']
-            # Ticket 140: the program itself has matched the read against the expected effect, so a
-            # read earlier in the same step (or any earlier step of this run) is enough.
-            if resolve and task['pending_action'].get('verified_in_step') is None:
-                return ('First read the target of the pending operation with a read-only tool '
-                        '(it can be earlier in the same step), then resolve it.'), '被拒绝', task['title']
+            if resolve and actor != 'user':
+                return 'Only the user can confirm a legacy unverified operation.', '被拒绝', task['title']
             if status == 'completed' and not progress and actor != 'user':
                 return 'To mark the task complete, include verifiable final-result evidence in this progress_update.', '被拒绝', task['title']
-            if task['pending_action'] and status == 'completed' and not resolve:
+            if task['pending_action'] and status == 'completed' and not resolve and actor != 'user':
                 return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
             if status == 'completed' and not progress:
                 task['completion_evidence'] = 'Lan 手动标记完成。'
@@ -400,17 +365,15 @@ class LongTaskStore:
                 task['tool_events'].append({'time': now(),
                     'operation_id': self._operation_id(task['task_id'], pending),
                     'tool': pending['tool'], 'target': pending['target'], 'state': '经检查确认',
-                    'evidence': f"operation {self._operation_id(task['task_id'], pending)} verified by "
-                                f"{pending['verified_by']} ({pending['verified_sha256'][:16]})"})
+                    'evidence': 'User verified the outcome.'})
                 task['pending_action'] = None
                 task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
-            if status == 'blocked' and task['pending_action'] and not resolve:
+            if status == 'blocked' and task['pending_action'] and not resolve and task['status'] != 'blocked':
                 pending = task['pending_action']
                 task['tool_events'].append({'time': now(),
                     'operation_id': self._operation_id(task['task_id'], pending),
                     'tool': pending['tool'], 'target': pending['target'], 'state': '无法核实，已阻塞',
                     'evidence': identity_text('{character_name} marked the task blocked because this operation could not be verified.', None)})
-                task['pending_action'] = None
                 task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
             if status is not None:
                 task['status'] = status
@@ -449,201 +412,23 @@ class LongTaskStore:
             memory_id = args.get('memory_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
-        if name == 'move_lab_file' and isinstance(args, dict):
-            destination = args.get('destination')
-            if isinstance(destination, str) and destination.strip():
-                return destination
         return fallback
 
-    @staticmethod
-    def _expected_effect(name, args):
-        if name == 'delete_file':
-            return {'kind': 'deleted'}
-        if name == 'edit_file' and isinstance(args, dict) and isinstance(args.get('edits'), list):
-            edits = args['edits']
-            if edits and all(isinstance(item, dict) and isinstance(item.get('oldText'), str)
-                             and isinstance(item.get('newText'), str) for item in edits):
-                return {'kind': 'edits', 'edits': edits}
-            return None
-        if name == 'move_lab_file' and isinstance(args, dict):
-            if all(isinstance(args.get(key), str) for key in ('source', 'destination')):
-                # The successful move result carries the verified destination digest.
-                # If the process stops before persisting that result, recovery fails closed.
-                return {'kind': 'exact', 'sha256': None, 'byte_length': None}
-            return None
-        if name not in ('write_file', 'append_file', 'trace') or not isinstance(args, dict):
-            return None
-        content = args.get('content')
-        if not isinstance(content, str):
-            return None
-        encoded = content.encode('utf-8')
-        if name == 'trace':
-            return {'kind': 'memory_body', 'sha256': hashlib.sha256(encoded).hexdigest(),
-                    'byte_length': len(encoded)}
-        return {'kind': 'exact' if name == 'write_file' else 'suffix',
-                'sha256': hashlib.sha256(encoded).hexdigest(), 'byte_length': len(encoded)}
+    def legacy_replay_refusal(self, name, target):
+        """Read a legacy unknown receipt without restoring its task authority."""
+        normalized = self._normalized_target(target)
+        task = self.read()
+        records = self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl')
+        from itertools import chain
 
-    def before_tool(self, name, target, autonomy, args=None):
-        with self.store.mutex:
-            task = self._read_file()
-            if not task:
-                return None, False
-            if task['pending_action']:
-                pending = task['pending_action']
-                expected = pending.get('normalized_target') or self._normalized_target(pending['target'])
-                proposed = self._normalized_target(target)
-                same_target = bool(expected and expected == proposed)
-                if autonomy or same_target:
-                    if pending['tool'] in {'hold', 'trace'}:
-                        how = f"Read memory {pending['target']} with memory_read"
-                    elif pending['tool'] in {'write_file', 'append_file'}:
-                        how = 'Read the target with read_text_file'
-                    else:
-                        how = 'Read the target first'
-                    return (f"The previous side-effect operation {pending['tool']} on {pending['target']} "
-                            f'is still unverified. {how}, then submit evidence with long_task_update; '
-                            'if it cannot be verified, update the task with status=blocked to release it.',
-                            False)
-                return None, False
-            if not autonomy or task['status'] != 'active':
-                return None, False
-            task['pending_action'] = {'operation_id': uuid.uuid4().hex, 'started_at': now(),
-                'tool': name, 'target': str(target)[:240], 'normalized_target': self._normalized_target(target),
-                'expected_effect': self._expected_effect(name, args), 'verified_in_step': None}
-            task['updated_at'] = now()
-            self._save(task)
-            return None, True
-
-    def begin_tool(self, name, target):
-        """Start an autonomous side-effect checkpoint (test/helper convenience)."""
-        blocked, _ = self.before_tool(name, target, autonomy=True)
-        return blocked
-
-    def finish_tool(self, name, target, state, result=None):
-        with self.store.mutex:
-            task = self._read_file()
-            if not task or task['status'] != 'active':
-                return
-            pending = task['pending_action']
-            if not pending or pending['tool'] != name:
-                raise UserError('The long-task side-effect checkpoint did not match. Further tools were stopped.')
-            if self._normalized_target(target) != (pending.get('normalized_target') or
-                                                     self._normalized_target(pending['target'])):
-                raise UserError('The side-effect target does not match its persisted checkpoint. The operation remains unverified.')
-            task['tool_events'].append({'time': now(),
-                                        'operation_id': self._operation_id(task['task_id'], pending),
-                                        'tool': name, 'target': str(target)[:240],
-                                        'state': state[:40],
-                                        'evidence': f'工具返回状态：{state[:40]}'})
-            task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
-            if state == '成功':
-                # Ticket 152: a write the tool itself reports as successful needs no read-back.
-                # Only interrupted or uncertain operations stay pending for verification.
-                task['pending_action'] = None
-                task['updated_at'] = now()
-                self._save(task)
-                return
-            if state == '被拒绝':
-                task['pending_action'] = None
-            else:
-                pending['state'] = '结果不确定'
-                pending['verified_in_step'] = None
-            task['updated_at'] = now()
-            self._save(task)
-
-    def observe_tool_result(self, name, target, state, result=None):
-        if name not in READ_ONLY_TOOLS or state != '成功' or self.current_tool_step < 0:
-            return
-        if not isinstance(result, str):
-            return
-        with self.store.mutex:
-            task = self._read_file()
-            if not task or not task['pending_action']:
-                return
-            pending = task['pending_action']
-            expected = pending.get('normalized_target') or self._normalized_target(pending['target'])
-            observed = self._normalized_target(target)
-            if not expected or observed != expected:
-                return
-            content = result.encode('utf-8')
-            effect = pending.get('expected_effect')
-            if effect is None:
-                if pending['tool'] in ('write_file', 'append_file', 'move_lab_file', 'edit_file', 'delete_file') or not result.strip():
-                    return
-            else:
-                if pending['tool'] == 'move_lab_file' and (
-                        not isinstance(effect.get('sha256'), str) or
-                        not isinstance(effect.get('byte_length'), int)):
-                    return
-                if effect['kind'] == 'memory_body':
-                    if name != 'memory_read':
-                        return
-                    try:
-                        readback = json.loads(result)
-                        if (self._normalized_target(readback.get('memory_id', '')) != expected
-                                or readback.get('next_offset') is not None
-                                or not isinstance(readback.get('text'), str)):
-                            return
-                        lines = readback['text'].splitlines()
-                        end = next((index for index, line in enumerate(lines[1:], 1)
-                                    if line.strip() == '---'), None)
-                        if not lines or lines[0].strip() != '---' or end is None:
-                            return
-                        actual = '\n'.join(lines[end + 1:]).encode('utf-8')
-                    except (TypeError, ValueError):
-                        return
-                    if hashlib.sha256(actual).hexdigest() != effect['sha256']:
-                        return
-                elif effect['kind'] == 'deleted':
-                    if name != 'lab_file_digest':
-                        return
-                    try:
-                        absent = json.loads(result)
-                    except (TypeError, ValueError):
-                        return
-                    if (not isinstance(absent, dict)
-                            or self._normalized_target(absent.get('path', '')) != expected
-                            or absent.get('exists') is not False):
-                        return
-                elif effect['kind'] == 'edits':
-                    if name != 'read_text_file' or state != '成功':
-                        return
-                    final_edits = [item for index, item in enumerate(effect['edits'])
-                                   if not any(later['oldText'] == item['newText']
-                                              for later in effect['edits'][index + 1:])]
-                    if not all(item['newText'] in result and
-                               (item['oldText'] not in result or item['oldText'] in item['newText'])
-                               for item in final_edits):
-                        return
-                else:
-                    if pending['tool'] == 'move_lab_file' and name == 'lab_file_digest':
-                        try:
-                            actual = json.loads(result)
-                        except (TypeError, ValueError):
-                            return
-                        if (not isinstance(actual, dict)
-                                or self._normalized_target(actual.get('path', '')) != expected
-                                or type(actual.get('byte_length')) is not int
-                                or actual['byte_length'] != effect['byte_length']
-                                or actual.get('sha256') != effect['sha256']):
-                            return
-                    else:
-                        if name != 'read_text_file':
-                            return
-                        if effect['kind'] == 'suffix' and pending.get('state') != '成功，需核实':
-                            return
-                        length = effect['byte_length']
-                        if len(content) < length:
-                            return
-                        actual = content if effect['kind'] == 'exact' else content[-length:] if length else b''
-                        digest = hashlib.sha256(actual).hexdigest()
-                        if (effect['kind'] == 'exact' and len(content) != length) or digest != effect['sha256']:
-                            return
-            pending['verified_in_step'] = self.current_tool_step
-            pending['verified_by'] = name
-            pending['verified_sha256'] = hashlib.sha256(content).hexdigest()
-            task['updated_at'] = now()
-            self._save(task)
+        for record in chain((task,), records):
+            pending = record and record.get('pending_action')
+            if not pending or pending.get('tool') != name:
+                continue
+            stored = pending.get('normalized_target') or self._normalized_target(pending['target'])
+            if stored and normalized == stored:
+                return 'A prior operation on this target has an unknown outcome. Verify it without repeating it.'
+        return None
 
     def summary(self):
         task = self.read()

@@ -17,6 +17,25 @@ class PendingApprovalsTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.pending = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))
 
+    def test_bad_approval_file_is_not_overwritten_by_a_new_request(self):
+        self.pending.path.parent.mkdir(parents=True)
+        original = b'{"items":'
+        self.pending.path.write_bytes(original)
+        with self.assertRaises(UserError):
+            self.pending.add('A new request', 'run-1')
+        self.assertEqual(self.pending.path.read_bytes(), original)
+
+    def test_atomic_replace_failure_leaves_previous_approval_readable(self):
+        existing = self.pending.add('First request', 'run-1')
+        before = self.pending.path.read_bytes()
+        with patch('veil.tools.approvals.os.replace', side_effect=OSError('replace refused')):
+            with self.assertRaises(UserError):
+                self.pending.add('Second request', 'run-2')
+        self.assertEqual(self.pending.path.read_bytes(), before)
+        self.assertEqual(self.pending.list()['pending'], 1)
+        self.assertEqual(self.pending.decide(existing['id'], 'approved')['status'], 'approved')
+        self.assertFalse(list(self.pending.path.parent.glob('*.tmp')))
+
     def test_add_list_decide_and_context(self):
         item = self.pending.add('Peter 想保存 note.txt 到桌面。', 'run-1')
         self.assertEqual(item['status'], 'pending')

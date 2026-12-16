@@ -41,7 +41,9 @@ class ToolTurn:
         self.request_id = request_id
         self.autonomy = autonomy
         self.checkpoint_goal = checkpoint_goal
-        self.checkpoint_resuming = checkpoint_resuming
+        prior = chat.investigation.read() if retry_of_request_id and not autonomy else None
+        self.checkpoint_resuming = checkpoint_resuming or bool(
+            prior and prior['request_id'] == retry_of_request_id and prior['status'] != 'completed')
         self.snapshot = snapshot
         self.has_transient_glance = has_transient_glance
         self.has_user_uploaded_photo = has_user_uploaded_photo
@@ -270,7 +272,6 @@ class ToolTurn:
         chat = self.chat
         if step >= self.max_steps and not self.force_text_only_reply:
             return False
-        chat.long_tasks.set_tool_step(step)
         if step == 0 and not self.autonomy:
             claim = getattr(chat, 'claim_prepared_input', None)
             while callable(claim) and (prepared := claim()) is not None:
@@ -902,7 +903,7 @@ class ToolTurn:
                 self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
                               arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
                               task_id=self.replay_task_id,
-                              **autonomous_receipt_metadata(chat.long_tasks, checkpoint_name, args, target, self.autonomy),
+                              **autonomous_receipt_metadata(chat.long_tasks, checkpoint_name, target, self.autonomy),
                               **mcp_tool_fact_metadata(canonical_name, call.function.name, {} if private_print else args, None, ''))
                 if record_investigation:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
