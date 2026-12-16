@@ -23,7 +23,7 @@ from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_output import truncate_utf8_middle
 from veil.tools.tool_access import (
     current_execution_task, current_host_work, execution_task, host_work_scope,
-    subagent_scope, tools_with,
+    is_live_job_poll, subagent_scope, tools_with,
 )
 from veil.windows.windows_observer import observation_image_message
 
@@ -451,16 +451,17 @@ class Subagents:
                 if stopped():
                     return 'stopped', '', 'Stopped.'
                 data['tool_calls'] += 1
-                result_text, state, summary, images = self._invoke_tool(
+                result_text, state, summary, images, waiting = self._invoke_tool(
                     call, allowed_names, deps, host_access, stopped, data, step, index)
-                batch.append((call.function.name, call.function.arguments, result_text))
+                if not waiting:
+                    batch.append((call.function.name, call.function.arguments, result_text))
                 data['recent_tools'] = [*data['recent_tools'][-(MAX_RECENT_TOOLS - 1):],
                                         {'tool': call.function.name, 'target': str(summary)[:120], 'state': state}]
                 self._checkpoint(data)
                 messages.append({'role': 'tool', 'tool_call_id': call.id, 'content': result_text})
                 pending_images.extend(images)
             messages.extend(pending_images)
-            repeated = repeated + 1 if batch == previous_batch else 0
+            repeated = repeated + 1 if batch and batch == previous_batch else 0
             if repeated >= 2:
                 return 'failed', '', 'Repeated the same tool results without progress.'
             previous_batch = batch
@@ -471,7 +472,7 @@ class Subagents:
         task_id = data['execution_task_id']
         call_id = f'{sub_id}:{step}:{index}'
         if name not in allowed_names:
-            return 'Tool not available to this subagent.', '被拒绝', name, []
+            return 'Tool not available to this subagent.', '被拒绝', name, [], False
         try:
             args = deps['parse_args'](call.function.arguments)
             if args is None:
@@ -479,7 +480,7 @@ class Subagents:
             if not isinstance(args, dict):
                 raise ValueError('arguments must be an object')
         except Exception:
-            return 'Arguments must be a JSON object.', '被拒绝', name, []
+            return 'Arguments must be a JSON object.', '被拒绝', name, [], False
         summary = name
         if data['cwd'] and name == 'run_command':
             args.setdefault('cwd', data['cwd'])
@@ -531,7 +532,8 @@ class Subagents:
         image = (observation_image_message(result, identity_names(deps['step_cfg']))
                  if state == '成功' else None)
         formatted = model_tool_result(name, str(result), state)
-        return truncate_utf8_middle(str(formatted), MAX_TOOL_RESULT_BYTES), state, summary, [image] if image else []
+        return (truncate_utf8_middle(str(formatted), MAX_TOOL_RESULT_BYTES), state, summary,
+                [image] if image else [], is_live_job_poll(name, args, result))
 
     def _checkpoint(self, data):
         with self.lock:

@@ -10,6 +10,7 @@ from veil.core.facts import autonomy_tool_refs, stable_hash, tool_arguments_hash
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.stickers import sticker_write_requested
+from veil.chat.tool_progress import LOOP_MESSAGE_TOOLS, tool_result_advances
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
     LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomous_receipt_metadata,
@@ -28,9 +29,6 @@ from veil.persona.background import append_context_log
 from veil.tools.tool_access import current_execution_task, execution_task
 from veil.tools.tool_access import replay_has_side_effect
 from veil.tools.tool_aliases import alias_system_messages
-
-
-LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
 
 
 class ToolTurn:
@@ -76,6 +74,7 @@ class ToolTurn:
         self.steer_sent_boundary = 0
         self.loop_result_history = {}
         self.loop_failure_history = {}
+        self.loop_progress_seen = set()
         self.no_progress_batches = 0
         self.no_progress_nudges = 0
         self.empty_memory_notices_omitted = 0
@@ -933,6 +932,9 @@ class ToolTurn:
             compact = compact_duplicate or same_failure
             if canonical_name in LOOP_MESSAGE_TOOLS:
                 compact = False
+            batch_new_info |= tool_result_advances(
+                self.loop_progress_seen if self.max_steps == float('inf') else None,
+                result_key, result_hash, execution, canonical_name, args, replay_side_effect, compact, duplicate_result)
             dedup_metadata = {}
             if compact:
                 if compact_duplicate:
@@ -948,13 +950,6 @@ class ToolTurn:
                     checkpoint_verified=execution.checkpoint_verified,
                     activity_detail=execution.activity_detail,
                     failure_detail=execution.failure_detail)
-            elif execution.state == '成功' and canonical_name in LOOP_MESSAGE_TOOLS:
-                batch_new_info = True
-            elif canonical_name not in LOOP_DEDUP_TOOLS:
-                # Matching text from a dynamic tool is insufficient to trigger a nudge.
-                batch_new_info = True
-            elif not duplicate_result and not same_failure:
-                batch_new_info = True
             state = execution.state
             if canonical_name == 'screen_pop' and state == '成功':
                 step_has_screen_delivery = True
@@ -1070,6 +1065,7 @@ class ToolTurn:
                 chat.budget.release_not_sent(self.next_reservation)
                 self.next_reservation = None
             if self.mixed_sent_messages:
+                chat.reply_displayed = True
                 chat.output(ChatOutput(chat.tool_stop_reason, request_id=self.request_id, is_error=True))
             return False
         if chat.autonomy_interrupted or chat.autonomy_step_limited:

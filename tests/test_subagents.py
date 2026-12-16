@@ -642,7 +642,13 @@ class ParallelSubagentTests(unittest.TestCase):
                     return _tool_msg([_call('long_task_status', {
                         'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
                     }, 'bg2')]), 50, 10, 0
-                if stage['n'] == 3:
+                if 3 <= stage['n'] <= 5:
+                    self.assertIn('child-bg-ready', messages[-1]['content'])
+                    self.assertIn('"status": "running"', messages[-1]['content'])
+                    return _tool_msg([_call('long_task_status', {
+                        'action': 'output', 'job_id': child_job_id['id'], 'stream': 'stdout', 'offset': 0,
+                    }, f"poll-{stage['n']}")]), 50, 10, 0
+                if stage['n'] == 6:
                     self.assertIn('child-bg-ready', messages[-1]['content'])
                     return _tool_msg([_call('long_task_status', {
                         'action': 'stop', 'job_id': child_job_id['id'],

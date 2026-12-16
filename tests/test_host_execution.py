@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -55,6 +55,36 @@ class HostCommandExecutionTests(unittest.TestCase):
         jobs.start.assert_called_with('build', self.root, None, None)
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 1800}, jobs=jobs)
         self.assertEqual(result[1], '被拒绝')
+
+    def test_unrepresentable_timeout_does_not_start_a_job_or_process(self):
+        jobs = Mock()
+        timeout = 10**400
+        result = invoke_run_command(self.root, {'command': 'build', 'timeout': timeout, 'background': True},
+                                    jobs=jobs)
+        self.assertEqual(result[1], '被拒绝')
+        jobs.start.assert_not_called()
+        with patch('veil.tools.host_execution.start_host_process') as start:
+            failure = run_host_command('build', cwd=self.root, timeout=timeout)
+        self.assertFalse(failure.started)
+        start.assert_not_called()
+
+    def test_runner_cleans_up_if_stop_check_raises_after_launch(self):
+        py = sys.executable
+        invocation = f'"{py}" -c "import time; time.sleep(30)"'
+        if os.name == 'nt':
+            invocation = '& ' + invocation
+        launched = []
+        def launch(*args, **kwargs):
+            proc, job = start_host_process(*args, **kwargs)
+            launched.append(proc)
+            return proc, job
+
+        check_stop = Mock(side_effect=[False, RuntimeError('stop check failed')])
+        with patch('veil.tools.host_execution.start_host_process', side_effect=launch):
+            with self.assertRaisesRegex(RuntimeError, 'stop check failed'):
+                run_host_command(invocation, cwd=self.root, timeout=60, should_stop=check_stop)
+        proc, = launched
+        self.assertIsNotNone(proc.poll())
 
     def test_shell_command_runs_in_cwd_with_utf8_and_nonzero_exit(self):
         project = self.root / '中文项目'

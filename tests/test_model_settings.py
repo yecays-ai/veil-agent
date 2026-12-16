@@ -913,7 +913,7 @@ model = "sonnet"
         view = cfg.models.save({'request_options': {'peter': options}, 'presets': {'日常': options}})
         self.assertEqual(view['request_options']['peter'], options)
         self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
-        for invalid in ({'max_tokens': 2_000_001}, {'temperature': 3},
+        for invalid in ({'max_tokens': 65537}, {'temperature': 3},
                         {'extra_body': {'api_key': 'oops'}}, {'extra_body': {'n': 3}},
                         {'extra_headers': {'Authorization': 'Bearer secret'}}):
             with self.subTest(invalid=invalid), self.assertRaises(SettingsError):

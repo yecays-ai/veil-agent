@@ -52,7 +52,7 @@ DEFAULT_DAILY = Decimal('10')
 DEFAULT_MONTHLY = Decimal('300')
 MAX_DAILY_CAP = Decimal(1000)
 DEFAULT_MAX_INPUT = 32768
-MAX_OUTPUT_TOKENS = 2_000_000
+MAX_OUTPUT_TOKENS = 65536
 BASIC_REQUEST_FIELDS = frozenset({'temperature', 'top_p', 'max_tokens', 'reasoning_effort'})
 REQUEST_FIELDS = BASIC_REQUEST_FIELDS | {'extra_body', 'extra_headers'}
 PROTECTED_BODY = frozenset({'model', 'messages', 'tools', 'tool_choice', 'stream', 'max_tokens',
@@ -383,7 +383,7 @@ class ModelSettings:
         if not isinstance(raw, dict) or set(raw) - {'chat', 'tools'}:
             raise SettingsError('输出上限格式无效。')
         if any(type(value) is not int or not 1 <= value <= MAX_OUTPUT_TOKENS for value in raw.values()):
-            raise SettingsError('输出上限必须在 1 到 2000000 tokens 之间。')
+            raise SettingsError('输出上限必须在 1 到 65536 tokens 之间。')
         return dict(raw)
 
     def effective_output_limits(self):
@@ -411,7 +411,7 @@ class ModelSettings:
                 raise SettingsError('最长输入要在 4096 到 2000000 tokens 之间。')
             if 'max_output_tokens' in value and (type(value['max_output_tokens']) is not int
                                                   or not 1 <= value['max_output_tokens'] <= MAX_OUTPUT_TOKENS):
-                raise SettingsError('内置模型输出上限必须在 1 到 2000000 tokens 之间。')
+                raise SettingsError('内置模型输出上限必须在 1 到 65536 tokens 之间。')
             if merged.get('reasoning_field', '') not in ('', 'reasoning_content', 'reasoning'):
                 raise SettingsError('推理字段只能是 reasoning_content 或 reasoning。')
             if 'input_modalities' in merged:
@@ -446,7 +446,7 @@ class ModelSettings:
             if 'max_tokens' in value:
                 number = value['max_tokens']
                 if type(number) is not int or not 1 <= number <= MAX_OUTPUT_TOKENS:
-                    raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
+                    raise SettingsError('输出长度必须在 1 到 65536 tokens 之间。')
                 options['max_tokens'] = number
             if 'reasoning_effort' in value:
                 if value['reasoning_effort'] not in ('low', 'medium', 'high'):
