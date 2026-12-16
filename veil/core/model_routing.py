@@ -681,10 +681,10 @@ class ModelRouter:
         if role == 'autonomy' and run_budget is not None and start:
             today, spent = chat.budget.clock()[:10], chat.budget.category_totals(cfg.id)[0]
             wake_room = run_budget - (spent - (start[1] if start[0] == today else 0))
-        if role == 'peter' and window is not None:
-            ceiling = self._foreground_work_ceiling(chat, cfg, ceiling, tool_turn or tools is not None)
         reserved = next((Decimal(row['amount']) for row in chat.budget.store.read_incremental('costs.jsonl')
                          if row.get('type') == 'reserve' and row.get('id') == reservation), Decimal(0)) if reservation else Decimal(0)
+        if role == 'peter' and window is not None:
+            ceiling = self._foreground_work_ceiling(chat, cfg, ceiling, tool_turn or tools is not None)
         tokens = chat.budget.fit_output(cfg, ceiling, messages=model_messages, tools=tools,
                                         reserved=reserved, wake_room=wake_room,
                                         context_window=window)

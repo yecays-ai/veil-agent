@@ -216,7 +216,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 return httpx.Response(200, json=_completion_json('fake-backup', tool_calls=[
                     _tool_call('write', 'write_file', {'path': 'note.txt', 'content': 'result'}),
                 ]))
-            self.assertIn('Tool steps are finished', request['messages'][-1]['content'])
+            self.assertTrue(any(row['role'] == 'system' and 'Tool steps are finished' in row['content']
+                                for row in request['messages']))
             return httpx.Response(200, json=_completion_json('fake-backup', 'Saved after switching.'))
 
         harness = FakeProviderHarness({
