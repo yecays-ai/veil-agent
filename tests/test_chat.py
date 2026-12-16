@@ -1420,8 +1420,8 @@ output_cny_per_million = "8"
 
     def test_missing_usage_settles_upper_bound_and_keeps_reply(self):
         self.model.return_value = ('reply', None, None, None)
-        with self.assertRaises(UserError):
-            self.chat.send('hello')
+        self.assertEqual(self.chat.send('hello'), 'reply')
+        self.assertEqual(self.model.call_count, 1)
         self.assertEqual(self.budget.totals()[2], 0)
         self.assertTrue(charged_unknown_once(self.store))
         self.assertEqual(self.store.read('test/chat.jsonl')[-1]['content'], 'reply')
