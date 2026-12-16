@@ -338,7 +338,18 @@ class PendingApprovals:
                 return row
             return None
 
-    def take_budget_grant(self, item_id, *, activity=None):
+    def take_next_autonomy_budget_grant(self, should_stop):
+        with self.lock:
+            for row in self._read()['items']:
+                if (row.get('kind') == 'budget' and row.get('status') == approvals.STATUS_APPROVED
+                        and not row.get('grant_used_at') and not row.get('revoked')
+                        and (row.get('target') or {}).get('activity') == 'autonomy'):
+                    amount = self.take_budget_grant(row['id'], activity='autonomy', should_stop=should_stop)
+                    if amount is not None:
+                        return amount
+            return Decimal(0)
+
+    def take_budget_grant(self, item_id, *, activity=None, should_stop=None):
         """Consume an approved budget grant for this exact request ID and activity (today only)."""
         if not item_id:
             return None
@@ -347,7 +358,7 @@ class PendingApprovals:
         scope = {'activity': activity}
         try:
             grant = self.consume(
-                item_id, expected_kind='budget', expected_scope=scope, same_day_only=True,
+                item_id, expected_kind='budget', expected_scope=scope, same_day_only=True, should_stop=should_stop,
             )
             amount = Decimal(str(grant.amount_cny or '0'))
         except (approvals.ApprovalDenied, UserError, ArithmeticError, ValueError):

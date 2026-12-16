@@ -133,21 +133,46 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.controller._request_budget_approval()
         self.assertEqual(len([item for item in self.chat.pending_approvals.list()['items']
                               if item['status'] == 'pending']), 1)
-        from veil.server.settings_notices import deliver
-        decision = self.hub.decide_pending({'id': pending[0]['id'], 'decision': 'approved'})
-        self.assertIsNotNone(decision)
         calls_before = self.model.call_count
-        action = self.hub._input_fn()
-        deliver(self.chat, action.payload, Mock())
+        decision = self.hub.decide_pending({'id': pending[0]['id'], 'decision': 'approved'})
+        self.assertEqual(decision['uses_left'], 1)
+        self.assertTrue(self.hub.inbox.empty())
+        self.assertEqual(self.model.call_count, calls_before)
+        self.assertTrue(any(row.get('message_id') == 'approval:' + pending[0]['id'] + ':decision'
+                            for row in self.hub.events_after(0)))
+
+        # The scheduled activity, not the approval receipt, can spend its own grant.
+        self.controller.run()
         self.assertGreater(self.model.call_count, calls_before)
-        self.assertEqual(self.model.call_args.args[0][-1]['role'], 'system')
-        self.assertIn('approved', self.model.call_args.args[0][-1]['content'])
-        self.assertIsNone(self.chat.pending_approvals.take_budget_grant(pending[0]['id']))
+        self.assertIsNone(self.chat.pending_approvals.take_budget_grant(pending[0]['id'], activity='autonomy'))
         # The long-term setting and activity state are unchanged.
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
         self.assertNotIn('autonomy', self.activity.snapshot())
 
-    def test_denial_receipt_is_system_event_and_never_grants(self):
+    def test_autonomy_budget_denial_keeps_receipt_without_model_request(self):
+        from veil.server.settings_notices import deliver
+        item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
+                                              target={'activity': 'autonomy'})
+        decision = self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
+        self.assertTrue(self.hub.inbox.empty())
+        deliver(self.chat, decision, Mock())  # An already queued receipt is also inert.
+        self.model.assert_not_called()
+        self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id'], activity='autonomy'))
+
+    def test_budget_shortfall_after_paid_step_does_not_prompt_for_another_grant(self):
+        def interrupted(*args, **kwargs):
+            reservation = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')
+            self.budget.settle_estimate(reservation, 'test')
+            raise BudgetExceeded('Test: no budget for the next step.')
+
+        self.chat.send = interrupted
+        self.controller.run()
+        record = self.controller.rows[-1]
+        self.assertEqual(Decimal(record['cost_cny']), Decimal('0.01'))
+        self.assertEqual(record['result_reason'], 'Test: no budget for the next step.')
+        self.assertEqual(self.chat.pending_approvals.list()['pending'], 0)
+
+    def test_unscoped_denial_receipt_is_system_event_and_never_grants(self):
         from veil.server.settings_notices import deliver
         item = self.chat.pending_approvals.add('预算 B', kind='budget', amount_cny='1')
         self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})

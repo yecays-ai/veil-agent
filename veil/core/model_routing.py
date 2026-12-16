@@ -659,6 +659,11 @@ class ModelRouter:
 
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reservation):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
+        if (role == 'autonomy' and tool_turn and tools is None
+                and cfg.provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')):
+            # A final receipt only reports confirmed work, not another long reasoning step.
+            cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
+            ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
             return cfg
         wake_room = None

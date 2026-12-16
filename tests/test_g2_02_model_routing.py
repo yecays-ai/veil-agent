@@ -127,7 +127,7 @@ class FakeProviderHarness:
         body = json.loads(request.content.decode('utf-8'))
         model = body['model']
         entry = {'url': str(request.url), 'model': model, 'messages': body['messages'],
-                 'tools': body.get('tools'), 'max_tokens': body['max_tokens'],
+                 'tools': body.get('tools'), 'max_tokens': body['max_tokens'], 'thinking': body.get('thinking'),
                  'auth': request.headers.get('authorization', '')}
         self.calls.append(entry)
         handler = self.handlers[model]
@@ -204,6 +204,32 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat = Chat(cfg, store, budget, model, tools=None if plain else tools or FakeTools(), output=lambda *_: None)
             chat.model_router = ModelRouter(store, cfg.id, clock=self._clock, sleep=lambda _s: None)
         return cfg, store, budget, chat, clients
+
+    def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
+                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com'),
+                          encoding='utf-8')
+
+        def primary(request):
+            if len(harness.calls) == 1:
+                cut = _completion_json('deepseek-flash', completion_tokens=128)
+                cut['choices'][0]['finish_reason'] = 'length'
+                cut['choices'][0]['message']['reasoning_content'] = 'fixture reasoning, no visible reply'
+                return httpx.Response(200, json=cut)
+            self.assertIsNone(request['tools'])
+            self.assertEqual(request['thinking'], {'type': 'disabled'})
+            self.assertLessEqual(request['max_tokens'], 512)
+            return httpx.Response(200, json=_completion_json('deepseek-flash', 'No files changed.'))
+
+        harness = FakeProviderHarness({'deepseek-flash': primary})
+        _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Check what can be done.', autonomy=True), 'No files changed.')
+        self.assertEqual(len(harness.calls), 2)
+        self.assertTrue(harness.calls[0]['tools'])
+        self.assertFalse(chat.tool_stop_reason)
+        self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_automatic_output_uses_selected_model_on_failover_and_tool_closing_step(self):
         config = self.root / 'characters' / 'test' / 'character.toml'

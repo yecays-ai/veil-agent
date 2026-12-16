@@ -481,21 +481,25 @@ class ToolTurn:
     def _continue_truncated_text(self, step, message, prompt, completion):
         chat = self.chat
         content = message.content or ''
-        if content.strip() and not self.output_recovered and step + 1 < self.max_steps:
+        if (content.strip() or self.autonomy) and not self.output_recovered and step + 1 < self.max_steps:
             try:
                 self.next_reservation, self.next_cfg = self.reserve_next_step(self.loop_messages, step, text_only=True)
             except BudgetExceeded:
                 self.next_reservation = None
             if self.next_reservation:
                 self.output_recovered = True
-                self.continuation_prefix = content
                 chat.tool_stop_reason = ''
-                self.loop_messages.append(assistant_retry_turn(
-                    message, content, reasoning_field_for(chat.cfg.provider)))
-                self.loop_messages.append({'role': 'system', 'content': (
-                    'Your reply reached the output limit. Continue from the exact end of your previous '
-                    'message without repeating its words. Finish the sentence and complete the reply; '
-                    'do not call tools in this continuation.')})
+                if content.strip():
+                    self.continuation_prefix = content
+                    self.loop_messages.append(assistant_retry_turn(
+                        message, content, reasoning_field_for(chat.cfg.provider)))
+                    instruction = ('Your reply reached the output limit. Continue from the exact end of your previous '
+                                   'message without repeating its words. Finish the sentence and complete the reply; '
+                                   'do not call tools in this continuation.')
+                else:
+                    self.force_text_only_reply = True
+                    instruction = 'Finish briefly from the confirmed tool results. Do not use tools or claim unfinished work.'
+                self.loop_messages.append({'role': 'system', 'content': instruction})
                 chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
                     'time': now(), 'code': 'reply_output_continuation', 'attempt': 1,
                     'prompt_tokens': prompt, 'completion_tokens': completion})
@@ -673,8 +677,8 @@ class ToolTurn:
                                               args if isinstance(args, dict) else {}, '被拒绝', summary,
                                               'Continuing would exceed the spending limit.', self.checkpoint_resuming,
                                               mcp_side_effect, checkpoint_name)
-            chat.output('The tool-step limit for this request has been reached; continuing would exceed the current spending limit.')
-            self.final = 'The tool-step limit for this request has been reached.'
+            self.final = 'The spending limit for this request has been reached; no further tools ran.'
+            chat.output(self.final)
             return False
         try:
             assistant_record = message.model_dump(exclude_none=True)

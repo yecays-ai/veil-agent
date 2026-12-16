@@ -14,6 +14,7 @@ import uuid
 from veil import prompts
 from veil.chat.chat_search import completed_autonomy_evidence, lab_files_changed
 from veil.autonomy import wake_context
+from veil.autonomy.wake_record import finish_result
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.core.facts import (
@@ -1089,14 +1090,22 @@ class AutonomyController:
         old_run_start = getattr(self.chat, 'autonomy_run_spend_start', None)
         delivery = ExitStack()
         deferred = []
+        grant = Decimal(0)
+        budget_exhausted = False
         try:
             deferred = delivery.enter_context(self.chat.background_turn(
                 started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
                 should_yield=self.should_yield, approval=self._capture_approval))
             spent, pending = self.chat.budget.category_totals(self.chat.cfg.id)
             before = spent + pending
+            pending_approvals = getattr(self.chat, 'pending_approvals', None)
+            if pending_approvals is not None and not self.should_yield():
+                grant = pending_approvals.take_next_autonomy_budget_grant(self.should_yield)
+            if grant:
+                delivery.enter_context(self.chat.budget.granted(grant))
             self.chat.autonomy_run_budget = self.activity.wake_budget(
-                self.chat.cfg, self.chat.budget)['next_run_budget_cny']
+                self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
+            record['allocated_cny'] = str(self.chat.autonomy_run_budget)
             self.chat.autonomy_run_spend_start = (self.chat.budget.clock()[:10], spent)
             wake_situation = self._wake_situation(wake_reason)
             with self.chat.budget.autonomous(self.chat.cfg.id):
@@ -1119,7 +1128,7 @@ class AutonomyController:
             else:
                 snap_tools = list(self.chat.last_tool_summaries or [])
             record['tools'] = snap_tools
-            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny')
+            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny', record['allocated_cny'])
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300] or (
@@ -1150,7 +1159,9 @@ class AutonomyController:
             record['result'] = '搁置'
             record['result_reason'] = str(exc)
             record['decision'] = '后台预算不足，本次没有继续调用。'
-            self._request_budget_approval()
+            budget_exhausted = True
+            if not grant and before is not None and sum(self.chat.budget.category_totals(self.chat.cfg.id)) <= before:
+                self._request_budget_approval()
         except (RequestFailed, TooLong) as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
@@ -1169,23 +1180,7 @@ class AutonomyController:
                 if isinstance(run_snap, dict):
                     record['tools'] = list(run_snap.get('tools') or [])
                 record['lab_files_changed'] = lab_files_changed(record['tools'], self.chat.canonical_tool_name)
-                successful = any(item.get('state') in ('成功', '部分完成') for item in record['tools'])
-                failures = [item for item in record['tools'] if tool_failed(item)]
-                stop = self.chat.tool_stop_reason
-                if stop and record['result'] not in ('被打断',):
-                    record['result'] = '部分完成' if successful else '失败'
-                    record['result_reason'] = stop
-                    record['decision'] = '本次因程序限制中断。'
-                    record['program_stop_reason'] = stop
-                elif record['result'] == '完成' and any(item.get('state') == '已降级' for item in record['tools']) and not failures:
-                    record['result'] = '部分完成' if successful else '搁置'
-                    record['result_reason'] = '有窗口未读取，详见工具记录。'
-                elif record['result'] == '失败' and successful:
-                    record['result'] = '部分完成'
-                elif record['result'] in ('完成', '搁置') and failures:
-                    record['result'] = '部分完成' if successful else '失败'
-                    record['result_reason'] = '未成功或结果不可用的工具操作：' + '、'.join(
-                        item['tool'] + '（' + tool_state(item) + '）' for item in failures)
+                finish_result(record, self.chat.tool_stop_reason, budget_exhausted)
                 after = sum(self.chat.budget.category_totals(self.chat.cfg.id))
                 record['finished_at'] = now()
                 record['cost_cny'] = str(max(after - before, 0)) if before is not None else '0'
