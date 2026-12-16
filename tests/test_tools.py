@@ -1229,10 +1229,13 @@ max_result_bytes = 200
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
         self.assertEqual(chat.send('read preview'), 'The preview text was read.')
-        forwarded = model.call_args_list[1].args[0][-1]['content']
+        request = model.call_args_list[1].args[0]
+        forwarded = next(message['content'] for message in request
+                         if message.get('role') == 'tool' and message.get('tool_call_id') == 'preview')
+        self.assertIn('Tool steps are finished', request[-1]['content'])
         self.assertIn('Screenshot was not sent to the model', forwarded)
         self.assertNotIn('Screenshot captured: yes.', forwarded)
-        self.assertIn('结果已截断', forwarded)
+        self.assertRegex(forwarded, '结果已截断|工具结果已缩短')
 
     def test_eight_large_results_mask_older_results_and_keep_latest_before_send(self):
         self.cfg.tools['max_steps'] = 12
