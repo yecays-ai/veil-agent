@@ -185,10 +185,10 @@ tool_groups = [{groups}]
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.provider['max_input_tokens'] = 65536
-        direct = {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
+        direct = {'run_command', 'list_directory', 'read_text_file', 'write_file',
                   'windows_observe', 'web_search', 'web_fetch'}
         extra = {'browser', 'web_research', 'desktop_icons_read', 'read_image',
-                 'append_file', 'create_directory', 'preview_lab_page'}
+                 'preview_lab_page'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         seen = []
         def model(messages, **kwargs):
@@ -202,7 +202,7 @@ tool_groups = [{groups}]
             self.assertEqual(set(names) & (direct | extra), direct)
             self.assertIn('send_message', names)
         self.chat.expand_capability(json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
-        self.assertLessEqual(extra - {'append_file'}, self.names())
+        self.assertLessEqual(extra, self.names())
         self.assertNotIn('append_file', self.names())
 
     def test_everyday_tools_stay_and_rare_ones_wait_behind_expand(self):

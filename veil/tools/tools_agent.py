@@ -23,6 +23,7 @@ from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS,
 from veil.tools.host_files import (
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
+    host_file_operation,
     invoke_host_file_tool,
     keep_previous_version,
     resolve_host_path,
@@ -57,62 +58,22 @@ NATIVE = {'hold', 'breath_search', 'trace',
 AUTONOMY_DIRECT = {'set_next_wake', 'set_wake_rhythm', 'request_approval'}
 
 
-# Concise model-facing descriptions for general host command & real-path file tools.
-FILESYSTEM_DESCRIPTIONS = {
-    'run_command': (
-        'Run a PowerShell command directly on this Windows host (Python, Node, npm, pip, '
-        'Git, gh, tests, etc.) under the current user environment. Supports cwd and timeout; '
-        'returns cwd, exit code, stdout and stderr.'
-    ),
-    'read_text_file': 'Read UTF-8 text, DOCX, or a text-based PDF at any host path. Use head/tail for lines; repeat the same arguments with offset to continue.',
-    'read_multiple_files': 'Read several text, DOCX, or text-based PDF files at once; one failure does not stop the rest.',
-    'read_image': 'View an image file (JPG, PNG, WebP, or GIF, up to 5 MB) at any host path as visual input.',
-    'write_file': 'Create or overwrite a UTF-8 text file at any host path (absolute or relative to workspace). Missing parent folders are created automatically. Runs directly.',
-    'append_file': 'Append UTF-8 text to an existing file at any host path without altering existing content. Runs directly.',
-    'edit_file': 'Edit a UTF-8 text file in place at any host path: edits is [{oldText, newText}]. Runs directly; dryRun: true previews changes.',
-    'delete_file': 'Delete a file at any host path (absolute or relative to workspace). Runs directly.',
-    'create_directory': 'Create a folder (and missing parent folders) at any host path. Runs directly.',
-    'list_directory': 'List a folder at any host path (absolute or relative to workspace); entries show [DIR] or [FILE].',
-    'list_directory_with_sizes': 'List a folder at any host path with byte sizes; sort by name or size.',
-    'directory_tree': 'Show a folder and its contents as a tree at any host path.',
-    'search_files': 'Find files and folders under any host folder by glob pattern, e.g. "*.py" or "**/*.md".',
-    'get_file_info': "Show a file or folder's size, timestamps and type at any host path without reading it.",
-}
-
-
-def _folded_file_entries(names):
-    names = set(names)
-    return {detail for primary, detail in (('read_text_file', 'read_multiple_files'), ('write_file', 'append_file'))
-            if primary in names and detail in names}
-
-
 def permitted_tools(server_tools, *, host_execution=True):
     """Convert only application-allowlisted MCP tools to OpenAI tool schemas."""
     server_tools = list(server_tools)
-    names = {tool.name for tool in server_tools}
-    folded = _folded_file_entries(names)
     result = []
     for tool in server_tools:
-        if tool.name in folded or (tool.name == HOST_COMMAND_TOOL_NAME and not host_execution):
+        if tool.name == HOST_COMMAND_TOOL_NAME and not host_execution:
             continue
         if tool.name not in ALLOW | ASK | NATIVE | LAB_ONLY | OWN_WORK:
             continue
         parameters = tool.inputSchema
         if isinstance(parameters, dict) and '$schema' in parameters:
             parameters = {key: value for key, value in parameters.items() if key != '$schema'}
-        description = FILESYSTEM_DESCRIPTIONS.get(tool.name) or tool.description or tool.name
+        description = tool.description or tool.name
         if not host_execution and tool.name in HOST_FILE_TOOL_NAMES:
             description = (description.replace('any host path (absolute or relative to workspace)', 'a workspace path')
                            .replace('any host path', 'a workspace path').replace('any host folder', 'a workspace folder'))
-        if tool.name == 'read_text_file' and 'read_multiple_files' in folded:
-            parameters = {'type': 'object', 'properties': {
-                **parameters.get('properties', {}),
-                'paths': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1},
-            }, 'additionalProperties': False}
-            description += ' Or pass paths to read several text files at once; use either path or paths.'
-        if tool.name == 'write_file' and 'append_file' in folded:
-            parameters = {**parameters, 'properties': {**parameters.get('properties', {}),
-                'append': {'type': 'boolean', 'description': 'Append to an existing file instead of replacing it.'}}}
         result.append({'type': 'function', 'function': {
             'name': tool.name,
             'description': description,
@@ -495,9 +456,8 @@ class FilesystemTools:
         web_names = [name for name in names if name in WEB_TOOL_NAMES]
         desktop_names = [name for name in names if name in WINDOWS_OBSERVATION_TOOL_NAMES]
         interaction_names = [name for name in names if name in WINDOWS_INTERACTION_TOOL_NAMES]
-        folded = _folded_file_entries(names)
         file_names = [name for name in names
-                      if name not in (folded | WEB_TOOL_NAMES | GITHUB_TOOL_NAMES | BROWSER_TOOL_NAMES | XHS_TOOL_NAMES | WINDOWS_DESKTOP_TOOL_NAMES |
+                      if name not in (WEB_TOOL_NAMES | GITHUB_TOOL_NAMES | BROWSER_TOOL_NAMES | XHS_TOOL_NAMES | WINDOWS_DESKTOP_TOOL_NAMES |
                                       SCREEN_POP_TOOL_NAMES)]
         if file_names:
             entries = [f'{name} (ask first)' if name in ASK else f'{name} (direct use)'
@@ -631,18 +591,6 @@ class FilesystemTools:
             return self._move_lab_file(args)
         if name == 'lab_file_digest':
             return self._lab_file_digest(args)
-        if name == 'write_file' and isinstance(args, dict) and 'append' in args:
-            if type(args['append']) is not bool:
-                return 'append must be true or false.', '被拒绝', name
-            if args['append']:
-                if not any(tool.name == 'append_file' for tool in self.tools):
-                    return 'Append is not available for this role.', '被拒绝', name
-                name = 'append_file'
-            args = {key: value for key, value in args.items() if key != 'append'}
-        if name == 'read_text_file' and isinstance(args, dict) and 'paths' in args:
-            if set(args) != {'paths'} or not any(tool.name == 'read_multiple_files' for tool in self.tools):
-                return 'Use paths by itself for batch reading; use path for head, tail, or offset.', '被拒绝', name
-            name = 'read_multiple_files'
         if name == 'grant_append':
             try:
                 target = self._checked_own_path(args['path'])
@@ -651,6 +599,10 @@ class FilesystemTools:
                 return 'grant_append requires a valid workspace journal path.', '被拒绝', name
             return self._invoke_append(name, target, summary, args, approval, should_stop=should_stop)
         if name in HOST_FILE_TOOL_NAMES:
+            try:
+                name, args = host_file_operation(name, args)
+            except ValueError as exc:
+                return str(exc), '被拒绝', name
             path_for = self._file_path if host else self._workspace_file_path
             if name in ('write_file', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
@@ -1076,7 +1028,7 @@ class FilesystemTools:
             return ' '.join(str(cmd).split())[:120] or name
         if name in HOST_FILE_TOOL_NAMES and isinstance(args, dict):
             try:
-                if name == 'read_multiple_files' or (name == 'read_text_file' and 'paths' in args):
+                if name == 'read_text_file' and 'paths' in args:
                     paths = [resolve_host_path(self.workspace, value) for value in args.get('paths', ())]
                     return ', '.join(_host_path_summary(self.workspace, p) for p in paths) or name
                 raw_path = args.get('path', '.' if name in ('list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files') else None)

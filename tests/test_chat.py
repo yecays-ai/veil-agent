@@ -1782,8 +1782,7 @@ output_cny_per_million = "8"
     def test_english_long_message_fits_with_large_authorized_tool_schemas(self):
         self.cfg.provider['max_input_tokens'] = 32768
         self.cfg.tools = {'enabled': True, 'max_steps': 6, 'max_output_tokens': 50}
-        names = ['list_directory', 'directory_tree', 'read_text_file', 'read_multiple_files',
-                 'get_file_info', 'search_files', 'list_directory_with_sizes', 'hold',
+        names = ['list_directory', 'read_text_file', 'write_file', 'read_image', 'hold',
                  'breath_search', 'trace', 'memory_read']
         schema = {'type': 'object', 'properties': {'query': {'type': 'string'}}}
         tools = SimpleNamespace(
@@ -1800,7 +1799,7 @@ output_cny_per_million = "8"
         # send_message, recall_message, card_action, stay_silent, reply_later, capability_history,
         # autonomy_history, search_chat_history, thought and the two long-task tools sit beside the authorized ones.
         offered = {item['function']['name'] for item in chat.tool_schemas()}
-        self.assertTrue(set(names) - {'read_multiple_files'} <= offered)
+        self.assertTrue(set(names) <= offered)
         self.assertIn('message_interact', offered)
         rows, costs = self.store.read('test/chat.jsonl'), self.store.read('costs.jsonl')
         chat._tool_chat.reset_mock()

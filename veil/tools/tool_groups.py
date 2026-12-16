@@ -20,7 +20,7 @@ ALWAYS_ON = frozenset({
     # group he has to open first (it had never been called once while hidden there).
     'ongoing_update',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
-    'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file',
+    'run_command', 'list_directory', 'read_text_file', 'write_file',
     'windows_observe',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
@@ -36,9 +36,8 @@ GROUP_TOOL_NAMES = {
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'append_file', 'create_directory', 'lab_file_digest',
-                      'open_lab_game', 'preview_lab_page', 'move_lab_file', 'grant_append',
-                      'directory_tree', 'list_directory_with_sizes', 'get_file_info', 'read_multiple_files', 'subagent', 'mcp_local'}),
+    'lab': frozenset({'lab_file_digest', 'open_lab_game', 'preview_lab_page', 'move_lab_file',
+                      'grant_append', 'subagent', 'mcp_local'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (

@@ -81,12 +81,12 @@ class ToolPolicyTests(unittest.TestCase):
                   for name in sorted(ALLOW | ASK | DENY | LAB_ONLY | OWN_WORK | {'unknown'})]
         result = permitted_tools(server)
         names = {item['function']['name'] for item in result}
-        self.assertEqual(names, (ALLOW | ASK | LAB_ONLY | OWN_WORK) - {'read_multiple_files', 'append_file'})
+        self.assertEqual(names, ALLOW | ASK | LAB_ONLY | OWN_WORK)
         self.assertEqual(tool_policy('preview_lab_page'), 'lab')
         self.assertEqual(tool_policy('run_command'), 'allow')
         self.assertEqual(tool_policy('write_file'), 'allow')
-        self.assertEqual(tool_policy('edit_file'), 'allow')
-        self.assertEqual(tool_policy('delete_file'), 'allow')
+        self.assertEqual(tool_policy('edit_file'), 'deny')
+        self.assertEqual(tool_policy('delete_file'), 'deny')
         self.assertEqual(tool_policy('move_lab_file'), 'workspace')
         self.assertEqual(tool_policy('move_file'), 'deny')
         self.assertEqual(tool_policy('unknown'), 'deny')
@@ -97,10 +97,8 @@ class ToolPolicyTests(unittest.TestCase):
         (self.workspace / 'one.txt').write_text('alpha', encoding='utf-8')
         outside = self.root / 'outside.txt'
         outside.write_text('beta', encoding='utf-8')
-        names = {'read_text_file', 'read_multiple_files'}
-        schemas = permitted_tools([SimpleNamespace(name=name, description='', inputSchema={
-            'type': 'object', 'properties': {'path': {'type': 'string'}}})
-            for name in names])
+        from veil.tools.host_files import HOST_FILE_TOOLS
+        schemas = permitted_tools([tool for tool in HOST_FILE_TOOLS if tool.name == 'read_text_file'])
         self.assertEqual([schema['function']['name'] for schema in schemas], ['read_text_file'])
         self.assertIn('paths', schemas[0]['function']['parameters']['properties'])
         args = {'paths': ['one.txt', str(outside)]}
@@ -123,11 +121,11 @@ class ToolPolicyTests(unittest.TestCase):
         normal = self.workspace / 'normal.txt'
         normal.write_text('first', encoding='utf-8')
         no_prompt = Mock(side_effect=AssertionError('ordinary file must not ask'))
-        self.assertEqual(files.invoke('write_file', {'path': 'normal.txt', 'content': ' second', 'append': True},
+        self.assertEqual(files.invoke('write_file', {'path': 'normal.txt', 'content': ' second', 'operation': 'append'},
                                       no_prompt)[1], '成功')
         self.assertEqual(normal.read_text(encoding='utf-8'), 'first second')
         self.assertEqual(files.invoke('write_file', {'path': 'growth-journal.md', 'content': ' forbidden',
-                                                     'append': True}, lambda _: 'n')[1], '被拒绝')
+                                                     'operation': 'append'}, lambda _: 'n')[1], '被拒绝')
         self.assertEqual(journal.read_text(encoding='utf-8'), 'original')
 
     def test_path_traversal_and_device_paths_are_rejected(self):
@@ -165,7 +163,7 @@ class ToolPolicyTests(unittest.TestCase):
         manager.cfg = SimpleNamespace(id='test', user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
-        manager.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
+        manager.tools += [SimpleNamespace(name='grant_append')]
         return manager
 
     def test_ordinary_workspace_files_are_written_without_asking(self):
@@ -174,7 +172,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual(manager.invoke('write_file', {'path': 'summary.txt', 'content': 'one'}, no_prompt)[1], '成功')
         self.assertEqual(manager.invoke('write_file', {'path': 'summary.txt', 'content': 'two'}, no_prompt)[1], '成功')
         self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two')
-        self.assertEqual(manager.invoke('append_file', {'path': 'summary.txt', 'content': '!'}, no_prompt)[1], '成功')
+        self.assertEqual(manager.invoke('write_file', {'operation': 'append', 'path': 'summary.txt', 'content': '!'}, no_prompt)[1], '成功')
         self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two!')
         manager.client.call.assert_not_called()
 
@@ -217,7 +215,7 @@ class ToolPolicyTests(unittest.TestCase):
         manager.cfg = SimpleNamespace(user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
-        manager.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
+        manager.tools += [SimpleNamespace(name='grant_append')]
         asked = Mock(return_value='y')
         result, state, _ = manager.invoke('grant_append', {'path': 'growth-journal.md'}, asked)
         self.assertEqual(state, '成功', result)
@@ -226,17 +224,15 @@ class ToolPolicyTests(unittest.TestCase):
         restarted = self.manager()
         restarted.cfg = manager.cfg
         restarted.grant_path = manager.grant_path
-        restarted.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
+        restarted.tools += [SimpleNamespace(name='grant_append')]
         no_prompt = Mock(side_effect=AssertionError('grant should survive restart'))
-        result, state, _ = restarted.invoke('append_file',
-            {'path': 'growth-journal.md', 'content': '\n## 2026-10-20\nsecond\n'}, no_prompt)
+        result, state, _ = restarted.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': '\n## 2026-10-20\nsecond\n'}, no_prompt)
         self.assertEqual(state, '成功')
         self.assertEqual(target.read_bytes(), original + b'\n## 2026-10-20\nsecond\n')
         grant = json.loads(manager.grant_path.read_text(encoding='utf-8'))
         self.assertEqual((grant['ctime_ns'], grant['size']),
                          (target.stat().st_ctime_ns, target.stat().st_size))
-        result, state, _ = restarted.invoke('append_file',
-            {'path': 'growth-journal.md', 'content': '\n## 2026-10-21\nthird\n'}, no_prompt)
+        result, state, _ = restarted.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': '\n## 2026-10-21\nthird\n'}, no_prompt)
         self.assertEqual(state, '成功', result)
         self.assertTrue(target.read_bytes().endswith(b'\n## 2026-10-21\nthird\n'))
         no_prompt.assert_not_called()
@@ -246,7 +242,7 @@ class ToolPolicyTests(unittest.TestCase):
         other = self.workspace / 'other.md'
         other.write_text('old', encoding='utf-8')
         no_prompt = Mock(side_effect=AssertionError('no approval for the rest of the workspace'))
-        result, state, _ = manager.invoke('append_file', {'path': 'other.md', 'content': 'new'}, no_prompt)
+        result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'other.md', 'content': 'new'}, no_prompt)
         self.assertEqual(state, '成功')
         self.assertEqual(other.read_text(encoding='utf-8'), 'oldnew')
         self.assertFalse(manager.grant_path.exists())
@@ -255,7 +251,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertFalse(manager.grant_path.exists())
         journal = self.workspace / 'growth-journal.md'
         journal.write_text('j', encoding='utf-8')
-        result, state, _ = manager.invoke('append_file', {'path': 'growth-journal.md', 'content': 'x'}, lambda _: 'n')
+        result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, lambda _: 'n')
         self.assertEqual(state, '被拒绝')
         self.assertIn('Lan did not approve', result)
         self.assertEqual(journal.read_text(encoding='utf-8'), 'j')
@@ -265,18 +261,16 @@ class ToolPolicyTests(unittest.TestCase):
         manager.cfg = SimpleNamespace(user_name='Lan', tools={'max_result_bytes': 64,
             'persistent_append_file': 'growth-journal.md'})
         manager.grant_path = self.root / 'append-grant.json'
-        manager.tools += [SimpleNamespace(name='grant_append'), SimpleNamespace(name='append_file')]
+        manager.tools += [SimpleNamespace(name='grant_append')]
         target = self.workspace / 'growth-journal.md'
         for path in ('missing.md', '../outside.md', 'growth-journal.md'):
-            result, state, _ = manager.invoke('append_file',
-                {'path': path, 'content': 'new'}, lambda _: 'y')
+            result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': path, 'content': 'new'}, lambda _: 'y')
             self.assertEqual(state, '被拒绝')
         target.write_text('old', encoding='utf-8')
         self.assertEqual(manager.invoke('grant_append', {'path': 'growth-journal.md'}, lambda _: 'y')[1], '成功')
         target.unlink()
         target.write_text('replacement', encoding='utf-8')
-        result, state, _ = manager.invoke('append_file',
-            {'path': 'growth-journal.md', 'content': 'new'}, lambda _: 'n')
+        result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'new'}, lambda _: 'n')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(target.read_text(encoding='utf-8'), 'replacement')
 
@@ -290,8 +284,7 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual(target.read_text(encoding='utf-8'), 'keep')
         result, state, _ = manager.invoke('grant_append', {'path': 'growth-journal.md'}, lambda _: 'y')
         self.assertEqual(state, '成功', result)
-        result, state, _ = manager.invoke('append_file',
-            {'path': 'Growth-Journal.md', 'content': ' note'},
+        result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'Growth-Journal.md', 'content': ' note'},
             Mock(side_effect=AssertionError('grant should cover this path')))
         self.assertEqual(state, '成功', result)
         self.assertEqual(target.read_text(encoding='utf-8'), 'keep note')
@@ -303,12 +296,11 @@ class ToolPolicyTests(unittest.TestCase):
             'max_result_bytes': 64, 'persistent_append_file': 'growth-journal.md'})
         manager = FilesystemTools(self.root, cfg, store)
         names = {tool.name for tool in manager.tools}
-        self.assertLessEqual({'run_command', 'list_directory', 'search_files', 'read_text_file',
-                              'write_file', 'append_file', 'grant_append', 'create_directory',
-                              'move_lab_file', 'lab_file_digest', 'delete_file', 'edit_file',
+        self.assertLessEqual({'run_command', 'list_directory', 'read_text_file', 'write_file', 'grant_append',
+                              'move_lab_file', 'lab_file_digest',
                               'preview_lab_page'}, names)
         self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)},
-                         names - {'append_file', 'read_multiple_files'})
+                         names)
         manager.attach_game_manager(object())
         self.assertIn('open_lab_game', {tool.name for tool in manager.tools})
         self.assertEqual(manager.grant_path, self.root / 'data/test/append-grant.json')
@@ -324,8 +316,7 @@ class ToolPolicyTests(unittest.TestCase):
                 target.write_text('replacement', encoding='utf-8')
             return real_open(path, flags, *args, **kwargs)
         with patch('veil.tools.tools_agent.os.open', side_effect=replace_then_open):
-            result, state, _ = manager.invoke('append_file',
-                {'path': 'growth-journal.md', 'content': 'new'}, lambda _: 'y')
+            result, state, _ = manager.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'new'}, lambda _: 'y')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(target.read_text(encoding='utf-8'), 'replacement')
 
@@ -399,7 +390,7 @@ class ToolPolicyTests(unittest.TestCase):
             'max_steps': 6, 'max_result_bytes': 8192})
         manager = FilesystemTools(self.root, cfg, store)
         names = {tool.name for tool in manager.tools}
-        self.assertLessEqual({'run_command', 'read_text_file', 'write_file', 'edit_file', 'delete_file', 'list_directory'}, names)
+        self.assertLessEqual({'run_command', 'read_text_file', 'write_file', 'list_directory'}, names)
         self.assertIsNone(manager.client)
         self.assertTrue(manager.host_ready)
         self.assertIsNone(manager.startup_notice)
@@ -487,12 +478,12 @@ max_result_bytes = 200
         tools.grant_path = self.root / 'append-grant.json'
         tools.capability_event = None
         tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={})
-                       for name in ('grant_append', 'append_file')]
+                       for name in ('grant_append', 'write_file')]
         model = Mock(side_effect=[
             (self.message([self.tool_call('grant_append',
                 '{"path":"growth-journal.md"}', 'grant')]), 100, 20, 0),
-            (self.message([self.tool_call('append_file',
-                '{"path":"growth-journal.md","content":"\\n## 2026-10-20\\nsecond"}', 'append')]), 120, 30, 0),
+            (self.message([self.tool_call('write_file',
+                '{"operation":"append","path":"growth-journal.md","content":"\\n## 2026-10-20\\nsecond"}', 'append')]), 120, 30, 0),
             (self.message(content='Second entry added.'), 120, 20, 0)])
         approval = Mock(return_value='y')
         output = []
@@ -826,9 +817,9 @@ max_result_bytes = 200
     def test_output_recovery_keeps_confirmed_write_and_discards_truncated_json(self):
         self.cfg.tools['max_steps'] = 5
         self.cfg.tools['max_output_tokens'] = 1024
-        first = self.message([self.tool_call('append_file', '{"path":"one","content":"kept"}', 'ok')])
-        partial = self.message([self.tool_call('append_file', '{"path":"two","content":"BROKEN', 'bad')])
-        recovered = self.message([self.tool_call('append_file', '{"path":"two","content":"small"}', 'new')])
+        first = self.message([self.tool_call('write_file', '{"operation":"append","path":"one","content":"kept"}', 'ok')])
+        partial = self.message([self.tool_call('write_file', '{"operation":"append","path":"two","content":"BROKEN', 'bad')])
+        recovered = self.message([self.tool_call('write_file', '{"operation":"append","path":"two","content":"small"}', 'new')])
         snapshots = []
         replies = iter([(first, 100, 20, 0), (partial, 120, 1024, 0, 'length'),
                         (recovered, 140, 20, 0), (self.message(content='done'), 160, 20, 0)])
@@ -836,7 +827,7 @@ max_result_bytes = 200
             snapshots.append(json.loads(json.dumps(messages)))
             return next(replies)
         tools = Mock()
-        tools.tools = [SimpleNamespace(name='append_file', description='Append', inputSchema={})]
+        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
         tools.capability_event = None
         tools.invoke.side_effect = [('kept', '成功', 'one'), ('small', '成功', 'two')]
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
@@ -1208,12 +1199,13 @@ max_result_bytes = 200
 
     def test_windows_reported_read_tools_all_run_for_short_results(self):
         self.cfg.tools['max_result_bytes'] = 6000
-        names = ('list_directory', 'get_file_info', 'read_text_file')
-        first = self.message([self.tool_call(name, '{"path":"test.txt"}', name) for name in names])
+        names = ('list_directory', 'list_directory', 'read_text_file')
+        first = self.message([self.tool_call(name, json.dumps({'path': 'test.txt',
+            **({'operation': 'info'} if index == 1 else {})}), f'call-{index}') for index, name in enumerate(names)])
         final = self.message(content='test.txt contains hello')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
         tools = Mock()
-        tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={}) for name in names]
+        tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={}) for name in dict.fromkeys(names)]
         tools.capability_event = None
         tools.invoke.side_effect = [(name + ': hello', '成功', 'test.txt') for name in names]
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
@@ -1710,15 +1702,14 @@ class FilesystemServerTests(unittest.TestCase):
                 {'path': str(manager.workspace)})
             no_prompt = Mock(side_effect=AssertionError('lab should not ask'))
             created, create_state, create_summary = manager.invoke(
-                'create_directory', {'path': 'lab/research'}, no_prompt)
+                'write_file', {'operation': 'mkdir', 'path': 'lab/research'}, no_prompt)
             self.assertEqual(create_state, '成功',
                 f'create_directory returned {create_state}: {created}; '
                 f'lab={manager.lab!r}; startup_notice={manager.startup_notice!r}; '
                 f'summary={create_summary!r}')
             self.assertEqual(manager.invoke('write_file',
                 {'path': 'lab/research/v1.md', 'content': 'original'}, no_prompt)[1], '成功')
-            self.assertEqual(manager.invoke('append_file',
-                {'path': 'lab/research/v1.md', 'content': '\naddition'}, no_prompt)[1], '成功')
+            self.assertEqual(manager.invoke('write_file', {'operation': 'append', 'path': 'lab/research/v1.md', 'content': '\naddition'}, no_prompt)[1], '成功')
             read, read_state, _ = manager.invoke('read_text_file', {'path': 'lab/research/v1.md'})
             self.assertEqual(read_state, '成功')
             self.assertEqual(read, 'original\naddition')

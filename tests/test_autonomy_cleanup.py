@@ -177,9 +177,9 @@ class HonestApprovalTests(unittest.TestCase):
             result, state, _ = tools.invoke('write_file', {'path': 'growth-journal.md', 'content': 'x'}, not_asked)
             self.assertEqual((result, state), (NOT_ASKED_TEXT, '被拒绝'))
             (tools.workspace / 'growth-journal.md').write_text('old', encoding='utf-8')
-            result, state, _ = tools.invoke('append_file', {'path': 'growth-journal.md', 'content': 'x'}, not_asked)
+            result, state, _ = tools.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, not_asked)
             self.assertEqual((result, state), (NOT_ASKED_TEXT, '被拒绝'))
-            result, _, _ = tools.invoke('append_file', {'path': 'growth-journal.md', 'content': 'x'}, lambda _: 'n')
+            result, _, _ = tools.invoke('write_file', {'operation': 'append', 'path': 'growth-journal.md', 'content': 'x'}, lambda _: 'n')
             self.assertIn('Lan did not approve', result)
 
             # Lab trash: move in and back out, nothing deleted.

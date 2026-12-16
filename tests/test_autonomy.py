@@ -859,19 +859,19 @@ daily_budget_cny = "2"
                 self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier'), 'accepted')
                 self.assertEqual(self.hub.submit('Live ' + choice, choice), 'accepted')
                 self.assertFalse(self.hub.autonomy_interrupted.is_set())
-                return tool('append_file', {'path': 'lab/before.md', 'content': 'before'}, 'before')
+                return tool('write_file', {'operation': 'append', 'path': 'lab/before.md', 'content': 'before'}, 'before')
             if n == 2:
                 self.assertIn([{'type': 'text', 'text': 'Earlier message'}, {'type': 'text', 'text': 'Live ' + choice}], [m['content'] for m in messages if m['role'] == 'user'])
                 self.assertTrue({'send_message', 'reply_later', 'stay_silent'} <= {
                     item['function']['name'] for item in kwargs['tools']})
                 return tool(choice, args, 'choice')
             if n == 3:
-                return tool('append_file', {'path': 'lab/after.md', 'content': 'after'}, 'after')
+                return tool('write_file', {'operation': 'append', 'path': 'lab/after.md', 'content': 'after'}, 'after')
             return SimpleNamespace(tool_calls=[], content='Finished my work.'), 100, 20, 0
 
         model = Mock(side_effect=step)
         tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='append_file', description='Append.', inputSchema={})],
+            tools=[SimpleNamespace(name='write_file', description='Write or append.', inputSchema={})],
             capability_event=None, capability_event_model=None, description='Available',
             preview_summary=lambda name, args: args.get('path', ''),
             invoke=Mock(return_value=('saved', '成功', 'lab/note.md')))
@@ -989,10 +989,10 @@ daily_budget_cny = "2"
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4, 'max_output_tokens': 50})
-        call = helper.tool_call('append_file', '{"path":"lab/progress.md","content":"fixture"}', 'a')
+        call = helper.tool_call('write_file', '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'a')
         model = Mock(side_effect=[(helper.message([call]), 100, 20, 0), followup])
         tools = Mock()
-        tools.tools = [SimpleNamespace(name='append_file', description='Append', inputSchema={})]
+        tools.tools = [SimpleNamespace(name='write_file', description='Write or append', inputSchema={})]
         tools.capability_event = None
         tools.invoke.return_value = ('saved', '成功', 'lab/progress.md')
         self.activity.set(True)
@@ -1037,7 +1037,7 @@ daily_budget_cny = "2"
 
         chat = controller.chat
         restarted = AutonomyController(chat, self.hub)
-        repeated = helper.tool_call('append_file', '{"path":"lab/progress.md","content":"fixture"}', 'new-id')
+        repeated = helper.tool_call('write_file', '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'new-id')
         model.side_effect = [
             (helper.message([repeated]), 100, 20, 0),
             (SimpleNamespace(content='paused pending verification', tool_calls=[]), 100, 20, 0),
@@ -1051,8 +1051,8 @@ daily_budget_cny = "2"
     def test_length_stop_keeps_saved_file_and_is_not_a_personal_decision(self):
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
-        denied = helper.message([helper.tool_call('append_file',
-            '{"path":"lab/next.md","content":"fixture"}', 'b')], reasoning='x' * 14000)
+        denied = helper.message([helper.tool_call('write_file',
+            '{"operation":"append","path":"lab/next.md","content":"fixture"}', 'b')], reasoning='x' * 14000)
         controller, model, tools = self.progress_chat((denied, 120, 20, 0))
         controller.run()
         row = controller.rows[-1]
@@ -1278,7 +1278,7 @@ daily_budget_cny = "2"
         row = controller.rows[-1]
         self.assertEqual(row['result'], '失败')
         self.assertEqual(row['lab_files_changed'], [])
-        self.assertIn('append_file（出错）', row['result_reason'])
+        self.assertIn('write_file（出错）', row['result_reason'])
 
     def test_full_lab_does_not_cut_previous_progress_or_final_format(self):
         self.controller.run()
@@ -1318,7 +1318,7 @@ daily_budget_cny = "2"
         helper = ToolLoopTests()
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4, 'max_output_tokens': 50})
         calls = [helper.tool_call('read_text_file', '{"path":"lab/source.md"}', 'read'),
-                 helper.tool_call('append_file', '{"path":"lab/progress.md","content":"confirmed"}', 'write')]
+                 helper.tool_call('write_file', '{"operation":"append","path":"lab/progress.md","content":"confirmed"}', 'write')]
         model = Mock(side_effect=[(helper.message(calls), 100, 20, 0), RuntimeError('fixture lost reply')])
         target = self.root / 'confirmed-progress.md'
         def invoke(name, args, approval):
@@ -1329,7 +1329,7 @@ daily_budget_cny = "2"
             return 'receipt' * 1800, '成功', 'lab/progress.md'
         tools = Mock()
         tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={})
-                       for name in ('read_text_file', 'append_file')]
+                       for name in ('read_text_file', 'write_file')]
         tools.capability_event = None
         tools.invoke.side_effect = invoke
         chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)

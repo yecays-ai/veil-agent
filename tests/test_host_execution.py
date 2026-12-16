@@ -316,7 +316,7 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('[FILE] 说明.txt', listed)
 
-        found, state, _ = tools.invoke('search_files', {'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
+        found, state, _ = tools.invoke('list_directory', {'operation': 'find', 'path': str(self.external), 'pattern': '*.txt'}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('说明.txt', found)
 
@@ -324,18 +324,18 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertEqual(read_out, '第一行\n旧值\n')
 
-        edit_out, state, _ = tools.invoke('edit_file', {
+        edit_out, state, _ = tools.invoke('write_file', {'operation': 'edit',
             'path': str(target),
             'edits': [{'oldText': '旧值', 'newText': '新值'}],
         }, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功', edit_out)
         self.assertEqual(target.read_text(encoding='utf-8'), '第一行\n新值\n')
 
-        info_out, state, _ = tools.invoke('get_file_info', {'path': str(target)}, no_approval, owner_host_turn=True)
+        info_out, state, _ = tools.invoke('list_directory', {'operation': 'info', 'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功')
         self.assertIn('type: file', info_out)
 
-        del_out, state, _ = tools.invoke('delete_file', {'path': str(target)}, no_approval, owner_host_turn=True)
+        del_out, state, _ = tools.invoke('write_file', {'operation': 'delete', 'path': str(target)}, no_approval, owner_host_turn=True)
         self.assertEqual(state, '成功', del_out)
         self.assertFalse(target.exists())
         no_approval.assert_not_called()
@@ -388,7 +388,7 @@ class RealHostFileToolsTests(unittest.TestCase):
         path = self.workspace / 'draft.txt'
         path.write_bytes(b'original')
         with unittest.mock.patch('veil.tools.tools_agent.keep_previous_version', side_effect=OSError('backup failed')):
-            result = tools.invoke('delete_file', {'path': str(path)})
+            result = tools.invoke('write_file', {'operation': 'delete', 'path': str(path)})
         self.assertIn('backup failed', result[0])
         self.assertEqual(path.read_bytes(), b'original')
 
@@ -530,8 +530,8 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         path.write_bytes(b'user draft')
         for tool, args in [
             ('write_file', {'content': 'replacement'}),
-            ('edit_file', {'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
-            ('delete_file', {}),
+            ('write_file', {'operation': 'edit', 'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
+            ('write_file', {'operation': 'delete'}),
         ]:
             result = self.tools.invoke(tool, {'path': 'draft.txt', **args})
             self.assertEqual(result[1], '被拒绝', result)
@@ -554,7 +554,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         actions = [
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project / 'bad-cwd')}),
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
-            ('edit_file', {'path': str(project / 'calc.py'), 'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}]}),
+            ('write_file', {'operation': 'edit', 'path': str(project / 'calc.py'), 'edits': [{'oldText': 'return a - b', 'newText': 'return a + b'}]}),
             (HOST_COMMAND_TOOL_NAME, {'command': run_tests_cmd, 'cwd': str(project)}),
         ]
         seen_schemas = []
@@ -588,9 +588,13 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
 
         self.assertEqual(reply, 'Fixed add() and tests pass.')
         self.assertLessEqual(
-            {'run_command', 'list_directory', 'search_files', 'read_text_file', 'write_file', 'edit_file', 'delete_file'},
+            {'run_command', 'list_directory', 'read_text_file', 'write_file'},
             seen_schemas[0],
         )
+        retired = {'search_files', 'directory_tree', 'get_file_info', 'list_directory_with_sizes',
+                   'edit_file', 'delete_file', 'create_directory', 'append_file', 'read_multiple_files'}
+        self.assertFalse(seen_schemas[0] & retired)
+        self.assertFalse({item['function']['name'] for item in chat.tool_schemas(full=True)} & retired)
         self.assertIn('Working directory does not exist', seen_tool_results[0])
         self.assertIn('exit_code: 1', seen_tool_results[1])
         self.assertIn('AssertionError', seen_tool_results[1])

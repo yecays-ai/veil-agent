@@ -495,7 +495,7 @@ class Subagents:
                 args['path'] = from_cwd(args['path'])
             elif isinstance(args.get('paths'), list):
                 args['paths'] = [from_cwd(value) for value in args['paths']]
-            elif name in ('list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files'):
+            elif name == 'list_directory' and args.get('operation') != 'info':
                 args['path'] = from_cwd('.')
         try:
             if name == 'long_task_status':
