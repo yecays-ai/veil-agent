@@ -405,7 +405,7 @@ class WritingTests(Fixture):
         for memory_id, old, new in (('m1', 'old one', 'new one'), ('m2', 'old two', 'new two')):
             self.store.append('fake/experience-memory.jsonl', {
                 'kind': 'deferred-update', 'memory_id': memory_id, 'seen': old, 'text': new,
-                'deferred_key': f'chat:batch:{memory_id}', 'message_ids': ['u0'], 'time': self.clock[0]})
+                'deferred_key': f'chat:batch:{memory_id}', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
         original = self.feature._save_update
 
         def fail_first(update, seen=None, source_key='', source=None):
@@ -423,7 +423,7 @@ class WritingTests(Fixture):
         self.ombre.items['m1'] = {'title': 'lamp', 'content': 'old'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'seen': 'old', 'text': 'new',
-            'deferred_key': 'chat:batch:m1', 'message_ids': ['u0'], 'time': self.clock[0]})
+            'deferred_key': 'chat:batch:m1', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
         self.assertEqual(self.feature._recover_pending()['written'], 1)
         calls = len(self.ombre.calls)
         self.assertEqual(self.feature._recover_pending()['written'], 0)
@@ -443,7 +443,7 @@ class WritingTests(Fixture):
         self.ombre.items['m1'] = {'title': 'lamp', 'content': 'Lan edited this'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'seen': 'old text', 'text': 'automatic draft',
-            'deferred_key': 'chat:changed:m1', 'message_ids': ['u0'], 'time': self.clock[0]})
+            'deferred_key': 'chat:changed:m1', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.ombre.items['m1']['content'], 'Lan edited this')

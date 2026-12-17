@@ -257,7 +257,9 @@ class NativeMemoryTools:
 
     def panel_delete(self, memory_id):
         """Lan's delete from the memory page; same erase as /delete 编号 确认."""
-        if not self._visible_id(memory_id):
+        retry = isinstance(memory_id, str) and self.memory._brain_read(
+            lambda reader: reader.confirmed_delete_pending(memory_id), default=False)
+        if not retry and not self._visible_id(memory_id):
             return False, '这条记忆不存在或已经删除。'
         title = self.memory.title_for(memory_id) or memory_id
         failure = self._delete(memory_id, title)

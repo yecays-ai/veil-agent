@@ -62,6 +62,15 @@ class MemoryPanelTests(unittest.TestCase):
         self.assertIn('memories', data['stats'])
         self.assertIn('events', data['stats'])
 
+    def test_confirmed_delete_can_retry_on_the_memory_panel(self):
+        from unittest.mock import patch
+        native = self.tools.native
+        with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):
+            self.assertFalse(native.panel_delete('mem001')[0])
+        self.assertFalse(self.memory.refresh_visibility('mem001'))
+        self.assertTrue(native.panel_delete('mem001')[0])
+        self.assertTrue(self.memory.deleted_for('mem001'))
+
     def test_lan_edit_goes_through_archived_trace(self):
         ok, message = self.native().panel_edit('mem001', {'content': 'corrected by Lan'})
         self.assertTrue(ok, message)
