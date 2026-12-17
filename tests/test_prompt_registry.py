@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from veil import prompts
+from veil.chat.tool_schemas import send_message_schema
 import veil.prompts.inline as inline
 from veil.prompts.store import PromptStore
 
@@ -219,13 +220,12 @@ class RegistryTests(unittest.TestCase):
                 prompts._store = old
 
     def test_tool_description_is_read_per_request(self):
-        from veil.core import veil_agent
         with tempfile.TemporaryDirectory() as tmp:
             old = prompts._store
             try:
                 prompts._store = PromptStore(prompts.DEFAULTS, tmp)
                 prompts._store.save('chat.send_message', 'Edited tool wording.')
-                schema = veil_agent.send_message_schema()
+                schema = send_message_schema()
                 self.assertEqual(schema['function']['description'], 'Edited tool wording.')
             finally:
                 prompts._store = old

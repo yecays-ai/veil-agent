@@ -195,22 +195,14 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         return query.pop('message_id', [None])[0]
 
     def _post_body(self, path, query):
-        size = int(self.headers.get('Content-Length') or 0)
         bulk = path in {'/api/voice', '/api/stickers/upload'}
         limit = BODY_LIMITS.get(path, (21 if bulk else 8) * 1024 * 1024)
-        if not 0 <= size <= limit or self.headers.get('Transfer-Encoding'):
-            raise ValueError('invalid body')
-        body = self.rfile.read(size)
+        body = self._read_body(limit, allow_empty=True)
         if path not in BODY_LIMITS:
             return body
-        if query or len(body) != size:
+        if query:
             raise ValueError('invalid request')
-        try:
-            payload = json.loads(body)
-        except (ValueError, UnicodeError):
-            raise ValueError('invalid JSON request') from None
-        if not isinstance(payload, dict):
-            raise ValueError('invalid request')
+        payload = self._json_object(body)
         if path == '/api/peter-page':
             action = payload.get('action')
             if not isinstance(action, str) or action not in PROFILE_ACTIONS:

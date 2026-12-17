@@ -396,8 +396,8 @@ def tool_fact_rows(rows):
             entry['terminal'] = row
     for entry in calls.values():
         row = {**(entry['start'] or {}), **(entry['terminal'] or {})}
-        if row['state'] == '结果不确定':
-            row['state'] = '结果未知'
+        if row['state'] in ('结果不确定', '结果未知'):
+            row['state'] = '结果未确认'
         yield row, entry['terminal'] is None
 
 

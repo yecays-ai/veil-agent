@@ -11,8 +11,7 @@ from veil.core.facts import is_deepseek_v4
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX, output_capacity
-from veil.paths import atomic_write_bytes
+from veil.core.model_settings import BUILTIN_PREFIX, output_capacity, read_routing_state, save_routing_state
 from veil.system import ledger_recovery
 
 MAX_TOTAL_ATTEMPTS = 3
@@ -210,7 +209,6 @@ class ModelRouter:
         self.store = store
         self.character_id = character_id
         self.path = store.root / character_id / 'model-routing.json'
-        self.lock = threading.RLock()
         self.clock = clock
         self.turn = threading.local()
 
@@ -232,32 +230,10 @@ class ModelRouter:
     def _now(self):
         return _now_dt(self.clock)
 
-    def _default_state(self):
-        return {'version': 1, 'candidates': {}, 'paused_tasks': []}
-
-    def _read(self):
-        try:
-            raw = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return self._default_state()
-        except (OSError, ValueError, UnicodeError) as exc:
-            raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
-        if not isinstance(raw, dict):
-            raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
-        candidates = raw.get('candidates') if isinstance(raw.get('candidates'), dict) else {}
-        paused = raw.get('paused_tasks')
-        if not isinstance(paused, list):
-            old = raw.get('paused_task')
-            paused = [old] if isinstance(old, dict) else []
-        return {'version': 1, 'candidates': candidates, 'paused_tasks': paused}
-
-    def _save(self, state):
-        atomic_write_bytes(self.path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-
     def candidate_health(self, model_id, state=None):
         if state is None:
-            with self.store.mutex, self.lock:
-                state = self._read()
+            with self.store.mutex:
+                state = read_routing_state(self.path)
         entry = dict(state['candidates'].get(model_id) or {})
         now_dt = self._now()
         until = _parse_iso(entry.get('cooldown_until'))
@@ -280,8 +256,8 @@ class ModelRouter:
     def record_success(self, model_id, latency_seconds):
         if not model_id:
             return
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
             entry = dict(state['candidates'].get(model_id) or {})
             entry['consecutive_failures'] = 0
             entry['cooldown_until'] = None
@@ -291,13 +267,13 @@ class ModelRouter:
             latencies.append(max(0, round(float(latency_seconds) * 1000)))
             entry['recent_latencies_ms'] = latencies[-MAX_RECENT_LATENCIES:]
             state['candidates'][model_id] = entry
-            self._save(state)
+            save_routing_state(self.path, state)
 
     def record_failure(self, model_id, kind, exc, *, set_cooldown=True, retry_after=None):
         if not model_id:
             return None
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
             entry = dict(state['candidates'].get(model_id) or {})
             now_dt = self._now()
             consecutive = int(entry.get('consecutive_failures') or 0) + 1
@@ -328,7 +304,7 @@ class ModelRouter:
                 entry['cooldown_until'] = cooldown_until
                 entry['cooldown_reason'] = kind
             state['candidates'][model_id] = entry
-            self._save(state)
+            save_routing_state(self.path, state)
             return cooldown_until
 
     def _today_spend_by_model(self, budget):
@@ -418,8 +394,8 @@ class ModelRouter:
 
     def all_routes_cooling(self, chat, role):
         usable = [item for item in self._candidates_for_role(chat, role) if item.get('key_set')]
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
         return bool(usable) and all(self.candidate_health(item['id'], state)['in_cooldown'] for item in usable)
 
     def inspect_state(self, chat, *, role='peter'):
@@ -442,8 +418,8 @@ class ModelRouter:
             active = {'id': '', 'channel': chat.cfg.provider_name,
                       'model': chat.cfg.provider.get('model', ''), 'label': '',
                       'temporary': False, 'reason': ''}
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
         rows = []
         for item in candidates:
             provider = item['provider']

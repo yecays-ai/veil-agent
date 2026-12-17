@@ -148,18 +148,14 @@ class ApiRoutes:
         try:
             with budget.mutex:
                 stamp = budget.clock()
-                day, month, pending = budget.totals(stamp)
-                daily_cap, monthly_cap = budget.daily_limit(), budget.monthly_limit()
-                categories = []
+                keys = ('autonomy', 'glance', 'delegate', 'experience_memory', 'recall_judge',
+                        'calendar_agreements', 'cognitive_consolidation')
+                (day, month, pending), (daily_cap, monthly_cap), totals, activity_spend, models, breakdown = (
+                    budget.report_summary(stamp, keys, cfg.id))
                 caps = {'autonomy': budget.autonomy_daily, 'glance': budget.glance_daily}
-                for key in ('autonomy', 'glance', 'delegate',
-                            'experience_memory', 'recall_judge', 'calendar_agreements',
-                            'cognitive_consolidation'):
-                    used, reserved = budget.category_totals(stamp=stamp, category=key)
-                    categories.append({'id': key, 'spent_cny': format_cny(used), 'pending_cny': format_cny(reserved),
-                                       'limit_cny': format_cny(caps[key]) if key in caps else None})
-                models = budget.model_display(stamp)
-                breakdown = budget.breakdown(stamp)
+                categories = [{'id': key, 'spent_cny': format_cny(used), 'pending_cny': format_cny(reserved),
+                               'limit_cny': format_cny(caps[key]) if key in caps else None}
+                              for key, (used, reserved) in totals.items()]
                 unverified = is_unverified(budget.store.root)
         except (UserError, OSError, UnicodeError):
             self._send(503, {'error': '暂时无法核对费用账本。'})
@@ -212,7 +208,8 @@ class ApiRoutes:
                 'daily_max_runs': autonomy_limits['daily_max_runs'],
                 'wake_active': wake_active,
                 **{k: (format_cny(v.quantize(Decimal('0.000001'))) if isinstance(v, Decimal) else v)
-                   for k, v in self.hub.activity.wake_budget(cfg, budget).items()},
+                   for k, v in self.hub.activity.wake_budget(
+                       cfg, budget, stamp=stamp, totals=activity_spend).items()},
                 'max_tool_steps': cfg.autonomy.get('max_tool_steps', (cfg.tools or {}).get('max_steps', 1)),
                 'glance_max_steps': min((cfg.glance or {}).get('max_steps', 4), 4),
             },

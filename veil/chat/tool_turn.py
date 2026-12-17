@@ -6,7 +6,7 @@ from dataclasses import replace
 from itertools import count
 
 from veil import prompts
-from veil.core.facts import autonomy_tool_refs, is_deepseek_v4, stable_hash, tool_arguments_hash
+from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, is_deepseek_v4, stable_hash, tool_arguments_hash
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.stickers import sticker_write_requested
@@ -670,7 +670,7 @@ class ToolTurn:
             for call in message.tool_calls:
                 args = {}
                 try:
-                    args = json.loads(call.function.arguments or '{}') or {}
+                    args = decode_tool_arguments(call.function.arguments) or {}
                     summary = (chat.tools.preview_summary(call.function.name, args)
                                if chat.tools and call.function.name != 'send_message' else call.function.name)
                 except (ValueError, TypeError):
@@ -755,7 +755,7 @@ class ToolTurn:
             classified_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
             args = {}
             try:
-                args = json.loads(call.function.arguments or '{}')
+                args = decode_tool_arguments(call.function.arguments)
                 if canonical_name == 'send_message' and isinstance(args, dict) and args.get('done') is False:
                     step_explicit_continue = True
                 preview_name = canonical_name

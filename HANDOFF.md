@@ -1,5 +1,7 @@
 # HANDOFF
 
+P7 双审计复审：费用入口用 Budget 的同一快照，路由状态保留原文件；暂停字段由 PausedTasks 消费。消息操作在 interactions，schema 在 tool_schemas，ongoing 在 profile_maintenance。数字、隔离抓包口径和未结项见原验收页。
+
 P7 双审计：输入监控与 UIA 执行在 windows_input，交互工具文件继续管授权和回执；模型请求传输在 model_client，诊断文本在 diagnostic_report。验收表区分已部署的 #647、当前修订与现场待签项，并列了旧 Brain 代理有实际消费者的迁移路径。
 
 P7-05 隔离收尾：Hub 媒体归 attachment_utils，人设归 persona_versions，聊天投递与后台暂停归各自模块。变更后的三端轨迹、十五个原巨文件与接收方、仍在的依赖回环、前四单及未签的真机/付费项目见 [验收记录](docs/ACCEPTANCE.md)。无需对正式 Peter 写数据来复跑自动测试。

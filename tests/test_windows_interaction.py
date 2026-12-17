@@ -403,7 +403,7 @@ class WindowsInteractionTests(unittest.TestCase):
         backend.list_windows = windows
         result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
 
-        self.assertEqual(state, '结果未知')
+        self.assertEqual(state, '结果未确认')
         self.assertIn('after the app was started', str(result))
         self.assertEqual(backend.launches, 1)
         self.assertFalse(backend.actions)
@@ -662,10 +662,10 @@ idle_seconds = 3
         from veil.system.runtime_monitor import RuntimeMonitor
 
         name = 'windows_control_action'
-        self.assertEqual(state, '结果未知')
+        self.assertEqual(state, '结果未确认')
         self.assertTrue(LongTaskStore.is_side_effect(name))
         self.assertFalse(LongTaskStore.is_side_effect('windows_observe'))
-        for outcome, flag in ((state, True), ('结果不确定', False)):
+        for outcome, flag in ((state, True), ('结果未知', True), ('结果不确定', False)):
             with tempfile.TemporaryDirectory() as directory:
                 store = Store(Path(directory))
                 for status in ('进行中', outcome):

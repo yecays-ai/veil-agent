@@ -1,4 +1,7 @@
 """Program-defined tool schemas kept out of the chat core (B1 2.2)."""
+from copy import deepcopy
+
+from veil import prompts
 from veil.core.agent_types import identity_text
 
 
@@ -104,4 +107,88 @@ AUTONOMY_SET_WAKE_RHYTHM = {'type': 'function', 'function': {
         'reason': {'type': 'string', 'maxLength': 300,
                    'description': 'One short sentence on why, for your future self.'},
     }, 'required': ['mode'], 'additionalProperties': False},
+}}
+
+
+def with_text(schema, entry_id):
+    """A tool definition whose description is read from the instructions registry on every request."""
+    function = dict(schema['function'])
+    function['description'] = prompts.text(entry_id)
+    return {**schema, 'function': function}
+
+
+SEND_MESSAGE = {'type': 'function', 'function': {
+    'name': 'send_message',
+    'description': '',  # filled from prompts/defaults/chat.send_message.md
+    'parameters': {'type': 'object', 'properties': {
+        'text': {'type': 'string'},
+        # some models never end a step with empty text; this lets Peter end his own turn.
+        'done': {'type': 'boolean', 'description': 'true if this is your last message for now; nothing more is asked of you this turn.'}},
+                   'required': [], 'additionalProperties': False},
+}}
+
+STAY_SILENT = {'type': 'function', 'function': {
+    'name': 'stay_silent',
+    'description': '',  # prompts/defaults/chat.stay_silent.md
+    'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+}}
+
+REPLY_LATER = {'type': 'function', 'function': {
+    'name': 'reply_later',
+    'description': '',  # prompts/defaults/chat.reply_later.md
+    'parameters': {'type': 'object', 'properties': {
+        'minutes': {'type': 'integer', 'minimum': 1},
+        'at': {'type': 'string', 'maxLength': 64},
+        'note': {'type': 'string', 'minLength': 1, 'maxLength': 300},
+        'cancel': {'type': 'boolean'},
+    }, 'additionalProperties': False},
+}}
+
+
+def send_message_schema(voice=False, files=False, stickers=False, captures=False):
+    schema = deepcopy(SEND_MESSAGE)
+    schema['function']['description'] = prompts.text('chat.send_message')
+    properties = schema['function']['parameters']['properties']
+    properties['reply_to'] = {'type': 'string', 'description': 'Optional chat:ID of the user message you are quoting.'}
+    if voice:
+        schema['function']['description'] = (
+            'When you want the user to actually hear your voice, set voice to true. '
+            + schema['function']['description'])
+        properties['voice'] = {'type': 'boolean', 'description': 'Send audio and keep the text.'}
+    properties['transfer'] = {
+        'type': 'object', 'description': 'Virtual transfer in chat; no real money.',
+        'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}},
+        'required': ['amount'],
+    }
+    properties['gift'] = {
+        'type': 'object', 'description': 'Virtual gift in chat; no purchase or delivery.',
+        'properties': {'icon': {'type': 'string'}, 'content': {'type': 'string'}},
+        'required': ['content'],
+    }
+    if stickers:
+        properties['sticker'] = {
+            'type': 'string', 'maxLength': 80,
+            'description': 'Optional sticker to send as this message, written "pack/name" (see the stickers tool). '
+                           'A sticker always shows as its own bubble; any text sent with it appears as a '
+                           'separate bubble right after. You may reply with just a sticker.'}
+    if files:
+        properties['file'] = {
+            'type': 'string', 'minLength': 1, 'maxLength': 240,
+            'description': ('Optional path to one ordinary file inside your own workspace, e.g. '
+                            '"lab/game.html". The program rejects paths outside it, links, unsupported '
+                            'types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot.')}
+    if captures:
+        properties['capture_ref'] = {
+            'type': 'string', 'minLength': 1, 'maxLength': 80,
+            'description': ('Optional capture_ref token returned by a browsing tool in this turn to send that '
+                            'captured view as a chat image (do not combine with file).')}
+    return schema
+
+
+RECALL_MESSAGE = {'type': 'function', 'function': {
+    'name': 'recall_message',
+    'description': '',  # prompts/defaults/chat.recall_message.md
+    'parameters': {'type': 'object', 'properties': {
+        'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100}},
+        'required': ['message_id'], 'additionalProperties': False},
 }}

@@ -259,18 +259,18 @@ class ComposingWakeGuardTests(unittest.TestCase):
                 'interval_minutes': 180, 'daily_max_runs': 3, 'daily_budget_cny': Decimal('1'),
             })
             hub.autonomy = controller = AutonomyController(chat, hub)
-            controller._save_alarm({
+            controller._save_alarms([{
                 'alarm_id': 'scheduled-example',
                 'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat(),
                 'reason': 'Test reminder.', 'state': 'pending',
-            })
+            }])
             hub.set_composing(True, 'win-1')
             with patch.object(hub.inbox, 'get',
                               side_effect=[queue.Empty, AssertionError('alarm was postponed')]):
                 self.assertIs(hub._input_fn(), AUTONOMY_WAKE)
             self.assertTrue(hub.is_user_composing())
             self.assertEqual(controller.claimed_wake_reason, 'Test reminder.')
-            self.assertEqual(controller._read_alarm()['state'], 'consumed')
+            self.assertEqual(controller._read_alarms()[-1]['state'], 'consumed')
 
 
 if __name__ == '__main__':

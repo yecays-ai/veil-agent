@@ -448,12 +448,12 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         alarm = {'alarm_id': 'fixture-alarm', 'state': 'pending', 'reason': 'Fixture followup',
                  'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.assertFalse(self.controller.claim_due(allow_periodic=False))
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'daily wake limit reached')
         self.save_activity_limits(self.chat, {'daily_max_runs': 2})
         alarm = {**alarm, 'alarm_id': 'fixture-second', 'state': 'pending'}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.assertTrue(self.controller.claim_due(allow_periodic=False))
 
     def test_event_story_requests_keep_their_module_limit_during_a_wake(self):
@@ -724,9 +724,9 @@ daily_budget_cny = "2"
         total_autonomy, _ = self.budget.category_totals(None)
         self.assertGreater(total_autonomy, peter_autonomy)
         self.assertGreater(total_autonomy, ghost_autonomy)
-        self.assertIn(f'自主 ¥{peter_autonomy:.6f}', self.budget.display(character='peter'))
-        self.assertIn(f'自主 ¥{ghost_autonomy:.6f}', self.budget.display(character='ghost'))
-        self.assertNotIn(f'自主 ¥{total_autonomy:.6f}', self.budget.display(character='ghost'))
+        self.assertIn(f'自主 ¥{peter_autonomy:.6f}', self.budget.cost_lines(character='peter')[0])
+        self.assertIn(f'自主 ¥{ghost_autonomy:.6f}', self.budget.cost_lines(character='ghost')[0])
+        self.assertNotIn(f'自主 ¥{total_autonomy:.6f}', self.budget.cost_lines(character='ghost')[0])
 
     def test_autonomy_budget_blocks_before_model_request(self):
         with self.budget.autonomous('test', Decimal('0.000001')):
@@ -738,8 +738,8 @@ daily_budget_cny = "2"
         with self.budget.autonomous('test'):
             request_id, _ = self.budget.reserve(self.cfg)
             self.budget.settle(request_id, self.cfg, 100, 20, 50)
-        self.assertIn('50%', self.budget.cache_display())
-        self.assertIn('自主', self.budget.cache_display())
+        self.assertIn('50%', self.budget.cost_lines()[1])
+        self.assertIn('自主', self.budget.cost_lines()[1])
 
     def test_incomplete_autonomy_record_stops_safely(self):
         self.store.append('test/autonomy.jsonl', {'started_at': 'not-a-time', 'result': '搁置'})
@@ -806,12 +806,12 @@ daily_budget_cny = "2"
         alarm = {'alarm_id': 'fixture-alarm',
                  'at': (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(),
                  'reason': 'Contact Lan about the morning reminder.', 'state': 'pending'}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.hub.autonomy = self.controller
         self.assertIs(self.hub.input_fn(), AUTONOMY_WAKE)
         self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
         self.assertIn(alarm['reason'], self.controller._context(self.controller.claimed_wake_reason))
-        self.assertEqual(self.controller._read_alarm()['state'], 'consumed')
+        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'consumed')
 
         restarted = AutonomyController(self.chat, self.hub)
         restarted.interval = timedelta(hours=3)
@@ -820,17 +820,17 @@ daily_budget_cny = "2"
 
         _, state, _ = restarted.set_next_wake({'at': '', 'reason': ''})
         self.assertEqual(state, '成功')
-        self.assertEqual(restarted._read_alarm()['state'], 'consumed')
+        self.assertEqual(restarted._read_alarms()[-1]['state'], 'consumed')
 
     def test_due_alarm_missed_at_daily_cap_is_not_replayed_next_day(self):
         self.activity.set(True)
         alarm = {'alarm_id': 'fixture-alarm',
                  'at': (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(),
                  'reason': 'Contact Lan.', 'state': 'pending'}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.controller._eligible_count = lambda day=None: self.controller.daily_max_runs
         self.assertFalse(self.controller.due())
-        self.assertEqual(self.controller._read_alarm()['state'], 'missed')
+        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'missed')
 
         restarted = AutonomyController(self.chat, self.hub)
         self.assertFalse(restarted.due())
@@ -844,7 +844,7 @@ daily_budget_cny = "2"
             'reason': 'Continue research.'})
         status = self.controller.status()
         self.assertLess(datetime.fromisoformat(status['next_wake_at']),
-                        datetime.fromisoformat(self.controller._read_alarm()['at']))
+                        datetime.fromisoformat(self.controller._read_alarms()[-1]['at']))
         self.assertIsNone(status['next_wake_reason'])
 
     def test_set_next_wake_tool_is_offered_as_a_direct_action(self):

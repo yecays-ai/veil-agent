@@ -13,11 +13,29 @@ from unittest.mock import Mock, patch
 
 from tests.timeline_support import without_time
 from veil.chat.request_context import message_field, model_tool_result, copy_reasoning, reasoning_field_for
-from veil.core.veil_agent import (Chat, Budget, Store, build_self_description, conservative_token_ratio,
-                        estimate_request_tokens, usage_status_for, message_request_bytes, MESSAGE_FRAMING_BYTES,
-                        interrupted_tool_action_context,
-                        load_character, make_model, run_chat, UserError,
-                        RequestFailed, RequestNotSent, TooLong, send_message_schema, toml_provider)
+from veil.core.veil_agent import (
+    Chat,
+    Budget,
+    Store,
+    build_self_description,
+    interrupted_tool_action_context,
+    load_character,
+    make_model,
+    run_chat,
+    UserError,
+    RequestFailed,
+    RequestNotSent,
+    TooLong,
+)
+from veil.core.facts import (
+    conservative_token_ratio,
+    estimate_request_tokens,
+    usage_status_for,
+    message_request_bytes,
+    MESSAGE_FRAMING_BYTES,
+)
+from veil.chat.tool_schemas import send_message_schema
+from veil.core.character_config import toml_provider
 
 
 def sent_facts(messages):
@@ -1125,7 +1143,7 @@ output_cny_per_million = "8"
         self.budget.settle(reservation[0], self.cfg, 100, 20, 10, category='delegate')
         self.assertEqual(self.budget.category_totals('test', category='delegate')[0], Decimal('0.000350'))
         self.assertEqual(self.budget.totals()[0], Decimal('0.000350'))
-        self.assertIn('委派任务 ¥0.000350', self.budget.display(character='test'))
+        self.assertIn('委派任务 ¥0.000350', self.budget.cost_lines(character='test')[0])
 
         from veil.core.agent_types import BudgetExceeded
         capped = Budget(self.store, Decimal('0.0001'), Decimal('300'))
@@ -1136,8 +1154,8 @@ output_cny_per_million = "8"
         reservation = self.budget.reserve(self.cfg, category='delegate')[0]
         self.budget.mark_dispatched(reservation)
         self.budget.settle(reservation, self.cfg, 100, 20, 80, category='delegate')
-        self.assertIn('80%', self.budget.cache_display())
-        self.assertIn('委派', self.budget.cache_display())
+        self.assertIn('80%', self.budget.cost_lines()[1])
+        self.assertIn('委派', self.budget.cost_lines()[1])
 
     def test_api_tool_loop_offers_subagent_and_retires_old_delegate(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 2, 'tool_groups': ('lab',)},
@@ -1659,6 +1677,21 @@ output_cny_per_million = "8"
         self.assertIn('/cost includes this reply', facts)
         self.assertNotEqual(self.budget.context_line(), expected_cost)
 
+    def test_cost_command_keeps_one_day_and_ledger_across_midnight(self):
+        self.budget.clock = lambda: '2026-10-19T23:59:59+08:00'
+        request_id, _ = self.budget.reserve(self.cfg)
+        self.budget.settle(request_id, self.cfg, 100, 20, 10)
+        self.budget.clock = Mock(side_effect=['2026-10-19T23:59:59+08:00',
+                                               '2026-10-20T00:00:00+08:00'])
+        self.store.incremental_state = Mock(wraps=self.store.incremental_state)
+        output = []
+        run_chat(self.chat, Mock(side_effect=['/cost', '/quit']), output.append)
+        self.assertTrue(any('今天 ¥0.000' in line and '其中聊天' in line for line in output))
+        self.assertTrue(any('今天按模型' in line and '（1 次）' in line for line in output))
+        self.assertTrue(any('命中 10 / 已报告输入 100 tokens' in line for line in output))
+        self.assertEqual(self.budget.clock.call_count, 1)
+        self.assertEqual(self.store.incremental_state.call_count, 1)
+
     def test_self_command_shows_exact_last_sent_facts_without_new_request(self):
         self.budget.clock = lambda: '2026-10-19T09:10:00+08:00'
         self.chat.send('hello')
@@ -1669,8 +1702,8 @@ output_cny_per_million = "8"
         output = []
         run_chat(self.chat, Mock(side_effect=['/self', '/cost', '/self', '/quit']), output.append)
         self.assertEqual(output[1], sent)
-        self.assertEqual(output[2], self.budget.display())
-        self.assertEqual(output[3], self.budget.cache_display())
+        self.assertEqual(output[2], self.budget.cost_lines()[0])
+        self.assertEqual(output[3], self.budget.cost_lines()[1])
         self.assertEqual(output[4], sent)
         self.assertEqual(self.model.call_count, 1)
         self.assertEqual(self.store.read('test/chat.jsonl'), before_rows)

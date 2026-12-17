@@ -68,7 +68,9 @@ class InvestigationCheckpoint:
             raise UserError('Investigation checkpoint evidence is invalid; keep the data folder intact.')
         for row in value['evidence']:
             if row['state'] == '结果不确定':
-                row.update(state='结果未知', read_only=False)
+                row['read_only'] = False
+            if row['state'] in ('结果不确定', '结果未知'):
+                row['state'] = '结果未确认'
         return value
 
     def read(self):
@@ -170,8 +172,8 @@ class InvestigationCheckpoint:
             if not autonomy and side_effect and current_rows:
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
                 switched = bool(model_switched()) if callable(model_switched) else bool(model_switched)
-                blocked_states = (('成功', '进行中', '结果未知', '结果不确定', '已停止', '部分完成')
-                                  if switched else ('进行中', '结果未知', '结果不确定'))
+                blocked_states = (('成功', '进行中', '结果未确认', '已停止', '部分完成')
+                                  if switched else ('进行中', '结果未确认'))
                 latest = {}
                 for idx, row in enumerate(current_rows):
                     latest[row.get('call_id') or f'_row_{idx}'] = row
@@ -186,7 +188,7 @@ class InvestigationCheckpoint:
                 for row in prior_actions.values():
                     if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
                             and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in ('成功', '进行中', '结果未知', '结果不确定', '已停止', '部分完成')):
+                            and row.get('state') in ('成功', '进行中', '结果未确认', '已停止', '部分完成')):
                         return ('This side effect was already completed or has an unconfirmed outcome in an '
                                 'earlier attempt; check the recorded result before doing anything else. '
                                 + str(row.get('detail') or row.get('path') or '')[:600])
@@ -205,7 +207,7 @@ class InvestigationCheckpoint:
         item = next((row for row in reversed(task['evidence']) if row.get('call') == call), None)
         if not item:
             return None
-        protected = ('结果未知', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未知', '部分完成')
+        protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
         if not item.get('read_only') and item.get('state') in protected:
             return 'This side effect was already completed, rejected, stopped, or has an unknown outcome; do not replay it automatically.'
         return None
@@ -236,11 +238,13 @@ class InvestigationCheckpoint:
                                                      if canonical == 'stickers' else None)
                 if canonical.startswith('mcp__'):
                     side_effect = True
+            if state in ('结果不确定', '结果未知'):
+                state = '结果未确认'
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
-            if state != '结果未知' and task['evidence'] and task['evidence'][-1].get('call') == item['call'] \
-                    and task['evidence'][-1].get('state') == '结果未知':
+            if state != '结果未确认' and task['evidence'] and task['evidence'][-1].get('call') == item['call'] \
+                    and task['evidence'][-1].get('state') == '结果未确认':
                 task['evidence'][-1] = item
             else:
                 task['evidence'].append(item)
@@ -293,7 +297,7 @@ class InvestigationCheckpoint:
             state = item.get('state')
             if state in ('成功', '部分完成') and item.get('read_only') is False:
                 confirmed.append(self._work_row(item))
-            elif state == '结果未知':
+            elif state == '结果未确认':
                 unconfirmed.append(self._work_row(item))
             elif state in ('被拒绝', '出错') and item.get('read_only') is False:
                 failed.append(self._work_row(item))

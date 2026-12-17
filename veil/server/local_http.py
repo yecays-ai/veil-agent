@@ -70,14 +70,27 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass  # never log requests: URLs carry the token
 
-    def _read_json_body(self, limit):
+    def _read_body(self, limit, *, allow_empty=False):
         length = int(self.headers.get('Content-Length') or 0)
-        if not 0 < length <= limit or self.headers.get('Transfer-Encoding'):
-            raise ValueError
-        body = json.loads(self.rfile.read(length))
-        if not isinstance(body, dict):
-            raise ValueError
+        if not (0 if allow_empty else 1) <= length <= limit or self.headers.get('Transfer-Encoding'):
+            raise ValueError('invalid body')
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError('invalid request')
         return body
+
+    @staticmethod
+    def _json_object(body):
+        try:
+            payload = json.loads(body)
+        except (ValueError, UnicodeError):
+            raise ValueError('invalid JSON request') from None
+        if not isinstance(payload, dict):
+            raise ValueError('invalid request')
+        return payload
+
+    def _read_json_body(self, limit):
+        return self._json_object(self._read_body(limit))
 
     def _send(self, code, body, ctype='application/json; charset=utf-8', extra_headers=None):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')

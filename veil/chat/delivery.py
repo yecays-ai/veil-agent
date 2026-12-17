@@ -1,4 +1,5 @@
 """Publish messages and cards, and own the tools that defer or skip a reply."""
+from veil.core.facts import decode_tool_arguments
 from veil.core.character_config import identity_fields, semantic_role
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
@@ -549,7 +550,7 @@ class MessageDelivery:
         from veil.life.virtual_cards import VirtualCardError
 
         try:
-            args = json.loads(arguments or '{}')
+            args = decode_tool_arguments(arguments)
         except (ValueError, TypeError):
             args = None
         if (not isinstance(args, dict) or set(args) != {'message_id', 'action'}
@@ -831,7 +832,7 @@ class MessageDelivery:
 
     def reply_later(self, arguments):
         try:
-            args = json.loads(arguments or '{}')
+            args = decode_tool_arguments(arguments)
         except (ValueError, TypeError):
             args = None
         if self.force_reply:

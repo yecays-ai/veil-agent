@@ -803,7 +803,7 @@ class WritingTests(Fixture):
         self.first_entry()
         spent, _ = self.budget.category_totals('fake', None, COST_CATEGORY)
         self.assertGreater(spent, Decimal(0))
-        self.assertIn('经历整理', self.budget.display())
+        self.assertIn('经历整理', self.budget.cost_lines()[0])
 
 
 class ControlTests(Fixture):

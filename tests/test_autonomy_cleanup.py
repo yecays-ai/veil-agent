@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import NOT_ASKED_TEXT, not_asked
 from veil.autonomy.autonomy import AutonomyController
 from veil.tools.tools_agent import FilesystemTools
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, parse_quiet_hours, self_facts
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, self_facts
+from veil.core.character_config import parse_quiet_hours
 from veil.server.web_agent import Hub
 
 
@@ -113,10 +114,10 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
 
     def test_no_wake_during_quiet_hours_and_missed_alarm_is_reported_once(self):
         past = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
-        self.controller._save_alarm({'alarm_id': 'a1', 'at': past, 'reason': 'send piece 4', 'state': 'pending'})
+        self.controller._save_alarms([{'alarm_id': 'a1', 'at': past, 'reason': 'send piece 4', 'state': 'pending'}])
         with patch.object(self.controller, 'in_quiet', return_value=True):
             self.assertFalse(self.controller.claim_due())
-        alarm = self.controller._read_alarm()
+        alarm = self.controller._read_alarms()[-1]
         self.assertEqual((alarm['state'], alarm['missed_reason']), ('missed', 'night quiet hours'))
         context = self.controller._context()
         self.assertIn('did not happen (night quiet hours)', context)

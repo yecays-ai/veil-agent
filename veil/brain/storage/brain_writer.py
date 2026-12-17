@@ -209,10 +209,7 @@ def _frontmatter(record):
 
 
 def _split_raw_frontmatter(raw):
-    """(bom, opening line, header, closing line, rest) of a Markdown memory, or None.
-
-    P6-S1 G-A04: the old code only accepted LF; the 154 CRLF memories silently skipped metadata
-    sync. Line endings are preserved exactly, so updating one field never rewrites the whole file."""
+    """Split a card without normalizing its opening, header, or body bytes."""
     if not isinstance(raw, str):
         return None
     bom, text = ('\ufeff', raw[1:]) if raw.startswith('\ufeff') else ('', raw)
@@ -226,13 +223,13 @@ def _split_raw_frontmatter(raw):
     return None
 
 
-def _with_metadata(raw, values):
-    """Keep raw_markdown's front matter in step with title/importance/pinned.
-    Keep the stored, recoverable Markdown card consistent with its indexed metadata.
-    LF, CRLF and a UTF-8 BOM are all accepted; every untouched line and the body stay byte-identical."""
+def _with_metadata(raw, values, *, body=None):
+    """Edit the stored card in one pass, preserving untouched front matter and line endings."""
     parts = _split_raw_frontmatter(raw)
     if parts is None:
-        return raw
+        if body is None:
+            return raw
+        return _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
     wanted = {key: value for key, value in values.items() if value is not None}
     lines = header.splitlines(keepends=True)
@@ -256,7 +253,7 @@ def _with_metadata(raw, values):
             if key == 'pinned':
                 value = 'true' if value else 'false'
             out.append('%s: %s%s' % (key, value, newline))
-    return bom + opening + ''.join(out) + closing + rest
+    return bom + opening + ''.join(out) + closing + (rest if body is None else body)
 
 
 EMBEDDING_MODEL_META = 'embedding_model'
@@ -417,19 +414,10 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
                        'fields_json,old_content,old_sha256) VALUES(?,?,?,?,?,?,?)',
                        (memory_id, now(), operation_reason[:500], why_remembered[:500],
                         json.dumps(fields), archived_old, _sha(archived_old)))
-    parts = _split_raw_frontmatter(old_raw)
-    if 'raw_markdown' in changes:
-        raw = changes['raw_markdown']
-    elif parts is not None:
-        # Replace only the body, and only when it changed. The front matter can repeat the body's
-        # words in a title or why_remembered field, where str.replace(..., 1) would rewrite it.
-        bom, opening, header, closing, rest = parts
-        raw = bom + opening + header + closing + (body if body_changed else rest)
-    else:
-        raw = body if body_changed else old_raw
-    raw = _with_metadata(raw, {'title': changes.get('title'),
-                               'importance': changes.get('importance'),
-                               'pinned': changes.get('pinned')})
+    raw = _with_metadata(
+        changes.get('raw_markdown', old_raw),
+        {key: changes.get(key) for key in ('title', 'importance', 'pinned')},
+        body=body if body_changed and 'raw_markdown' not in changes else None)
     connection.execute('UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,'
                        'title=COALESCE(?,title),importance=COALESCE(?,importance),'
                        'pinned=COALESCE(?,pinned),why_remembered=COALESCE(?,why_remembered),'

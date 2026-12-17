@@ -855,7 +855,7 @@ model = "sonnet"
                                         'model': 'excluded-model', 'accounting': accounting, 'amount': '1'})
             store.append('costs.jsonl', {'type': 'settle', 'id': request_id,
                                         'accounting': accounting, 'amount': '0'})
-        self.assertEqual(budget.model_display(stamp), '今天按模型：[k]fake-sonnet ¥0.0600（1 次）')
+        self.assertEqual(budget.cost_lines(stamp=stamp)[2], '今天按模型：[k]fake-sonnet ¥0.0600（1 次）')
 
     def test_background_route_and_charge_are_frozen_until_the_next_request(self):
         from veil.core.model_settings import request_config

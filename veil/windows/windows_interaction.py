@@ -601,7 +601,7 @@ class WindowsInteractionTools:
             text = ('The Windows action timed out; its result is uncertain. Do not repeat it. '
                     'Observe the target window before deciding what to do next.') if side_effect else (
                     'The Windows UIA lookup timed out; no action was performed.')
-            state = '结果未知' if side_effect else '出错'
+            state = '结果未确认' if side_effect else '出错'
             return WindowsToolResult(text, activity_detail=f'{summary} 操作超时；未自动重试。'), state
         if error is not None:
             return self._error(error, summary, side_effect)
@@ -640,7 +640,7 @@ class WindowsInteractionTools:
         if isinstance(error, InteractionUncertain):
             return WindowsToolResult(
                 f'{error} Observe the target window before deciding what to do next.',
-                activity_detail=f'{summary} 操作结果不确定；未自动重试。'), '结果未知'
+                activity_detail=f'{summary} 操作结果未确认；未自动重试。'), '结果未确认'
         if isinstance(error, ProtectedWindow):
             return WindowsToolResult(
                 'This window or control may contain credentials or protected security content. No interaction was performed.',

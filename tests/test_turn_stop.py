@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from veil.core.veil_agent import Budget, Chat, RequestFailed, Store, load_character, send_message_schema
+from veil.core.veil_agent import Budget, Chat, RequestFailed, Store, load_character
+from veil.chat.tool_schemas import send_message_schema
 
 TOML = '''name = "Test"
 provider = "fake"

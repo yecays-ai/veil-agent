@@ -111,7 +111,7 @@ class IncrementalLedgerTests(unittest.TestCase):
 
         with (patch.object(self.budget, 'clock', wraps=self.budget.clock) as clock,
               patch.object(self.store, 'incremental_state', wraps=self.store.incremental_state) as loaded):
-            self.assertIn('今天 ¥0.000000', self.budget.display())
+            self.assertIn('今天 ¥0.000000', self.budget.cost_lines()[0])
         clock.assert_called_once_with()
         loaded.assert_called_once_with('costs.jsonl')
 

@@ -172,7 +172,7 @@ output_cny_per_million = "8"
         self.directory.cleanup()
 
     def test_expired_or_missing_assistant_message_is_not_withdrawn(self):
-        from veil.core.veil_agent import RecallRejected
+        from veil.chat.interactions import RecallRejected
         for message_id in ('a_old', 'missing'):
             with self.subTest(message_id=message_id), self.assertRaises(RecallRejected):
                 self.chat.recall_message(message_id, role='assistant')
@@ -180,7 +180,8 @@ output_cny_per_million = "8"
 
     def test_storage_errors_are_not_mistaken_for_a_rejected_recall(self):
         from unittest.mock import patch
-        from veil.core.veil_agent import UserError, RecallRejected
+        from veil.core.agent_types import UserError
+        from veil.chat.interactions import RecallRejected
         with patch.object(self.chat, '_chat_rows', side_effect=UserError('本机账本损坏')):
             with self.assertRaises(UserError) as caught:
                 self.chat.check_recallable('a_old', 'assistant')

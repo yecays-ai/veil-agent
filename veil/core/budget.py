@@ -27,6 +27,12 @@ def token_calibration_key(provider_name, provider):
     return hashlib.sha256(identity.encode('utf-8')).hexdigest()
 
 
+def _cache_reported(event):
+    status, reported = event.get('cache_status'), event.get('cache_reported')
+    return ((not status or status == 'reported') and reported is not False
+            and (reported is not None or event.get('cached_tokens', 0) != 0))
+
+
 class ActivityState:
     """Own the persisted activity switch and activity limits; this does not run tasks."""
 
@@ -147,12 +153,13 @@ class ActivityState:
     def wake_count(rows, day):
         return sum(1 for row in rows if str(row.get('started_at', '')).startswith(day))
 
-    def wake_budget(self, cfg, budget):
+    def wake_budget(self, cfg, budget, *, stamp=None, totals=None):
         settings = self.autonomy_settings(cfg)
-        day = budget.clock()[:10]
+        stamp = stamp or budget.clock()
+        day = stamp[:10]
         used = self.wake_count(budget.store.read(f'{cfg.id}/autonomy.jsonl'), day)
         remaining_runs = max(self.wake_limit(cfg, day, settings) - used, 0)
-        spent, pending = budget.category_totals(cfg.id)
+        spent, pending = budget.category_totals(cfg.id, stamp) if totals is None else totals
         remaining = max(settings['daily_budget_cny'] - spent - pending, Decimal(0))
         return {'remaining_runs': remaining_runs, 'remaining_cny': remaining,
                 'next_run_budget_cny': remaining / remaining_runs if remaining_runs else Decimal(0)}
@@ -208,9 +215,9 @@ class Budget:
         cap = getattr(self, 'acceptance_limits', None)
         return (min(daily, cap[0]), min(monthly, cap[1])) if cap else (daily, monthly)
 
-    def _effective_limits(self):
+    def _effective_limits(self, stamp=None):
         daily, monthly = self._base_limits()
-        grant = self.current_grant()
+        grant = self.current_grant(stamp)
         return daily + grant, monthly + grant
 
     @property
@@ -261,9 +268,9 @@ class Budget:
         finally:
             self.local.grant = previous
 
-    def current_grant(self):
+    def current_grant(self, stamp=None):
         grant = getattr(self.local, 'grant', None)
-        return grant[1] if grant and grant[0] == self.clock()[:10] else Decimal(0)
+        return grant[1] if grant and grant[0] == (stamp or self.clock())[:10] else Decimal(0)
 
     def daily_limit(self):
         return self._effective_limits()[0]
@@ -836,32 +843,24 @@ class Budget:
         self.store.append('costs.jsonl', settlement)
         return True
 
-    @synchronized
-    def cache_display(self, stamp=None):
-        """Today's cache usage reported for direct Chat Completions requests."""
-        stamp = stamp or self.clock()
+    def _cache_display(self, run, stamp):
+        prompt = cached = unknown = 0
         try:
-            periods, prompt, cached, unknown = {}, 0, 0, 0
-            for event in self.store.read_incremental('costs.jsonl'):
-                if event['type'] == 'reserve':
-                    periods[event['id']] = (event['period'], event.get('category', 'chat'))
-                elif event['type'] == 'settle' and 'prompt_tokens' in event:
-                    period, _ = periods.get(event['id'], ('', 'chat'))
-                    if period[:10] == stamp[:10]:
-                        # Legacy zeroes did not distinguish an explicit zero from an absent field.
-                        reported = event.get('cache_reported')
-                        if not event['prompt_tokens']:
-                            continue  # placeholder settlement for a request that never reached the provider
-                        status = event.get('cache_status')
-                        if status and status != 'reported':
-                            unknown += 1
-                        elif reported is False or (reported is None and event['cached_tokens'] == 0):
-                            unknown += 1
-                        else:
-                            prompt += event['prompt_tokens']
-                            cached += event['cached_tokens']
+            for key, event in run.settles.items():
+                reservation = run.reserves.get(key)
+                if not reservation or reservation['period'][:10] != stamp[:10] or not event.get('prompt_tokens'):
+                    continue
+                if (event.get('accounting') or reservation.get('accounting')) in NOT_SENT_ACCOUNTINGS:
+                    continue
+                if reservation.get('accounting') == 'bubble-translation':
+                    continue
+                if not _cache_reported(event):
+                    unknown += 1
+                else:
+                    prompt += event['prompt_tokens']
+                    cached += event.get('cached_tokens', 0)
         except (KeyError, TypeError) as exc:
-            raise UserError('花费账本无法核对，已停止；请保留 data 文件夹，关闭 VEIL 后运行 .venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。') from exc
+            raise UserError(self._LEDGER_UNREADABLE) from exc
         if not prompt and not unknown:
             return '今天 VEIL 直连模型缓存命中率暂无可核对用量。'
         if not prompt:
@@ -873,9 +872,21 @@ class Budget:
         return result + '。不含无缓存计量的向量与语音请求。'
 
     @synchronized
-    def display(self, stamp=None, character=None):
-        stamp = stamp or self.clock()
+    def cost_lines(self, character=None, *, stamp=None):
+        stamp, run = stamp or self.clock(), self._read_cost_totals()
+        return (self._display(run, stamp, character), self._cache_display(run, stamp),
+                self._model_display(run, stamp))
+
+    @synchronized
+    def report_summary(self, stamp, categories, character):
         run = self._read_cost_totals()
+        return (self._period_totals(run, stamp), self._effective_limits(stamp),
+                {key: self._category_from_totals(run, None, stamp, key) for key in categories},
+                self._category_from_totals(run, character, stamp, 'autonomy'),
+                self._model_display(run, stamp), self._breakdown(run, stamp))
+
+    def _display(self, run, stamp, character):
+        daily_cap, monthly_cap = self._effective_limits(stamp)
         day, month, pending = self._period_totals(run, stamp)
         chat, _ = self._category_from_totals(run, None, stamp, 'chat')
         autonomy, _ = self._category_from_totals(run, character, stamp, 'autonomy')
@@ -888,7 +899,7 @@ class Budget:
         all_consolidation, _ = self._category_from_totals(run, None, stamp, 'cognitive_consolidation')
         warning = ('【费用账本有待核实的记录，已暂停所有付费请求；见 python -m veil.system.data_repair ledger-status】'
                    if ledger_recovery.is_unverified(self.store.root) else '')
-        return (warning + f'今天 ¥{day:.6f} / {self.daily_limit()}；本月 ¥{month:.6f} / {self.monthly_limit()}；'
+        return (warning + f'今天 ¥{day:.6f} / {daily_cap}；本月 ¥{month:.6f} / {monthly_cap}；'
                 f'待核对预留 ¥{pending:.6f}；其中聊天 ¥{chat:.6f}，自主 ¥{autonomy:.6f} / '
                 f'{self.autonomy_daily}/日（自主是上限，不是消费目标），瞄一眼 ¥{glance:.6f} / '
                 f'{self.glance_daily}/日，委派任务 ¥{delegate:.6f}'
@@ -898,11 +909,14 @@ class Budget:
                 + (f'，日历约定判断 ¥{all_calendar:.6f}' if all_calendar else '')
                 + (f'，认知巩固 ¥{all_consolidation:.6f}' if all_consolidation else ''))
 
+    @synchronized
     def context_line(self, stamp=None, character=None):
         """The per-turn spending state in one compact line: today's total, the daily cap and the autonomy cap."""
-        day, _month, pending = self.totals(stamp)
-        autonomy, _ = self.category_totals(character, stamp)
-        line = (f'Spent today before this reply: CNY {day:.3f} of {self.daily_limit()}; '
+        stamp = stamp or self.clock()
+        run = self._read_cost_totals()
+        day, _month, pending = self._period_totals(run, stamp)
+        autonomy, _ = self._category_from_totals(run, character, stamp, 'autonomy')
+        line = (f'Spent today before this reply: CNY {day:.3f} of {self._effective_limits(stamp)[0]}; '
                 f'autonomous activity {autonomy:.3f} of its {self.autonomy_daily}/day cap (a cap, not a target). '
                 'If asked about spending, quote this; /cost includes this reply.')
         if pending:
@@ -911,22 +925,13 @@ class Budget:
             line += ' The cost ledger has unverified records, so paid requests are paused.'
         return line
 
-    @synchronized
-    def model_display(self, stamp=None):
-        """Ticket 134: today's spend and request count per model, so a switched model is visible in /cost."""
-        stamp = stamp or self.clock()
+    def _model_display(self, run, stamp):
         try:
-            reservations, settlements = {}, {}
-            for event in self.store.read_incremental('costs.jsonl'):
-                if event['type'] == 'reserve':
-                    reservations[event['id']] = event
-                elif event['type'] == 'settle':
-                    settlements[event['id']] = event
             totals = {}
-            for key, event in reservations.items():
-                if event['period'][:10] != stamp[:10] or key not in settlements:
+            for key, event in run.reserves.items():
+                if event['period'][:10] != stamp[:10] or key not in run.settles:
                     continue
-                settled = settlements[key]
+                settled = run.settles[key]
                 accounting = settled.get('accounting') or event.get('accounting')
                 if accounting in NOT_SENT_ACCOUNTINGS or event.get('accounting') == 'bubble-translation':
                     continue
@@ -934,34 +939,26 @@ class Budget:
                 amount, count = totals.get(model, (Decimal(0), 0))
                 totals[model] = amount + Decimal(settled['amount']), count + 1
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
-            raise UserError('花费账本无法核对，已停止；请保留 data 文件夹，关闭 VEIL 后运行 .venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。') from exc
+            raise UserError(self._LEDGER_UNREADABLE) from exc
         if not totals:
             return ''
         return '今天按模型：' + '；'.join(f'{model} ¥{amount:.4f}（{count} 次）'
                                         for model, (amount, count) in sorted(totals.items()))
 
-    @synchronized
-    def breakdown(self, stamp=None, days=30):
-        """Module x Model x Token breakdown derived from costs.jsonl without modifying the ledger."""
-        stamp = stamp or self.clock()
+    def _breakdown(self, run, stamp, days=30):
+        """Module x Model x Token breakdown, without modifying the ledger."""
         try:
             today_date = datetime.fromisoformat(stamp).date()
         except ValueError:
             today_date = None
         cutoff_date = (today_date - timedelta(days=max(1, int(days)) - 1)).isoformat() if today_date else ''
         try:
-            reservations, settlements = {}, {}
-            for event in self.store.read_incremental('costs.jsonl'):
-                if event['type'] == 'reserve':
-                    reservations[event['id']] = event
-                elif event['type'] == 'settle':
-                    settlements[event['id']] = event
             buckets = {}
-            for key, event in reservations.items():
+            for key, event in run.reserves.items():
                 if event.get('accounting') == 'bubble-translation':
                     continue
                 date = str(event.get('period') or '')[:10]
-                settled = settlements.get(key)
+                settled = run.settles.get(key)
                 if cutoff_date and date and date < cutoff_date and settled is not None:
                     continue
                 category = str(event.get('category') or 'chat')
@@ -1009,10 +1006,7 @@ class Budget:
                     bucket['prompt_tokens'] += prompt
                     bucket['completion_tokens'] += completion
                     if prompt > 0:
-                        status = settled.get('cache_status')
-                        reported = settled.get('cache_reported')
-                        if (status and status != 'reported') or reported is False or (
-                                reported is None and settled.get('cached_tokens', 0) == 0):
+                        if not _cache_reported(settled):
                             bucket['cache_unknown_calls'] += 1
                         else:
                             bucket['cache_reported_calls'] += 1

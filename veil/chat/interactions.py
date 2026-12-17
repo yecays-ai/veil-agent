@@ -1,11 +1,12 @@
 """Unified bidirectional interaction awareness: reactions, favorites, voice receipts, typing cancel, chat review."""
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import re
+import uuid
 
-from veil.core.agent_types import UserError, now
-from veil.core.agent_types import user_name
+from veil.core.facts import decode_tool_arguments
+from veil.core.agent_types import UserError, identity_text, now, user_name
 
 PROCESSING_LOG = 'message-processing.jsonl'
 MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
@@ -405,7 +406,7 @@ def _is_older_message(chat, message_id):
 
 def execute_message_interact(chat, raw_arguments):
     try:
-        args = json.loads(raw_arguments or '{}')
+        args = decode_tool_arguments(raw_arguments)
     except ValueError:
         return 'message_interact arguments must be valid JSON.', '被拒绝', 'message_interact'
     if not isinstance(args, dict):
@@ -467,3 +468,143 @@ def execute_message_interact(chat, raw_arguments):
             'soft_notice': favorite,
         })
     return (f'Favorited chat:{mid}.' if favorite else f'Removed chat:{mid} from your favorites.'), '成功', 'message_interact'
+
+
+class MessageNotFound(UserError):
+    """The message id is not part of the current conversation (storage errors are different)."""
+
+
+class RecallRejected(UserError):
+    """A message cannot be recalled right now (too old, wrong sender, already handled)."""
+
+
+class MessageInteractions:
+    """Read and change timeline messages without owning chat or model dispatch."""
+
+    @staticmethod
+    def _message_id(event):
+        existing = event.get('message_id')
+        if isinstance(existing, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', existing):
+            return existing
+        # Older chat rows stay in their original JSONL form. This deterministic
+        # fallback identifies them without migrating the existing chat file.
+        encoded = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, encoded).hex
+
+    def _chat_rows(self):
+        rows = self.store.read(self.path)
+        return [{**row, 'message_id': self._message_id(row)} for row in rows]
+
+    def message_record(self, message_id):
+        if message_id not in {row.get('message_id') for row in self.history_events}:
+            raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
+        rows = self._chat_rows()
+        for index, row in enumerate(rows):
+            if row['message_id'] == message_id:
+                return index, row
+        raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
+
+    def delete_messages(self, message_ids):
+        if (not isinstance(message_ids, list) or not message_ids
+                or any(not isinstance(message_id, str) for message_id in message_ids)
+                or len(set(message_ids)) != len(message_ids)):
+            raise UserError('请选择有效的消息。')
+        rows = self._chat_rows()
+        visible = {row.get('message_id') for row in self.history_events}
+        requested = set(message_ids)
+        selected = [(index, row) for index, row in enumerate(rows) if row['message_id'] in requested]
+        if len(selected) != len(message_ids) or any(message_id not in visible for message_id in message_ids):
+            raise UserError('所选消息不在当前对话中，请刷新后重试。')
+        if any(row.get('role') not in ('user', 'assistant') for _, row in selected):
+            raise UserError('这类消息不能删除。')
+        removed = self.store.remove_records(self.path, [index for index, _ in selected])
+        self.history, self.rounds = self.recent()
+        # Keep the learned-context evidence cache honest after edits.
+        if any(row.get('role') == 'user' for row in removed):
+            reverify = getattr(getattr(self, 'profile', None), 'reverify_relationship_evidence', None)
+            if callable(reverify):
+                reverify()
+        return [{**row, 'message_id': self._message_id(row)} for row in removed]
+
+    def edit_message(self, message_id, content):
+        index, row = self.message_record(message_id)
+        if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
+            raise UserError('这条消息不能编辑。')
+        if row.get('virtual_card') or row.get('virtual_card_event'):
+            raise UserError('虚拟卡片不能编辑。')
+        if not isinstance(content, str) or not content.strip() or len(content) > 12000:
+            raise UserError('消息内容不能为空或超过 12,000 个字符。')
+        if row.get('media'):
+            raise UserError('图片和语音消息不能编辑。')
+        self.store.update_record(self.path, index, {'content': content.strip()})
+        self.history, self.rounds = self.recent()
+        return {**row, 'content': content.strip()}
+
+    def favorite_message(self, message_id, favorite):
+        index, row = self.message_record(message_id)
+        if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
+            raise UserError('这条消息不能收藏。')
+        if type(favorite) is not bool:
+            raise UserError('收藏状态无效。')
+        self.store.update_record(self.path, index, {'favorite': favorite})
+        return {**row, 'favorite': favorite}
+
+    def check_recallable(self, message_id, role='user'):
+        """Return (index, row) when the message may be recalled now; otherwise raise RecallRejected."""
+        try:
+            index, row = self.message_record(message_id)
+        except MessageNotFound as exc:
+            request_id = getattr(self, '_turn_recall_request_id', '')
+            current = next(((index, row) for index, row in enumerate(self._chat_rows())
+                            if row.get('message_id') == message_id and row.get('request_id') == request_id),
+                           None) if role == 'assistant' and request_id else None
+            if current is None:
+                raise RecallRejected(str(exc)) from exc
+            index, row = current
+        if row.get('role') != role or role not in ('user', 'assistant') or row.get('recalled'):
+            raise RecallRejected('这条消息不能撤回。')
+        stamp = row.get('time')
+        try:
+            sent_at = datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+        except (AttributeError, ValueError, OverflowError) as exc:
+            raise RecallRejected('这条消息的发送时间无法确认，不能撤回。') from exc
+        age = datetime.now(timezone.utc).timestamp() - sent_at
+        if age < 0 or age > 120:
+            raise RecallRejected('消息只能在发送后两分钟内撤回。')
+        if role == 'user' and any(event.get('role') == 'assistant'
+                                  and event.get('request_id') == row.get('request_id')
+                                  for event in self._chat_rows()):
+            raise RecallRejected(identity_text('{character_name} 已经处理了这条消息，不能再撤回。', self.cfg))
+        return index, row
+
+    def recall_message(self, message_id, role='user'):
+        index, row = self.check_recallable(message_id, role)
+        if role == 'assistant' and self.is_replaced_reply(row):
+            raise RecallRejected('This reply is being replaced, not withdrawn.')
+        self.store.update_record(self.path, index, {
+            'message_id': message_id, 'content': '[Message recalled]', 'recalled': True,
+            'media': None, 'attachments': [], 'capture_source': None,
+            'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
+        })
+        self.history, self.rounds = self.recent()
+        return row
+
+    def recall_context(self):
+        now = datetime.now(timezone.utc).timestamp()
+        candidates = []
+        for row in reversed(self.history_events):
+            if row.get('role') != 'assistant' or row.get('recalled') or self.is_replaced_reply(row):
+                continue
+            try:
+                sent_at = datetime.fromisoformat(row['time'].replace('Z', '+00:00')).timestamp()
+            except (AttributeError, KeyError, ValueError, OverflowError):
+                continue
+            if 0 <= now - sent_at <= 120:
+                candidates.append(row)
+        if not candidates:
+            return None
+        lines = [f"- message_id={row['message_id']}: {row['content'][:300]}" for row in candidates]
+        return ('Internal recall candidates for your recall_message tool only. Never show these IDs to the user. '
+                'You may decide to retract your own eligible recent message without waiting for user approval. '
+                'Use the tool only when you personally decide to withdraw that message.\n'
+                + '\n'.join(lines))

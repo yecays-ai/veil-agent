@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Chat, Budget, Store, UserError, load_character, send_message_schema
+from veil.core.veil_agent import Chat, Budget, Store, UserError, load_character
+from veil.chat.tool_schemas import send_message_schema
 from veil.life.virtual_cards import VirtualCardError, normalize_amount, normalize_gift, normalize_icon, normalize_note
 
 

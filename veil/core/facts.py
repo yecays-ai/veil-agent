@@ -184,10 +184,14 @@ def stable_hash(value):
     return hashlib.sha1(text.encode('utf-8')).hexdigest()
 
 
+def decode_tool_arguments(arguments):
+    return json.loads(arguments or '{}')
+
+
 def tool_arguments_hash(arguments):
     """Hash parsed tool arguments; fall back to the raw text when the model sent invalid JSON."""
     try:
-        return stable_hash(json.loads(arguments or '{}'))
+        return stable_hash(decode_tool_arguments(arguments))
     except (TypeError, ValueError):
         return stable_hash(arguments or '')
 

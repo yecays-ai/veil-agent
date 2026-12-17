@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from dataclasses import replace
 from veil.core.runtime_env import env_file
-from veil.core.agent_types import RequestNotSent, format_cny
+from veil.core.agent_types import RequestNotSent, UserError, format_cny
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
@@ -83,6 +83,24 @@ def _validate_extra(body, *, nested=False):
                   or re.search(r'key|token|secret|password|authorization|cookie', key, re.I)):
                 raise SettingsError('自定义请求体包含保留字段或凭据字段。')
             _validate_extra(value, nested=True)
+
+
+def read_routing_state(path):
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'version': 1, 'candidates': {}}
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
+    if not isinstance(state, dict):
+        raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
+    if not isinstance(state.get('candidates'), dict):
+        state['candidates'] = {}
+    return state
+
+
+def save_routing_state(path, state):
+    atomic_write_bytes(path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
 def output_capacity(provider, data, role, tool_turn):

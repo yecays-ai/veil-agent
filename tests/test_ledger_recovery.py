@@ -150,7 +150,7 @@ class BudgetGuardTests(unittest.TestCase):
             self.budget.reserve_amount('fixture', 'm', '0.1', 'chat')
         with self.assertRaisesRegex(BudgetExceeded, '待核实'):
             self.budget.estimate('fixture', 'm', 10, 1)
-        self.assertIn('待核实', self.budget.display())
+        self.assertIn('待核实', self.budget.cost_lines()[0])
         # A request that already left the machine can still be settled.
         self.assertTrue(self.budget.settle_estimate(reservation, accounting='chat'))
         ledger.archive_marker(self.store.root)

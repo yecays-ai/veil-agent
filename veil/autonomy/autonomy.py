@@ -345,15 +345,6 @@ class AutonomyController:
         done = [alarm for alarm in alarms if alarm not in keep][-ALARM_HISTORY_LIMIT:]
         self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-alarm.json', {'alarms': done + keep})
 
-    def _read_alarm(self):
-        """The most recently set alarm, or None."""
-        alarms = self._read_alarms()
-        return alarms[-1] if alarms else None
-
-    def _save_alarm(self, alarm):
-        alarms = [item for item in self._read_alarms() if item['alarm_id'] != alarm['alarm_id']]
-        self._save_alarms(alarms + [{key: value for key, value in alarm.items() if key != 'time'}])
-
     def _pending_alarms(self):
         pending = [alarm for alarm in self._read_alarms() if alarm['state'] == 'pending']
         return sorted(pending, key=lambda alarm: self._local_time(alarm['at']))
