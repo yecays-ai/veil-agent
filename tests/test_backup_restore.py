@@ -143,7 +143,11 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
 
         from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
         from veil.brain.recall.brain_retrieval import search_rows
-        from veil.brain.storage.brain_writer import hard_delete
+        from veil.brain.storage.brain_migrate import migrate_role
+        from veil.brain.storage.brain_read import BrainRead
+        from veil.brain.storage.brain_writer import hard_delete, refresh_digest
+        from veil.brain.storage.veil_brain import check_db
+        from veil.core.veil_agent import Store
 
         backup_without_db = self._create()
         role = self.source / "data" / "fixture"
@@ -151,8 +155,18 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         with closing(_init_db(path)) as db:
             _seed_memory(db, "mem-backup-001", "amberfrog private memory")
             _seed_event(db, "evt-backup-001", "mem-backup-001", "amberfrog private story")
-            _seed_memory(db, "control", "pineapple control memory")
-        backup = self._create()
+            _seed_memory(db, "control", "pineapple control memory\r\n原文\n")
+            with BrainRead(path) as reader:
+                original_markdown = reader.raw("control")
+            db.execute("UPDATE memories SET raw_markdown=? WHERE id='control'", (original_markdown,))
+            db.execute("DELETE FROM meta WHERE key='raw_card_prefix_v1'")
+            refresh_digest(db)
+        backup = self._create()  # Captures the original, full TEXT format.
+        store = Store(self.source / "data")
+        migrate_role(store, "fixture")
+        with BrainRead(path) as reader:
+            self.assertEqual(reader.raw("control"), original_markdown)
+            self.assertIsInstance(reader.memory("control")["raw_markdown"], bytes)
         with closing(sqlite3.connect(path)) as db:
             hard_delete(db, "mem-backup-001", "privacy deletion after T0")
             marker = db.execute("SELECT * FROM tombstones").fetchone()
@@ -186,6 +200,11 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
                 ).fetchone()[0], 0)
         self.assertFalse(search_rows(path, "amberfrog")[0])
         self.assertTrue(search_rows(path, "pineapple")[0])
+        migrate_role(store, "fixture")  # Reopen/upgrade the restored historical card.
+        with BrainRead(path) as reader:
+            self.assertEqual(reader.raw("control"), original_markdown)
+            self.assertIsInstance(reader.memory("control")["raw_markdown"], bytes)
+        self.assertTrue(check_db(path)["digest_ok"])
         self.assertFalse((role / "memory-versions.jsonl").exists())
         self.assertFalse((role / "events.jsonl").exists())
 

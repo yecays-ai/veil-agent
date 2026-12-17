@@ -139,16 +139,9 @@ class NativeMemoryTools:
         if not isinstance(memory_id, str) or not memory_id:
             return False
         try:
-            from veil.brain.storage.brain_read import BrainRead
+            from veil.brain.storage.brain_read import BrainRead, recall_visible
             with BrainRead(self.memory.brain_authority.db_path) as reader:
-                row = reader.connection.execute(
-                    'SELECT bucket FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0',
-                    (memory_id,)).fetchone()
-                if row is None or row['bucket'] not in ('dynamic', 'permanent'):
-                    return False
-                return reader.connection.execute(
-                    "SELECT 1 FROM delete_requests WHERE memory_id=? AND status='pending'",
-                    (memory_id,)).fetchone() is None
+                return recall_visible(reader.memory(memory_id))
         except Exception:
             return False
 

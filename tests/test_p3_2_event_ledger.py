@@ -33,6 +33,21 @@ class EventLedgerTests(unittest.TestCase):
         (self.role_dir / 'event-dream.json').write_text(
             json.dumps({'status': 'idle', 'last_outcome': 'succeeded'}, ensure_ascii=False), encoding='utf-8')
 
+    def test_import_refuses_a_database_that_no_longer_matches_its_baseline(self):
+        from contextlib import closing
+        from veil.brain.storage import brain_writer, veil_brain
+
+        with closing(brain_writer.connect_write(self.db)) as db:
+            key = brain_writer.create_memory(db, {'body': 'original'})['memory_id']
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('UPDATE memories SET body=? WHERE id=?', ('unexpected change', key))
+        with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
+            migrate_role(self.store, 'fake')
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+        self.assertTrue((self.role_dir / 'stage-evidence.jsonl').exists())
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM event_ledger').fetchone()[0], 0)
+
     def test_migration_moves_all_ledgers_into_brain_and_archives_files(self):
         result = migrate_role(self.store, 'fake')
         self.assertEqual(result['migrated_files'], 4)

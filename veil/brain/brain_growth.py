@@ -1,6 +1,7 @@
 """Read-only Brain history: dated ledger statistics, changes and text diffs."""
 import difflib
 import json
+from contextlib import closing
 from datetime import datetime, timedelta
 
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
@@ -86,7 +87,7 @@ def _state_changes(operation, detail):
     return []
 
 
-def growth_statistics(db, range_key='7d', from_date='', to_date=''):
+def growth_statistics(db, range_key='7d', from_date='', to_date='', *, connection=None):
     """Real-ledger memory & event growth analysis over today / 7d / 30d / custom range."""
     d_from, d_to = _resolve_date_range(range_key, from_date, to_date)
     days = []
@@ -140,9 +141,10 @@ def growth_statistics(db, range_key='7d', from_date='', to_date=''):
     if db is None or not db.is_file():
         return {'summary': summary, 'days': days}
 
-    conn = _ro_connect(db)
+    conn = connection if connection is not None else _ro_connect(db)
     try:
-        conn.execute('BEGIN DEFERRED')
+        if connection is None:
+            conn.execute('BEGIN DEFERRED')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         before_created = 0
         before_active_delta = 0
@@ -259,38 +261,42 @@ def growth_statistics(db, range_key='7d', from_date='', to_date=''):
             - summary['actual_archived'] - summary['actual_deleted']
         )
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
     return {'summary': summary, 'days': days}
 
 
-def memory_changes(db, start, end):
+def growth_report_data(db, range_key, from_date, to_date, include_details):
+    if not include_details or db is None or not db.is_file():
+        return growth_statistics(db, range_key, from_date, to_date), []
+    with closing(_ro_connect(db)) as db_read:
+        db_read.execute('BEGIN DEFERRED')
+        data = growth_statistics(db, range_key, from_date, to_date, connection=db_read)
+        s = data['summary']
+        detail, _ = memory_changes(db, s['from_date'], s['to_date'], connection=db_read)
+        return data, detail
+
+
+def memory_changes(db, start, end, *, connection=None):
     """Read a date range from one consistent ledger snapshot."""
     changes = []
     maintenance_logs = []
     if not start or db is None or not db.is_file():
         return (changes, maintenance_logs)
 
-    conn = _ro_connect(db)
+    conn = connection if connection is not None else _ro_connect(db)
     try:
-        conn.execute('BEGIN DEFERRED')
+        if connection is None:
+            conn.execute('BEGIN DEFERRED')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        mem_current = {}
+        body_col = 'body'
         if 'memories' in tables:
-            m_cols = {c[1] for c in conn.execute('PRAGMA table_info(memories)')}
-            if 'body' in m_cols:
-                m_all_sql = 'SELECT id, title, type, bucket, created, body AS content FROM memories'
-                m_day_sql = 'SELECT id, title, type, bucket, created, body AS content FROM memories WHERE substr(created, 1, 10) BETWEEN ? AND ?'
-            else:
-                m_all_sql = 'SELECT id, title, type, bucket, created, content AS content FROM memories'
-                m_day_sql = 'SELECT id, title, type, bucket, created, content AS content FROM memories WHERE substr(created, 1, 10) BETWEEN ? AND ?'
-
-            for ar in conn.execute(m_all_sql):
-                mem_current[ar['id']] = {
-                    'title': ar['title'] or ar['id'],
-                    'content': ar['content'] or '',
-                }
-            for mr in conn.execute(m_day_sql, (start, end)):
+            if 'body' not in {c[1] for c in conn.execute('PRAGMA table_info(memories)')}:
+                body_col = 'content'
+            for mr in conn.execute(
+                    f'SELECT id,title,type,bucket,created,{body_col} AS content FROM memories '
+                    'WHERE substr(created, 1, 10) BETWEEN ? AND ?', (start, end)):
                 changes.append({
                     'kind': 'added',
                     'kind_label': '新增记忆',
@@ -304,12 +310,13 @@ def memory_changes(db, start, end):
                     'content': mr['content'] or '',
                 })
         if 'versions' in tables:
-            v_day_sql = _versions_query(conn, id_alias='version_id', where='substr(time, 1, 10) BETWEEN ? AND ?')
-            for vr in conn.execute(v_day_sql, (start, end)):
+            versions = _versions_query(conn, id_alias='version_id', where='substr(time, 1, 10) BETWEEN ? AND ?')
+            current = (f'm.title AS current_title, m.{body_col} AS current_body'
+                       if 'memories' in tables else 'NULL AS current_title, NULL AS current_body')
+            join = ' LEFT JOIN memories m ON m.id=v.memory_id' if 'memories' in tables else ''
+            for vr in conn.execute(f'SELECT v.*, {current} FROM ({versions}) v{join}', (start, end)):
                 mid = vr['memory_id']
-                curr_info = mem_current.get(mid, {})
-                old_txt = vr['content'] or ''
-                new_txt = curr_info.get('content') or ''
+                old_txt, new_txt = vr['content'] or '', vr['current_body'] or ''
                 diff_lines = compute_line_diff(old_txt, new_txt) if (old_txt or new_txt) else []
                 changes.append({
                     'kind': 'updated',
@@ -317,7 +324,7 @@ def memory_changes(db, start, end):
                     'time': vr['time'] or start,
                     'memory_id': mid,
                     'version_id': vr['version_id'],
-                    'title': f"版本修订 · {curr_info.get('title') or mid}",
+                    'title': f"版本修订 · {vr['current_title'] or mid}",
                     'source': '版本修订',
                     'summary': vr['operation_reason'] or '内容修订',
                     'old_content': old_txt,
@@ -326,7 +333,11 @@ def memory_changes(db, start, end):
                     'reason': vr['operation_reason'] or '',
                 })
         if 'write_journal' in tables:
-            for jr in conn.execute('SELECT seq, time, operation, memory_id, detail_json, status FROM write_journal WHERE substr(time, 1, 10) BETWEEN ? AND ?', (start, end)):
+            current = 'm.title' if 'memories' in tables else 'NULL'
+            join = ' LEFT JOIN memories m ON m.id=j.memory_id' if 'memories' in tables else ''
+            for jr in conn.execute(
+                    f'SELECT j.*, {current} AS current_title FROM write_journal j{join} '
+                    'WHERE substr(j.time, 1, 10) BETWEEN ? AND ?', (start, end)):
                 op = (jr['operation'] or '').lower()
                 detail = _json_load(jr['detail_json'], {})
                 if op in ('maintenance', 'dream', 'noop', 'heartbeat', 'index_sync') or not _is_valid_journal_status(jr['status']):
@@ -346,7 +357,7 @@ def memory_changes(db, start, end):
                             'kind_label': k_label,
                             'time': jr['time'] or start,
                             'memory_id': mid,
-                            'title': detail.get('title') or mem_current.get(mid, {}).get('title') or mid,
+                            'title': detail.get('title') or jr['current_title'] or mid,
                             'source': detail.get('source') or '写入账本',
                             'summary': detail.get('reason') or f"状态变更 ({k_label})",
                             'reason': detail.get('reason') or '',
@@ -387,6 +398,7 @@ def memory_changes(db, start, end):
                 })
         changes.sort(key=lambda x: x.get('time', ''), reverse=True)
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
     return (changes, maintenance_logs)

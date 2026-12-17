@@ -665,7 +665,7 @@ class Memory(RecallDelivery):
 
     def embedder(self):
         if getattr(self, '_embedder', None) is None:
-            from veil.brain.recall.recall_relevance import QueryEmbedder
+            from veil.brain.recall.brain_retrieval import QueryEmbedder
             self._embedder = QueryEmbedder.configured(self.cfg)
         return self._embedder
 
@@ -910,7 +910,7 @@ class Memory(RecallDelivery):
         space the required blocks leave. Without it this call finishes at once with no budget,
         which is what tests and the readiness probe want.
         """
-        from veil.brain.recall.recall_relevance import cosine
+        from veil.brain.recall.brain_retrieval import cosine
         from veil.brain.recall.recall_rotation import rotate as rotated, same_event
         self._turn_notice_local.seen = set()
         self.last_context_refs = []

@@ -362,7 +362,7 @@ def recall_turn_report(hub, request_id):
 
     chain = match.get('recall_chain') or []
     if chain:
-        lines.extend(['', '## 3. 六层召回链路'])
+        lines.extend(['', '## 3. 召回链路'])
         if match.get('recall_evidence_state') == 'missing':
             lines.append('- 召回追踪证据缺失（该轮未记录召回链路快照）')
         else:

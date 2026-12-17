@@ -16,6 +16,7 @@ from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
 from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick
+from veil.brain.storage.brain_read import aware_record_time
 
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
@@ -46,14 +47,6 @@ DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minut
             'recent_days': 3, 'recent_chars': 1500}
 
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
-
-
-def _when(value):
-    try:
-        stamp = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo is not None else None
 
 
 def load_settings(raw):
@@ -164,7 +157,7 @@ class ExperienceMemory:
         except Exception as exc:
             try:
                 last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
-                if (_when(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
+                if (aware_record_time(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
                     self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                                   'detail': '后台循环未完成', 'time': self.budget.clock()})
             except Exception:
@@ -177,10 +170,10 @@ class ExperienceMemory:
             return 0
 
     def _now(self):
-        return _when(self.budget.clock()) or datetime.now().astimezone()
+        return aware_record_time(self.budget.clock()) or datetime.now().astimezone()
 
     def _events(self):
-        return self.store.read(self.path)
+        return self.store.read_incremental(self.path)
 
     def _visible(self, rows):
         """Only what the two of them sent each other: no recalled messages, cards, tool rows or empty text."""
@@ -190,7 +183,7 @@ class ExperienceMemory:
             if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
                     or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
                 continue
-            stamp = _when(row.get('time'))
+            stamp = aware_record_time(row.get('time'))
             if stamp is None:
                 continue
             item = {'position': index, 'id': row.get('message_id'), 'time': stamp,
@@ -231,12 +224,12 @@ class ExperienceMemory:
             if event.get('kind') == 'start':
                 # A removed start anchor cannot justify skipping any remaining row.
                 # Keep the original bounded backfill, not a new cutoff based on today.
-                started = _when(event.get('time'))
+                started = aware_record_time(event.get('time'))
                 if started is None:
                     return 0
                 cutoff = started - BACKFILL
                 return next((i for i, row in enumerate(rows)
-                             if (stamp := _when(row.get('time'))) is None or stamp >= cutoff), len(rows))
+                             if (stamp := aware_record_time(row.get('time'))) is None or stamp >= cutoff), len(rows))
             # A missing/legacy positional checkpoint isn't safe after deletions.
             # Revisit from the most recent surviving checkpoint or original backfill.
         if events and any(event.get('kind') == 'checkpoint' for event in events):
@@ -245,7 +238,7 @@ class ExperienceMemory:
         cutoff = self._now() - BACKFILL
         start = len(rows)
         for index in range(len(rows) - 1, -1, -1):
-            stamp = _when(rows[index].get('time'))
+            stamp = aware_record_time(rows[index].get('time'))
             if stamp is not None and stamp < cutoff:
                 break
             start = index
@@ -335,7 +328,7 @@ class ExperienceMemory:
                 break
             if event.get('kind') == 'error':
                 failures.append(event)
-        last = _when(failures[0].get('time')) if failures else None
+        last = aware_record_time(failures[0].get('time')) if failures else None
         if last is None:
             return None
         if len(failures) <= len(BACKOFF):
@@ -683,7 +676,7 @@ class ExperienceMemory:
         for item in self.recovery_items(rows):
             if item['status'] not in ('pending', 'needs-source', 'needs-review'):
                 continue
-            next_retry = _when(item.get('next_retry_at'))
+            next_retry = aware_record_time(item.get('next_retry_at'))
             if item.get('deferred') and item.get('memory_id') and self.sidecar.locked(item['memory_id']):
                 continue
             if next_retry is not None and self._now() < next_retry and not force:
@@ -762,13 +755,13 @@ class ExperienceMemory:
                 batch.append({**item, 'text': text})
                 used += len(text)
             try:
-                return self._digest(batch, reason)
+                return self._digest(batch, reason, self._events() if recovery['written'] else events)
             finally:
                 self._failure_context = None
 
     def _alive(self, memory_id):
         """Still stored and not hidden, archived or deleted (a memory Lan deleted is simply gone)."""
-        return self.memory.raw_content_for(memory_id) is not None and self.memory.refresh_visibility(memory_id)
+        return self.memory.refresh_visibility(memory_id)
 
     @staticmethod
     def _event_status(event):
@@ -789,7 +782,7 @@ class ExperienceMemory:
             if not self._alive(memory_id) or self.sidecar.locked(memory_id):
                 return None
             event = self._source_event(memory_id)
-            if self._event_status(event) in ('merged', 'closed'):
+            if self._event_status(event) in ('merged', 'closed') or (event and self.events._lan_edited(event)):
                 return None
             body = self.memory.content_for(memory_id, refresh=True)
             if not body:
@@ -805,8 +798,6 @@ class ExperienceMemory:
                 'stages': [{'id': other, 'title': (titled(other) if titled else '') or ''}
                            for other in (stages(memory_id) if stages else [])][:4]}
         if event:
-            if self.events._lan_edited(event):
-                return None
             item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
                         stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
             if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
@@ -1198,7 +1189,8 @@ class ExperienceMemory:
             return False
         if self.sidecar.locked(memory_id):
             return 'locked'
-        status = self._event_status(self._source_event(memory_id))
+        event = self.events.event_row_for_memory(memory_id) if self.events else None
+        status = self._event_status(event)
         if status in ('merged', 'closed'):
             # Ticket 421 review: revise() refuses a closed experience. Do not raise (that would keep the
             # whole batch uncommitted and buy the same model answer again); keep the draft and move on.
@@ -1207,23 +1199,22 @@ class ExperienceMemory:
         previous = self.memory.content_for(memory_id, refresh=True)
         if not previous or (seen is not None and previous.strip() != seen.strip()):
             return False
-        if self.events is not None:
-            event_id = self.events.event_for_memory(memory_id)
-            if event_id:
-                if not self.events.revise(event_id, update['text'].strip(),
-                                          self.memory.title_for(memory_id) or 'Event',
-                                          seen=previous, source=source, why='经历整理：按后来的变化重写'):
-                    status = getattr(self.events, 'last_revise_status', '')
-                    if status == 'locked':
-                        return 'locked'
-                    if status == 'closed':
-                        self._preserve_rejected_update(update, seen, source_key, 'event closed')
-                        return 'closed'
-                    return False
-                self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': update['text'],
-                                              'time': self.budget.clock(), 'event_id': event_id, 'source': source,
-                                              **({'source_key': source_key} if source_key else {})})
-                return True
+        if event:
+            event_id = event['event_id']
+            if not self.events.revise(event_id, update['text'].strip(),
+                                      self.memory.title_for(memory_id) or 'Event',
+                                      seen=previous, source=source, why='经历整理：按后来的变化重写'):
+                status = getattr(self.events, 'last_revise_status', '')
+                if status == 'locked':
+                    return 'locked'
+                if status == 'closed':
+                    self._preserve_rejected_update(update, seen, source_key, 'event closed')
+                    return 'closed'
+                return False
+            self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': update['text'],
+                                          'time': self.budget.clock(), 'event_id': event_id, 'source': source,
+                                          **({'source_key': source_key} if source_key else {})})
+            return True
         text = update['text'].strip()
         if text == previous.strip():
             return True
@@ -1247,8 +1238,7 @@ class ExperienceMemory:
                                       **({'source_key': source_key} if source_key else {})})
         return True
 
-    def _digest(self, batch, reason):
-        events = self._events()
+    def _digest(self, batch, reason, events):
         last = batch[-1]
         candidates = self._candidates(events)
         if self._daily_cap() > self.spent_today():
@@ -1455,7 +1445,7 @@ class ExperienceMemory:
             title_lookup = getattr(self.memory, 'title_for', None)
             for event in reversed(events):
                 memory_id = event.get('memory_id')
-                stamp = _when(event.get('time'))
+                stamp = aware_record_time(event.get('time'))
                 origin = titles.get(memory_id)
                 if (event.get('kind') not in ('entry', 'update') or memory_id in seen
                         or stamp is None or stamp < cutoff or (origin and origin.get('merged'))):

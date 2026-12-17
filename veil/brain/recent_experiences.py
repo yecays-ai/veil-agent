@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta
 
 from veil import prompts
+from veil.brain.storage.brain_read import aware_record_time
 from veil.core.agent_types import UserError
 
 
@@ -17,14 +18,6 @@ _OUTCOME_LABELS = {
     '失败': 'failed',
     '被打断': 'interrupted',
 }
-
-
-def _timestamp(value):
-    try:
-        stamp = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-        return stamp if stamp.tzinfo is not None else None
-    except (AttributeError, TypeError, ValueError):
-        return None
 
 
 def _short(value, limit=240):
@@ -43,7 +36,7 @@ def _current_items(store, cfg, *, tolerant=False):
         return []
     items = rows[-1].get('items', []) if rows else []
     return [item for item in items if isinstance(item, dict)
-            and _timestamp(item.get('time')) is not None]
+            and aware_record_time(item.get('time')) is not None]
 
 
 def _bounded(items):
@@ -160,18 +153,18 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
         return []
     if not rows:
         return []
-    ref = _timestamp(now_stamp) if now_stamp else None
+    ref = aware_record_time(now_stamp) if now_stamp else None
     cutoff = (ref - timedelta(hours=RECENT_AUTONOMY_HOURS)) if ref is not None else None
     picked = []
     for row in reversed(rows[-12:]):
         if not isinstance(row, dict):
             continue
         started = row.get('started_at')
-        when = _timestamp(started)
+        when = aware_record_time(started)
         if when is None:
             continue
         if ref is not None:
-            finished = _timestamp(row.get('finished_at') or row.get('time'))
+            finished = aware_record_time(row.get('finished_at') or row.get('time'))
             if finished is not None and finished > ref:
                 continue
         if cutoff is not None and when < cutoff and picked:
@@ -247,7 +240,7 @@ def latest_heart_note(store, cfg, replies):
     notes.extend(row for row in replies if 'heart_note' in row)
     notes.extend(row['heart_followup'] for row in replies if row.get('heart_followup') is not None)
     dated = [(stamp, row) for row in notes
-             if (stamp := _timestamp(row.get('heart_note_time') or row.get('time'))) is not None]
+             if (stamp := aware_record_time(row.get('heart_note_time') or row.get('time'))) is not None]
     if dated:
         stamp, latest = max(dated, key=lambda pair: pair[0])
         if latest['heart_note']:

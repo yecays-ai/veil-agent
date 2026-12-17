@@ -401,6 +401,25 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('m_bulk_24', rep_no_content['markdown'])
         self.assertNotIn(long_body, rep_no_content['markdown'])
 
+    def test_full_growth_report_uses_one_snapshot_and_reads_bodies_only_for_in_range_changes(self):
+        from veil.brain import brain_growth, brain_p4_api
+
+        query_log = []
+        open_db = brain_growth._ro_connect
+
+        def traced(path):
+            db = open_db(path)
+            db.set_trace_callback(query_log.append)
+            return db
+
+        with patch.object(brain_growth, '_ro_connect', side_effect=traced) as connect:
+            data = brain_p4_api.generate_growth_report(
+                self.hub, from_date='2026-11-25', to_date='2026-11-25', fmt='full')
+        self.assertEqual(connect.call_count, 1)
+        self.assertIn('2026-11-25', data['markdown'])
+        self.assertTrue(any('body AS content FROM memories WHERE' in query for query in query_log))
+        self.assertFalse(any(query.strip().endswith('body AS content FROM memories') for query in query_log))
+
     def test_recall_turns_over_100_direct_report_and_missing_evidence_and_costs_amount(self):
         from veil.brain import brain_p4_api
         snap_path = (Path(self.data_root) / 'peter' / diagnostics.SNAPSHOT_NAME)

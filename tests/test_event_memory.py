@@ -799,10 +799,13 @@ class EventMemoryTests(unittest.TestCase):
         self.save_sidecar(
                           {'kind': 'lan_edit', 'memory_id': key, 'time': '2099-01-01T00:00:00+00:00'})
         self.assertFalse(self.native.events.move_stage(stages[1]['stage_id'], new_id))
-        # Clear Lan's edit mark and move the last stage out; the old projection must stop surfacing.
-        self.native.sidecar.all = lambda strict=False: {key: {'locked': False, 'lan_edited': None,
-                                                              'peter_after_lan': None, 'links': [],
-                                                              'sources': [], 'merged_into': None}}
+        # Restore the pre-edit fixture state; move must consult the stored mark by ID.
+        from contextlib import closing
+        from veil.brain.storage import brain_writer
+        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('UPDATE sidecar_state SET lan_edited=NULL WHERE memory_id=?', (key,))
+            brain_writer.apply_digest(db)
         self.assertTrue(self.native.events.move_stage(stages[1]['stage_id'], new_id))
         old = self.native.events.events()[event_id]
         self.assertEqual(old.get('status'), 'closed')

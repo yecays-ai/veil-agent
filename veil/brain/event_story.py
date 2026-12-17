@@ -1,5 +1,4 @@
 """Compose the story of an event from its committed stages."""
-from datetime import datetime
 import json
 import re
 
@@ -9,6 +8,7 @@ from veil.brain.json_response import parse_json_object
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.core.facts import estimate_request_tokens
 from veil.brain.storage import brain_events
+from veil.brain.storage.brain_read import record_time
 
 
 def _tokens_for_chars(chars):
@@ -18,16 +18,6 @@ def _tokens_for_chars(chars):
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
-
-def _when(value):
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str) and value.strip():
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    return None
 
 def _extract_date_parts(text):
     """(month, day, year_or_None, span) for every date expression in text.
@@ -93,7 +83,7 @@ class EventStory:
     def _story(self, event_id, extra=None, *, rows=None):
         lines = []
         for stage in (self.stages(event_id) if rows is None else rows) + ([extra] if extra else []):
-            when = _when(stage.get('at'))
+            when = record_time(stage.get('at'))
             if stage.get('at_known') is False:
                 stamp = '（日期未知）'
             else:

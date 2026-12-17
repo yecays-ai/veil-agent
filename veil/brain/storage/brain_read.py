@@ -1,4 +1,4 @@
-"""P2-B read accessors: the same information the Ombre file/vault readers exposed, from brain.db.
+"""Read-only views of the authoritative Brain SQLite store.
 
 Read-only; no Markdown, embeddings.db or events.jsonl is needed here.
 """
@@ -17,24 +17,61 @@ def connect_readonly(db_path, *, timeout=5.0, row_factory=sqlite3.Row):
     return connection
 
 
+ACTIVE_BUCKETS = ('dynamic', 'permanent')
+LOOKUP_TYPES = (*ACTIVE_BUCKETS, 'note', 'feel')
+
+
+def model_recall_rows(connection, fields, tail=''):
+    query = (f'SELECT {fields} FROM memories m WHERE m.bucket IN (?,?) '
+             "AND m.is_tombstone=0 AND m.is_deleted=0 "
+             "AND COALESCE(m.type,'') NOT IN ('archived','letter','plan','i','feel')")
+    try:
+        return connection.execute(
+            query + " AND NOT EXISTS(SELECT 1 FROM delete_requests d "
+                    "WHERE d.memory_id=m.id AND d.status='pending')" + tail,
+            ACTIVE_BUCKETS).fetchall()
+    except sqlite3.OperationalError as exc:
+        if 'no such table: delete_requests' not in str(exc).casefold():
+            raise
+        return connection.execute(query + tail, ACTIVE_BUCKETS).fetchall()
+
+
 def recall_visible(row):
     """Shared lifecycle rule; explicit lookup additionally restricts hidden/type."""
     return bool(row and not row.get('is_deleted') and not row.get('is_tombstone')
-                and not row.get('delete_pending') and row.get('bucket') in ('dynamic', 'permanent')
+                and not row.get('delete_pending') and row.get('bucket') in ACTIVE_BUCKETS
                 and row.get('type') != 'archived')
+
+
+# Legacy TEXT is the complete card; BLOB stores only its exact UTF-8 header.
+RAW_MARKDOWN_SQL = "CASE WHEN typeof(raw_markdown)='blob' THEN CAST(raw_markdown AS TEXT) || body ELSE raw_markdown END"
+
+
+def raw_markdown(body, stored):
+    return stored.decode('utf-8') + body if isinstance(stored, bytes) else stored
+
+
+def record_time(value):
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def aware_record_time(value):
+    stamp = record_time(value)
+    return stamp if stamp is not None and stamp.tzinfo is not None else None
 
 
 def record_wall_time(value):
     if not isinstance(value, str) or not value.strip():
         return None
     s = value.strip()
-    if s.endswith('Z'):
-        s = s[:-1] + '+00:00'
     for candidate in (s, s[:19], s[:10]):
-        try:
-            return datetime.fromisoformat(candidate).replace(tzinfo=None)
-        except ValueError:
-            continue
+        if stamp := record_time(candidate):
+            return stamp.replace(tzinfo=None)
     return None
 
 
@@ -136,7 +173,7 @@ class BrainRead:
 
     def raw(self, memory_id):
         row = self.memory(memory_id)
-        return row['raw_markdown'] if row else None
+        return raw_markdown(row['body'], row['raw_markdown']) if row else None
 
     def title(self, memory_id):
         row = self.memory(memory_id)
@@ -190,11 +227,14 @@ class BrainRead:
 
     def catalog_snapshot(self):
         records = {key: (title or key, created, size) for key, title, created, size in self.connection.execute(
-            "SELECT m.id,COALESCE(NULLIF(m.title,''),m.name),m.created,LENGTH(CAST(m.raw_markdown AS BLOB)) "
+            "SELECT m.id,COALESCE(NULLIF(m.title,''),m.name),m.created,"
+            "LENGTH(CAST(raw_markdown AS BLOB)) + CASE WHEN typeof(raw_markdown)='blob' "
+            "THEN LENGTH(CAST(body AS BLOB)) ELSE 0 END "
             "FROM memories m WHERE m.bucket IN ('dynamic','permanent') AND NOT m.is_hidden "
             "AND NOT m.is_deleted AND NOT m.is_tombstone "
-            "AND LOWER(COALESCE(NULLIF(m.type,''),m.bucket)) IN ('dynamic','permanent','feel') "
-            "AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')")}
+            "AND LOWER(COALESCE(NULLIF(m.type,''),m.bucket)) IN (?,?,?,?) "
+            "AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')",
+            LOOKUP_TYPES)}
         events = self.connection.execute(
             "SELECT COUNT(DISTINCT memory_id) FROM events WHERE status IS NULL OR status!='merged'").fetchone()[0]
         archived = self.connection.execute(

@@ -1,7 +1,7 @@
 """Ticket 407: one event, one memory.
 
 A save is a *stage* of an event, not a memory of its own. Stages commit atomically (pending row ->
-event row -> committed row); the event has exactly one Ombre memory whose body is the complete
+event row -> committed row); the event has exactly one stored memory whose body is the complete
 searchable story, while every stage/evidence also stays in the local ledger and is readable with
 `memory_timeline`. Chat injection remains bounded separately by the request token budget.
 
@@ -23,7 +23,8 @@ from datetime import datetime, timedelta
 
 from veil import prompts
 from veil.brain.json_response import parse_json_object
-from veil.brain.event_story import EventStory, facts, format_timeline_evidence, preview, _when
+from veil.brain.event_story import EventStory, facts, format_timeline_evidence, preview
+from veil.brain.storage.brain_read import record_time
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
@@ -227,7 +228,7 @@ class EventMemory(EventStory):
             except Exception:
                 continue
             for row in rows:
-                stamp = _when(row.get('time'))
+                stamp = record_time(row.get('time'))
                 if stamp is not None and cutoff <= stamp <= now:
                     stamps.append(stamp)
         return max(stamps) if stamps else None
@@ -405,7 +406,7 @@ class EventMemory(EventStory):
         saved_at = datetime.now().astimezone()
         # When the caller knows when it happened (the tidy batch), use that. Peter's own save during a
         # conversation happened around the latest message, not at whatever time the tidy job runs.
-        occurred = _when(at) or self._infer_at(saved_at)
+        occurred = record_time(at) or self._infer_at(saved_at)
         order_at = occurred or saved_at
         text = ' '.join((text or '').split())
         if not text:
@@ -758,7 +759,7 @@ class EventMemory(EventStory):
             # that transaction. Recovering it must go through the same bundle path and commit the
             # stage together with its evidence; marking it committed alone would lose the chain.
             collected, explicit_quotes, _ = self._story_evidence_for_stage(clean)
-            stamp = _when(clean.get('saved_at')) or _when(clean.get('at')) or datetime.now().astimezone()
+            stamp = record_time(clean.get('saved_at')) or record_time(clean.get('at')) or datetime.now().astimezone()
             ledger_rows, quote_rows = self._stage_evidence_ledger(
                 clean, event_id, collected, explicit_quotes, stamp)
             need_projection = not event.get('memory_id')
@@ -784,7 +785,7 @@ class EventMemory(EventStory):
 
     def _candidate_scores(self, stage, title, events):
         scores = {}
-        now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
+        now = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
 
         def add(event_id, points, reason):
             row = scores.setdefault(event_id, {'score': 0.0, 'reasons': []})
@@ -813,7 +814,7 @@ class EventMemory(EventStory):
                         key=lambda event: str(event.get('last_at') or event.get('last_saved_at') or ''),
                         reverse=True)
         for event in recent[:5]:
-            last = _when(event.get('last_at'))
+            last = record_time(event.get('last_at'))
             if last is not None and abs((now - last).total_seconds()) <= 3 * 86400:
                 add(event['event_id'], 1, 'recent event')
         return scores
@@ -827,7 +828,7 @@ class EventMemory(EventStory):
                 logging.getLogger(__name__).warning('autonomy evidence unreadable (%s)', type(exc).__name__)
             return
         for row in rows:
-            stamp = _when(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
+            stamp = record_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
             if stamp is None or not cutoff <= stamp <= now:
                 continue
             keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
@@ -881,7 +882,7 @@ class EventMemory(EventStory):
                                  **({'text_truncated': True, 'full_chars': len(new_text)}
                                     if len(new_text) > 4000 else {}),
                                  'at': stage['at']},
-                   'evidence': self._evidence_preview(_when(stage.get('at')) or _when(stage.get('saved_at'))
+                   'evidence': self._evidence_preview(record_time(stage.get('at')) or record_time(stage.get('saved_at'))
                                                       or datetime.now().astimezone(), stage.get('source')),
                    'candidates': candidates}
         content = json.dumps(payload, ensure_ascii=False)
@@ -936,7 +937,7 @@ class EventMemory(EventStory):
         return self._new_event(stage, title, links, 'uncertain'), False, confidence
 
     def _new_event(self, stage, title, candidate_ids, status):
-        when = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
+        when = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
         event_id = 'e-' + when.strftime('%Y%m%d') + '-' + hashlib.sha1(
             f'{stage["stage_id"]}|{title}'.encode('utf-8')).hexdigest()[:6]
         return {'event_id': event_id, 'title': (title or _first_sentence(stage['text'], 60) or 'Event')[:100],
@@ -958,8 +959,8 @@ class EventMemory(EventStory):
             if event is None:
                 continue
             memory_id = event.get('memory_id')
-            story, started = str(row.get('story') or ''), _when(row.get('at'))
-            latest = _when(event.get('last_story_at'))
+            story, started = str(row.get('story') or ''), record_time(row.get('at'))
+            latest = record_time(event.get('last_story_at'))
             written = self.memory.content_for(memory_id, refresh=True) if memory_id else None
             receipt = {'event_id': event['event_id'], 'revision_id': revision_id,
                        'at': datetime.now().astimezone().isoformat()}
@@ -1054,8 +1055,8 @@ class EventMemory(EventStory):
         memory_id = event.get('memory_id')
         if not memory_id or self.sidecar is None:
             return False
-        note = self.sidecar.all().get(memory_id) or {}
-        edited, saved = _when(note.get('lan_edited')), _when(event.get('last_story_at'))
+        note = self.sidecar.get(memory_id)
+        edited, saved = record_time(note.get('lan_edited')), record_time(event.get('last_story_at'))
         return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
 
     def _refresh_event(self, event_id, *, close_empty=False):
@@ -1122,7 +1123,7 @@ class EventMemory(EventStory):
         chosen = [stage for stage in chosen if stage and stage.get('event_id') == event_id]
         if not chosen or len(chosen) == len(self.stages(event_id)):
             return None
-        when = _when(chosen[0].get('at')) or datetime.now().astimezone()
+        when = record_time(chosen[0].get('at')) or datetime.now().astimezone()
         new_id = 'e-' + when.strftime('%Y%m%d') + '-' + hashlib.sha1(
             f'{event_id}|{",".join(stage_ids)}'.encode('utf-8')).hexdigest()[:6]
         new_event = {'event_id': new_id, 'title': (title or event.get('title') or 'Event')[:100],
@@ -1212,7 +1213,7 @@ class EventMemory(EventStory):
         state = self._dream_state()
         if state is _DREAM_UNREADABLE:
             return 0  # A failed read cannot prove there is no lease; skip this tick.
-        lease = _when(state.get('lease_until'))
+        lease = record_time(state.get('lease_until'))
         if state.get('status') == 'running' and lease and now < lease:
             return 0
         state.update({'status': 'running', 'lease_until': (now + timedelta(minutes=5)).isoformat(),
@@ -1248,7 +1249,7 @@ class EventMemory(EventStory):
 
     @_serialized
     def auto_correct(self):
-        """Merge only events that provably share the same Ombre memory; never guess from topics."""
+        """Merge only events that provably share the same stored memory; never guess from topics."""
         by_memory, fixed = {}, 0
         for event in self.events().values():
             if event.get('status') == 'merged':
@@ -1325,7 +1326,7 @@ class EventMemory(EventStory):
         return not ids or kind != 'chat' or (row.get('message_id') or row.get('id')) in ids
 
     def _capture_evidence(self, stage):
-        now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
+        now = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
         for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
             for row, stamp, text in self._evidence_rows(kind, filename, 40, now):

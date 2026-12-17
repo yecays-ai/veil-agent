@@ -1,4 +1,4 @@
-"""P2-A: transactional Brain writes. Brain is the authority; no Ombre is called here.
+"""Transactional writes to the authoritative Brain SQLite store.
 
 Three outcomes are explicit: saved (memory, version/state, vector and journal committed),
 saved_index_pending (memory committed, embedding failed and retried later) and failed (nothing
@@ -12,6 +12,8 @@ import json
 import sqlite3
 import time
 import uuid
+
+from veil.brain.storage.brain_read import raw_markdown
 
 SCHEMA_ADDITIONS = (
     "ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",
@@ -68,6 +70,14 @@ def now():
     return time.strftime('%Y-%m-%dT%H:%M:%S%z')
 
 
+def verify_trusted_digest(connection):
+    from veil.brain.storage.veil_brain import digest_matches
+
+    row = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+    if not row or not digest_matches(connection, row[0]):
+        raise sqlite3.DatabaseError('Brain migration does not match the trusted fingerprint')
+
+
 def ensure_schema(connection):
     columns = {row[1] for row in connection.execute('PRAGMA table_info(memories)')}
     need_vector_state = 'vector_state' not in columns
@@ -85,6 +95,8 @@ def ensure_schema(connection):
         connection.commit()
     connection.execute('BEGIN IMMEDIATE')
     try:
+        if connection.execute("SELECT 1 FROM meta WHERE key='digest'").fetchone():
+            verify_trusted_digest(connection)
         if need_vector_state:
             connection.execute(SCHEMA_ADDITIONS[0])
         for ddl in TABLE_DDLS:
@@ -221,6 +233,13 @@ def _split_raw_frontmatter(raw):
         if line.strip() == '---':
             return bom, first + newline, ''.join(lines[:index]), line, ''.join(lines[index + 1:])
     return None
+
+
+def card_storage(raw, body):
+    parts = _split_raw_frontmatter(raw)
+    if parts is not None and parts[-1] == body:
+        return ''.join(parts[:-1]).encode('utf-8')
+    return raw
 
 
 def _with_metadata(raw, values, *, body=None):
@@ -362,7 +381,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
         'pinned,extra_json,vector_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (memory_id, record.get('bucket') or 'dynamic',
          record.get('file_rel') or ('dynamic/%s.md' % memory_id), title, title, body,
-         _sha(body), raw, _sha(raw), '', '{}', created, created,
+         _sha(body), card_storage(raw, body), _sha(raw), '', '{}', created, created,
          record.get('type') or 'dynamic', record.get('importance') or 5,
          json.dumps(record.get('domain') or [], ensure_ascii=False),
          json.dumps(record.get('tags') or [], ensure_ascii=False),
@@ -393,7 +412,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
                              'is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
     if row is None:
         raise KeyError(memory_id)
-    old_body, old_raw, file_rel, old_state = row
+    old_body, card, file_rel, old_state = row
     changes = dict(changes)
     if changes.get('body') == old_body:
         changes.pop('body', None)
@@ -409,20 +428,28 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         return {'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
                 'memory_id': memory_id, 'vector_state': old_state, 'changed': False}
     fields = sorted(changes)
-    archived_old = old_raw if (archive_raw and isinstance(old_raw, str) and old_raw) else old_body
+    archived_old = (raw_markdown(old_body, card) or old_body) if archive_raw else old_body
     connection.execute('INSERT INTO versions(memory_id,time,operation_reason,why_remembered,'
                        'fields_json,old_content,old_sha256) VALUES(?,?,?,?,?,?,?)',
                        (memory_id, now(), operation_reason[:500], why_remembered[:500],
                         json.dumps(fields), archived_old, _sha(archived_old)))
-    raw = _with_metadata(
-        changes.get('raw_markdown', old_raw),
-        {key: changes.get(key) for key in ('title', 'importance', 'pinned')},
-        body=body if body_changed and 'raw_markdown' not in changes else None)
+    metadata = {key: changes[key] for key in ('title', 'importance', 'pinned') if key in changes}
+    if isinstance(card, bytes) and 'raw_markdown' not in changes:
+        if metadata:
+            raw = _with_metadata(card.decode('utf-8'), metadata, body=body)
+            card = card_storage(raw, body)
+        else:
+            raw = raw_markdown(body, card)
+    else:
+        raw = _with_metadata(
+            changes.get('raw_markdown', raw_markdown(old_body, card)), metadata,
+            body=body if body_changed and 'raw_markdown' not in changes else None)
+        card = card_storage(raw, body)
     connection.execute('UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,'
                        'title=COALESCE(?,title),importance=COALESCE(?,importance),'
                        'pinned=COALESCE(?,pinned),why_remembered=COALESCE(?,why_remembered),'
                        'vector_state=COALESCE(?,vector_state) WHERE id=?',
-                       (body, _sha(body), raw, _sha(raw), changes.get('title'),
+                       (body, _sha(body), card, _sha(raw), changes.get('title'),
                         changes.get('importance'), changes.get('pinned'),
                         why_remembered or None, eff_state if body_changed else None, memory_id))
     if body_changed and eff_state == 'ready' and vector:

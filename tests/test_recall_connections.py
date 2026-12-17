@@ -20,7 +20,7 @@ from unittest import mock
 
 from veil.brain.recall import recall_judge
 from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, RecallJudge
-from veil.brain.recall.recall_relevance import QueryEmbedder
+from veil.brain.recall.brain_retrieval import QueryEmbedder
 from veil.core.veil_agent import make_model
 
 

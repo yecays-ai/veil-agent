@@ -180,8 +180,9 @@ class WriterTests(unittest.TestCase):
             created = brain_writer.create_memory(connection, {'body': 'old body', 'title': 'One'},
                                                  embedder=None)
             memory_id = created['memory_id']
-            old_raw = connection.execute('SELECT raw_markdown FROM memories WHERE id=?',
-                                         (memory_id,)).fetchone()[0]
+            from veil.brain.storage.brain_read import BrainRead
+            with BrainRead(self.db) as reader:
+                old_raw = reader.raw(memory_id)
             self.assertIn('old body', old_raw)
             # The old body text also appears in a frontmatter value: the raw replace used to hit it.
             connection.execute("UPDATE memories SET raw_markdown=? WHERE id=?",
@@ -189,13 +190,50 @@ class WriterTests(unittest.TestCase):
             connection.commit()
             brain_writer.update_memory(connection, memory_id, {'body': 'new body'},
                                        embedder=None)
-            raw = connection.execute('SELECT raw_markdown FROM memories WHERE id=?',
-                                     (memory_id,)).fetchone()[0]
+            with BrainRead(self.db) as reader:
+                raw = reader.raw(memory_id)
             self.assertIn('title: old body title', raw)
             self.assertIn('new body', raw)
             self.assertNotIn('\nold body\n', raw)
         finally:
             connection.close()
+
+    def test_compaction_preserves_bytes_history_and_exceptional_legacy_cards(self):
+        from contextlib import closing
+        from veil.brain.storage import brain_events
+        from veil.brain.storage.brain_migrate import compact_cards
+        from veil.brain.storage.brain_read import BrainRead
+
+        body = '正文\r\n第二行\n\n'
+        header = '\ufeff---\r\nid: sample\r\ncustom: 原文\ntitle: Old\r\n---\r\n'
+        raw = header + body
+        with closing(self.connect()) as db:
+            brain_events.ensure_schema(db)
+            db.commit()
+            for key, default_body in (('sample', body), ('separate', 'normalized body')):
+                brain_writer.create_memory(db, {'id': key, 'body': default_body, 'title': 'Old'})
+            db.execute('UPDATE memories SET raw_markdown=?, raw_sha256=?',
+                       (raw, veil_brain.sha256_text(raw)))
+            brain_writer.refresh_digest(db)
+            compact_cards(db)
+            self.assertEqual(db.execute(
+                'SELECT id,raw_markdown FROM memories ORDER BY id').fetchall(),
+                [('sample', header.encode('utf8')), ('separate', raw)])
+            self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+        with BrainRead(self.db) as reader:
+            self.assertEqual(reader.raw('sample'), raw)
+            self.assertEqual(reader.raw('separate'), raw)
+            self.assertEqual(reader.catalog_snapshot()[0]['sample'][2], len(raw.encode('utf8')))
+        revision = brain_writer.memory_edit_revision(body, 'Old', '')
+        with closing(brain_writer.connect_write(self.db)) as stale, closing(brain_writer.connect_write(self.db)) as winner:
+            brain_writer.update_memory(winner, 'sample', {'title': 'New', 'body': body + '末尾'},
+                                       archive_raw=True, expected_sha256=revision)
+            with self.assertRaises(brain_writer.WriteConflict):
+                brain_writer.update_memory(stale, 'sample', {'title': 'Stale edit'}, expected_sha256=revision)
+        with BrainRead(self.db) as reader:
+            self.assertEqual(reader.versions('sample')[0]['old_content'], raw)
+            self.assertEqual(reader.raw('sample'), header.replace('title: Old', 'title: New') + body + '末尾')
+        self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_pending_vector_retry_is_idempotent(self):
         connection = self.connect()

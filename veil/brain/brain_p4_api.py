@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from veil.brain.brain_growth import (compute_line_diff, growth_statistics, memory_changes,
+from veil.brain.brain_growth import (compute_line_diff, growth_report_data, growth_statistics, memory_changes,
                                     _json_load, _versions_query)
 from veil.brain.brain_health import load_latest_report, load_snapshots
 from veil.brain.profile_maintenance import cognition_budget_for
@@ -443,7 +443,7 @@ def _overview_database(db):
 
 
 def overview(hub):
-    """Aggregate read-only P4 overview: counts, 7d/30d trends, 6 memory layers, activities, and health summary."""
+    """Aggregate read-only P4 overview: counts, 7d/30d trends, memory-layer status, activities, and health summary."""
     chat = getattr(hub, 'chat', None)
     cfg = getattr(chat, 'cfg', None)
     store = getattr(chat, 'store', None)
@@ -469,7 +469,6 @@ def overview(hub):
             'updated': sum(d['updated'] for d in chunk),
         })
 
-    # 6-layer statuses (enabled / ready / running)
     experience = getattr(chat, 'experience', None)
     exp_status = experience.status() if experience is not None else {'enabled': False, 'available': False}
     judge = getattr(getattr(chat, 'memory', None), 'judge', None)
@@ -737,7 +736,7 @@ def day_changes(hub, date_str):
 def generate_growth_report(hub, from_date='', to_date='', include_content=True, include_health=False, fmt='full'):
     """Deterministic local Markdown report for memory growth & changes (no paid LLM calls, zero silent truncation in full mode)."""
     range_key = 'custom' if (from_date and to_date) else '7d'
-    data = growth_analysis(hub, range_key=range_key, from_date=from_date, to_date=to_date)
+    data, changes = growth_report_data(_brain_db_path(hub), range_key, from_date, to_date, fmt != 'summary')
     s = data['summary']
     lines = [
         '# VEIL Brain · 记忆增长与变更报告',
@@ -766,7 +765,6 @@ def generate_growth_report(hub, from_date='', to_date='', include_content=True, 
                     f"事件新建 {d['events_created']} / 事件更新 {d['events_updated']}（净增长 {d['net_growth']:+d}）"
                 )
         lines.extend(['', '## 3. 记忆与事件变更详情及技术证据'])
-        changes, _ = memory_changes(_brain_db_path(hub), s['from_date'], s['to_date'])
         changes.sort(key=lambda c: c['time'][:10])
         has_detail = bool(changes)
         for c in changes:

@@ -7,7 +7,7 @@ import re
 from sqlite3 import Error as SQLiteError
 
 from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read_page
-from veil.brain.storage.brain_read import BrainRead, recall_visible, record_wall_time
+from veil.brain.storage.brain_read import BrainRead, LOOKUP_TYPES, raw_markdown, recall_visible, record_wall_time
 
 CATALOG_PAGE = 5
 
@@ -38,7 +38,7 @@ class MemoryLookup:
     @staticmethod
     def _public_memory(row):
         return (recall_visible(row) and not row.get('is_hidden')
-                and (row.get('type') or row['bucket']).casefold() in ('dynamic', 'permanent', 'feel'))
+                and (row.get('type') or row['bucket']).casefold() in LOOKUP_TYPES)
 
     @staticmethod
     def _library_stats(records, stamps, counts):
@@ -112,7 +112,8 @@ class MemoryLookup:
             record = reader.memory(key)
             if not self._public_memory(record):
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'memory_read'
-            title, raw = record.get('title') or record.get('name') or key, record['raw_markdown'] or ''
+            title = record.get('title') or record.get('name') or key
+            raw = raw_markdown(record['body'], record['raw_markdown']) or ''
             version = hashlib.sha256(raw.encode('utf-8')).hexdigest()
             if (offset and args.get('version') != version) or (args.get('version') and args['version'] != version):
                 return 'The memory changed or its version is missing. Re-read it from offset=0, then retry.', '被拒绝', 'memory_read'

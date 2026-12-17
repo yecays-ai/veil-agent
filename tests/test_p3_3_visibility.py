@@ -26,7 +26,7 @@ class UnhideMigrationTests(unittest.TestCase):
             connection.executescript(veil_brain.SCHEMA)
             brain_writer.ensure_schema(connection)
             brain_events.ensure_schema(connection)
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
 
@@ -39,7 +39,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 columns = ', '.join('%s=?' % key for key in values)
                 connection.execute('UPDATE memories SET %s WHERE id=?' % columns,
                                    (*values.values(), row['memory_id']))
-                connection.commit()
+                brain_writer.refresh_digest(connection)
             return row['memory_id']
         finally:
             connection.close()
@@ -54,7 +54,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 "UPDATE memories SET is_hidden=1, dont_surface=1, bucket='archive', "
                 "type='archived', digested=1, resolved=1, domain_json=?, tags_json=? WHERE id=?",
                 ('["legacy"]', '["old-tag"]', before['memory_id']))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
             original = connection.execute(
                 'SELECT body,title,why_remembered,domain_json,tags_json FROM memories WHERE id=?',
                 (before['memory_id'],)).fetchone()
@@ -101,6 +101,19 @@ class UnhideMigrationTests(unittest.TestCase):
         # them out of the normal list and uses panel_archived for the 已归档 group.
         self.assertIn(archived, {entry['memory_id'] for entry in entries})
 
+    def test_unhide_does_not_accept_an_unrelated_integrity_mismatch(self):
+        from contextlib import closing
+
+        hidden = self._create('legacy hidden', is_hidden=1)
+        altered = self._create('another original')
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute('UPDATE memories SET title=? WHERE id=?', ('unexpected change', altered))
+        with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
+            unhide_legacy_rows(self.store, 'fake')
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute('SELECT is_hidden FROM memories WHERE id=?', (hidden,)).fetchone(), (1,))
+
     def test_pending_delete_is_not_unhidden(self):
         memory_id = self._create('pending delete', is_hidden=1, dont_surface=1)
         connection = sqlite3.connect(str(self.db))
@@ -108,7 +121,7 @@ class UnhideMigrationTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO delete_requests(request_id,memory_id,reason,status) "
                 "VALUES('r1',?,'reason','pending')", (memory_id,))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
         self.assertEqual(unhide_legacy_rows(self.store, 'fake'), 0)
@@ -155,7 +168,7 @@ class UnhideMigrationTests(unittest.TestCase):
             connection.execute(
                 "INSERT INTO delete_requests(request_id,memory_id,reason,status) "
                 "VALUES('r2',?,'reason','pending')", (memory_id,))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
