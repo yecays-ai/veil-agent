@@ -814,6 +814,10 @@ enabled = true
                          'requires the existing Windows Docker Linux image')
     def test_autonomous_artifact_flows_from_offline_lab_to_windows_desktop(self):
         from tests.test_subagents import _call, _text_msg, _tool_msg
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub
+
 
         self.cfg.tools['python_sandbox'] = True
         self.cfg.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
@@ -848,8 +852,15 @@ enabled = true
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files,
                     approval=approval, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
+        activity = ActivityState(self.store.root / self.cfg.id / 'resident-state.json')
+        hub = Hub(self.cfg.name, activity)
+        controller = AutonomyController(chat, hub)
+        hub.autonomy = controller
+        chat.activity_enabled = activity.enabled
+        chat.set_activity_enabled(activity, True)
         with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
-            chat.send('Autonomous wake; you have time to calculate a packing note.', autonomy=True, persist_user=False)
+            controller.run()
+        self.assertEqual(len(self.store.read(f'{self.cfg.id}/autonomy.jsonl')), 1)
         self.assertEqual(len(steps), 4)
         self.assertEqual((desktop / 'packing.txt').read_text(encoding='utf8'), '5 boxes')
         approval.assert_not_called()
