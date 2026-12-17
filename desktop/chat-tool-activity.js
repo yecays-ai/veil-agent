@@ -161,6 +161,12 @@ function renderActivityTimeline(){
     else list.insertBefore(row.details,cursor);
   }
 }
-function renderActivity(record,history=[],tools=[],glances=[]){
-  toolActivity=Array.isArray(tools)?tools:[];autonomyActivity=Array.isArray(history)?history:[];glanceActivity=Array.isArray(glances)?glances:[];renderActivityTimeline();
+let activitySignature='';
+function renderActivity(history,tools,glances){
+  const records=[history,tools,glances].map(items=>Array.isArray(items)?items:[]);
+  const signature=JSON.stringify(records);
+  if(signature===activitySignature)return;
+  activitySignature=signature;
+  [autonomyActivity,toolActivity,glanceActivity]=records;
+  renderActivityTimeline();
 }

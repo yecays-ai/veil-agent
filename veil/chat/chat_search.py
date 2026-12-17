@@ -969,7 +969,7 @@ def live_context(hub, tools, limit=10):
             rows = []
         if key is not None:
             hub._context_log_cache = (key, rows)
-    diagnostics = _recall_details(chat) if rows else {}
+    diagnostics = _recall_details(hub) if rows else {}
     by_request = {}
     for item in tools or []:
         if item.get('request_id'):
@@ -998,14 +998,13 @@ def live_context(hub, tools, limit=10):
             'tools': by_request.get(row.get('request_id'), []),
             'recall': diagnostics.get(row.get('request_id')),
         })
-    voice_style = getattr(chat, 'voice_style', None)
     checkpoint = getattr(chat, 'investigation', None)
     try:
         checkpoint_view = checkpoint.work_view() if checkpoint is not None else None
     except UserError:
         checkpoint_view = None
     return {'turns': turns, 'tool_inventory': tool_inventory(hub, key),
-            'voice_style': voice_style.status(with_text=True) if voice_style is not None else None,
+            'voice_style': voice_style_view(chat),
             'work_checkpoint': checkpoint_view}
 
 
@@ -1041,10 +1040,22 @@ def tool_inventory(hub, key):
 
 
 
-def _recall_details(chat):
+def voice_style_view(chat):
+    voice_style = getattr(chat, 'voice_style', None)
+    return voice_style.status(with_text=True) if voice_style is not None else None
+
+
+def _recall_details(hub):
+    chat = hub.chat
+    name = f'{chat.cfg.id}/recall-diagnostics.jsonl'
     diagnostics = {}
     try:
-        for item in chat.store.read_tail(f'{chat.cfg.id}/recall-diagnostics.jsonl', 40):
+        stat = (chat.store.root / name).stat()
+        key = (name, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        cached = getattr(hub, '_recall_details_cache', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        for item in chat.store.read_tail(name, 40):
             if isinstance(item, dict) and item.get('request_id'):
                 diagnostics[item['request_id']] = {
                     'ombre': list(item.get('ombre') or []),
@@ -1078,5 +1089,6 @@ def _recall_details(chat):
                     'failure': item.get('failure') or '',
                 }
     except (OSError, UserError, ValueError):
-        diagnostics = {}
+        return {}
+    hub._recall_details_cache = (key, diagnostics)
     return diagnostics

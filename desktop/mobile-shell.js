@@ -5,7 +5,9 @@ if (window.veilMobile) {
   const settings = document.getElementById('more-view');
   const settingsTabs = [...document.querySelectorAll('[data-settings-panel]')];
   const showSettings = panel => {
+    const changed = settings.dataset.phoneSettings !== panel;
     settings.dataset.phoneSettings = panel;
+    if (changed && document.body.dataset.currentPage === 'more') refreshDashboard();
     for (const button of settingsTabs) button.setAttribute('aria-pressed', String(button.dataset.settingsPanel === panel));
     settings.scrollTop = 0;
   };

@@ -120,7 +120,8 @@ class ApiRoutes:
                     finally:
                         if env_lock is not None:
                             env_lock.release()
-            snapshot = self.hub.snapshot(after, compact=compact)
+            context = (query.get('context') or ['full'])[0]
+            snapshot = self.hub.snapshot(after, compact=compact, context=context)
             self._send(200, snapshot)
 
     def _get_mcp(self, query):

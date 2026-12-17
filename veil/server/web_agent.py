@@ -829,7 +829,7 @@ class Hub(ScreenPopMixin):
         with self.cond:
             return self.events[bisect.bisect_right(self.events, after, key=lambda event: event['id']):]
 
-    def snapshot(self, after, *, compact=False):
+    def snapshot(self, after, *, compact=False, context='full'):
         notices = getattr(self.chat, 'user_notices', None)
         jobs = getattr(notices, 'host_jobs', None)
         agents = getattr(notices, 'subagents', None)
@@ -845,7 +845,6 @@ class Hub(ScreenPopMixin):
         if compact:
             return data
         tool_activity = chat_search.tool_activity(self)
-        live_context = chat_search.live_context(self, tool_activity)
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
         lock = getattr(models, 'lock', None)
         if lock is not None and not lock.acquire(blocking=False):
@@ -867,9 +866,13 @@ class Hub(ScreenPopMixin):
         data.update(glance)
         data.update(name=self.name, activity_enabled=activity_enabled,
                     current_capabilities=current_capabilities, capability_record=capability_record,
-                    tool_activity=tool_activity, live_context=live_context,
+                    tool_activity=tool_activity,
                     models=self.models_view,
                     **identity_names(getattr(self.chat, 'cfg', None)))
+        if context == 'full':
+            data['live_context'] = chat_search.live_context(self, tool_activity)
+        elif context == 'voice':
+            data['voice_style'] = chat_search.voice_style_view(self.chat)
         return data
 
 

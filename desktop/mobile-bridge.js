@@ -31,6 +31,11 @@ if (!window.veilDesktop) {
   const token = new URLSearchParams(location.search).get('t') || '';
   function phoneView() {
     if (document.visibilityState !== 'visible' || document.body.dataset.currentPage !== 'chat') return ':other';
+    if (Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some(node => {
+      if (!node.getClientRects().length) return false;
+      const style = getComputedStyle(node);
+      return style.visibility === 'visible' && style.opacity !== '0';
+    })) return ':other';
     const log = document.getElementById('log').getBoundingClientRect();
     const seen = Array.from(document.querySelectorAll('[data-push-event]')).slice(-32).filter(node => {
       const rect = node.getBoundingClientRect();
@@ -45,8 +50,8 @@ if (!window.veilDesktop) {
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
     try {
       const binding = window.veilMobile.pushBinding;
-      const view = binding && path.startsWith('/api/events?')
-        ? {'X-Veil-Phone-View': binding + phoneView()}
+      const view = binding && path.startsWith('/api/events?') && serverStartedAt > 0
+        ? {'X-Veil-Phone-View': binding + ':' + serverStartedAt + phoneView()}
         : {};
       const response = await fetch(path, {
         method: body ? 'POST' : 'GET',

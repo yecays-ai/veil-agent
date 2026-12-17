@@ -2131,6 +2131,39 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')][1:], texts)
         self.assertEqual(self.model.call_count, 1)
 
+    def test_dashboard_reads_recall_only_on_demand_and_only_when_the_source_changes(self):
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat.voice_style.path.write_text('Fixture voice style', encoding='utf-8')
+        context_path = 'test/context-log.jsonl'
+        recall_path = 'test/recall-diagnostics.jsonl'
+        self.store.append(context_path, {'request_id': 'turn-a', 'kind': 'chat'})
+        self.store.append(recall_path, {'request_id': 'turn-a', 'injected': ['old']})
+
+        with patch.object(self.store, 'read_tail', wraps=self.store.read_tail) as tail:
+            def recall_reads():
+                return sum(call.args[0] == recall_path for call in tail.call_args_list)
+
+            for _ in range(2):
+                chat = self.call('/api/events?after=0&context=none')[1]
+                self.assertNotIn('live_context', chat)
+                self.assertNotIn('voice_style', chat)
+                self.assertIn('pending', chat)
+                self.assertIn('activity_enabled', chat)
+                self.assertIn('active_background_jobs', chat)
+                self.assertIn('tool_activity', chat)
+                phone_settings = self.call('/api/events?after=0&context=voice')[1]
+                self.assertEqual(phone_settings['voice_style']['text'], 'Fixture voice style')
+                self.assertNotIn('live_context', phone_settings)
+            self.assertEqual(recall_reads(), 0)
+            for _ in range(2):
+                full = self.call('/api/events?after=0')[1]
+                self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['old'])
+            self.assertEqual(recall_reads(), 1)
+            self.store.append(recall_path, {'request_id': 'turn-a', 'injected': ['changed']})
+            full = self.call('/api/events?after=0')[1]
+            self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['changed'])
+            self.assertEqual(recall_reads(), 2)
+
     def test_phone_push_suppresses_only_a_message_the_paired_foreground_chat_received(self):
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription
@@ -2148,11 +2181,13 @@ output_cny_per_million = "8"
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
         gateway.scheme = 'https'
 
-        def poll(port, after, view, binding):
+        def poll(port, after, view, binding, generation=None):
+            started_at = self.hub.started_at if generation is None else generation
+            receipt = f'{binding}:{view}' if generation is False else f'{binding}:{started_at}:{view}'
             connection = HTTPConnection('127.0.0.1', port, timeout=4)
             try:
                 connection.request('GET', '/api/events?after=' + str(after),
-                                   headers={'X-Token': KEY, 'X-Veil-Phone-View': binding + ':' + view})
+                                   headers={'X-Token': KEY, 'X-Veil-Phone-View': receipt})
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200)
                 return json.loads(response.read())
@@ -2237,6 +2272,28 @@ output_cny_per_million = "8"
                 poll(port, event, f'chat:{event if seen else current}', binding)
                 self.assertTrue(completed.wait(3))
                 self.assertEqual(send.call_count, 4 if seen else 5)
+
+            # Old DOM can carry a freshly reused numeric event id when a new Hub starts.
+            completed.clear()
+            self.hub.output(ChatOutput('Test: same id in another generation', message_id='restart'))
+            current = self.hub.last_event_id
+            poll(port, current, f'chat:{current}', binding, generation=self.hub.started_at - 1)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 6, 'a receipt from before the restart must not suppress push')
+            # A receipt from an older client without a generation is not proof either.
+            completed.clear()
+            self.hub.output(ChatOutput('Test: generation missing', message_id='legacy-phone'))
+            current = self.hub.last_event_id
+            poll(port, current, f'chat:{current}', binding, generation=False)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 7)
+            completed.clear()
+            self.hub.output(ChatOutput('Test: rendered after restart', message_id='new-phone'))
+            current = self.hub.last_event_id
+            poll(port, current, f'chat:{current}', binding)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 7)
+
 
     def test_locked_desktop_screen_pop_can_send_phone_without_claiming_windows_display(self):
         from tests.test_phone_push import subscription

@@ -579,9 +579,12 @@ function renderDashboard(s){
     $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
     $('activity-state').textContent=state;
     $('activity-status').textContent=state;
-    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
+    if(document.body.dataset.currentPage==='activity')
+      renderActivity(s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
 
-    renderLiveContext(s.live_context);
+    const context=dashboardContext();
+    if(context==='full'&&s.live_context)renderLiveContext(s.live_context);
+    if(context==='voice'&&Object.hasOwn(s,'voice_style'))renderVoiceStyle(s.voice_style);
     renderModels(s.models);
     $('activity-toggle').checked=activityEnabled;
     $('activity-toggle').disabled=stopping||stopped||exiting;

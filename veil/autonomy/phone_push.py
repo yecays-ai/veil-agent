@@ -101,9 +101,15 @@ def _binding(subscription):
 
 
 def record_phone_view(hub, value, after):
-    binding, separator, view = value.partition(':')
-    view, _, ids = view.partition(':')
-    if not separator or view not in {'chat', 'other'} or not re.fullmatch('[0-9a-f]{64}', binding):
+    binding, _, receipt = value.partition(':')
+    generation, _, receipt = receipt.partition(':')
+    view, _, ids = receipt.partition(':')
+    if view not in {'chat', 'other'} or not re.fullmatch('[0-9a-f]{64}', binding):
+        return
+    try:
+        if float(generation) != hub.started_at:
+            return
+    except ValueError:
         return
     with hub.cond:
         limit = min(after, hub.last_event_id)

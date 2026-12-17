@@ -35,7 +35,7 @@
 
 |分类|原审计 物理/有效/字节|#638（P7 开工前）|#643|本候选|
 |---|---:|---:|---:|---:|
-|生产|84122/74216/4476729|84008/74102/4471069|82186/72455/4362986|83112/73388/4341870|
+|生产|84122/74216/4476729|84008/74102/4471069|82186/72455/4362986|83144/73416/4341153|
 |测试|61458/53991/3388462|61467/53999/3389680|62697/55125/3462737|62168/54660/3429419|
 |工程|6720/6006/303749|6738/6024/304336|6578/5878/298660|6557/5859/297544|
 |部署|558/517/21588|558/517/21588|539/498/20607|539/498/20607|
@@ -105,7 +105,7 @@
 
 - 本候选：learned_context / learned_evidence / profile_maintenance / recent_experiences / relationship_base / chat_search / delivery / history_compaction / interactions / request_context / character_config / life_records / life_state / virtual_cards / tools_agent / windows_file_scope；event_memory / experience_memory / memory_agent；mcp_local / mcp_services。
 
-没有把原有 Brain 事件/记忆、MCP 配置/本地服务及聊天/工具的存量回边冒称消失；server 的入口 wrapper 不是 core 业务导入。原审计的可疑动态探针和广义异常模式是筛查数而非缺陷数：原审计 / #643 / 候选，分别为 1008 / 154, 930 / 139, 924 / 136（探针 / broad-except 首句跳出）。跨业务 private 调用、设备依赖、日志兼容、用户锁与未知副作用不一律删除。
+没有把原有 Brain 事件/记忆、MCP 配置/本地服务及聊天/工具的存量回边冒称消失；server 的入口 wrapper 不是 core 业务导入。原审计的可疑动态探针和广义异常模式是筛查数而非缺陷数：原审计 / #643 / 候选，分别为 1008 / 154, 930 / 139, 925 / 136（探针 / broad-except 首句跳出）。跨业务 private 调用、设备依赖、日志兼容、用户锁与未知副作用不一律删除。
 
 **Q3 反例。** 1,201 行赋值：现有行限拒绝；同样 1,201 个赋值压成一行：门禁通过，但列出 1,201 个语句和最大行长；引入 core→settings_notices：门禁通过、依赖图和人工复查指出；sqlite3 别名 connect：原门禁拒绝；正常挪布置：通过。动态 import、JS/CSS/HTML/模板和真实设备效果没有假装能由此证明。没有新分数、平台、阈值。
 
@@ -114,6 +114,63 @@
 **尚须现场验收而非程序完工的许诺：** 真机 iPhone 键盘/安全区、锁屏到达与真实订阅投递；真实账号、付费模型账单/推理行为、物理麦克风/桌面接管/打印；不改正式 Peter 或从模拟吞吐推断所有手机性能。P6 的尚未签收项不由这份 05 替签。
 
 本地 Windows 默认 Python 全量：2745 项，成功 2729，跳过 16，耗时 745.966 秒；最后的次级错误写盘再验启动组 4 项。Node 85/85；原生 Electron 在独立桌面通过；增量 Ruff、架构与禁入路径检查通过。本记录不是远端 CI。
+
+### 盲审回归补验
+
+- 手机前台的通知确认只认当前 Hub 启动实例。390 / 430 px Edge 触摸窗口通过真实本机手机网关验证：普通气泡确认已见；聊天上方打开相片大图或原生对话框时，新气泡不会再被确认为已见；关闭弹层后正常确认。更换真实本机 Hub 及端口、复用同一事件编号，从旧页面发来的确认不压掉新提醒，页面重同步以后新气泡正常确认。只检查本地是否应发送的判定，没有发送 Apple 通知。
+- 普通聊天的完整状态轮询不再投影实时上下文。手机聊天设置只取同一份说话样例；桌面打开实时上下文立即加载原有诊断，未变的召回文件只读一次尾部，追加后读一次并呈现新内容。用真实手机网关与桌面页面连实际 Hub，普通聊天两端均为 0 次召回尾读、手机设置 0 次、打开上下文后 1 次、等一轮无改动仍 1 次，追加后 2 次。隐藏活动页不重排/绘制列表，展开后继续显示实时记录。
+- 桌面 IPC 每条路径在同一张声明表里声明方法、查询规则、可用窗口。原生桌面和手机的批准范围仍独立，不把一端有权做的事开放给另一端。自动对照旧表的 77 条路径 × 查询/方法/窗口共 60,214 项，未放开任何边界；保留主窗口和分离窗口已有的正常用法。不再接受分离窗口空问号、片段等非规范拼法，现有客户端生成的有效查询都含参数。
+
+### 剩余循环依赖的实际边
+
+同一 AST 静态模块图口径；每行源文件只列同一个强连通分量内的直接 import 目标，不把运行时函数引用、跨组件前向边或已删除的 4 模块分量混入。局部 import 仍然是依赖，不用懒加载把它算作消失。
+
+<details>
+<summary>16 个模块 / 31 条直接边</summary>
+
+| 源 | 指向同组 |
+|---|---|
+|`character_config`|`learned_context`, `relationship_base`, `tools_agent`|
+|`chat_search`|`interactions`, `life_state`|
+|`delivery`|`character_config`, `life_state`, `recent_experiences`, `virtual_cards`|
+|`history_compaction`|`life_state`|
+|`interactions`|`life_state`|
+|`learned_context`|`character_config`, `learned_evidence`, `profile_maintenance`|
+|`learned_evidence`|`character_config`|
+|`life_records`|`character_config`|
+|`life_state`|`character_config`, `life_records`|
+|`profile_maintenance`|`learned_evidence`|
+|`recent_experiences`|`life_state`|
+|`relationship_base`|`character_config`|
+|`request_context`|`chat_search`, `delivery`, `history_compaction`, `interactions`, `life_state`, `recent_experiences`, `relationship_base`|
+|`tools_agent`|`windows_file_scope`|
+|`virtual_cards`|`character_config`|
+|`windows_file_scope`|`request_context`|
+
+</details>
+
+<details>
+<summary>3 个模块 / 5 条直接边</summary>
+
+| 源 | 指向同组 |
+|---|---|
+|`event_memory`|`memory_agent`|
+|`experience_memory`|`event_memory`, `memory_agent`|
+|`memory_agent`|`event_memory`, `experience_memory`|
+
+</details>
+
+<details>
+<summary>2 个模块 / 2 条直接边</summary>
+
+| 源 | 指向同组 |
+|---|---|
+|`mcp_local`|`mcp_services`|
+|`mcp_services`|`mcp_local`|
+
+</details>
+
+不为消掉图上的箭头拆成第二个执行器或账本：16 模块组的跨职责长回路可沿 `character_config → tools_agent → windows_file_scope → request_context` 定位，另外两组是事件 / 经历 / 记忆三者和 MCP 本地 / 注册双向协作。
 
 ### 前四单：逐项回查
 

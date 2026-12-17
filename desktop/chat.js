@@ -105,6 +105,7 @@ function expireToast(node,text){
 function setPage(name){
   if(!['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics','together'].includes(name)&&!window.veilWorkspace?.isCustom(name))return;
   if(detachedView&&name!==detachedView&&!(['memory','workspace-events'].includes(detachedView)&&['memory','workspace-events'].includes(name)))return;
+  const previousPage=document.body.dataset.currentPage,previousContext=dashboardContext();
   document.body.dataset.currentPage=name;
   if(name==='more'&&!window.veilMobile){
     void loadWindowsApps();
@@ -116,6 +117,7 @@ function setPage(name){
   });
   document.querySelectorAll('[data-page-view]').forEach(page=>{page.hidden=page.dataset.pageView!==name});
   window.veilWorkspace?.onPage?.(name);
+  if(previousContext!==dashboardContext()||(name==='activity'&&name!==previousPage))refreshDashboard();
   if(name==='instructions'){
     $('instructions-view').appendChild($('instructions-pane-snapshots'));
     return inspection.openInstructions();
@@ -670,19 +672,27 @@ function resetChatTimeline(keepUnsent=false){
   for(const group of new Set(unsent.map(node=>node.dataset.photoGroup)))refreshPhotoStack(group);
 }
 let polling=false,pollAgain=false,pollTimer,nextDashboard=0;
-document.addEventListener('visibilitychange',()=>{
+function dashboardContext(){
+  const page=document.body.dataset.currentPage;
+  if(page==='context')return 'full';
+  return page==='more'&&window.veilMobile&&$('more-view').dataset.phoneSettings==='chat'?'voice':'none';
+}
+function refreshDashboard(){
   nextDashboard=0;
-  if(!document.hidden)poll();
-});
+  if(!document.hidden)void poll();
+}
+document.addEventListener('visibilitychange',refreshDashboard);
 async function poll(){
   clearTimeout(pollTimer);
   if(polling){pollAgain=true;return}
   if(document.hidden&&(detachedView||window.veilMobile))return;
   polling=true;
   const compact=document.hidden||Date.now()<nextDashboard;
+  const context=dashboardContext();
+  const projection=compact?'&compact=1':context==='full'?'':'&context='+context;
   let pollPhase='fetch';
   try{
-    const r=await api('/api/events?after='+after+(compact?'&compact=1':''));
+    const r=await api('/api/events?after='+after+projection);
     if(!r.ok)throw new Error(r.status);
     const s=await r.json();
     if(serverStartedAt&&s.started_at&&s.started_at!==serverStartedAt){
@@ -706,7 +716,7 @@ async function poll(){
     $('service-status-detail').textContent='服务运行状态：'+(stopped?'已停止':stopping?'已收到，保存并关闭中':'运行中');
     if(!compact){
       renderDashboard(s);
-      nextDashboard=Date.now()+5000;
+      if(context===dashboardContext())nextDashboard=Date.now()+5000;
     }
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
     const initial=after===0;pendingApproval=s.pending;

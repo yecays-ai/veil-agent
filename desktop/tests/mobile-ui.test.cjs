@@ -278,3 +278,39 @@ test('left swipe tracks distance, eases at the edge and releases message times',
   fire('pointerdown',250,100);fire('pointermove',240,145);
   fire('pointermove',150,145);assert.equal(props.size,0);
 });
+
+test('a covered phone chat does not claim the underlying messages were seen', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../mobile-bridge.js'), 'utf8');
+  const start = source.indexOf('  function phoneView()');
+  const end = source.indexOf('  const request =', start);
+  const bounds = { top: 100, bottom: 300, height: 200 };
+  const bubble = { dataset: { pushEvent: 19 }, classList: { contains: () => false },
+    getBoundingClientRect: () => ({ top: 150, bottom: 175, height: 25 }) };
+  const toast = { dataset: { pushEvent: 20 }, classList: { contains: name => name === 'toast' },
+    getBoundingClientRect: () => ({ top: 75, bottom: 95, height: 20 }) };
+  const modal = { visible: false, style: {visibility: 'visible', opacity: '1'},
+    getClientRects() { return this.visible ? [bounds] : []; } };
+  let nativeOpen = false, ariaModal = [modal];
+  const context = {
+    document: {
+      visibilityState: 'visible', body: {dataset: {currentPage: 'chat'}},
+      getElementById: () => ({getBoundingClientRect: () => bounds}),
+      querySelectorAll: selector => selector === '[data-push-event]' ? [bubble, toast] :
+        selector === 'dialog[open], [aria-modal="true"]' ? [...ariaModal, ...(nativeOpen ? [modal] : [])] : [],
+    },
+    getComputedStyle: node => node.style,
+    innerHeight: 844,
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  assert.equal(context.phoneView(), ':chat:19,20', 'hidden modal must not block actual exposure');
+  modal.visible = true;
+  assert.equal(context.phoneView(), ':other', 'image lightbox covers the chat');
+  modal.style.visibility = 'hidden';
+  assert.equal(context.phoneView(), ':chat:19,20');
+  modal.style.visibility = 'visible'; modal.style.opacity = '0';
+  assert.equal(context.phoneView(), ':chat:19,20');
+  modal.style.opacity = '1'; ariaModal = []; nativeOpen = true;
+  assert.equal(context.phoneView(), ':other', 'native settings or inspection dialog covers chat');
+  nativeOpen = false;
+  assert.equal(context.phoneView(), ':chat:19,20', 'closing dialog restores normal receipts');
+});
