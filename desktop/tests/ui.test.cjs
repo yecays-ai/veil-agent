@@ -630,3 +630,83 @@ test('a saved voice deleted on restart gets a re-record prompt instead of a fals
   assert.equal(nodes['.voice-status'].textContent, '录音已不存在，请重新录制');
   assert.equal(button.removed, true);
 });
+
+test('a confirmed timeline receipt wins over a late photo HTTP failure; an unconfirmed send remains retryable', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat-photos.js');
+  const confirmed = new Set();
+  const requests = [];
+  let response;
+  const ctx = {
+    uploadImage: async () => ({id:'uploaded-photo'}),
+    findMessageBubble: id => confirmed.has(id) ? {dataset:{messageId:id}} : null,
+    api: async (_path, body) => { requests.push(body); return response; },
+  };
+  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('async function sendPhotoGroup(')), ctx);
+  const pending = {photoRequestId:'pending-photo',media:{id:'uploaded-photo'}};
+  response = {ok:false,status:503,json:async () => ({error:'storage'})};
+  await assert.rejects(ctx.sendOneImage(pending,'first caption'), /storage/);
+  assert.equal(pending.requestPayload, null);
+  response = {ok:true,json:async () => ({})};
+  await ctx.sendOneImage(pending,'edited retry');
+  assert.equal(requests[1].request_id, requests[0].request_id);
+  assert.equal(requests[1].text, 'edited retry');
+  const delivered = {photoRequestId:'received-photo',media:{id:'uploaded-photo'}};
+  let release;
+  const body = new Promise(resolve => { release = resolve; });
+  response = {ok:false,status:503,json:() => body};
+  const send = ctx.sendOneImage(delivered,'keep this caption');
+  await Promise.resolve();
+  await Promise.resolve();
+  confirmed.add('received-photo');
+  release({error:'storage'});
+  await send;
+  assert.equal(delivered.requestPayload.caption, 'keep this caption');
+});
+
+test('an acknowledged text with a late HTTP error does not restore the draft or reuse its ID', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const box = {value:'same text'};
+  const sends = [];
+  const errors = [];
+  const pendingTextBubbles = new Map();
+  const confirmed = new Map();
+  let next = 0;
+  let acknowledge = true;
+  const ctx = {
+    box, selectedImages: [], sending:false, stopReplyInFlight:false, stopping:false, stopped:false,
+    choosingImage:false, voiceSending:false, busy:false, pendingQuote:null, draftRequests:new Map(),
+    pendingTextBubbles, window:{},
+    newMessageId: () => 'send-'+ ++next,
+    rememberBubbleOrigin(){}, setBusy(){}, flushRevealQueue(){}, resizeBox(){}, reportTyping(){},
+    clearQuote(){}, syncMessageReceipt(){}, scrollIfFollowing: fn => fn(),
+    renderBubbleWithMotion: (_event, fn) => fn(),
+    findMessageBubble: id => confirmed.get(id),
+    takePendingText(id){const node=pendingTextBubbles.get(id); pendingTextBubbles.delete(id); return node;},
+    add(kind){if(kind==='error')errors.push(kind);return {remove(){}};},
+    async api(_path, {request_id}){
+      sends.push(request_id);
+      if(acknowledge){
+        const node = ctx.takePendingText(request_id);
+        node.dataset = {messageId:request_id};
+        confirmed.set(request_id,node);
+      }
+      return {ok:false,status:503,json:async () => ({error:'storage'})};
+    },
+  };
+  vm.runInNewContext(script.slice(script.indexOf('async function send(text)'), script.indexOf("$('new-chat').onclick=")), ctx);
+  await ctx.send();
+  assert.equal(box.value,'');
+  assert.deepEqual(errors,[]);
+  box.value = 'same text';
+  acknowledge = false;
+  await ctx.send();
+  assert.notEqual(sends[1], sends[0]);
+  assert.equal(box.value,'same text');
+  assert.equal(errors.length,1);
+  acknowledge = true;
+  await ctx.send();
+  assert.equal(sends[2], sends[1], 'reuse id only when retrying an unconfirmed delivery');
+  assert.equal(box.value,'');
+});

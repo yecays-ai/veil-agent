@@ -1310,8 +1310,9 @@ async function send(text){
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
   const restore=()=>{
     if(!preview)return false;
+    if(findMessageBubble(requestId)){draftRequests.delete(payloadKey);return true}
     const node=takePendingText(requestId);
-    if(!node)return true; // receipt already arrived
+    if(!node)return false;
     scrollIfFollowing(()=>{node.remove();syncMessageReceipt()});
     box.value=box.value?draftText+'\n'+box.value:draftText;
     if(quote&&!pendingQuote){pendingQuote=quote;$('quote-bar').hidden=false}
