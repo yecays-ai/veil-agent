@@ -369,36 +369,6 @@ class TestVectorRetryGuards(unittest.TestCase):
         self.assertIsNotNone(row, 'the bundle must stay committed when only the index retry failed')
 
 
-class TestExperienceDeferredStatus(unittest.TestCase):
-    def _deferred_runner(self, saved_value):
-        em = ExperienceMemory.__new__(ExperienceMemory)
-        em.path = 'fake/experience-memory.jsonl'
-        written = []
-        em.store = SimpleNamespace(append=lambda path, row: written.append(row))
-        em.budget = SimpleNamespace(clock=lambda: '2026-11-25T12:00:00+08:00')
-        em.sidecar = Mock()
-        em.sidecar.locked.return_value = False
-        em.memory = Mock()
-        em.memory.content_for.return_value = 'the committed text'
-        rows = [{'kind': 'deferred-update', 'memory_id': 'mem-1', 'text': 'a newer draft',
-                 'seen': 'the committed text', 'deferred_key': 'key-1'}]
-        em._events = lambda: list(rows)
-        em._alive = lambda _memory_id: True
-        em._save_update = lambda *a, **k: saved_value
-        em._record_failure = lambda *a, **k: None
-        return em, written
-
-    def test_still_locked_is_left_for_a_later_run(self):
-        em, written = self._deferred_runner('locked')
-        applied = em._apply_deferred()
-        self.assertEqual(applied, 0)
-        self.assertFalse([row for row in written
-                          if row.get('kind') in ('deferred-applied', 'deferred-conflict')],
-                         'a locked key must stay unfinished, not be recorded as a conflict')
-
-
-
-
 class TestRecoveryIdempotency(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

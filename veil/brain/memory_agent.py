@@ -178,13 +178,16 @@ class Memory(RecallDelivery):
                 from veil.brain.memory_sidecar import Sidecar
 
                 sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
-                experience = config.get('experience')
-                fallback = load_settings(experience)['daily_budget_cny'] if experience is not None else None
+                def daily_cap():
+                    experience = (self.cfg.memory or {}).get('experience')
+                    fallback = (load_settings(experience)['daily_budget_cny']
+                                if experience is not None else None)
+                    return experience_cap(self.store, f'{self.cfg.id}/experience-memory.json', fallback)
+
                 self._event_memory = EventMemory(
                     self, settings, model=model if model is not None else self.model, sidecar=sidecar,
                     budget=self.budget, cost_category='experience_memory',
-                    daily_cap=lambda: experience_cap(
-                        self.store, f'{self.cfg.id}/experience-memory.json', fallback))
+                    daily_cap=daily_cap)
                 self._event_memory.locked = sidecar.locked
             return self._event_memory
 

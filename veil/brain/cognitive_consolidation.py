@@ -29,15 +29,15 @@ from veil import prompts
 from veil.brain.event_story import preview
 from veil.core.facts import autonomy_tool_refs
 from veil.brain.learned_evidence import (
-    SOURCE_REF, _EvidenceBudget,
+    _EvidenceBudget,
     _norm_text,
 )
 from veil.brain import dream_profile
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
-    MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
-    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
+    POLICY_VERSION,
+    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, dream_chat_evidence, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
@@ -55,7 +55,6 @@ MAX_PROCESSED_AUTONOMY = 2000
 MAX_PROCESSED_BATCHES = 500
 DREAM_WINDOW = timedelta(hours=8)
 MAX_COMMIT_ATTEMPTS = 3
-MAX_PENDING_COGNITION = 60
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
@@ -300,7 +299,6 @@ class CognitiveConsolidator:
         # Bound auxiliary maps without evicting live active memory/autonomy fingerprints.
         for key, cap in (
             ('processed_batches', MAX_PROCESSED_BATCHES),
-            ('reflection_operations', MAX_REFLECTION_OPERATIONS),
         ):
             mapping = state.get(key)
             if isinstance(mapping, dict) and len(mapping) > cap:
@@ -314,13 +312,6 @@ class CognitiveConsolidator:
         if isinstance(pa, dict) and len(pa) > MAX_PROCESSED_AUTONOMY and active_autonomy_ids is not None:
             active_set = set(active_autonomy_ids)
             state['processed_autonomy'] = {k: v for k, v in pa.items() if k in active_set}
-
-        pend_cogs = state.get('pending_cognition_updates')
-        if isinstance(pend_cogs, list) and len(pend_cogs) > MAX_PENDING_COGNITION:
-            open_items = [p for p in pend_cogs if isinstance(p, dict) and p.get('status') == 'pending']
-            closed_items = [p for p in pend_cogs if isinstance(p, dict) and p.get('status') != 'pending']
-            room = max(0, MAX_PENDING_COGNITION - len(open_items))
-            state['pending_cognition_updates'] = open_items + (closed_items[-room:] if room > 0 else [])
 
         if lock:
             with write_lock(self.store, self.cfg.id):
@@ -589,41 +580,9 @@ class CognitiveConsolidator:
                 ):
                     activation_by_mem[ar['memory_id']] = dict(ar)
 
-            # Collect verified user chat references attached to events/memories so S3 can verify them.
-            user_chat_refs, latest_user_evidence, stage_chat = {}, {}, {}
-            if 'event_ledger' in tables:
-                for lr in conn.execute(
-                    "SELECT event_id, memory_id, payload_json FROM event_ledger "
-                    "WHERE kind='stage-evidence' ORDER BY ledger_seq DESC, id DESC LIMIT 1000"
-                ):
-                    try:
-                        payload = json.loads(lr['payload_json'])
-                    except (TypeError, ValueError):
-                        continue
-                    if not isinstance(payload, dict):
-                        continue
-                    if payload.get('kind') == 'chat' and payload.get('role') == 'user':
-                        cid = payload.get('message_id') or payload.get('id')
-                        if isinstance(cid, str) and SOURCE_REF.fullmatch(f'chat:{cid}'):
-                            ref = f'chat:{cid}'
-                            stage, text = payload.get('stage_id'), payload.get('text')
-                            if isinstance(stage, str) and isinstance(text, str):
-                                size = len(text.strip())
-                                if size > stage_chat.get(stage, (0, None))[0]:
-                                    stage_chat[stage] = (size, cid)
-                            if lr['memory_id']:
-                                user_chat_refs.setdefault(lr['memory_id'], set()).add(ref)
-                            if lr['event_id']:
-                                user_chat_refs.setdefault('ev:' + lr['event_id'], set()).add(ref)
-                                latest_user_evidence.setdefault(lr['event_id'], (ref, payload.get('text')))
-            if 'sources' in tables:
-                for sr in conn.execute(
-                    "SELECT memory_id, kind, ref FROM sources WHERE kind='chat' LIMIT 2000"
-                ):
-                    raw_ref = str(sr['ref'] or '').strip()
-                    ref = raw_ref if raw_ref.startswith('chat:') else (f'chat:{raw_ref}' if raw_ref else '')
-                    if ref and SOURCE_REF.fullmatch(ref):
-                        user_chat_refs.setdefault(sr['memory_id'], set()).add(ref)
+            direct_event = (events_by_mem.get(memory_id) or {}).get('event_id') if memory_id else None
+            user_chat_refs, latest_user_evidence, stage_chat = dream_chat_evidence(
+                conn, tables, memory_id=memory_id, event_id=direct_event)
 
             memories = []
             for row in rows:
@@ -1395,6 +1354,10 @@ class CognitiveConsolidator:
         for op in closures:
             entry = {'event_ref': op['event_ref']}
             ref, quote = op.get('evidence_ref'), op.get('evidence_quote')
+            if (not isinstance(ref, str) or not ref.startswith('chat:')
+                    or not isinstance(quote, str) or not quote.strip()):
+                summary['rejected_ungrounded'] += 1
+                continue
             cited = next((m for m in batch['mem_by_id'].values()
                           if 'event:' + m.get('event_id', '') == op['event_ref']
                           and m.get('ending_evidence', {}).get(ref) == quote), None)

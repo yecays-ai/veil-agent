@@ -26,14 +26,10 @@ The token arithmetic mirrors ``veil_agent.estimate_message_tokens`` (UTF-8 bytes
 JSON + per-message framing, times the same safety calibration). A test asserts the two stay in
 step so a later change to one estimator cannot silently drift from the other.
 """
-import json
 import re
 
+from veil.core.facts import estimate_message_tokens, message_request_bytes
 from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends, sentence_parts
-
-# Same framing reserve as veil_agent.message_request_bytes.
-MESSAGE_FRAMING_BYTES = 16
-
 
 def ratio(value):
     """The same clamp veil_agent applies to a calibration value."""
@@ -46,19 +42,21 @@ def ratio(value):
 
 def message_bytes(text, role='system'):
     """Bytes the provider sees for one single-text message, framed like veil_agent does."""
-    return len(json.dumps({'role': role, 'content': text}, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
+    return message_request_bytes({'role': role, 'content': text})
 
 
 def tokens_for(text, calibration):
     """Estimated tokens for one single-text message."""
-    return int(-(-message_bytes(text) * ratio(calibration) // 1))
+    return estimate_message_tokens([{'role': 'system', 'content': text}], ratio(calibration))
 
 
 def tokens_for_messages(messages, calibration):
     """Estimated tokens for several messages, matching veil_agent.estimate_message_tokens."""
-    total = sum(message_bytes(message.get('content') if isinstance(message.get('content'), str) else '',
-                              message.get('role') or 'system') for message in messages if isinstance(message, dict))
-    return int(-(-total * ratio(calibration) // 1))
+    return estimate_message_tokens([
+        {'role': message.get('role') or 'system',
+         'content': message.get('content') if isinstance(message.get('content'), str) else ''}
+        for message in messages if isinstance(message, dict)
+    ], ratio(calibration))
 
 
 def protected_recent_tokens(history_events, calibration):

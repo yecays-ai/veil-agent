@@ -102,19 +102,3 @@ class QueryEmbedder:
                 self._client.close()
             except Exception:
                 pass
-
-
-def context_text(recent, message, rounds=2, clip=200):
-    """The last `rounds` rounds of user/assistant text (assistant side clipped) plus the message."""
-    rows = [(m.get('role'), m.get('content')) for m in recent or []
-            if m.get('role') in ('user', 'assistant') and isinstance(m.get('content'), str)
-            and m.get('content').strip()]
-    kept, users = [], 0
-    for role, text in reversed(rows):
-        kept.append((role, text.strip()[:clip] if role == 'assistant' else text.strip()[:400]))
-        if role == 'user':
-            users += 1
-            if users >= rounds:
-                break
-    kept.reverse()
-    return '\n'.join([t for _, t in kept] + [message])

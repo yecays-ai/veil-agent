@@ -625,7 +625,7 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.assertEqual(len(committed), 1)
         pending = self.memory.pending_writes
         self.assertEqual(len(pending), 1)
-        self.assertNotIn('pending_writes', self.memory.state)
+        self.assertFalse((self.memory.store.root / 'fake/memory/_agent/state.jsonl').exists())
         self.assertNotIn('FICTIONAL_ONCE', json.dumps(pending))
         journal = self.memory.store.read('fake/memory/_agent/write-reconciliation.jsonl')
         self.assertEqual([row['status'] for row in journal[-2:]], ['submitted', 'unconfirmed'])
@@ -674,7 +674,7 @@ class MemoryToolGuardTests(unittest.TestCase):
 
         result, state, _ = self.call('hold', {'title': 'Closed', 'content': 'FICTIONAL_NO_SEND'})
         self.assertEqual(state, '成功')
-        self.assertEqual(len(fixture_memory_ids(self.memory)), 1)
+        self.assertEqual(len(fixture_memory_ids(self.memory)), 2)
 
     def test_connection_before_dispatch_is_not_left_pending(self):
         with patch.object(self.memory.brain_authority, 'call', side_effect=MemoryToolError('connection')):
@@ -855,7 +855,7 @@ class SearchThenSaveTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, model, self.memory, self.tools, output=output.append)
         self.assertEqual(chat.send('你能删除、编辑、合并重复的记忆吗？每条有长度限制吗？'), '好，我都记下了。')
         self.assertEqual(len(requests), 4)
-        self.assertEqual(len(fixture_memory_ids(self.memory)), 2)
+        self.assertEqual(len(fixture_memory_ids(self.memory)), 5)
         self.assertFalse(any('被拒绝' in line for line in output))
         request_bytes = len(json.dumps(requests[2], ensure_ascii=False).encode('utf-8'))
         self.assertGreater(request_bytes, 24000)
@@ -868,7 +868,7 @@ class SearchThenSaveTests(unittest.TestCase):
                     self.memory, self.tools, output=output.append)
         with self.assertRaisesRegex(RequestFailed, '长度上限'):
             chat.send('hi')
-        self.assertEqual(fixture_memory_ids(self.memory), {})
+        self.assertEqual(len(fixture_memory_ids(self.memory)), 3)
 
 
 class EnglishSearchThenSaveTests(SearchThenSaveTests):

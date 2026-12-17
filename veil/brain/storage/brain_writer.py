@@ -105,15 +105,30 @@ class _TrackedWrite(sqlite3.Connection):
     """SQL authorization reports modified tables without rewalking untouched rows."""
 
     def watch(self):
+        from veil.brain.storage.veil_brain import DIGEST_TABLES, table_fingerprints
+
         self.touched = set()
+        tables = set(DIGEST_TABLES)
 
         def capture(action, table, arg, database, _origin):
-            if database == 'main':
-                if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
-                              sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_DROP_TABLE):
-                    self.touched.add(table)
+            if action == sqlite3.SQLITE_TRANSACTION:
+                self.touched.clear()
             if action == sqlite3.SQLITE_ALTER_TABLE and table == 'main':
-                self.touched.add(arg)
+                table, database = arg, 'main'
+            elif action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
+                                sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_DROP_TABLE):
+                return sqlite3.SQLITE_OK
+            if database != 'main' or table not in tables or table in self.touched:
+                return sqlite3.SQLITE_OK
+            # The authorizer runs as SQLite compiles the statement, before changing rows.
+            # Require the write transaction to exist first: it pins the checked snapshot.
+            if not self.in_transaction:
+                return sqlite3.SQLITE_DENY
+            recorded = json.loads(self.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0])
+            actual = table_fingerprints(self, (table,))
+            if not recorded or recorded.get(table) != actual[table]:
+                return sqlite3.SQLITE_DENY
+            self.touched.add(table)
             return sqlite3.SQLITE_OK
 
         self.set_authorizer(capture)
@@ -121,19 +136,23 @@ class _TrackedWrite(sqlite3.Connection):
 
 def connect_write(path, *, timeout=30):
     """Open the authority DB, validating a legacy digest before a format upgrade."""
-    from veil.brain.storage.veil_brain import DIGEST_TABLES, canonical_digest, table_fingerprints
+    from veil.brain.storage.veil_brain import canonical_digest, table_fingerprints
 
     db = sqlite3.connect(path, timeout=timeout, factory=_TrackedWrite, cached_statements=0)
     try:
         row = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
-        stored = row[0] if row else None
-        if not stored or not stored.startswith('{'):
-            if stored != canonical_digest(db):
-                raise sqlite3.DatabaseError('Brain integrity fingerprint does not match the legacy baseline')
+        if not row or not row[0].startswith('{'):
             with db:
                 db.execute('BEGIN IMMEDIATE')
-                db.execute("UPDATE meta SET value=? WHERE key='digest'",
-                           (json.dumps(table_fingerprints(db, DIGEST_TABLES), sort_keys=True),))
+                current = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+                stored = current[0] if current else None
+                if stored and not stored.startswith('{'):
+                    if stored != canonical_digest(db):
+                        raise sqlite3.DatabaseError('Brain integrity fingerprint does not match the legacy baseline')
+                    db.execute("UPDATE meta SET value=? WHERE key='digest'",
+                               (json.dumps(table_fingerprints(db), sort_keys=True),))
+                elif not stored:
+                    raise sqlite3.DatabaseError('Brain integrity fingerprint is missing')
         db.watch()
         return db
     except BaseException:
@@ -554,6 +573,7 @@ def _sidecar(connection, memory_id, kind, raw=None):
 
 def save_sidecar(connection, row):
     with connection:
+        connection.execute('BEGIN IMMEDIATE')
         kind = row.get('kind')
         memory_id = row.get('memory_id')
         when = row.get('time') or now()
@@ -603,6 +623,7 @@ def save_delete_request(connection, row):
     request = dict(row)
     request.setdefault('created_at', now())
     with connection:
+        connection.execute('BEGIN IMMEDIATE')
         connection.execute(
             'INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,raw_json) '
             'VALUES(?,?,?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, '
@@ -907,6 +928,7 @@ def _set_link(connection, memory_id, target_id, *, present):
 
 def link(connection, memory_id, target_id):
     with connection:
+        connection.execute('BEGIN IMMEDIATE')
         _set_link(connection, memory_id, target_id, present=True)
         apply_digest(connection)
 

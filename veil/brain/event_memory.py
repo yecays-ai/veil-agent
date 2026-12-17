@@ -27,7 +27,7 @@ from veil.brain.event_story import EventStory, facts, format_timeline_evidence, 
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
-from veil.core.agent_types import identity_text, BudgetExceeded
+from veil.core.agent_types import identity_text
 
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
@@ -147,6 +147,7 @@ class EventMemory(EventStory):
 
         with write_lock(self.store, self.cfg.id), closing(connect_write(self._db_path)) as db:
             with db:
+                db.execute('BEGIN IMMEDIATE')
                 write(db)
                 apply_digest(db)
 
@@ -890,12 +891,9 @@ class EventMemory(EventStory):
                 and (provider.get('base_url') or '').rstrip('/') in
                 ('https://api.deepseek.com', 'https://api.deepseek.com/v1')):
             options['thinking'] = 'disabled'
-        try:
-            return self.budget.request_model(
-                cfg, self.model, messages, accounting=accounting, category=self.cost_category or accounting,
-                category_daily=self.daily_cap, detail=True, **options)
-        except BudgetExceeded:
-            raise
+        return self.budget.request_model(
+            cfg, self.model, messages, accounting=accounting, category=self.cost_category or accounting,
+            category_daily=self.daily_cap, detail=True, **options)
 
     def _model_choose(self, stage, scores, title, events):
         """One structured decision over the candidate events and the raw evidence. None on any failure."""

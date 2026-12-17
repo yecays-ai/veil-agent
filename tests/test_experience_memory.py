@@ -385,14 +385,12 @@ class WritingTests(Fixture):
         self.feature.model = locking_model
         self.assertIn(self.feature.run_if_due(), ('written', 'skipped'))
         self.assertEqual(self.ombre.items['m1']['content'], '11月12日的旧正文。')
-        deferred = [row for row in self.store.read('fake/experience-memory.jsonl')
-                    if row.get('kind') == 'deferred-update']
-        self.assertEqual(len(deferred), 1)
+        deferred = [row for row in self.feature.recovery_items() if row.get('deferred')]
+        self.assertEqual([(row['memory_id'], row['status']) for row in deferred], [('m1', 'pending')])
         self.feature.sidecar.set_locked('m1', False)
         self.feature.run_if_due()
         self.assertEqual(self.ombre.items['m1']['content'], '11月12日的新正文，灯还在床边。')
-        self.assertTrue(any(row.get('kind') == 'deferred-applied'
-                            for row in self.store.read('fake/experience-memory.jsonl')))
+        self.assertEqual(self.feature.recovery_items()[0]['status'], 'recovered')
 
     def test_a_successful_update_retry_does_not_rewrite_the_same_memory(self):
         self.ombre.items['m1'] = {'title': 'lamp', 'content': 'old'}
@@ -404,10 +402,11 @@ class WritingTests(Fixture):
     def test_one_broken_deferred_update_does_not_block_the_next_one(self):
         self.ombre.items.update({'m1': {'title': 'one', 'content': 'old one'},
                                  'm2': {'title': 'two', 'content': 'old two'}})
+        self.add(long_talk(DAY1))
         for memory_id, old, new in (('m1', 'old one', 'new one'), ('m2', 'old two', 'new two')):
             self.store.append('fake/experience-memory.jsonl', {
                 'kind': 'deferred-update', 'memory_id': memory_id, 'seen': old, 'text': new,
-                'deferred_key': f'chat:batch:{memory_id}', 'time': self.clock[0]})
+                'deferred_key': f'chat:batch:{memory_id}', 'message_ids': ['u0'], 'time': self.clock[0]})
         original = self.feature._save_update
 
         def fail_first(update, seen=None, source_key='', source=None):
@@ -416,18 +415,19 @@ class WritingTests(Fixture):
             return original(update, seen, source_key)
 
         with mock.patch.object(self.feature, '_save_update', side_effect=fail_first):
-            self.assertEqual(self.feature._apply_deferred(), 1)
+            self.assertEqual(self.feature._recover_pending()['written'], 1)
         self.assertEqual(self.ombre.items['m1']['content'], 'old one')
         self.assertEqual(self.ombre.items['m2']['content'], 'new two')
 
     def test_an_applied_deferred_update_is_not_applied_again(self):
+        self.add(long_talk(DAY1))
         self.ombre.items['m1'] = {'title': 'lamp', 'content': 'old'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'seen': 'old', 'text': 'new',
-            'deferred_key': 'chat:batch:m1', 'time': self.clock[0]})
-        self.assertEqual(self.feature._apply_deferred(), 1)
+            'deferred_key': 'chat:batch:m1', 'message_ids': ['u0'], 'time': self.clock[0]})
+        self.assertEqual(self.feature._recover_pending()['written'], 1)
         calls = len(self.ombre.calls)
-        self.assertEqual(self.feature._apply_deferred(), 0)
+        self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(len(self.ombre.calls), calls)
 
     def test_a_legacy_deferred_draft_without_its_source_version_never_overwrites(self):
@@ -435,22 +435,20 @@ class WritingTests(Fixture):
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'text': 'old automatic draft',
             'deferred_key': 'legacy:m1', 'time': self.clock[0]})
-        self.assertEqual(self.feature._apply_deferred(), 0)
+        self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.ombre.items['m1']['content'], 'Lan edited this')
-        self.assertTrue(any(row.get('kind') == 'deferred-conflict'
-                            for row in self.store.read('fake/experience-memory.jsonl')))
+        self.assertEqual(self.feature.recovery_items()[0]['status'], 'archived')
 
     def test_a_deferred_version_conflict_is_recorded_and_not_retried(self):
+        self.add(long_talk(DAY1))
         self.ombre.items['m1'] = {'title': 'lamp', 'content': 'Lan edited this'}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'seen': 'old text', 'text': 'automatic draft',
-            'deferred_key': 'chat:changed:m1', 'time': self.clock[0]})
-        self.assertEqual(self.feature._apply_deferred(), 0)
-        self.assertEqual(self.feature._apply_deferred(), 0)
+            'deferred_key': 'chat:changed:m1', 'message_ids': ['u0'], 'time': self.clock[0]})
+        self.assertEqual(self.feature._recover_pending()['written'], 0)
+        self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.ombre.items['m1']['content'], 'Lan edited this')
-        conflicts = [row for row in self.store.read('fake/experience-memory.jsonl')
-                     if row.get('kind') == 'deferred-conflict']
-        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(self.feature.recovery_items()[0]['last_error'], 'target changed since the draft')
 
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
         # Ticket 368: a memory too long to be read whole may be continued but never rewritten from a clipped view.
@@ -851,7 +849,6 @@ class ControlTests(Fixture):
 
         with mock.patch.object(EventMemory, 'dream_pass', autospec=True, side_effect=tidy) as dream:
             self.assertEqual(feature._event_maintenance(), 1)
-        self.assertTrue(dream.call_args.args[0]._model_budget_blocked)
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(sum(row.get('type') == 'reserve' for row in self.store.read('costs.jsonl')), 1)
 

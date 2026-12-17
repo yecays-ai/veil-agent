@@ -5,10 +5,8 @@ stages, sources and provenance for every event, losslessly. It is additive and i
 """
 from __future__ import annotations
 
-import argparse
 import json
 import sqlite3
-from pathlib import Path
 
 SCHEMA_VERSION = 5
 
@@ -158,16 +156,6 @@ def read_state(connection, key):
         return None
 
 
-def read_jsonl(path):
-    rows = []
-    with open(path, encoding='utf-8') as handle:
-        for line in handle:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    return rows
-
-
 def upsert_event(connection, row, *, commit=True, ensure=True):
     if ensure:
         ensure_schema(connection)
@@ -242,48 +230,6 @@ def read_rows(connection, table, event_id=None):
     return rows
 
 
-def import_events(connection, events_path, stages_path):
-    """Upsert every event/stage, keeping the unknown fields in payload_json."""
-    events = read_jsonl(events_path)
-    stages = read_jsonl(stages_path)
-    ensure_schema(connection)
-    for row in events:
-        event_id = str(row.get('event_id') or '').strip()
-        if not event_id:
-            continue
-        sources = row.get('sources') or []
-        connection.execute(
-            'INSERT INTO events(event_id, memory_id, source_count) VALUES(?,?,?) '
-            'ON CONFLICT(event_id) DO UPDATE SET memory_id=excluded.memory_id, '
-            'source_count=excluded.source_count',
-            (event_id, row.get('memory_id'), len(sources) if isinstance(sources, list) else 0))
-        connection.execute(
-            'UPDATE events SET story=?, title=?, status=?, first_at=?, last_at=?, story_source=?, '
-            'confidence=?, approved=?, created_at=?, updated_at=?, related_events_json=?, '
-            'previous_events_json=?, source_parts_json=?, sources_json=?, payload_json=?, '
-            'import_baseline=?, import_signature=? WHERE event_id=?',
-            (row.get('story'), row.get('title'), row.get('status'), row.get('first_at'),
-             row.get('last_at'), row.get('story_source'), row.get('confidence'),
-             int(bool(row.get('approved'))), row.get('created_at'), row.get('updated_at'),
-             _as_json(row.get('related_events')), _as_json(row.get('previous_events')),
-             _as_json(row.get('source_parts')), _as_json(sources), _as_json(row),
-             int(bool(row.get('import_baseline'))), row.get('import_signature'), event_id))
-    for index, row in enumerate(stages):
-        stage_id = str(row.get('stage_id') or '').strip()
-        event_id = str(row.get('event_id') or '').strip()
-        if not stage_id or not event_id:
-            continue
-        connection.execute(
-            'INSERT INTO event_stages(stage_id, event_id, at, state, text, facts_json, ord) '
-            'VALUES(?,?,?,?,?,?,?) ON CONFLICT(stage_id) DO UPDATE SET event_id=excluded.event_id, '
-            'at=excluded.at, state=excluded.state, text=excluded.text, '
-            'facts_json=excluded.facts_json, ord=excluded.ord',
-            (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
-             _as_json(row.get('facts')), index))
-    connection.commit()
-    return {'events': len(events), 'stages': len(stages)}
-
-
 def read_event(connection, event_id):
     """Full story plus stages, used by the export and by P2-B's read adapter."""
     row = connection.execute(
@@ -309,71 +255,6 @@ def read_event(connection, event_id):
                         'facts': json.loads(stage[5]) if stage[5] else None})
         item['stages'].append(payload)
     return item
-
-
-def export_jsonl(connection, out_dir):
-    """Write Ombre-compatible events.jsonl / event-stages.jsonl for rollback."""
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    events, stages = [], []
-    rows = connection.execute(
-        'SELECT event_id FROM events ORDER BY event_id').fetchall()
-    for (event_id,) in rows:
-        item = read_event(connection, event_id)
-        payload = dict(item.pop('payload') or {})
-        payload.update({key: value for key, value in item.items() if key != 'stages'})
-        events.append(payload)
-        for stage in item['stages']:
-            stages.append({'stage_id': stage['stage_id'], 'event_id': stage['event_id'],
-                           'at': stage['at'], 'state': stage['state'], 'text': stage['text'],
-                           'facts': stage['facts']})
-    for name, rows in (('events.jsonl', events), ('event-stages.jsonl', stages)):
-        with open(out / name, 'w', encoding='utf-8', newline='\n') as handle:
-            for row in rows:
-                handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
-    ledger_counts = {}
-    for filename, kind in EVENT_LEDGER_FILES.items():
-        rows = read_ledger(connection, kind)
-        with open(out / filename, 'w', encoding='utf-8', newline='\n') as handle:
-            for row in rows:
-                handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
-        ledger_counts[kind] = len(rows)
-    state = read_state(connection, 'event-dream')
-    state_path = out / EVENT_STATE_FILE
-    if state is not None:
-        state_path.write_text(
-            json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True), encoding='utf-8')
-    else:
-        # Reusing an export directory must not resurrect last run's dream lease.
-        state_path.unlink(missing_ok=True)
-    return {'events': len(events), 'stages': len(stages), 'ledger': ledger_counts,
-            'state': state is not None}
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=('migrate', 'export', 'show'))
-    parser.add_argument('--db', required=True)
-    parser.add_argument('--events')
-    parser.add_argument('--stages')
-    parser.add_argument('--out')
-    parser.add_argument('--id')
-    args = parser.parse_args(argv)
-    connection = sqlite3.connect(args.db)
-    try:
-        if args.action == 'migrate':
-            ensure_schema(connection)
-            print(json.dumps(import_events(connection, args.events, args.stages), ensure_ascii=False))
-        elif args.action == 'export':
-            print(json.dumps(export_jsonl(connection, args.out), ensure_ascii=False))
-        else:
-            print(json.dumps(read_event(connection, args.id), ensure_ascii=False))
-    finally:
-        connection.close()
-
-
-if __name__ == '__main__':
-    main()
 
 
 def belief_history(stages):

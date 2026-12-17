@@ -14,6 +14,7 @@ from veil.core.facts import estimate_request_tokens
 from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
+from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 
 COST_CATEGORY = 'experience_memory'
@@ -46,10 +47,6 @@ BACKFILL = timedelta(days=3)
 DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
             'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
             'recent_days': 3, 'recent_chars': 1500}
-
-# Conservative local filter (same idea as the old veil phone's sensitiveMemoryText), not a promise to catch every secret.
-SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
-                    r'(?:api[_ -]?key|password|access[_ -]?token|密码|密钥)\s*[:=：]\s*\S+)', re.I)
 
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
@@ -450,6 +447,16 @@ class ExperienceMemory:
         reviews = {}
         for row in rows:
             kind = row.get('kind')
+            if kind == 'deferred-update':
+                key = str(row.get('deferred_key') or '')
+                if key:
+                    item = {'kind': 'update', 'id': row.get('memory_id'), 'ref': 'deferred',
+                            'draft': row.get('text'), 'seen': row.get('seen'), 'source_key': key,
+                            'message_ids': list(row.get('message_ids') or []), 'source': row.get('source'),
+                            'covers': list(row.get('covers') or []), 'time': row.get('time') or '',
+                            'deferred': True, 'legacy': True}
+                    reviews[self._recovery_key(key, 'deferred')] = item
+                continue
             if kind not in ('manual-review', 'update-pending-review'):
                 continue
             items = row.get('items')
@@ -478,10 +485,14 @@ class ExperienceMemory:
                 item['entry_index'] = int(item.get('entry_index') or (index if item['kind'] == 'entry' else 0))
                 reviews[self._recovery_key(item['source_key'], item['ref'])] = item
         states = self._latest_recovery_states(rows)
+        old_finished = {row.get('deferred_key'): row.get('kind') for row in rows
+                        if row.get('kind') in ('deferred-applied', 'deferred-conflict')}
         out = []
         for key, item in reviews.items():
             state = states.get(key) or {}
             status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
+            if not status and item.get('deferred') and item['source_key'] in old_finished:
+                status = 'recovered' if old_finished[item['source_key']] == 'deferred-applied' else 'historical'
             if not status:
                 if item['kind'] == 'update' and not isinstance(item.get('seen'), str):
                     status = 'needs-review'
@@ -641,7 +652,8 @@ class ExperienceMemory:
             if item.get('problem'):
                 return 'needs-review', {'reason': 'draft still fails quality review'}
             saved = self._save_update({'id': memory_id, 'text': draft}, seen,
-                                      source_key=f'{source_key}:{memory_id}', source=item.get('source'))
+                                      source_key=source_key if item.get('deferred') else f'{source_key}:{memory_id}',
+                                      source=item.get('source'))
             if saved is True:
                 return 'recovered', {'memory_id': memory_id}
             if saved == 'locked':
@@ -654,8 +666,9 @@ class ExperienceMemory:
     @staticmethod
     def _verified_recovery_item(item, visible):
         source_key = item.get('source_key') or ''
-        ids = ([part.split('#', 1)[0] for part in source_key[5:].split('|')]
-               if source_key.startswith('chat:') else item.get('message_ids') or [])
+        ids = item.get('message_ids') or []
+        if source_key.startswith('chat:') and not item.get('deferred'):
+            ids = [part.split('#', 1)[0] for part in source_key[5:].split('|')]
         if not source_key or not ids or any(mid not in visible for mid in ids):
             return None
         ids = list(dict.fromkeys(ids))
@@ -675,8 +688,9 @@ class ExperienceMemory:
             if item['status'] not in ('pending', 'needs-source', 'needs-review'):
                 continue
             next_retry = _when(item.get('next_retry_at'))
-            locked = item.get('last_error', '').startswith('target locked')
-            if next_retry is not None and self._now() < next_retry and (not force or locked):
+            if item.get('deferred') and item.get('memory_id') and self.sidecar.locked(item['memory_id']):
+                continue
+            if next_retry is not None and self._now() < next_retry and not force:
                 continue
             if attempted == RECOVERY_BATCH:
                 break
@@ -730,10 +744,6 @@ class ExperienceMemory:
         if not self.enabled():
             return 'off'
         self._event_maintenance()
-        try:
-            self._apply_deferred()
-        except Exception as exc:
-            logging.getLogger(__name__).warning('deferred experience update failed (%s)', type(exc).__name__)
         with self._lock:
             if not self.enabled():
                 return 'off'
@@ -1027,7 +1037,7 @@ class ExperienceMemory:
 
     def _problem(self, text, limit, batch):
         """What is wrong with a text that cannot be written as it is, or None. Never shows a secret back."""
-        if SECRET.search(text):
+        if contains_secret(text):
             return 'contains secret-like text; remove credentials and keep only the non-secret fact.'
         if limit and len(text) > limit:
             # Leave room for the model to miscount when a caller sets a real length cap.
@@ -1085,7 +1095,7 @@ class ExperienceMemory:
                 flagged.append({'kind': 'entry', 'title': title, 'text': text, 'continues': continues,
                                 'entry_index': index, 'messages': refs, 'problem': fault})
                 continue
-            if not title or not text or fault or SECRET.search(text):
+            if not title or not text or fault or contains_secret(text):
                 dropped += 1
                 continue
             entries.append({'title': title, 'text': text, 'entry_index': index, 'messages': refs,
@@ -1107,59 +1117,6 @@ class ExperienceMemory:
                 continue
             updates.append({'id': memory_id, 'text': text, 'messages': refs})
         return entries, updates, dropped, flagged
-
-    def _apply_deferred(self):
-        """Ticket 421 review: apply updates that were kept while the memory was locked, once it is free.
-        The draft is only applied if the memory still holds the text the model rewrote from."""
-        applied = 0
-        rows = self._events()
-        finished = {str(row.get('deferred_key')) for row in rows
-                    if row.get('kind') in ('deferred-applied', 'deferred-conflict')
-                    and row.get('deferred_key')}
-        seen_keys = set(finished)
-        for row in reversed(rows):
-            if row.get('kind') != 'deferred-update':
-                continue
-            key = str(row.get('deferred_key') or row.get('memory_id') or '')
-            if not key or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            memory_id = row.get('memory_id')
-            if (not isinstance(memory_id, str) or self.sidecar.locked(memory_id)
-                    or not self._alive(memory_id)):
-                continue
-            if not isinstance(row.get('seen'), str):
-                self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                              'deferred_key': key, 'reason': 'missing source version',
-                                              'time': self.budget.clock()})
-                continue
-            try:
-                current = self.memory.content_for(memory_id, refresh=True)
-                if current is not None and current.strip() == str(row.get('text') or '').strip():
-                    saved = True
-                else:
-                    saved = self._save_update({'id': memory_id, 'text': str(row.get('text') or '')},
-                                              row.get('seen'), source_key=key, source=row.get('source'))
-                if saved == 'closed':
-                    self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                                  'deferred_key': key, 'reason': 'target event closed',
-                                                  'time': self.budget.clock()})
-                    continue
-                if saved == 'locked':
-                    # Still locked: finish nothing so a later run tries this key again.
-                    continue
-                if saved:
-                    self.store.append(self.path, {'kind': 'deferred-applied', 'memory_id': memory_id,
-                                                  'deferred_key': key, 'time': self.budget.clock()})
-                    applied += 1
-                else:
-                    self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                                  'deferred_key': key, 'reason': 'source version changed',
-                                                  'time': self.budget.clock()})
-            except Exception as exc:
-                self._record_failure('deferred', 'apply_failed', memory_id=memory_id,
-                                     error=type(exc).__name__)
-        return applied
 
     def _save_entry(self, entry, span, source=None, source_key='', index=0):
         continues = entry.get('continues')
@@ -1443,21 +1400,19 @@ class ExperienceMemory:
                     rejected.append({'memory_id': update['id'], 'reason': 'event closed'})
                     continue
                 if saved == 'locked':
-                    # Lan locked it between the check above and the write. Keep the draft once and let
-                    # _apply_deferred handle it later; never count it as an applied update.
-                    deferred_key = update_key
-                    known = {row.get('deferred_key') for row in self._events()
-                             if row.get('kind') == 'deferred-update'}
-                    if deferred_key not in known:
+                    # Keep the exact draft and source version in the same recovery queue as other drafts.
+                    item = {'ref': 'deferred', 'kind': 'update', 'id': update['id'],
+                            'draft': update['text'], 'seen': seen, 'deferred': True}
+                    key = self._recovery_key(update_key, item['ref'])
+                    if key not in self._latest_recovery_states():
                         deferred.append({'memory_id': update['id'], 'text': update['text'],
                                          'reason': 'locked during write; kept for review'})
-                        self.store.append(self.path, {'kind': 'deferred-update',
-                                                      'memory_id': update['id'],
-                                                      'text': update['text'],
-                                                      'seen': seen,
-                                                      'deferred_key': deferred_key, 'covers': span, 'source': evidence,
-                                                      'message_ids': message_ids,
+                        self.store.append(self.path, {'kind': 'manual-review', 'source_key': update_key,
+                                                      'covers': span, 'message_ids': message_ids,
+                                                      'source': evidence, 'items': [item],
                                                       'time': self.budget.clock()})
+                        self._set_recovery_state({**item, 'source_key': update_key}, 'pending',
+                                                 last_error='target locked during write')
                     continue
                 if not saved:
                     self.store.append(self.path, {'kind': 'update-conflict', 'memory_id': update['id'],
@@ -1574,6 +1529,7 @@ class ExperienceMemory:
             spent = format_cny(self.spent_today())
         except Exception:
             spent = None
+        failures = self.failures()
         return {'enabled': self.enabled(), 'available': self.memory is not None,
                 'last': ({'kind': last['kind'], 'time': last.get('time'), 'written': last.get('written', 0),
                           'updated': last.get('updated', 0), 'detail': last.get('detail', ''),
@@ -1583,8 +1539,8 @@ class ExperienceMemory:
                           'rejected': len(last.get('rejected') or []),
                           'deferred': len(last.get('deferred') or [])} if last else None),
                 'retry_at': (lambda at: at.isoformat(timespec='minutes') if at else None)(self.retry_at(events)),
-                'failures_kept': len(self.failures()),
-                'drafts_kept': sum(1 for row in self.failures() if row.get('draft')),
+                'failures_kept': len(failures),
+                'drafts_kept': sum(1 for row in failures if row.get('draft')),
                 'recovery': self.recovery_summary(),
                 'pending_chars': sum(len(item['text']) for item in pending),
                 'min_chars': self.settings['min_chars'], 'spent_today': spent,

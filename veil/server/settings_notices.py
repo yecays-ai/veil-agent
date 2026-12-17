@@ -384,8 +384,7 @@ def _discard_experience_draft(worker, item):
 
 def memory_review_action(routes, body=None):
     """List or close drafts in the original recovery ledger, never in diagnostics exports."""
-    from veil.brain.experience_memory import SECRET
-    from veil.brain.content_safety import safe_tool_activity_detail
+    from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 
     worker = getattr(routes.hub.chat, 'experience', None)
     if worker is None or not callable(getattr(worker, 'recovery_items', None)):
@@ -420,7 +419,7 @@ def memory_review_action(routes, body=None):
         row['message_count'] = len(item['message_ids'])
         row['title'] = safe_tool_activity_detail(str(item.get('title') or ''), limit=120)
         row['reason'] = safe_tool_activity_detail(str(item.get('last_error') or ''), limit=180)
-        row['draft'] = draft if isinstance(draft, str) and not SECRET.search(draft) else ''
+        row['draft'] = draft if isinstance(draft, str) and not contains_secret(draft) else ''
         rows.append(row)
     routes._send(200, {'items': rows})
 

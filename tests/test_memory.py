@@ -214,7 +214,7 @@ class MemoryTests(unittest.TestCase):
         return (Path(self.temp.name) / 'data/fake/memory/_agent/diagnostics.jsonl').read_text(encoding='utf-8')
 
     def test_failed_memory_tool_diagnostic_omits_arguments_and_memory_body(self):
-        with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):
+        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
             with self.assertRaises(RuntimeError):
                 self.memory.call('hold', {'content': 'FICTIONAL_MEMORY_BODY',
                                           'query': 'FICTIONAL_QUERY', 'title': 'fictional'})
