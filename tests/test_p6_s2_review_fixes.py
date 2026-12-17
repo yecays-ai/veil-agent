@@ -19,7 +19,6 @@ Covered:
   the one the producers write
 - a title-changing hold archives the complete previous Markdown so the old title is restorable
 """
-import hashlib
 import json
 import sqlite3
 import tempfile

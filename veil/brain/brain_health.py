@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sqlite3
 import subprocess
 import threading
 import time
@@ -21,7 +20,6 @@ from veil.brain.health_checks import (
     _ScanTimeout, _check_distribution, _check_duplicates, _check_events,
     _check_integrity, _check_memory_links, _memory_vector_issues,
     _check_retrieval_index, _deadline_reached, _exact_duplicate_groups, _guard,
-    _safe_title,
 )
 
 DEFAULT_HEALTH_SETTINGS = {

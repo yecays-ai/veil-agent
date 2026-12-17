@@ -6,7 +6,7 @@ behaviour: several independent memories injected together, the recent conversati
 under pressure, and the final request never carrying half a sentence.
 """
 import json
-from test_native_memory import fixture_event_append, fixture_event_read
+from test_native_memory import fixture_event_append
 from veil import prompts
 import random
 import re

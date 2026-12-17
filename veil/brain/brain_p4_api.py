@@ -6,7 +6,6 @@ All direct database queries open brain.db with ?mode=ro URI.
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
 from veil.brain.brain_growth import (compute_line_diff, growth_statistics, memory_changes,

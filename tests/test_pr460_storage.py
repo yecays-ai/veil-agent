@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext
-from veil.brain.storage import brain_authority_init
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
 

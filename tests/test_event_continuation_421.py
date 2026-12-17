@@ -6,7 +6,6 @@ on the real local ledger, with only the model and Ombre transport faked.
 """
 import json
 import os
-import re
 import shutil
 import tempfile
 import threading

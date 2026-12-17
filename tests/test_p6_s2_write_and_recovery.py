@@ -9,10 +9,8 @@ Coverage:
 8. p6_s2_recover_history audit & idempotent dry-run/apply on isolated copy
 """
 
-import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import tempfile
 import time
