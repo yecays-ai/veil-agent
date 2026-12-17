@@ -1,0 +1,1 @@
+Your last response hit the output token limit. None of the tool calls in that response ran, even if their arguments looked complete. Earlier confirmed tools remain executed: do not repeat them. This is your only recovery attempt. Choose one next action that fits; keep already saved work. If tools are unavailable, explain the confirmed progress and next step.

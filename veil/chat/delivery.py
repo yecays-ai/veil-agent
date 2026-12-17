@@ -1,5 +1,5 @@
-from veil.core.character_config import identity_fields, semantic_role, user_name
 """Publish messages and cards, and own the tools that defer or skip a reply."""
+from veil.core.character_config import identity_fields, semantic_role, user_name
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import json
@@ -111,11 +111,9 @@ class MessageDelivery:
     def background_turn(self, run_id, *, gate=None, is_composing=None, should_yield=None,
                         approval=None, on_message=None, glance_steps=None):
         """Bind the delivery policy for one background turn; keep queued bubbles after exit."""
-        deferred = []
         bindings = {
             'autonomy_run_id': run_id,
             'autonomy_message_output': self.output if on_message is None else on_message,
-            'autonomy_deferred_thoughts': deferred,
         }
         if gate is not None:
             bindings.update(autonomy_message_lock=gate, autonomy_composing_active=is_composing,
@@ -128,7 +126,7 @@ class MessageDelivery:
         previous = {key: getattr(self, key) for key in bindings}
         vars(self).update(bindings)
         try:
-            yield deferred
+            yield
         finally:
             vars(self).update(previous)
             self.autonomy_mode = False

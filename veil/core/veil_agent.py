@@ -392,7 +392,6 @@ class Chat(MessageDelivery):
         self.last_reply_request_id = None
         self.last_reply_bubbles = []
         self.autonomy_composing_active = None
-        self.autonomy_deferred_thoughts = []
         self.autonomy_mode = False
         self.activity_enabled = lambda: False
         self.glance_enabled = lambda: False

@@ -128,6 +128,26 @@ daily_budget_cny = "2"
         self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
 
+    def test_natural_wait_stays_seeded_and_bounded_without_rerolling(self):
+        from datetime import datetime, timedelta
+        reference = datetime.fromisoformat('2026-12-17T08:00:00+08:00')
+        waits = [self.controller._natural_wait(reference+timedelta(hours=i), 60) for i in range(12)]
+        self.assertEqual(waits[0],self.controller._natural_wait(reference,60))
+        self.assertTrue(all(20 <= wait <= 180 for wait in waits))
+        self.assertGreater(len(set(waits)),1)
+
+    def test_wake_context_trims_the_optional_section_not_matching_lab_text(self):
+        duplicate = 'same recorded sentence in both sections\n'
+        with patch.object(self.controller, '_reads_text', return_value=duplicate), patch.object(
+            self.controller, '_lab_context', return_value='Lab evidence:\n'+duplicate,
+        ):
+            whole = self.controller._context()
+            self.assertEqual(whole.count(duplicate),2)
+            with patch('veil.autonomy.autonomy.MAX_CONTEXT_BYTES',len(whole.encode('utf-8'))-10):
+                fitted = self.controller._context()
+        self.assertEqual(fitted.count(duplicate),1)
+        self.assertIn('Lab evidence:\n'+duplicate,fitted)
+
     def test_wake_rules_come_from_the_instruction_registry(self):
         from veil import prompts
         text = self.controller._context()

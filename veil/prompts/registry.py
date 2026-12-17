@@ -119,6 +119,8 @@ ENTRIES = (
           editable=False, max_bytes=600, placeholders=('user_name',)),
     _text('chat.recall_message', 'tools', '撤回消息工具的说明',
           '工具定义里；每轮都带', max_bytes=2000),
+    _text('chat.loop.output_recovery', 'system', '输出截断后重新开始',
+          '模型输出截断且没有执行工具时，提示本轮唯一一次恢复', editable=False, max_bytes=1200),
     _text('chat.loop.no_progress', 'system', '重复工具调用后的收束提示',
           '普通聊天连续两批没有新信息时，作为系统消息追加', max_bytes=1200,
           note='只提醒他收束或换行动，不关闭工具。'),

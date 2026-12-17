@@ -403,7 +403,7 @@ class ToolTurn:
                              latency_seconds=call_latency, usage_status=usage_status)
         return message, prompt, completion, finish
 
-    def _check_after_request(self, step, message):
+    def _check_after_request(self, step):
         chat = self.chat
         if not self.autonomy and chat.user_stop.is_set():
             # Lan pressed stop while this step was running: none of its tools run.
@@ -432,7 +432,7 @@ class ToolTurn:
     def _handle_response(self, step, message, prompt, completion, finish):
         from veil.tools.tools_agent import MAX_THOUGHT_CHARS
         chat = self.chat
-        disposition = self._check_after_request(step, message)
+        disposition = self._check_after_request(step)
         if disposition is not None:
             return disposition
         if self.pending_autonomy_steer is not None:
@@ -473,13 +473,8 @@ class ToolTurn:
                 self.final = ''
                 # Never replay or submit the truncated assistant/tool-call JSON.
                 # Earlier complete assistant/tool pairs remain in loop_messages.
-                self.loop_messages.append({'role': 'system', 'content': (
-                    'Your last response hit the output token limit. NONE of the tool calls '
-                    'in that response ran, even if their arguments looked complete. Earlier '
-                    'confirmed tools remain executed: do not repeat them. This is your only '
-                    'recovery attempt. Choose one next action that fits; keep already saved work. '
-                    'If tools are unavailable, explain the confirmed progress and next step.'
-                )})
+                self.loop_messages.append({'role': 'system', 'content':
+                                           prompts.text('chat.loop.output_recovery')})
                 chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
                     'code': 'tool_output_recovery', 'attempt': 1,
                     'prompt_tokens': prompt, 'completion_tokens': completion,

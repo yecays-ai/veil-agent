@@ -909,14 +909,11 @@ class InitialRequest:
                 note(dropped_keys)
             chat.memory.release_recall(dropped_keys)
             self.recalled_memory_refs = list(getattr(chat.memory, 'last_context_refs', []) or [])
-            chat.turn_memory_refs = list(self.recalled_memory_refs)
+
         chat.turn_memory_refs = (self.recalled_memory_refs if len(self.recalled_memories) == len(budgeted_messages)
                                  else list(getattr(chat.memory, 'last_context_refs', []) or []))
         if self.defer_recall and chat.memory:
             self.dedup_experience(self.runtime_required)
-        if (self.capability_state is not None
-                and self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit):
-            self.capability_state['content'] = chat.current_capability_snapshot(self.tool_schema, include_names=False)
         if (self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit
                 and not chat.model_router.has_wider_candidate(
                     chat, [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,

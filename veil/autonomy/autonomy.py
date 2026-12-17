@@ -3,7 +3,6 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
-import math
 import os
 from pathlib import Path
 import random
@@ -297,7 +296,6 @@ class AutonomyController:
         self._read_rhythm()
         self.active = False
         self.claimed_wake_reason = None
-        self.claimed_wake_kind = None
         self.missed_shown = set()
 
     def _validate_rows(self):
@@ -552,23 +550,9 @@ class AutonomyController:
                 + json.dumps(rhythm['reason'], ensure_ascii=False) + '.')
 
     def _natural_wait(self, reference, mean):
-        """Minutes from reference until the next natural wake.
-
-        The urge to wake builds at a rate around 1/mean per minute: low right after a wake, then
-        drifting a little up or down for this cycle. A wake happens once the built-up urge passes
-        this cycle's threshold. Threshold and drift are drawn once per cycle from a seed, so a
-        restart finds the same time instead of rolling again.
-        """
+        # Seed per cycle so merely checking again (or restarting) never rolls a new time.
         rng = random.Random(f'{reference.isoformat()}|{mean:.1f}')
-        threshold = rng.gammavariate(3, 1 / 3)
-        drift = math.exp(rng.gauss(0, 0.25))
-        steps_per_mean = 60
-        built, step = 0.0, 0
-        while built < threshold and step < 3 * steps_per_mean:
-            step += 1
-            settle = 1 - 0.7 * math.exp(-step / (steps_per_mean * 0.2))
-            built += 1.17 * drift * settle / steps_per_mean  # 1.17 keeps the average at mean
-        return max(step * mean / steps_per_mean, min(MIN_NATURAL_GAP, mean / 3))
+        return max(min(rng.gammavariate(3, mean / 3), 3 * mean), min(MIN_NATURAL_GAP, mean / 3))
 
     def _periodic_next_wake(self, state):
         enabled_at = state['enabled_at']
@@ -809,7 +793,6 @@ class AutonomyController:
             self._transition_alarms({alarm['alarm_id'] for alarm in due_alarms}, 'consumed')
             notes = [alarm['reason'] for alarm in due_alarms]
             self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
-            self.claimed_wake_kind = 'scheduled'
             return True
         if not allow_periodic:
             return False
@@ -817,7 +800,6 @@ class AutonomyController:
         if next_at is None or current_time < next_at:
             return False
         self.claimed_wake_reason = None
-        self.claimed_wake_kind = 'autonomy'
         return True
 
     def status(self):
@@ -1009,45 +991,37 @@ class AutonomyController:
                         for service in mcp_config.config.get('services', []))):
             travel_option = identity_text(prompts.text('autonomy.travel.option'), self.chat.cfg) + '\n'
         presence = wake_context.presence_text(self, rows, stamp)
-        text = (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
-            + (f'{presence}\n' if presence else '') + f'{scheduled_reason}'
-            + prompts.text('autonomy.wake.header') + '\n'
-            f'{task_text}'
-            f'{life_text}'
-            f'{lab_context}\n'
-            + (f'{thought_text}\n' if thought_text else '') +
-            f'{previous_text}\n'
-            f'{earlier_text}'
-            f'{threads_text}'
-            f'{reads_text}'
-            f'{travel_option}'
-            + prompts.fill(prompts.text('autonomy.budget.line'), {
+        sections = {
+            'start': (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
+                      + (f'{presence}\n' if presence else '') + scheduled_reason
+                      + prompts.text('autonomy.wake.header') + '\n' + task_text),
+            'life': life_text,
+            'lab': lab_context + '\n',
+            'thoughts': thought_text + '\n' if thought_text else '',
+            'previous': previous_text + '\n',
+            'earlier': earlier_text,
+            'threads': threads_text,
+            'reads': reads_text,
+            'travel': travel_option,
+            'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
                 'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
                 'left': f'{remaining:.6f}', 'cap': self.daily_budget}) + '\n'
-            + f'{self.wake_count_text()}\n'
-            f'{missed_text}'
-            + (f'{approvals_text}\n' if approvals_text else '') +
-            prompts.text('autonomy.wake.rules'))
-        if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and reads_text:
-            text = text.replace(reads_text, '')
-        if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and earlier_text:
-            text = text.replace(earlier_text, '')
-        if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES:
-            if life_text:
-                text = text.replace(life_text, '')
-        if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES:
-            text = text.replace(lab_context,
-                'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.')
-            if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and travel_option:
-                text = text.replace(travel_option, '')
-            if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and thought_text:
-                text = text.replace(thought_text, '')
-            if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and threads_text:
-                text = text.replace(threads_text, '')
-            if len(text.encode('utf-8')) > MAX_CONTEXT_BYTES and previous_text:
-                # Last resort: the earlier activity is still readable through autonomy_history.
-                text = text.replace(previous_text,
-                                    'Last autonomous activity: use autonomy_history to read it.')
+                + self.wake_count_text() + '\n' + missed_text
+                + (f'{approvals_text}\n' if approvals_text else '') + prompts.text('autonomy.wake.rules')),
+        }
+        replacements = {
+            'reads': '', 'earlier': '', 'life': '',
+            'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
+            'travel': '', 'thoughts': '', 'threads': '',
+            'previous': 'Last autonomous activity: use autonomy_history to read it.\n',
+        }
+        text = ''.join(sections.values())
+        for section, replacement in replacements.items():
+            if len(text.encode('utf-8')) <= MAX_CONTEXT_BYTES:
+                break
+            if sections[section].strip():
+                sections[section] = replacement
+                text = ''.join(sections.values())
         return text
 
     def _missed_alarm_text(self):
@@ -1082,9 +1056,7 @@ class AutonomyController:
 
     def run(self):
         wake_reason = self.claimed_wake_reason
-        wake_kind = self.claimed_wake_kind
         self.claimed_wake_reason = None
-        self.claimed_wake_kind = None
         started_at = now()
         self.chat.last_tool_summaries = []
         self.chat.tool_stop_reason = ''
@@ -1101,11 +1073,10 @@ class AutonomyController:
         os.replace(temporary, self.active_path)
         old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
         delivery = ExitStack()
-        deferred = []
         grant = Decimal(0)
         budget_exhausted = False
         try:
-            deferred = delivery.enter_context(self.chat.background_turn(
+            delivery.enter_context(self.chat.background_turn(
                 started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
                 should_yield=self.should_yield, approval=self._capture_approval))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
@@ -1188,9 +1159,6 @@ class AutonomyController:
                 # Ticket 152: which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
-                deferred = [t for t in deferred if isinstance(t, str) and t.strip()]
-                if deferred:
-                    record['deferred_thought'] = '；'.join(deferred)[:500]
             finally:
                 delivery.close()
                 self.chat.autonomy_run_budget = old_run_budget
@@ -1416,7 +1384,6 @@ class GlanceController:
                'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
         before = Decimal(0)
         delivery = ExitStack()
-        deferred = []
         try:
             before = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
             metadata, observed, error = self._observe()
@@ -1439,7 +1406,7 @@ class GlanceController:
                 transient_image = None
             context = (identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg) + '\n' + window_context)
             context += ('\n' + prompts.text('autonomy.glance.note'))
-            deferred = delivery.enter_context(self.chat.background_turn(
+            delivery.enter_context(self.chat.background_turn(
                 'glance:' + started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
                 should_yield=self.should_yield, approval=not_asked, glance_steps=self.max_steps))
             self.hub.autonomy_busy = True
@@ -1488,9 +1455,6 @@ class GlanceController:
                 after = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
                 row['cost_cny'] = str(max(after - before, Decimal(0)))
                 self.invalidate_budget_cache()
-                deferred = [t for t in deferred if isinstance(t, str) and t.strip()]
-                if deferred:
-                    row['deferred_thought'] = '；'.join(deferred)[:500]
                 self.chat.store.replace(self.last_path, {'activity': {**row, 'result': glance_activity_outcome(row, self.chat.cfg)['result']}})
                 record_glance(self.chat.store, self.chat.cfg, row)
             finally:
