@@ -58,11 +58,9 @@ def _brain_memory(root: Path, role='fake'):
     """A real Memory attached to a fresh Brain database (the production write path)."""
     store = Store(root / 'data')
     db = store.root / role / 'brain.db'
-    db.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(db))
-    connection.executescript(veil_brain.SCHEMA)
-    brain_writer.ensure_schema(connection)
-    connection.close()
+    from veil.brain.storage.brain_authority_init import initialize
+
+    initialize(db)
     provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                 'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
     settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
@@ -327,7 +325,7 @@ class TestVectorRetryGuards(unittest.TestCase):
         brain_writer.create_memory(self.connection, {'id': 'mem-vec-1', 'body': 'old body'},
                                    embedder=lambda _text: [0.5] * 1024)
         self.connection.execute("UPDATE memories SET vector_state='pending' WHERE id='mem-vec-1'")
-        self.connection.commit()
+        brain_writer.refresh_digest(self.connection)
 
     def test_retry_never_indexes_a_rewritten_body(self):
         def embedder(_body):

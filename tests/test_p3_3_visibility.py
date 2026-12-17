@@ -195,7 +195,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 "VALUES('r-approve',?,'duplicate','pending',?)",
                 (approved_id, json.dumps({'request_id': 'r-approve', 'memory_id': approved_id,
                                           'reason': 'duplicate', 'status': 'pending'})))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
@@ -238,7 +238,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 (memory_id, json.dumps({'request_id': 'r-pending', 'memory_id': memory_id,
                                         'title': 'pending approval', 'reason': 'reason',
                                         'status': 'pending'})))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
