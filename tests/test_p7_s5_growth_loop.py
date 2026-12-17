@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.brain.storage import brain_events, brain_writer, veil_brain
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -309,9 +310,10 @@ class P7S5GrowthLoopTestBase(unittest.TestCase):
             path = files.workspace / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
-        native_memory = SimpleNamespace(cfg=cfg, store=store, budget=budget)
-        tools = ToolSet(files, NativeMemoryTools(native_memory))
-        chat = Chat(cfg, store, budget, model, tools=tools,
+        memory = Memory(cfg, store, budget, model)
+        self.addCleanup(memory.__exit__, None, None, None)
+        tools = ToolSet(files, NativeMemoryTools(memory))
+        chat = Chat(cfg, store, budget, model, memory=memory, tools=tools,
                     approval=lambda *_args, **_kwargs: False,
                     output=lambda *_args, **_kwargs: None)
         return chat, store, worker

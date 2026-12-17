@@ -172,10 +172,10 @@
     var source = document.createElement('span');
     source.textContent = ({ lan: '你确认的', evidence: '有来源可查', peter: '他自己的理解（未确认）' })[item.source] || '';
     if (item.sources && item.sources.length) source.title = '来源：' + item.sources.join('、');
-    if (item.stale_ref || item.evidence_degraded) {
+    if (item.stale_ref) {
       var staleTag = document.createElement('span');
       staleTag.className = 'muted';
-      staleTag.textContent = item.evidence_degraded ? ' · 证据失效已降级' : ' · 部分引用失效';
+      staleTag.textContent = ' · 部分引用失效';
       if (item.missing_refs && item.missing_refs.length) staleTag.title = '失效引用：' + item.missing_refs.join(', ');
       source.append(staleTag);
     }
@@ -202,7 +202,7 @@
         }
       };
       meta.append(confirmBtn);
-    } else if (item.status === 'confirmed' && (item.evidence_degraded || item.stale_ref)) {
+    } else if (item.status === 'confirmed' && item.stale_ref) {
       var warning = document.createElement('small');
       warning.className = 'muted';
       warning.textContent = '原引用已失效或不完整，不能直接重新确认。请核对内容，更新正文后保存。';

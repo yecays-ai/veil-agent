@@ -16,8 +16,6 @@ test('memory library sends panel_edit changes, keeps drafts and archives through
   assert.match(brain, /body_exact/);
   assert.match(brain, /drafts\.get\(item\.memory_id\)/);
   assert.match(brain, /\/api\/memory\/archive'/);
-  assert.match(brain, /seq !== state\.listSeq/);
-  assert.match(brain, /seq !== state\.detailSeq/);
   assert.match(brain, /seq !== detailSeq/);
 });
 
@@ -56,8 +54,6 @@ test('a new avatar is written before the old format file is deleted', () => {
 test('draft, request-sequence and form-state races stay fixed', () => {
   assert.match(brain, /submittedDraft/);
   assert.match(brain, /drafts\.get\(item\.memory_id\) === submittedDraft/);
-  assert.match(brain, /listSeq/);
-  assert.match(brain, /detailSeq/);
   assert.match(brain, /eventsRenderSeq/);
   assert.match(brain, /recallRenderSeq/);
   assert.match(brain, /renderSeq !== eventsRenderSeq/);

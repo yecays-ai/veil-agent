@@ -109,7 +109,7 @@ class PinnedTests(Base):
         row = self._row(mid)
         self.assertEqual(row['pinned'], 1)
         self.assertEqual(row['importance'], 10)
-        self.assertEqual(len(self.memory.state['entries']), 1)
+        self.assertEqual(self._count(), 1)
 
     def test_pinned_is_capped_at_pinned_limit(self):
         for i in range(PINNED_LIMIT):
@@ -141,7 +141,6 @@ class PinnedTests(Base):
 
     def test_trace_cannot_pin_during_autonomous_activity(self):
         self.write('plain')
-        self.memory.state['entries']['plain'] = {'title': 'T plain', 'time': 'x', 'signature': None, 'hidden': False, 'text': 'body plain'}
         self.tools.set_autonomy(True)
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
@@ -150,7 +149,6 @@ class PinnedTests(Base):
 
     def test_trace_pin_needs_a_reason(self):
         self.write('plain')
-        self.memory.state['entries']['plain'] = {'title': 'T plain', 'time': 'x', 'signature': None, 'hidden': False, 'text': 'body plain'}
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1})
         self.assertEqual(state, '被拒绝')
         self.assertIn('edit_reason', result)
@@ -165,8 +163,6 @@ class PinnedTests(Base):
         for i in range(PINNED_LIMIT):
             self.write(f'p{i}', folder='permanent', pinned=True)
         self.write('plain')
-        self.memory.state['entries']['plain'] = {'title': 'T plain', 'time': 'x', 'signature': None, 'hidden': False, 'text': 'body plain'}
-        self.memory.state['entries']['p0'] = {'title': 'T p0', 'time': 'x', 'signature': None, 'hidden': False, 'text': 'body p0'}
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'plain', 'pinned': 1, 'edit_reason': 'why'})
         self.assertEqual(state, '被拒绝')
         self.assertIn(str(PINNED_LIMIT), result)

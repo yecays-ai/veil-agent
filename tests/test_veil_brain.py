@@ -66,6 +66,53 @@ class VeilBrainTests(unittest.TestCase):
             conn.close()
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
+    def test_small_write_only_updates_its_table_and_check_keeps_other_baselines(self):
+        from contextlib import closing
+
+        with closing(brain_writer.connect_write(self.db)) as db:
+            sql = []
+            db.set_trace_callback(sql.append)
+            brain_writer.save_delete_request(db, {
+                'request_id': 'r1', 'memory_id': 'm1', 'status': 'pending'})
+        scans = [line for line in sql if line.startswith('SELECT * FROM ')]
+        self.assertEqual(len(scans), 2)  # trusted snapshot before, replacement after
+        self.assertTrue(all(sql.startswith('SELECT * FROM delete_requests ') for sql in scans))
+        self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE memories SET body='out-of-band' WHERE id='m1'")
+            db.commit()
+        with closing(brain_writer.connect_write(self.db)) as db:
+            brain_writer.save_delete_request(db, {
+                'request_id': 'r1', 'memory_id': 'm1', 'status': 'rejected'})
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+
+    def test_tamper_in_touched_table_is_not_blessed_by_normal_write(self):
+        from contextlib import closing
+
+        with closing(brain_writer.connect_write(self.db)) as db:
+            brain_writer.save_delete_request(db, {
+                'request_id': 'r1', 'memory_id': 'm1', 'status': 'pending'})
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE delete_requests SET reason='out-of-band' WHERE request_id='r1'")
+            db.commit()
+        with closing(brain_writer.connect_write(self.db)) as db:
+            with self.assertRaises(sqlite3.DatabaseError):
+                brain_writer.save_delete_request(db, {
+                    'request_id': 'r2', 'memory_id': 'm1', 'status': 'pending'})
+            self.assertIsNone(db.execute("SELECT 1 FROM delete_requests WHERE request_id='r2'").fetchone())
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+
+    def test_legacy_digest_must_verify_before_upgrade(self):
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE memories SET body='out-of-band' WHERE id='m1'")
+            db.commit()
+        with self.assertRaises(sqlite3.DatabaseError):
+            brain_writer.connect_write(self.db)
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+
     def test_inspect_renders_memory_and_list(self):
         self.assertIn('First', veil_brain.inspect(self.db, 'm1'))
         self.assertIn('m1', veil_brain.inspect(self.db))

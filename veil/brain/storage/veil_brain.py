@@ -32,7 +32,7 @@ def _unquote(value):
 
 def parse_frontmatter(raw):
     """Read YAML frontmatter stored in Brain's raw Markdown / version history."""
-    lines = raw.splitlines()
+    lines = raw.splitlines(keepends=True)
     if not lines or lines[0].strip() != '---':
         return {}, raw
     end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
@@ -58,7 +58,7 @@ def parse_frontmatter(raw):
             meta[name] = [_unquote(item) for item in value[1:-1].split(',') if item.strip()]
         elif isinstance(value, str):
             meta[name] = _unquote(value)
-    return meta, '\n'.join(lines[end + 1:])
+    return meta, ''.join(lines[end + 1:])
 
 
 def sha256_text(text):
@@ -115,22 +115,36 @@ CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, sta
 """
 
 
-def canonical_digest(connection):
-    """Deterministic fingerprint of every stored row; used by import and by check."""
-    parts = []
-    for table in ('memories', 'versions', 'sidecar_events', 'sidecar_state', 'relations',
-                  'sources', 'quotes', 'vectors', 'events', 'event_sources', 'event_stages',
-                  'event_ledger', 'event_ledger_imports', 'event_state', 'tombstones',
-                  'delete_requests', 'experience_recoveries'):
-        columns = [row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)]
-        if not columns:
-            continue
-        rows = [tuple(row) for row in connection.execute(
-            'SELECT * FROM %s ORDER BY %s' % (table, ', '.join(columns))).fetchall()]
-        parts.append([table, columns, rows])
-    blob = json.dumps(parts, ensure_ascii=False, default=_json_default,
+DIGEST_TABLES = ('memories', 'versions', 'sidecar_events', 'sidecar_state', 'relations',
+                 'sources', 'quotes', 'vectors', 'events', 'event_sources', 'event_stages',
+                 'event_ledger', 'event_ledger_imports', 'event_state', 'tombstones',
+                 'delete_requests', 'experience_recoveries')
+
+
+def _digest_rows(connection, table):
+    columns = [row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)]
+    if not columns:
+        return None
+    rows = [tuple(row) for row in connection.execute(
+        'SELECT * FROM %s ORDER BY %s' % (table, ', '.join(columns)))]
+    return [table, columns, rows]
+
+
+def _fingerprint(value):
+    blob = json.dumps(value, ensure_ascii=False, default=_json_default,
                       separators=(',', ':')).encode('utf-8')
     return sha256_bytes(blob)
+
+
+def canonical_digest(connection):
+    """Legacy single fingerprint, checked before migrating its trusted baseline."""
+    return _fingerprint([row for table in DIGEST_TABLES
+                         if (row := _digest_rows(connection, table)) is not None])
+
+
+def table_fingerprints(connection, tables=DIGEST_TABLES):
+    """Independent fingerprints let a small transaction update only its changed tables."""
+    return {table: _fingerprint(_digest_rows(connection, table)) for table in tables}
 
 
 def _json_default(value):
@@ -142,7 +156,9 @@ def _json_default(value):
 def check_db(db_path):
     """Open a Brain db anywhere and re-verify internal integrity and the stored digest."""
     db_path = Path(db_path)
-    connection = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    from veil.brain.storage.brain_read import connect_readonly
+
+    connection = connect_readonly(db_path)
     try:
         integrity = connection.execute('PRAGMA integrity_check').fetchone()[0]
         schema = connection.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
@@ -151,7 +167,9 @@ def check_db(db_path):
                   for table in ('memories', 'versions', 'sidecar_events', 'sidecar_state',
                                 'vectors', 'events', 'event_sources')}
         dims = dict(connection.execute('SELECT dim, COUNT(*) FROM vectors GROUP BY dim'))
-        actual = canonical_digest(connection)
+        recorded = digest[0] if digest else None
+        actual = (json.dumps(table_fingerprints(connection), sort_keys=True)
+                  if recorded and recorded.startswith('{') else canonical_digest(connection))
     finally:
         connection.close()
     stored = digest[0] if digest else None
@@ -160,7 +178,9 @@ def check_db(db_path):
 
 
 def inspect(db_path, memory_id=None, limit=10):
-    connection = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    from veil.brain.storage.brain_read import connect_readonly
+
+    connection = connect_readonly(db_path)
     connection.row_factory = sqlite3.Row
     try:
         if memory_id:

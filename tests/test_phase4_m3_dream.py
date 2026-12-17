@@ -19,7 +19,6 @@ from veil.brain.event_memory import CLOSED_FINISHED, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.storage.brain_events import append_ledger
 from veil.core.veil_agent import Budget, Character, Chat, RequestNotSent, Store
 from tests.test_learned_context import add_note
 
@@ -50,11 +49,10 @@ def _make_env(tmp_dir, *, now_ref=None):
 
 def _record_user_evidence(cons, event_id, message_id, text):
     # Synthetic input only. A real hold stores the same payload via the existing ledger route.
-    with closing(sqlite3.connect(cons._db_path())) as conn, conn:
-        append_ledger(conn, 'stage-evidence', {
-            'event_id': event_id, 'kind': 'chat', 'role': 'user',
-            'message_id': message_id, 'text': text,
-        })
+    cons.memory.event_memory().append_ledger('stage-evidence', {
+        'event_id': event_id, 'kind': 'chat', 'role': 'user',
+        'message_id': message_id, 'text': text,
+    })
 
 
 class Phase4M3DreamTests(unittest.TestCase):
@@ -107,16 +105,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                 self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
                                     and note in m['content'] for m in model.calls[0]))
 
-    def test_ending_evidence_excludes_non_assertions(self):
-        from veil.brain.consolidation_state import ending_quote
-
-        for text in ('我以为审计已经完成了', '如果审计已经完成了', '听说审计已经完成了',
-                     '审计还没有完成', '审计已经完成了吗？', '审计已经完成了第一步',
-                     'The issue is not resolved', 'The issue is settled?',
-                     'The issue remains in progress.'):
-            self.assertFalse(ending_quote(text), text)
-        self.assertTrue(ending_quote('审计已经彻底完成了。'))
-
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
@@ -143,7 +131,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             cons._apply_event_ops({'event_closures': [
                 {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
                 {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
-                 'evidence_ref': 'chat:garden-progress',
+                 'evidence_ref': 'chat:not-a-source-of-this-event',
                  'evidence_quote': 'The garden plan remains in progress.'},
                 {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
                  'evidence_ref': 'chat:garden-progress',
@@ -548,7 +536,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             new_mid = native.events.events()[new_eid]['memory_id']
 
             stage, = native.events.stages(new_eid)
-            store.append(native.events.stages_path,
+            native.events._save_event_row('event-stages',
                          {**stage, 'stage_id': 's-recovered-old', 'state': 'superseded'})
 
             # Pre-fill growth with one Lan-authored line + one Peter-authored line.
@@ -696,7 +684,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             mid = native.events.events()[eid]['memory_id']
 
             ref = 'router-finished'
-            quote = 'The router issue is completely settled.'
+            quote = 'We got the router working yesterday, so I took it off the list.'
 
             def close_model(messages, **kwargs):
                 payload = json.loads(messages[-1]['content'])
@@ -762,7 +750,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn('fixed the old router DNS issue', tl_res)
 
             # A pending stage recovered after an interruption is still a new development.
-            memory.store.append(native.events.stages_path, {
+            native.events._save_event_row('event-stages', {
                 'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
                 'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.',
                 'event_row': ev,

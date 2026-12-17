@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext
-from veil.brain.storage import brain_authority_init, brain_backup
 from veil.core.agent_types import UserError
 from veil.paths import atomic_write_bytes
 
@@ -67,18 +66,6 @@ lc.save_section('facts', 'crashed write')
         self.assertEqual(reader.read()['facts']['text'], 'before')
         self.assertEqual(self.lc.versions.read_bytes(), versions_before)
 
-    def test_bundle_recovers_pending_learned_context_before_snapshot(self):
-        self.lc.save_section('facts', 'before')
-        body_before = self.lc.path.read_bytes()
-        versions_before = self.lc.versions.read_bytes()
-        brain_authority_init.initialize(self.lc.root / 'brain.db')
-        proc = subprocess.run([sys.executable, '-c', self.crash_code(), str(self.root)],
-                              capture_output=True, timeout=15)
-        self.assertEqual(proc.returncode, 17, proc.stderr)
-        bundle = self.root / 'bundle'
-        brain_backup.backup_bundle(self.lc.root, bundle)
-        self.assertEqual((bundle / self.lc.path.name).read_bytes(), body_before)
-        self.assertEqual((bundle / self.lc.versions.name).read_bytes(), versions_before)
 
     def test_old_committed_marker_is_not_mistaken_for_new_save(self):
         self.lc.save_section('facts', 'before')

@@ -319,8 +319,6 @@ class ToolTurn:
         self.context.fit_old_tool_results(self.offered)
         self.context.fit_history(self.offered)
         self.sync_trim_note()
-        from veil.brain.recall.recall_budget import reading_tools, refresh_delivery
-        refresh_delivery(chat.memory, self.context, reading_tools(self.offered, chat.tool_aliases))
         estimated_input_tokens = self.context.request_size(self.offered)
         if self.offered and self.run_cap is not None and chat.autonomy_run_id:
             room = self.run_cap - chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id)

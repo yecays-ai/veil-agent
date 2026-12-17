@@ -964,8 +964,6 @@ class Chat(MessageDelivery):
         removed = self.store.remove_records(self.path, indexes)
         self.history, self.rounds = self.recent()
         # Keep the learned-context evidence cache honest after edits.
-        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
-            self.profile.invalidate_evidence_cache()
         if any(row.get('role') == 'user' for row in removed):
             reverify = getattr(getattr(self, 'profile', None), 'reverify_relationship_evidence', None)
             if callable(reverify):
@@ -985,8 +983,6 @@ class Chat(MessageDelivery):
         self.store.update_record(self.path, index, {'content': content.strip()})
         self.history, self.rounds = self.recent()
         # Keep the learned-context evidence cache honest after edits.
-        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
-            self.profile.invalidate_evidence_cache()
         return {**row, 'content': content.strip()}
 
     def favorite_message(self, message_id, favorite):
@@ -1037,8 +1033,6 @@ class Chat(MessageDelivery):
         })
         self.history, self.rounds = self.recent()
         # Keep the learned-context evidence cache honest after edits.
-        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
-            self.profile.invalidate_evidence_cache()
         return row
 
     def recall_context(self):

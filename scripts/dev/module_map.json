@@ -42,10 +42,7 @@
         "brain_authority_init",
         "brain_events",
         "brain_read",
-        "brain_store",
         "brain_migrate",
-        "brain_backup",
-        "brain_export",
         "event_migration",
         "tag_governance"
       ],

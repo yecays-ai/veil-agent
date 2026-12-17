@@ -195,7 +195,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 "VALUES('r-approve',?,'duplicate','pending',?)",
                 (approved_id, json.dumps({'request_id': 'r-approve', 'memory_id': approved_id,
                                           'reason': 'duplicate', 'status': 'pending'})))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
@@ -210,7 +210,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 lambda prompt: prompts.append(prompt) or ('n' if rejected_id in prompt else 'y'))
             self.assertTrue(any(rejected_id in prompt for prompt in prompts), notes)
             self.assertTrue(any(approved_id in prompt for prompt in prompts), notes)
-            rows = {row['request_id']: row for row in memory.store.read('fake/delete-requests.jsonl')}
+            rows = {row['request_id']: row for row in memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])}
             self.assertEqual(rows['r-reject']['status'], 'rejected')
             self.assertEqual(rows['r-approve']['status'], 'approved')
             # Rejected request must leave the memory visible and recall-eligible again.
@@ -238,7 +238,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 (memory_id, json.dumps({'request_id': 'r-pending', 'memory_id': memory_id,
                                         'title': 'pending approval', 'reason': 'reason',
                                         'status': 'pending'})))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
         finally:
             connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,

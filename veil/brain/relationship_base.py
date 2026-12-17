@@ -54,16 +54,9 @@ def _note_line(line):
     return _normal(_NOTE_MARKER.sub('', str(line).strip(), count=1))
 
 
-def _effective_status(item):
-    eff = item.get('effective_status') or item.get('status')
-    if item.get('evidence_degraded'):
-        return 'uncertain'
-    return eff
-
-
 def _line(item):
     text = _normal(item.get('text'))
-    if _effective_status(item) == 'uncertain':
+    if item.get('status') == 'uncertain':
         return _UNCERTAIN_PREFIX + text
     return text
 
@@ -73,19 +66,15 @@ def _order(items):
     ordered.sort(key=lambda item: str(item.get('updated_at') or ''), reverse=True)
     ordered.sort(key=lambda item: (
         0 if item.get('locked') else 1,
-        _STATUS_RANK.get(_effective_status(item), 9),
+        _STATUS_RANK.get(item.get('status'), 9),
         -_SOURCE_RANK.get(semantic_role(item.get('source')), 0),
     ))
     return ordered
 
 
-def select(items, *, notes='', conflict_texts=(), max_chars=DEFAULT_MAX_CHARS, max_items=8):
+def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS, max_items=8):
     """Select whole, current items in priority order and report omissions by reason."""
-    from veil.brain.learned_evidence import _matches_governed_claim
-
     notes_lines = {_note_line(line) for line in str(notes or '').splitlines() if line.strip()}
-    cross_section_conflicts = [line for line in sorted(notes_lines) if any(
-        _matches_governed_claim(line, text) for text in conflict_texts)]
     kept = []
     seen_text = set()
     dropped = []
@@ -135,11 +124,10 @@ def select(items, *, notes='', conflict_texts=(), max_chars=DEFAULT_MAX_CHARS, m
             note(item_id, 'space')
             continue
         kept.append({
-            'id': item_id, 'status': _effective_status(item), 'stored_status': status,
+            'id': item_id, 'status': status,
             'source': item.get('source'), 'locked': bool(item.get('locked')),
             'stale_ref': bool(item.get('stale_ref')),
-            'evidence_degraded': bool(item.get('evidence_degraded')),
-            'compressed': False, 'chars': len(line), 'line': line,
+            'chars': len(line), 'line': line,
         })
         seen_text.add(text)
         used += cost
@@ -154,8 +142,6 @@ def select(items, *, notes='', conflict_texts=(), max_chars=DEFAULT_MAX_CHARS, m
         'active_count': len(active_ids),
         'active_items': active_ids,
         'selected_count': len(kept),
-        'compressed_items': [],
-        'cross_section_conflicts': cross_section_conflicts,
         'chars': used,
         'degraded': bool(budget_reasons),
         'reason': reason,
@@ -173,7 +159,7 @@ def build(profile, profile_cfg=None, *, projection=None):
         conflicts = projection['cross_section_conflicts']
     else:
         items = profile.relationship_items() if hasattr(profile, 'relationship_items') else []
-        notes = profile.notes_text() if hasattr(profile, 'notes_text') else ''
+        notes = ''
         conflicts = []
     chosen = select(items, notes=notes, max_chars=options['max_chars'] if options['enabled'] else 0,
                     max_items=options['max_items'])

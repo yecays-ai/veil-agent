@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.brain.storage import brain_store
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
 
@@ -37,56 +36,16 @@ class BrainStoreTests(unittest.TestCase):
         brain_writer.ensure_schema(connection)
         connection.close()
         self.base = FakeStore(self.root)
-        self.store = brain_store.BrainStore(self.base, 'fake', self.db)
+        self.store = self.base
 
-    def test_versions_round_trip(self):
-        self.store.append('fake/memory-versions.jsonl', {
-            'memory_id': 'm1', 'fields': ['content'], 'operation_reason': 'edit',
-            'why_remembered': '', 'old_content': 'old'})
-        rows = self.store.read('fake/memory-versions.jsonl')
-        self.assertEqual(rows[0]['old_content'], 'old')
-        self.assertEqual(rows[0]['fields'], ['content'])
-        self.assertEqual(self.base.appended, [])
-
-    def test_event_ledgers_round_trip(self):
-        event = {'event_id': 'V01', 'memory_id': 'V01', 'title': 'T', 'story': 'full',
-                 'sources': [{'memory_id': 'm1'}], 'approved': True}
-        self.store.append('fake/events.jsonl', event)
-        self.store.append('fake/event-stages.jsonl',
-                          {'stage_id': 'S1', 'event_id': 'V01', 'text': 'stage', 'facts': ['f'],
-                           'event_row': {'kept': True}})
-        events = self.store.read('fake/events.jsonl')
-        stages = self.store.read('fake/event-stages.jsonl')
-        self.assertEqual(events[0]['story'], 'full')
-        self.assertEqual(stages[0]['text'], 'stage')
-        self.assertEqual(stages[0]['facts'], ['f'])
-        self.assertEqual(stages[0]['event_row'], {'kept': True})
-        self.assertEqual(self.base.appended, [])
-
-    def test_projection_duplicates_keep_order(self):
-        rows = [
-            {'stage_id': 'S1', 'event_id': 'E1', 'memory_id': 'A'},
-            {'stage_id': 'S1', 'event_id': 'E1', 'memory_id': 'B'},
-            {'stage_id': 'S1', 'event_id': 'E1', 'memory_id': 'A'},
-        ]
-        for row in rows:
-            self.store.append('fake/event-projections.jsonl', row)
-        self.assertEqual(self.store.read('fake/event-projections.jsonl'), rows)
-        self.assertEqual(self.base.appended, [])
-
-    def test_delete_requests_are_durable_in_brain(self):
-        self.store.append('fake/delete-requests.jsonl', {
-            'request_id': 'r1', 'memory_id': 'm1', 'reason': 'test', 'status': 'pending',
-            'created_at': 'now'})
-        rows = self.store.read('fake/delete-requests.jsonl')
-        self.assertEqual(rows[0]['request_id'], 'r1')
-        self.assertEqual(self.base.appended, [])
+    def save_sidecar(self, row):
+        from contextlib import closing
+        with closing(sqlite3.connect(self.db)) as connection:
+            brain_writer.save_sidecar(connection, row)
 
     def test_sidecar_link_and_lock_are_folded(self):
-        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': 'm1', 'kind': 'link', 'to': 'm2'})
-        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': 'm1', 'kind': 'locked'})
-        rows = self.store.read('fake/memory-sidecar.jsonl')
-        self.assertEqual(len(rows), 2)
+        self.save_sidecar( {'memory_id': 'm1', 'kind': 'link', 'to': 'm2'})
+        self.save_sidecar( {'memory_id': 'm1', 'kind': 'locked'})
         connection = sqlite3.connect(self.db)
         try:
             links, locked = connection.execute(
@@ -95,6 +54,13 @@ class BrainStoreTests(unittest.TestCase):
             connection.close()
         self.assertEqual(json.loads(links), ['m2'])
         self.assertEqual(locked, 1)
+        from veil.brain.memory_sidecar import Sidecar
+        sidecar = Sidecar(self.store, 'fake', lambda: 't')
+        self.assertTrue(sidecar.locked('m1'))
+        self.save_sidecar({'memory_id': 'm1', 'kind': 'unlink', 'to': 'm2'})
+        self.save_sidecar({'memory_id': 'm1', 'kind': 'unlocked'})
+        self.assertEqual(sidecar.get('m1')['links'], [])
+        self.assertFalse(sidecar.locked('m1'))
 
     def state(self, memory_id):
         connection = sqlite3.connect(self.db)
@@ -107,12 +73,12 @@ class BrainStoreTests(unittest.TestCase):
 
     def test_lan_edit_and_sources_reach_the_sidecar_state(self):
         memory_id = 'm1'
-        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id, 'kind': 'lan_edit',
+        self.save_sidecar( {'memory_id': memory_id, 'kind': 'lan_edit',
                                                         'time': '2026-10-01T10:00:00'})
-        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id,
+        self.save_sidecar( {'memory_id': memory_id,
                                                         'kind': 'peter_after_lan',
                                                         'time': '2026-10-02T10:00:00'})
-        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id, 'kind': 'source',
+        self.save_sidecar( {'memory_id': memory_id, 'kind': 'source',
                                                         'via': 'hold', 'time': '2026-10-03T10:00:00'})
         lan_edited, peter_after_lan, _merged, sources = self.state(memory_id)
         self.assertEqual('2026-10-01T10:00:00', lan_edited)
@@ -128,7 +94,7 @@ class BrainStoreTests(unittest.TestCase):
             connection.commit()
         finally:
             connection.close()
-        self.store.append('fake/memory-sidecar.jsonl', {'memory_id': memory_id, 'kind': 'unarchived'})
+        self.save_sidecar( {'memory_id': memory_id, 'kind': 'unarchived'})
         self.assertIsNone(self.state(memory_id)[2])
 
     def test_a_legacy_merge_event_is_still_folded(self):
@@ -138,10 +104,42 @@ class BrainStoreTests(unittest.TestCase):
         try:
             connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,raw_json) '
                                'VALUES(?,?,?,?)', ('a', 'merged', 't', raw))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
+            from veil.brain.storage.brain_migrate import reconcile_sidecar_state
+            reconcile_sidecar_state(connection)
         finally:
             connection.close()
         self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').all()['a']['merged_into'])
+
+
+    def test_sidecar_migration_never_rebases_unrelated_tampering(self):
+        from contextlib import closing
+        from veil.brain.storage.brain_migrate import reconcile_sidecar_state
+
+        with closing(sqlite3.connect(self.db)) as connection:
+            memory = brain_writer.create_memory(connection, {'body': 'original'})['memory_id']
+            connection.execute(
+                "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
+                ('a', 'link', 't', json.dumps({'to': 'b'})))
+            brain_writer.refresh_digest(connection)
+            original = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0]
+            connection.execute("UPDATE memories SET body='changed outside Brain' WHERE id=?", (memory,))
+            connection.commit()
+            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+            reconcile_sidecar_state(connection)
+            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+            self.assertEqual(connection.execute(
+                "SELECT value FROM meta WHERE key='digest'").fetchone()[0], original)
+            connection.execute("DELETE FROM meta WHERE key='p7_sidecar_state_v1'")
+            connection.execute(
+                "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
+                ('a', 'merged', 't', json.dumps({'merged_into': 'b'})))
+            connection.commit()
+            with self.assertRaises(sqlite3.DatabaseError):
+                reconcile_sidecar_state(connection)
+            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM sidecar_state WHERE memory_id='a'").fetchone())
 
 
 if __name__ == '__main__':

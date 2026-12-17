@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from veil.brain.storage.brain_authority_init import initialize
 from veil.brain.memory_agent import Memory
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_native import NativeMemoryTools
@@ -33,9 +33,8 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         self.store = Store(self.temp.name + '/data')
         self.db = self.store.root / 'fake' / 'brain.db'
         self.db.parent.mkdir(parents=True)
+        initialize(self.db)
         connection = sqlite3.connect(str(self.db))
-        connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
         self.target = brain_writer.create_memory(connection, {'body': 'target', 'title': 'T'},
                                                  embedder=lambda _: [0.5] * 1024)['memory_id']
         connection.close()
@@ -90,7 +89,7 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         detail = events.detail(event_id)
         self.assertTrue(detail and detail.get('story'))
         memory_id = rows[event_id]['memory_id']
-        self.assertIn(memory_id, self.memory.state['entries'])
+        self.assertIn(memory_id, self.memory.command('/memory'))
         connection = sqlite3.connect(str(self.db))
         try:
             quote = connection.execute(

@@ -137,6 +137,58 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"KEEP=existing\n")
         self.assertEqual(list(self.target.iterdir()), [existing])
 
+    def test_older_cold_restore_keeps_sqlite_hard_delete(self):
+        from contextlib import closing
+        import sqlite3
+
+        from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+        from veil.brain.recall.brain_retrieval import search_rows
+        from veil.brain.storage.brain_writer import hard_delete
+
+        backup_without_db = self._create()
+        role = self.source / "data" / "fixture"
+        path = role / "brain.db"
+        with closing(_init_db(path)) as db:
+            _seed_memory(db, "mem-backup-001", "amberfrog private memory")
+            _seed_event(db, "evt-backup-001", "mem-backup-001", "amberfrog private story")
+            _seed_memory(db, "control", "pineapple control memory")
+        backup = self._create()
+        with closing(sqlite3.connect(path)) as db:
+            hard_delete(db, "mem-backup-001", "privacy deletion after T0")
+            marker = db.execute("SELECT * FROM tombstones").fetchone()
+            self.assertIsNone(db.execute("SELECT 1 FROM events WHERE event_id='evt-backup-001'").fetchone())
+
+        before = path.read_bytes()
+        legacy = role / "events.jsonl"
+        legacy.write_text(json.dumps({"event_id": "evt-backup-001", "memory_id": "mem-backup-001",
+                                      "story": "amberfrog private story"}) + "\n", encoding="utf-8")
+        mixed_backup = self._create()
+        legacy.unlink()
+        confirm = mock.Mock(return_value="RESTORE")
+        with self.assertRaisesRegex(backup_restore.BackupError, "恢复可能让已删内容重现"):
+            backup_restore.restore_backup(mixed_backup, self.target, desktop_dir=None)
+        self.assertFalse((self.target / "data" / "fixture" / "events.jsonl").exists())
+        with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
+            backup_restore.restore_backup(backup_without_db, self.source, replace=True,
+                                          confirm=confirm, desktop_dir=None)
+        confirm.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+
+        backup_restore.restore_backup(backup, self.source, replace=True,
+                                      confirm=lambda _: "RESTORE", desktop_dir=None)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT id FROM memories").fetchall(), [("control",)])
+            self.assertEqual(db.execute("SELECT * FROM tombstones").fetchall(), [marker])
+            self.assertIsNone(db.execute("SELECT 1 FROM events WHERE event_id='evt-backup-001'").fetchone())
+            for table in ("versions", "vectors", "relations", "sources", "quotes"):
+                self.assertEqual(db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE memory_id=?", ("mem-backup-001",)
+                ).fetchone()[0], 0)
+        self.assertFalse(search_rows(path, "amberfrog")[0])
+        self.assertTrue(search_rows(path, "pineapple")[0])
+        self.assertFalse((role / "memory-versions.jsonl").exists())
+        self.assertFalse((role / "events.jsonl").exists())
+
     def test_explicit_replace_preserves_safety_copy_before_restore(self):
         backup = self._create()
         self.target.mkdir()
@@ -463,6 +515,7 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         self.assertTrue((copy / "note.md").exists() and (self.source / "data" / "stray.tmp").exists())
 
     def test_restore_backup_enforces_legacy_feedback_purge_tombstones(self):
+        backup_without_feedback = self._create()
         fb_old = (
             json.dumps({"event_id": "fb-1", "role": "fixture", "event_type": "user_feedback", "note": "secret"}) + "\n"
             + json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
@@ -483,54 +536,23 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
             + tombstone_line,
             encoding="utf-8",
         )
+        feedback = self.target / "data" / "fixture" / "experience-feedback.jsonl"
+        before = feedback.read_bytes()
+        with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
+            backup_restore.restore_backup(backup_without_feedback, self.target, replace=True,
+                                          confirm=lambda _: "RESTORE", desktop_dir=None)
+        self.assertEqual(feedback.read_bytes(), before)
         notices = []
         backup_restore.restore_backup(
             backup, self.target, replace=True,
             confirm=lambda _: "RESTORE", desktop_dir=None, notice=notices.append,
         )
-        restored = (self.target / "data" / "fixture" / "experience-feedback.jsonl").read_text(encoding="utf-8")
+        restored = feedback.read_text(encoding="utf-8")
         self.assertNotIn("secret", restored)
         self.assertIn("fb-2", restored)
         self.assertIn("feedback_purged", restored)
         self.assertTrue(any("旧反馈" in msg for msg in notices))
 
-    def test_restore_bundle_dedups_and_enforces_legacy_feedback_tombstones(self):
-        import sqlite3
-        from veil.brain.storage import brain_backup, veil_brain
-
-        def _init_db(db_path):
-            conn = sqlite3.connect(db_path)
-            conn.executescript(veil_brain.SCHEMA)
-            conn.execute("INSERT OR REPLACE INTO meta VALUES('schema', '1')")
-            conn.execute("INSERT OR REPLACE INTO meta VALUES('digest', ?)", (veil_brain.canonical_digest(conn),))
-            conn.commit()
-            conn.close()
-
-        role_a = self.target.parent / "bundle_src_role"
-        role_a.mkdir(parents=True)
-        _init_db(role_a / "brain.db")
-        (role_a / "experience-feedback.jsonl").write_text(
-            json.dumps({"event_id": "fb-1", "idem_key": "k1", "event_type": "user_feedback", "note": "secret"}) + "\n"
-            + json.dumps({"event_id": "fb-2", "idem_key": "k2", "event_type": "user_feedback", "note": "keep"}) + "\n",
-            encoding="utf-8",
-        )
-        bundle = brain_backup.backup_bundle(role_a, self.backups / "bundles")["out_dir"]
-
-        role_b = self.target.parent / "bundle_dst_role"
-        role_b.mkdir(parents=True)
-        _init_db(role_b / "brain.db")
-        # Same k2 event formatted with different key order/whitespace + purge tombstone for fb-1.
-        (role_b / "experience-feedback.jsonl").write_text(
-            json.dumps({"note": "keep", "event_type": "user_feedback", "idem_key": "k2", "event_id": "fb-2"}, separators=(",", ":")) + "\n"
-            + json.dumps({"event_id": "purge-1", "event_type": "feedback_purged", "removed_event_id": "fb-1"}) + "\n",
-            encoding="utf-8",
-        )
-        brain_backup.restore_bundle(bundle, role_b)
-        lines = [json.loads(line) for line in (role_b / "experience-feedback.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-        k2_rows = [row for row in lines if row.get("idem_key") == "k2"]
-        self.assertEqual(len(k2_rows), 1)
-        self.assertFalse(any(row.get("event_id") == "fb-1" for row in lines))
-        self.assertTrue(any(row.get("event_type") == "feedback_purged" and row.get("removed_event_id") == "fb-1" for row in lines))
 
 
 if __name__ == "__main__":

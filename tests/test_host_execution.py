@@ -788,7 +788,8 @@ enabled = true
 
         approval = Mock(side_effect=AssertionError('no approval for new gifts'))
         budget = Budget(self.store)
-        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        native = NativeMemoryTools(SimpleNamespace(
+            cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
         chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
                     approval=approval, output=lambda *_: None)
         with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
@@ -970,7 +971,8 @@ enabled = true
 
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
         budget = Budget(self.store)
-        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        native = NativeMemoryTools(SimpleNamespace(
+            cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
         chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
                     approval=no_approval, output=lambda *_: None)
         reply = chat.send(f'Fix the failing test in {project}')
@@ -1085,7 +1087,8 @@ enabled = true
             return SimpleNamespace(content='I can still chat.', tool_calls=[], reasoning_content=''), 100, 20, 0
 
         budget = Budget(self.store)
-        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        native = NativeMemoryTools(SimpleNamespace(
+            cfg=self.cfg, store=self.store, budget=budget, event_memory=lambda _model: None))
         no_approval = Mock(side_effect=AssertionError('no approval in this owner task'))
         chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
                     approval=no_approval, output=lambda *_: None)

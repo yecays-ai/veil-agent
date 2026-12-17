@@ -947,7 +947,6 @@ function recallDetails(r){
       +(baseItems.length?`：${baseItems.join(', ')}（${base.chars||0} 字，${base.tokens||0} tokens）`:'')
       +(base.reason?`（${base.reason}）`:'');
   lines.push(`关系底色：${baseState}`);
-  if(n(base.compressed_items))lines.push(`关系底色保义压缩：${ids(base.compressed_items)}`);
   if(n(base.cross_section_conflicts))lines.push(`跨区冲突提示：${ids(base.cross_section_conflicts)}`);
   if(n(base.dropped))lines.push('关系底色未注入：'+base.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'));
   if(base.space_tokens!==null&&base.space_tokens!==undefined)lines.push(`本轮必需块之后剩 ${base.space_tokens} tokens 给记忆`);

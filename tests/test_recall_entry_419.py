@@ -94,14 +94,20 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
         sidecar = Sidecar(memory.store, 'peter', memory.budget.clock)
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)
-        memory.store.append('peter/events.jsonl', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
-                                                 'story': '', 'status': 'open',
-                                                 'first_at': '2026-10-01T20:00:00',
-                                                 'last_at': '2026-10-20T20:00:00'})
-        for index, key in enumerate(('s1', 's2', 's3', 's4'), 1):
-            memory.store.append('peter/event-stages.jsonl', {
-                'stage_id': f'st{index}', 'event_id': 'cat', 'at': f'2026-10-0{index}T20:00:00',
-                'text': self.rows[key]['content'], 'state': 'committed'})
+        from contextlib import closing
+        from veil.brain.storage import brain_events, brain_writer
+
+        with closing(brain_writer.connect_write(memory.brain_authority.db_path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            brain_events.upsert_event(db, {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
+                                         'story': '', 'status': 'open', 'first_at': '2026-10-01T20:00:00',
+                                         'last_at': '2026-10-20T20:00:00'}, commit=False, ensure=False)
+            for index, key in enumerate(('s1', 's2', 's3', 's4'), 1):
+                brain_events.upsert_stage(db, {
+                    'stage_id': f'st{index}', 'event_id': 'cat', 'at': f'2026-10-0{index}T20:00:00',
+                    'text': self.rows[key]['content'], 'state': 'committed',
+                }, index, commit=False, ensure=False)
+            brain_writer.apply_digest(db)
         # Only the middle stage is a search hit. The ending must arrive through the tool.
         memory.judge = None
         original_call = memory.call

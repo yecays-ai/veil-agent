@@ -1,4 +1,5 @@
 """Tests for P4 Brain APIs, P5 strictly read-only health engine, and expanded diagnostics."""
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -118,6 +119,76 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual('m1', lib['items'][0]['memory_id'])
         self.assertEqual(1, lib['items'][0]['version_count'])
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
+
+    def test_library_exact_id_ignores_search_page_and_keeps_real_source(self):
+        from veil.brain import brain_p4_api
+
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE memories SET title=?, bucket='archive' WHERE id='m1'", ('原文来源',))
+            conn.execute("UPDATE sidecar_state SET sources_json=? WHERE memory_id='m1'",
+                         (json.dumps([{'time': '2026-11-25', 'via': 'experience-rewrite'}]),))
+            conn.executemany(
+                "INSERT INTO memories(id, title, created, type, bucket, body) "
+                "VALUES(?, ?, '2026-11-26', 'memory', 'dynamic', 'contains m1')",
+                [(f'decoy-{i}', '原文来源') for i in range(32)],
+            )
+
+        def request(query):
+            self.req.path = '/api/memory/library?' + query
+            self.req.do_GET()
+            return self.req._send.call_args.args
+
+        with patch.object(brain_p4_api, 'memory_edit_revision', wraps=brain_p4_api.memory_edit_revision) as revision:
+            status, listed = request('q=m1&status=all&limit=1')
+            self.assertEqual(200, status)
+            self.assertEqual(33, listed['filtered'])
+            self.assertNotEqual('m1', listed['items'][0]['memory_id'])
+            self.assertEqual(1, revision.call_count)
+
+        queries = []
+        open_ro = brain_p4_api._ro_connect
+
+        def traced(path):
+            conn = open_ro(path)
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
+            status, exact = request('id=m1&q=decoy&offset=30')
+        self.assertEqual(200, status)
+        body_queries = [sql for sql in queries if 'SELECT m.id' in sql and 'm.body,' in sql]
+        self.assertEqual(1, len(body_queries))
+        self.assertIn("AND m.id='m1'", body_queries[0])
+        self.assertEqual('m1', exact['items'][0]['memory_id'])
+        self.assertTrue(exact['items'][0]['archived'])
+        self.assertEqual('experience', exact['items'][0]['source_channel'])
+        self.assertEqual(1, request('status=all&source=experience')[1]['filtered'])
+        self.assertEqual(404, request('id=missing')[0])
+
+    def test_state_transactions_match_growth_and_daily_details(self):
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.executemany(
+                "INSERT INTO write_journal(time, operation, memory_id, detail_json, status) "
+                "VALUES(?, 'state', 'm1', ?, ?)",
+                [('2026-11-26T09:00:00+08:00', '{"archived":true,"deleted":null}', 'saved'),
+                 ('2026-11-27T10:00:00+08:00', '{"archived":false}', 'saved'),
+                 ('2026-11-28T10:30:00+08:00', '{"locked":true}', 'saved'),
+                 ('2026-11-28T11:00:00+08:00', '{"deleted":true}', 'saved'),
+                 ('2026-11-28T11:30:00+08:00', '{"archived":true}', 'rolled_back')],
+            )
+        for day, expected in [(26, 'archived'), (27, 'restored'), (28, 'deleted')]:
+            date = f'2026-11-{day}'
+            self.req.path = '/api/brain/day-changes?date=' + date
+            self.req.do_GET()
+            status, result = self.req._send.call_args.args
+            self.assertEqual(200, status)
+            self.assertEqual([expected], [item['kind'] for item in result['changes']])
+        self.req.path = '/api/brain/growth?range=custom&from_date=2026-11-26&to_date=2026-11-28'
+        self.req.do_GET()
+        status, growth = self.req._send.call_args.args
+        self.assertEqual(200, status)
+        self.assertEqual([1, 1, 1], [growth['summary']['actual_' + key]
+                                     for key in ('archived', 'restored', 'deleted')])
 
     def test_health_scan_is_strictly_read_only_and_exports_sanitized_report(self):
         self.req._post_brain_health_scan({})

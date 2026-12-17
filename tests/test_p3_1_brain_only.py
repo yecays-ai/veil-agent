@@ -4,8 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from veil.brain.storage.brain_authority_init import initialize
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -28,10 +27,7 @@ class BrainOnlyTests(unittest.TestCase):
         self.store = Store(self.temp.name + '/data')
         self.db = self.store.root / 'fake' / 'brain.db'
         self.db.parent.mkdir(parents=True)
-        connection = sqlite3.connect(str(self.db))
-        connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
-        connection.close()
+        initialize(self.db)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
@@ -120,28 +116,29 @@ class BrainOnlyTests(unittest.TestCase):
             connection.commit()
         finally:
             connection.close()
-        self.memory.store.append('fake/delete-requests.jsonl', {
+        NativeMemoryTools(self.memory)._save_delete_request({
             'request_id': 'r-hidden', 'memory_id': memory_id, 'title': 'Hidden secret',
             'reason': 'private reason', 'status': 'pending'})
         tools = NativeMemoryTools(self.memory, 8192, model=Mock())
         notes = tools.process_pending_deletions(lambda _: 'y')
         self.assertEqual(notes, [])
-        rows = self.memory.store.read('fake/delete-requests.jsonl')
+        rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
         self.assertEqual(rows[-1]['status'], 'rejected')
 
     def test_event_caches_follow_brain_updates(self):
-        path = 'fake/events.jsonl'
-        self.memory.store.append(path, {
+        from veil.brain.event_memory import EventMemory
+        events = EventMemory(self.memory)
+        events._save_event_row('events', {
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'Old', 'story': 'old story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
-        self.assertEqual(self.memory._event_stories()['e-test']['story'], 'old story')
+        self.assertEqual(self.memory._event_stories(self.memory._read_event_rows())['e-test']['story'], 'old story')
         self.assertIn('m-source', self.memory._event_ledger()['owners'])
-        self.memory.store.append(path, {
+        events._save_event_row('events', {
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})
-        self.assertEqual(self.memory._event_stories()['e-test']['story'], 'new story')
+        self.assertEqual(self.memory._event_stories(self.memory._read_event_rows())['e-test']['story'], 'new story')
         self.assertIn('m-source-2', self.memory._event_ledger()['owners'])
 
     def test_autonomous_delete_request_does_not_depend_on_tags(self):
@@ -151,11 +148,11 @@ class BrainOnlyTests(unittest.TestCase):
         result = tools.invoke('trace', {'bucket_id': memory_id, 'delete': True,
                                         'delete_reason': 'duplicate'})
         self.assertEqual(result[1], '成功')
-        rows = self.memory.store.read('fake/delete-requests.jsonl')
+        rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
         self.assertEqual(rows[-1]['status'], 'pending')
         tools.autonomy_mode = False
         tools.process_pending_deletions(lambda _: 'n')
-        rows = self.memory.store.read('fake/delete-requests.jsonl')
+        rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
         self.assertEqual(rows[-1]['status'], 'rejected')
         self.assertIsNotNone(self.memory.raw_content_for(memory_id))
 

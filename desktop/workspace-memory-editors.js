@@ -6,6 +6,57 @@ window.createVeilMemoryEditors = function ({
   let eventsRenderSeq = 0;
   const cognitionDrafts = new WeakMap();
 
+  function buildConsolidationPanel(req, data, refresh) {
+    const initial = { ...(data.settings || {}) };
+    const eff = data.effective || {};
+    const budget = data.budget || {};
+    const totals = data.totals || {};
+    const sub = el('div', 'veil-subpanel');
+    sub.style.marginTop = '10px';
+    const head = el('div', 'veil-card-head');
+    const tone = eff.code === 'active' ? 'good' : (eff.code === 'budget_exhausted' || eff.code === 'paused_budget_zero' ? 'warn' : '');
+    head.append(
+      el('strong', '', '后台认知巩固（Dream）'),
+      pill('策略 ' + (data.policy_version || 's6-3.v1'), ''),
+      pill(eff.status_text || (initial.enabled ? '已启用' : '已关闭（默认关闭）'), tone),
+    );
+    const summaryLine = el('small', 'muted',
+      `今日费用 ¥${budget.spent_cny ?? '0'} / 上限 ¥${budget.daily_cap_cny ?? initial.daily_budget_cny ?? '1'}（余额 ¥${budget.remaining_cny ?? '0'}） · `
+      + `今日运行 ${eff.runs_today ?? 0}/${eff.max_runs_per_day ?? initial.max_runs_per_day ?? 2} 次 · `
+      + `已处理记忆 ${eff.processed_memories ?? 0} 条 / 自主经历 ${eff.processed_autonomy ?? 0} 条 · `
+      + `认知新增 ${totals.cognition_written ?? 0} / 修订 ${totals.cognition_revised ?? 0} / 拦截 ${totals.cognition_blocked ?? 0}`);
+    const actions = el('div', 'workspace-links');
+    const runBtn = btn('立即运行一次巩固', 'sm');
+    const viewBtn = btn('查看巩固结果与演化', 'sm');
+    const budgetBtn = btn('去预算页编辑巩固设置', 'sm');
+    const statusLine = el('small', 'muted', '');
+    runBtn.addEventListener('click', async () => {
+      runBtn.disabled = true;
+      statusLine.textContent = '正在执行增量巩固检查…';
+      const res = await reqJson(req, '/api/brain/consolidation/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: false }),
+      });
+      runBtn.disabled = false;
+      if (!res.ok) {
+        statusLine.textContent = res.data?.error || res.data?.reason || '巩固运行失败。';
+        return;
+      }
+      const st = res.data?.status || '';
+      const rsn = res.data?.reason || '';
+      statusLine.textContent = st === 'completed'
+        ? '本次巩固已完成，结果已写入治理链路。'
+        : `已跳过或未执行：${rsn || st || '暂无新增可巩固素材'}`;
+      refresh();
+    });
+    viewBtn.addEventListener('click', () => window.veilWorkspace?.go('brain-cognition'));
+    budgetBtn.addEventListener('click', () => window.veilWorkspace?.go('workspace-budget'));
+    actions.append(runBtn, viewBtn, budgetBtn);
+    sub.append(head, summaryLine, actions, statusLine);
+    return sub;
+  }
+
   function dreamHistoryText(update, relationships) {
     let before = update.replace_old_text || '';
     let after = update.text || '';
@@ -313,7 +364,6 @@ window.createVeilMemoryEditors = function ({
     // Relationship Base
     const isRelInjectable = it => (
       it.status === 'confirmed'
-      && !it.evidence_degraded
       && !it.prompt_vetoed
       && it.evidence_state !== 'rebutted'
     );
@@ -341,14 +391,14 @@ window.createVeilMemoryEditors = function ({
       for (const it of activeRel) {
         const row = el('div', 'layer-item');
         row.append(el('div', 'reader-prose', it.text || ''));
-        if (it.updated_at || it.source || it.locked || it.stale_ref || it.evidence_degraded || it.status) {
+        if (it.updated_at || it.source || it.locked || it.stale_ref || it.status) {
           const srcLabel = ({ lan: '你确认的', evidence: '有来源可查', peter: '角色自述' })[it.source] || it.source || '';
           const status = ({ confirmed: '已确认', uncertain: '未确认' })[it.status];
           const injectHint = isRelInjectable(it) ? '可注入' : '当前不注入';
           const badges = [formatTime(it.updated_at), srcLabel, status, injectHint, it.locked && '已锁定',
             it.prompt_vetoed && '已被笔记否决',
             it.evidence_state === 'rebutted' && '证据已被反驳',
-            it.evidence_degraded ? '证据失效已降级' : it.stale_ref && '部分引用失效'].filter(Boolean);
+            it.stale_ref && '部分引用失效'].filter(Boolean);
           row.append(el('small', 'muted', badges.join(' · ')));
         }
         const evDet = el('details');
@@ -597,5 +647,5 @@ window.createVeilMemoryEditors = function ({
     host.replaceChildren(budgetCard, grid, ...consNodes, techCard);
   }
 
-  return {renderEventsWorkspace, renderCognitionWorkspace};
+  return {renderEventsWorkspace, renderCognitionWorkspace, buildConsolidationPanel};
 };

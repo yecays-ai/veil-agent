@@ -1,6 +1,5 @@
 """Dream reply parsing, persistent state and redacted run log serialization."""
 import json
-import re
 from datetime import datetime, timezone
 
 from veil.brain import dream_profile
@@ -8,21 +7,6 @@ from veil.brain import dream_profile
 
 POLICY_VERSION = 's6-3.v1'
 
-MAX_REFLECTION_OPERATIONS = 2000
-
-
-# Only unambiguous, affirmative terminal statements can be cited for automatic closure.
-_ENDING = re.compile(
-    r"(?:The [\w -]{1,75} (?:is|was|has been) (?:(?:now|fully|completely) )?"
-    r"(?:done|finished|resolved|fixed|closed|cancelled|canceled|settled)[.!]?"
-    r"|[^。！？，、；：\n]{1,40}(?:已经|终于)(?:彻底|正式|全部)?"
-    r"(?:解决|完成|结束|修好|取消|结案|收尾)了[。！]?)", re.IGNORECASE)
-
-
-def ending_quote(text):
-    return (isinstance(text, str) and len(text) <= 120
-            and not any(cue in text for cue in ('如果', '假如', '以为', '听说', '据说', '好像', '没有', '并未'))
-            and bool(_ENDING.fullmatch(text)))
 
 
 MAX_RESPONSE_CHARS = 32_000
@@ -81,7 +65,7 @@ def parse_consolidation_output(raw_text):
                 values['story'] = row['story'].strip()
             if key == 'event_closures':
                 ref, quote = row.get('evidence_ref'), row.get('evidence_quote')
-                if not isinstance(ref, str) or not ref.startswith('chat:') or not ending_quote(quote):
+                if not isinstance(ref, str) or not ref.startswith('chat:') or not isinstance(quote, str) or not quote.strip():
                     continue
                 values.update(evidence_ref=ref, evidence_quote=quote)
             out.append({**values, 'reason': reason[:300]})
@@ -129,7 +113,6 @@ def inputs_summary_for(batch):
         'excluded_autonomy_unclean': int(audit_stats.get('excluded_unclean') or 0),
         'excluded_autonomy_unaudited': int(audit_stats.get('excluded_unaudited') or 0),
         'existing_relationship_count': len(batch['existing_cognition']['relationship_items']),
-        'existing_experience_count': len(batch.get('existing_experiences') or ()),
     }
 
 
@@ -157,7 +140,6 @@ def _empty_state():
         'version': 1,
         'processed_memories': {},
         'processed_autonomy': {},
-        'reflection_operations': {},
         'processed_batches': {},
         'in_flight': None,
         'pending_commit': None,
@@ -181,10 +163,8 @@ def _empty_state():
             'cognition_written': 0,
             'cognition_revised': 0,
             'cognition_blocked': 0,
-            'semantic_queued': 0,
         },
         'experience_candidates': [],
-        'pending_cognition_updates': [],
     }
 
 

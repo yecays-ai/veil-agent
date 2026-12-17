@@ -46,7 +46,7 @@ def seed_brain_memory(memory, memory_id, content, *, title='Fictional memory',
                 'VALUES(?,?,?,?,?,?)',
                 (memory_id, len(vector), blob, veil_brain.sha256_bytes(blob),
                  created, veil_brain.sha256_text(content)))
-        conn.commit()
+        brain_writer.refresh_digest(conn)
     finally:
         conn.close()
     memory.bucket_details_cache.pop(memory_id, None)
@@ -109,16 +109,14 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('抹掉', self.memory.command(f'/delete {key} 确认'))
         self.assertIsNone(self._brain_row(self.memory, key))
         self.assertIsNotNone(self._brain_row(self.memory, other))
-        entry = self.memory.state['entries'][key]
-        self.assertEqual((entry['title'], entry.get('text')), ('', None))
-        self.assertTrue(entry['erased'])
+        self.assertTrue(self.memory.deleted_for(key))
         self.assertEqual(self.memory.visible([(key, 'x')]), [])
-        self.assertNotIn('secret body', self.store.read('fake/memory/_agent/state.jsonl')[-1]['state'].__repr__())
+        self.assertFalse((self.store.root / 'fake/memory/_agent/state.jsonl').exists())
 
     def test_unconfirmed_delete_erases_nothing_until_retried(self):
         key = self.save('secret body')
         self.memory.command(f'/delete {key}')
-        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
+        with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):
             self.memory.command(f'/delete {key} 确认')
         self.assertIsNotNone(self._brain_row(self.memory, key))
         reopened = self.open()
@@ -129,9 +127,8 @@ class MemoryTests(unittest.TestCase):
     def test_memories_deleted_before_erase_existed_are_erased_once_on_start(self):
         key = self.save('old secret')
         self.memory.call('trace', {'bucket_id': key, 'delete': True})
-        with self.memory.mutex:
-            self.memory.state['entries'][key].update(hidden=True, deleted=True)
-            self.memory.persist()
+        self.store.replace('fake/memory/_agent/state.jsonl',
+                           {'state': {'entries': {key: {'hidden': True, 'deleted': True}}}})
         archived = self.save('archived not deleted')
         self.memory.call('trace', {'bucket_id': archived, 'archive': True})
         reopened = self.open()
@@ -143,7 +140,7 @@ class MemoryTests(unittest.TestCase):
     def test_failed_delete_stays_blocked_after_restart_and_can_be_retried(self):
         kept, deleted = self.save('kept body'), self.save('deleted body')
         self.memory.command(f'/delete {deleted}')
-        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
+        with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):
             self.assertIn('没能确认', self.memory.command(f'/delete {deleted} 确认'))
         reopened = self.open()
         self.assertEqual(reopened.visible([(kept, 'x'), (deleted, 'y')]), [(kept, 'x')])
@@ -159,35 +156,19 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn('/forget', self.memory.command('/memory'))
         self.assertEqual(self.memory.visible([(key, 'x')]), [(key, 'x')])
 
-    def test_state_file_keeps_only_the_newest_snapshot(self):
+    def test_legacy_shadow_is_not_rebuilt_after_restart_or_new_save(self):
+        key = self.save()
         path = 'fake/memory/_agent/state.jsonl'
-        state = self.store.read(path)[-1]['state']
-        for _ in range(3):
-            self.store.append(path, {'state': state})  # A pre-092 file with many snapshots.
-        self.assertGreater(len(self.store.read(path)), 1)
+        self.store.replace(path, {'state': {'entries': {}, 'cursor': 4}})
         reopened = self.open()
-        self.assertEqual(len(self.store.read(path)), 1)
-        key = self.save()
-        reopened.persist()
-        self.assertEqual(len(self.store.read(path)), 1)
-        self.assertEqual(self.store.read(path)[0]['state'], reopened.state)
-        self.assertFalse((self.store.root / (path + '.tmp')).exists())
-        self.assertIsNotNone(key)
-
-    def test_legacy_extract_state_loads_without_its_chat_cursor(self):
-        key = self.save()
-        state = self.store.read('fake/memory/_agent/state.jsonl')[-1]['state']
-        self.store.replace('fake/memory/_agent/state.jsonl',
-                           {'state': {**state, 'cursor': 4, 'pending': [{'id': 0, 'attempts': 1}]}})
-        reopened = self.open()
-        self.assertNotIn('cursor', reopened.state)
-        self.assertNotIn('pending', reopened.state)
         self.assertIn(key, reopened.command('/memory'))
+        self.save()
+        self.assertFalse((self.store.root / path).exists())
 
     def test_delete_stays_out_of_recall_even_if_delete_does_not_confirm(self):
         key = self.save()
         self.memory.command(f'/delete {key}')
-        with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
+        with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):
             self.assertIn('没能确认', self.memory.command(f'/delete {key} 确认'))
         self.assertEqual(self.memory.visible([(key, 'x')]), [])
         self.assertNotIn(key, self.memory.command('/memory'))
@@ -197,7 +178,7 @@ class MemoryTests(unittest.TestCase):
     def test_delete_confirm_without_asking_first_only_shows_the_memory(self):
         key = self.save()
         self.assertIn(f'/delete {key} 确认', self.memory.command(f'/delete {key} 确认'))
-        self.assertNotIn('deleted', self.memory.state['entries'][key])
+        self.assertFalse(self.memory.deleted_for(key))
         self.assertIn('已删除', self.memory.command(f'/delete {key} 确认'))
 
     def test_delete_unknown_number_changes_nothing(self):
@@ -272,7 +253,7 @@ class MemoryTests(unittest.TestCase):
                 memory_dir(self.store.root, key)
         self.cfg.id = 'second'
         other = self.open()
-        self.assertEqual(other.state['entries'], {})
+        self.assertIn('还没有保存任何记忆', other.command('/memory'))
 
     def test_chat_injects_memory_and_updates_truth(self):
         model = Mock(return_value=('reply', 200, 50, 0))

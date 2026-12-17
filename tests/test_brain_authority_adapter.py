@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from veil.brain.storage import brain_authority
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
+from veil.brain.storage.brain_authority_init import initialize
 from veil.brain.memory_agent import Memory
 
 
@@ -125,10 +126,7 @@ class AuthorityTests(unittest.TestCase):
         store = Store(temp.name + '/data')
         db = store.root / 'fake' / 'brain.db'
         db.parent.mkdir(parents=True)
-        connection = sqlite3.connect(str(db))
-        connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
-        connection.close()
+        initialize(db)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',

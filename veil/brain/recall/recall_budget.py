@@ -26,14 +26,10 @@ The token arithmetic mirrors ``veil_agent.estimate_message_tokens`` (UTF-8 bytes
 JSON + per-message framing, times the same safety calibration). A test asserts the two stay in
 step so a later change to one estimator cannot silently drift from the other.
 """
-import json
 import re
 
+from veil.core.facts import estimate_message_tokens, message_request_bytes
 from veil.brain.recall.recall_rotation import MEMORY_READ_PAGE_CHARS, bookends, sentence_parts
-
-# Same framing reserve as veil_agent.message_request_bytes.
-MESSAGE_FRAMING_BYTES = 16
-
 
 def ratio(value):
     """The same clamp veil_agent applies to a calibration value."""
@@ -46,19 +42,21 @@ def ratio(value):
 
 def message_bytes(text, role='system'):
     """Bytes the provider sees for one single-text message, framed like veil_agent does."""
-    return len(json.dumps({'role': role, 'content': text}, ensure_ascii=False).encode('utf-8')) + MESSAGE_FRAMING_BYTES
+    return message_request_bytes({'role': role, 'content': text})
 
 
 def tokens_for(text, calibration):
     """Estimated tokens for one single-text message."""
-    return int(-(-message_bytes(text) * ratio(calibration) // 1))
+    return estimate_message_tokens([{'role': 'system', 'content': text}], ratio(calibration))
 
 
 def tokens_for_messages(messages, calibration):
     """Estimated tokens for several messages, matching veil_agent.estimate_message_tokens."""
-    total = sum(message_bytes(message.get('content') if isinstance(message.get('content'), str) else '',
-                              message.get('role') or 'system') for message in messages if isinstance(message, dict))
-    return int(-(-total * ratio(calibration) // 1))
+    return estimate_message_tokens([
+        {'role': message.get('role') or 'system',
+         'content': message.get('content') if isinstance(message.get('content'), str) else ''}
+        for message in messages if isinstance(message, dict)
+    ], ratio(calibration))
 
 
 def protected_recent_tokens(history_events, calibration):
@@ -189,15 +187,13 @@ def not_shown_text(block):
             'does not fit the memory budget. ' + pointer + ')').strip()
 
 
-def project(block, limit, seen):
-    """Reserve the preview before fitting. Only hide overlapping quotes after fitting history."""
+def project(block, limit):
+    """Reserve the initial preview without rewriting it on later tool steps."""
     header, sep, body = block['text'].partition('\n')
     if not sep or block.get('pinned'):
         return block
     if len(body) <= limit:
-        if not seen or not any(p.strip(' \t"“”「」') in seen for p in _paragraphs(body)):
-            return block
-        return {**block, 'overlap': True}
+        return block
     preview = bookends(body, lambda part: len(part) <= limit)
     text = '\n'.join(part for part in (header, preview, block['pointer']) if part)
     return {**block, 'text': text, 'partial': True, 'not_shown': not preview,
@@ -217,8 +213,7 @@ def read_pointer(key, event_id, tools):
     return '(Use ' + ' or '.join(where) + ' to read the complete record.)' if where else ''
 
 
-def project_blocks(blocks, space, tools, recent):
-    seen = {row['content'].strip(' \t"“”「」') for row in recent}
+def project_blocks(blocks, space, tools):
     projected = []
     for block in blocks:
         directory = block.get('directory', '')
@@ -227,66 +222,16 @@ def project_blocks(blocks, space, tools, recent):
             block = {**block, 'pointer': ' '.join(filter(None, (pointer, directory)))}
             limit = block['limit']
             if pointer and (limit or space is not None):
-                block = project(block, min(limit or MEMORY_READ_PAGE_CHARS, MEMORY_READ_PAGE_CHARS), seen)
+                block = project(block, min(limit or MEMORY_READ_PAGE_CHARS, MEMORY_READ_PAGE_CHARS))
         if directory and 'preview_body' not in block:
             block = {**block, 'text': block['text'] + '\n' + block['pointer']}
         projected.append(block)
     return projected
 
 
-def refresh_delivery(memory, context, tools):
-    """Use the already budgeted blocks for each tool step. No second retrieval or rotation."""
-    pending = getattr(memory, '_pending_recall', None)
-    if not isinstance(pending, dict) or 'selected' not in pending:
-        return
-    if pending.get('experience'):
-        note, linked, plain = pending['experience']
-        note['content'] = linked if 'memory_read' in tools else plain
-    recent = pending['recent']
-    visible = {row['content'].strip(' \t"“”「」') for row in recent
-               if any(row['content'] in str(msg.get('content')) for msg in context.history())}
-    debug = memory.last_recall_debug
-    calibration = pending['calibration']
-    messages = []
-    diagnostics = {info['id']: info for info in debug['items']}
-    for message, (head, items) in pending['groups']:
-        if not any(row is message for row in context.loop_messages):
-            continue
-        messages.append(message)
-        if not items:
-            continue
-        lines = [head]
-        for item in items:
-            key = item['id']
-            before = read_pointer(key, item.get('event_id'), pending['tools'])
-            after = read_pointer(key, item.get('event_id'), tools)
-            header, _, body = item['text'].partition('\n')
-            pointer = item.get('pointer')
-            suffix = ''
-            if pointer and body.endswith(pointer):
-                body = body.removesuffix(pointer).rstrip()
-                suffix = pointer.replace(before, after, 1).strip() if before else pointer
-            elif item.get('not_shown') and before:
-                body = body.replace(before, after)
-            parts = _paragraphs(body) if before and visible and not item.get('pinned') else []
-            kept = [p for p in parts if p.strip(' \t"“”「」') not in visible]
-            removed = len(kept) != len(parts)
-            if removed:
-                body = '\n\n'.join(kept)
-            rendered = '\n'.join(filter(None, (header, body, suffix)))
-            lines.append(rendered)
-            diagnostics[key].update(tokens=tokens_for(rendered, calibration),
-                                    complete=item['complete'] and not removed,
-                                    not_shown=bool(item.get('not_shown') or not body))
-        message['content'] = '\n'.join(lines)
-    debug['budget']['memory_used'] = tokens_for_messages(messages, calibration)
-    memory.last_memory_budget['memory_used'] = debug['budget']['memory_used']
-    debug['read_tools'] = list(tools.values())
-
-
 def recall_preview_cost(blocks, calibration):
     """Reserve room for the best usable recall preview, above the newest exchange."""
-    preview = min((block for block in blocks if block.get('preview_body') or block.get('overlap')),
+    preview = min((block for block in blocks if block.get('preview_body')),
                   key=lambda block: block['priority'], default=None)
     return tokens_for(preview['text'], calibration) if preview else 0
 
@@ -296,13 +241,11 @@ def without_recalled_notes(content, entries, pending):
     shown = {item['id']: ' '.join(item['text'].split()) for item in (pending or {}).get('selected', ())
              if item.get('covers_current') and not item.get('not_shown')}
     linked = [content.partition('\n')[0]]
-    plain = linked.copy()
     for key, body, line, pointer in entries:
         if key in shown and all(part.strip() in shown[key] for part in body.split('[…]')):
             continue
         linked.append(line)
-        plain.append(line.removesuffix(pointer).rstrip())
-    return ('\n'.join(linked), '\n'.join(plain)) if len(linked) > 1 else ('', '')
+    return '\n'.join(linked) if len(linked) > 1 else ''
 
 
 def fit(blocks, allowance, calibration):

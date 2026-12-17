@@ -2,7 +2,6 @@
 import json
 import logging
 import hashlib
-import re
 import threading
 from veil.core.model_settings import request_config
 from datetime import datetime, timedelta
@@ -14,7 +13,9 @@ from veil.core.facts import estimate_request_tokens
 from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
+from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
+from veil.brain.background_tick import PeriodicBackgroundTick
 
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
@@ -46,10 +47,6 @@ BACKFILL = timedelta(days=3)
 DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minutes': 30,
             'day_end': '23:30', 'day_end_idle_minutes': 10, 'daily_budget_cny': Decimal('1'),
             'recent_days': 3, 'recent_chars': 1500}
-
-# Conservative local filter (same idea as the old veil phone's sensitiveMemoryText), not a promise to catch every secret.
-SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
-                    r'(?:api[_ -]?key|password|access[_ -]?token|密码|密钥)\s*[:=：]\s*\S+)', re.I)
 
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
 
@@ -114,17 +111,13 @@ class ExperienceMemory:
         self._failure_context = None  # ticket 478: source_key/covers/message_ids of the batch being tidied
         self._recovery_lock = threading.Lock()
         self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread = None
+        self._scheduler = PeriodicBackgroundTick(f'{cfg.id}-experience-memory', TICK_SECONDS, self.tick)
         self.sidecar = Sidecar(store, cfg.id, budget.clock)
-        self.events = None
-        event_settings = (getattr(cfg, 'memory', None) or {}).get('events')
-        if isinstance(event_settings, dict) and event_settings.get('enabled'):
-            from veil.brain.event_memory import EventMemory
-            self.events = EventMemory(memory, event_settings, model=self.model,
-                                      sidecar=self.sidecar, budget=budget, cost_category=COST_CATEGORY,
-                                      daily_cap=self._daily_cap)
-            self.events.locked = self.sidecar.locked
+        event_settings = (cfg.memory or {}).get('events')
+        self.events = (memory.event_memory(model) if isinstance(event_settings, dict)
+                       and event_settings.get('enabled') else None)
+        if self.events is not None:
+            self.sidecar = self.events.sidecar
         if getattr(self.budget, 'reconcile_unsettled', None):
             self.budget.reconcile_unsettled({COST_ACCOUNTING})
 
@@ -159,32 +152,26 @@ class ExperienceMemory:
     def _daily_cap(self):
         return experience_cap(self.store, self.switch_path, Decimal(str(self.settings['daily_budget_cny'])))
 
-    # --- scheduling ---------------------------------------------------------------------------
     def start(self):
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name=f'{self.cfg.id}-experience-memory', daemon=True)
-        self._thread.start()
+        self._scheduler.start()
 
     def stop(self):
-        self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1)
+        self._scheduler.stop()
 
-    def _run(self):
-        while not self._stop.wait(TICK_SECONDS):
+    def tick(self, stopped=lambda: False):
+        if stopped():
+            return
+        started = self._now()
+        try:
+            self.run_if_due()
+        except Exception as exc:
             try:
-                self._tick_started = self._now()
-                self.run_if_due()
-            except Exception as exc:
-                try:
-                    last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
-                    if (_when(last.get('time')) or self._tick_started - timedelta(seconds=1)) < self._tick_started.replace(microsecond=0):
-                        self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
-                                                      'detail': '后台循环未完成', 'time': self.budget.clock()})
-                except Exception:
-                    logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
+                last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
+                if (_when(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
+                    self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
+                                                  'detail': '后台循环未完成', 'time': self.budget.clock()})
+            except Exception:
+                logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
 
     def _event_maintenance(self):
         try:
@@ -270,9 +257,9 @@ class ExperienceMemory:
                                       'time': self.budget.clock()})
         return start
 
-    def pending(self):
+    def pending(self, events=None):
         rows = self.store.read(self.chat_path)
-        events = self._events()
+        events = self._events() if events is None else events
         start = self._cursor(rows, events)
         progress = self._chunk_progress(events)
         out = []
@@ -413,7 +400,7 @@ class ExperienceMemory:
     def _set_recovery_state(self, review, status, *, attempts=0, last_error='', memory_id='',
                             event_id='', next_retry_at=''):
         """Append one append-only state row for a pending draft. Latest row wins; nothing is deleted."""
-        self.store.append(self.path, {
+        row = {
             'kind': 'recovery-state',
             'source_key': review.get('source_key') or '',
             'ref': review.get('ref') or '',
@@ -425,9 +412,11 @@ class ExperienceMemory:
             'event_id': event_id or '',
             'next_retry_at': next_retry_at or '',
             'time': self.budget.clock(),
-        })
+        }
+        self.store.append(self.path, row)
+        return row
 
-    def _queue_recovery(self, review, source_key, covers, message_ids, source):
+    def _queue_recovery(self, review, source_key, covers, message_ids, source, rows=None):
         """Persist a pending draft in the existing ledger, without duplicating an existing state."""
         item = dict(review)
         item['source_key'] = str(source_key or '')
@@ -435,7 +424,7 @@ class ExperienceMemory:
         item['message_ids'] = list(message_ids or [])
         item['source'] = source
         key = self._recovery_key(item['source_key'], item['ref'])
-        if key in self._latest_recovery_states():
+        if key in self._latest_recovery_states(rows):
             return
         if not item['source_key'] or not item['message_ids']:
             status, error = 'needs-source', 'legacy record has no source window'
@@ -445,14 +434,26 @@ class ExperienceMemory:
             status, error = 'needs-review', 'draft still fails quality review'
         else:
             status, error = 'pending', ''
-        self._set_recovery_state(item, status, attempts=0, last_error=error)
+        saved = self._set_recovery_state(item, status, attempts=0, last_error=error)
+        if rows is not None:
+            rows.append(saved)
 
-    def recovery_items(self):
+    def recovery_items(self, rows=None):
         """All durable pending/closed drafts, with the latest state per (source_key, ref)."""
-        rows = self._events()
+        rows = self._events() if rows is None else rows
         reviews = {}
         for row in rows:
             kind = row.get('kind')
+            if kind == 'deferred-update':
+                key = str(row.get('deferred_key') or '')
+                if key:
+                    item = {'kind': 'update', 'id': row.get('memory_id'), 'ref': 'deferred',
+                            'draft': row.get('text'), 'seen': row.get('seen'), 'source_key': key,
+                            'message_ids': list(row.get('message_ids') or []), 'source': row.get('source'),
+                            'covers': list(row.get('covers') or []), 'time': row.get('time') or '',
+                            'deferred': True, 'legacy': True}
+                    reviews[self._recovery_key(key, 'deferred')] = item
+                continue
             if kind not in ('manual-review', 'update-pending-review'):
                 continue
             items = row.get('items')
@@ -481,10 +482,14 @@ class ExperienceMemory:
                 item['entry_index'] = int(item.get('entry_index') or (index if item['kind'] == 'entry' else 0))
                 reviews[self._recovery_key(item['source_key'], item['ref'])] = item
         states = self._latest_recovery_states(rows)
+        old_finished = {row.get('deferred_key'): row.get('kind') for row in rows
+                        if row.get('kind') in ('deferred-applied', 'deferred-conflict')}
         out = []
         for key, item in reviews.items():
             state = states.get(key) or {}
             status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
+            if not status and item.get('deferred') and item['source_key'] in old_finished:
+                status = 'recovered' if old_finished[item['source_key']] == 'deferred-applied' else 'historical'
             if not status:
                 if item['kind'] == 'update' and not isinstance(item.get('seen'), str):
                     status = 'needs-review'
@@ -503,8 +508,8 @@ class ExperienceMemory:
         out.sort(key=lambda row: str(row.get('time') or ''))
         return out
 
-    def recovery_summary(self):
-        items = self.recovery_items()
+    def recovery_summary(self, events=None):
+        items = self.recovery_items(events)
         counts = {'pending': 0, 'needs-review': 0, 'needs-source': 0,
                   'recovered': 0, 'covered': 0, 'historical': 0, 'archived': 0}
         for item in items:
@@ -523,9 +528,9 @@ class ExperienceMemory:
         return {'total': len(items), **counts,
                 'last_terminal_time': max(terminal_times, default=''), 'items': clean}
 
-    def _ensure_recovery_ledger(self):
+    def _ensure_recovery_ledger(self, rows=None):
         """Import every retained failure draft not already represented in the durable ledger."""
-        rows = self._events()
+        rows = self._events() if rows is None else rows
         try:
             failures = self.store.read(self.failures_path)
         except Exception:
@@ -560,7 +565,7 @@ class ExperienceMemory:
                 'model': failure.get('model') or '',
                 'what': failure.get('what') or 'legacy',
             }
-            self.store.append(self.path, {
+            receipt = {
                 'kind': 'manual-review',
                 'legacy': True,
                 'source_key': failure.get('source_key') or '',
@@ -568,9 +573,11 @@ class ExperienceMemory:
                 'message_ids': list(failure.get('message_ids') or []),
                 'items': [review],
                 'time': failure.get('time') or self.budget.clock(),
-            })
+            }
+            self.store.append(self.path, receipt)
+            rows.append(receipt)
             self._queue_recovery(review, failure.get('source_key'), failure.get('covers'),
-                                 failure.get('message_ids'), None)
+                                 failure.get('message_ids'), None, rows)
             known.add(ref)
             added += 1
         if added:
@@ -644,7 +651,8 @@ class ExperienceMemory:
             if item.get('problem'):
                 return 'needs-review', {'reason': 'draft still fails quality review'}
             saved = self._save_update({'id': memory_id, 'text': draft}, seen,
-                                      source_key=f'{source_key}:{memory_id}', source=item.get('source'))
+                                      source_key=source_key if item.get('deferred') else f'{source_key}:{memory_id}',
+                                      source=item.get('source'))
             if saved is True:
                 return 'recovered', {'memory_id': memory_id}
             if saved == 'locked':
@@ -657,8 +665,9 @@ class ExperienceMemory:
     @staticmethod
     def _verified_recovery_item(item, visible):
         source_key = item.get('source_key') or ''
-        ids = ([part.split('#', 1)[0] for part in source_key[5:].split('|')]
-               if source_key.startswith('chat:') else item.get('message_ids') or [])
+        ids = item.get('message_ids') or []
+        if source_key.startswith('chat:') and not item.get('deferred'):
+            ids = [part.split('#', 1)[0] for part in source_key[5:].split('|')]
         if not source_key or not ids or any(mid not in visible for mid in ids):
             return None
         ids = list(dict.fromkeys(ids))
@@ -670,16 +679,17 @@ class ExperienceMemory:
                            'from': start.isoformat(), 'to': end.isoformat(),
                            'message_ids': ids, 'count': len(ids)}}
 
-    def _recover_pending(self, force=False, legacy_sources=None):
+    def _recover_pending(self, force=False, legacy_sources=None, rows=None):
         """Consume the durable pending queue with a bounded, per-item try/except. Never blocks tidying."""
         attempted = written = 0
         visible = None
-        for item in self.recovery_items():
+        for item in self.recovery_items(rows):
             if item['status'] not in ('pending', 'needs-source', 'needs-review'):
                 continue
             next_retry = _when(item.get('next_retry_at'))
-            locked = item.get('last_error', '').startswith('target locked')
-            if next_retry is not None and self._now() < next_retry and (not force or locked):
+            if item.get('deferred') and item.get('memory_id') and self.sidecar.locked(item['memory_id']):
+                continue
+            if next_retry is not None and self._now() < next_retry and not force:
                 continue
             if attempted == RECOVERY_BATCH:
                 break
@@ -733,21 +743,18 @@ class ExperienceMemory:
         if not self.enabled():
             return 'off'
         self._event_maintenance()
-        try:
-            self._apply_deferred()
-        except Exception as exc:
-            logging.getLogger(__name__).warning('deferred experience update failed (%s)', type(exc).__name__)
         with self._lock:
             if not self.enabled():
                 return 'off'
-            legacy_sources = self._ensure_recovery_ledger()
+            events = self._events()
+            legacy_sources = self._ensure_recovery_ledger(events)
             self._failure_context = None
-            recovery = self._recover_pending(force=force, legacy_sources=legacy_sources)
-            pending = self.pending()
+            recovery = self._recover_pending(force=force, legacy_sources=legacy_sources, rows=events)
+            pending = self.pending(events)
             reason = 'forced' if force and pending else self.due(pending)
             if not reason:
                 return 'written' if recovery.get('written') else 'not_due'
-            retry_at = self.retry_at()
+            retry_at = self.retry_at(events)
             if not force and retry_at is not None and self._now() < retry_at:
                 return 'waiting'
             batch, used = [], 0
@@ -791,8 +798,7 @@ class ExperienceMemory:
             body = self.memory.content_for(memory_id, refresh=True)
             if not body:
                 return None
-            versions = sum(1 for row in self.store.read(f'{self.cfg.id}/memory-versions.jsonl')
-                           if row.get('memory_id') == memory_id)
+            versions = self.memory._brain_read(lambda reader: reader.version_count(memory_id), default=0)
         except Exception:
             return None
         titled = getattr(self.memory, 'title_for', None)
@@ -1031,7 +1037,7 @@ class ExperienceMemory:
 
     def _problem(self, text, limit, batch):
         """What is wrong with a text that cannot be written as it is, or None. Never shows a secret back."""
-        if SECRET.search(text):
+        if contains_secret(text):
             return 'contains secret-like text; remove credentials and keep only the non-secret fact.'
         if limit and len(text) > limit:
             # Leave room for the model to miscount when a caller sets a real length cap.
@@ -1089,7 +1095,7 @@ class ExperienceMemory:
                 flagged.append({'kind': 'entry', 'title': title, 'text': text, 'continues': continues,
                                 'entry_index': index, 'messages': refs, 'problem': fault})
                 continue
-            if not title or not text or fault or SECRET.search(text):
+            if not title or not text or fault or contains_secret(text):
                 dropped += 1
                 continue
             entries.append({'title': title, 'text': text, 'entry_index': index, 'messages': refs,
@@ -1111,59 +1117,6 @@ class ExperienceMemory:
                 continue
             updates.append({'id': memory_id, 'text': text, 'messages': refs})
         return entries, updates, dropped, flagged
-
-    def _apply_deferred(self):
-        """Ticket 421 review: apply updates that were kept while the memory was locked, once it is free.
-        The draft is only applied if the memory still holds the text the model rewrote from."""
-        applied = 0
-        rows = self._events()
-        finished = {str(row.get('deferred_key')) for row in rows
-                    if row.get('kind') in ('deferred-applied', 'deferred-conflict')
-                    and row.get('deferred_key')}
-        seen_keys = set(finished)
-        for row in reversed(rows):
-            if row.get('kind') != 'deferred-update':
-                continue
-            key = str(row.get('deferred_key') or row.get('memory_id') or '')
-            if not key or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            memory_id = row.get('memory_id')
-            if (not isinstance(memory_id, str) or self.sidecar.locked(memory_id)
-                    or not self._alive(memory_id)):
-                continue
-            if not isinstance(row.get('seen'), str):
-                self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                              'deferred_key': key, 'reason': 'missing source version',
-                                              'time': self.budget.clock()})
-                continue
-            try:
-                current = self.memory.content_for(memory_id, refresh=True)
-                if current is not None and current.strip() == str(row.get('text') or '').strip():
-                    saved = True
-                else:
-                    saved = self._save_update({'id': memory_id, 'text': str(row.get('text') or '')},
-                                              row.get('seen'), source_key=key, source=row.get('source'))
-                if saved == 'closed':
-                    self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                                  'deferred_key': key, 'reason': 'target event closed',
-                                                  'time': self.budget.clock()})
-                    continue
-                if saved == 'locked':
-                    # Still locked: finish nothing so a later run tries this key again.
-                    continue
-                if saved:
-                    self.store.append(self.path, {'kind': 'deferred-applied', 'memory_id': memory_id,
-                                                  'deferred_key': key, 'time': self.budget.clock()})
-                    applied += 1
-                else:
-                    self.store.append(self.path, {'kind': 'deferred-conflict', 'memory_id': memory_id,
-                                                  'deferred_key': key, 'reason': 'source version changed',
-                                                  'time': self.budget.clock()})
-            except Exception as exc:
-                self._record_failure('deferred', 'apply_failed', memory_id=memory_id,
-                                     error=type(exc).__name__)
-        return applied
 
     def _save_entry(self, entry, span, source=None, source_key='', index=0):
         continues = entry.get('continues')
@@ -1429,7 +1382,7 @@ class ExperienceMemory:
                     self._queue_recovery(review, source_key, span, message_ids, source)
                 if self.events is not None:
                     try:
-                        self.store.append(f'{self.cfg.id}/event-review.jsonl', {
+                        self.events.append_ledger('event-review', {
                             'at': self.budget.clock(),
                             'event_id': '',
                             'reason': f'experience manual-review ({len(pending)} unfixed draft(s), source_key={source_key})',
@@ -1447,21 +1400,19 @@ class ExperienceMemory:
                     rejected.append({'memory_id': update['id'], 'reason': 'event closed'})
                     continue
                 if saved == 'locked':
-                    # Lan locked it between the check above and the write. Keep the draft once and let
-                    # _apply_deferred handle it later; never count it as an applied update.
-                    deferred_key = update_key
-                    known = {row.get('deferred_key') for row in self._events()
-                             if row.get('kind') == 'deferred-update'}
-                    if deferred_key not in known:
+                    # Keep the exact draft and source version in the same recovery queue as other drafts.
+                    item = {'ref': 'deferred', 'kind': 'update', 'id': update['id'],
+                            'draft': update['text'], 'seen': seen, 'deferred': True}
+                    key = self._recovery_key(update_key, item['ref'])
+                    if key not in self._latest_recovery_states():
                         deferred.append({'memory_id': update['id'], 'text': update['text'],
                                          'reason': 'locked during write; kept for review'})
-                        self.store.append(self.path, {'kind': 'deferred-update',
-                                                      'memory_id': update['id'],
-                                                      'text': update['text'],
-                                                      'seen': seen,
-                                                      'deferred_key': deferred_key, 'covers': span, 'source': evidence,
-                                                      'message_ids': message_ids,
+                        self.store.append(self.path, {'kind': 'manual-review', 'source_key': update_key,
+                                                      'covers': span, 'message_ids': message_ids,
+                                                      'source': evidence, 'items': [item],
                                                       'time': self.budget.clock()})
+                        self._set_recovery_state({**item, 'source_key': update_key}, 'pending',
+                                                 last_error='target locked during write')
                     continue
                 if not saved:
                     self.store.append(self.path, {'kind': 'update-conflict', 'memory_id': update['id'],
@@ -1571,13 +1522,14 @@ class ExperienceMemory:
         events = self._events()
         last = next((e for e in reversed(events) if e.get('kind') in ('checkpoint', 'error', 'budget')), None)
         try:
-            pending = self.pending()
+            pending = self.pending(events)
         except Exception:
             pending = []
         try:
             spent = format_cny(self.spent_today())
         except Exception:
             spent = None
+        failures = self.failures()
         return {'enabled': self.enabled(), 'available': self.memory is not None,
                 'last': ({'kind': last['kind'], 'time': last.get('time'), 'written': last.get('written', 0),
                           'updated': last.get('updated', 0), 'detail': last.get('detail', ''),
@@ -1587,9 +1539,9 @@ class ExperienceMemory:
                           'rejected': len(last.get('rejected') or []),
                           'deferred': len(last.get('deferred') or [])} if last else None),
                 'retry_at': (lambda at: at.isoformat(timespec='minutes') if at else None)(self.retry_at(events)),
-                'failures_kept': len(self.failures()),
-                'drafts_kept': sum(1 for row in self.failures() if row.get('draft')),
-                'recovery': self.recovery_summary(),
+                'failures_kept': len(failures),
+                'drafts_kept': sum(1 for row in failures if row.get('draft')),
+                'recovery': self.recovery_summary(events),
                 'pending_chars': sum(len(item['text']) for item in pending),
                 'min_chars': self.settings['min_chars'], 'spent_today': spent,
             'daily_budget_cny': format_cny(self._daily_cap()),

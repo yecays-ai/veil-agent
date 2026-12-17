@@ -22,10 +22,9 @@ from unittest.mock import Mock, patch
 
 from veil.brain.recall import brain_retrieval
 from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
-from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS, JudgeFailed, RecallJudge, card_text, split_card
+from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS, JudgeFailed, RecallJudge, card_text
 from veil.core.veil_agent import Budget, Character, Store
 
 CRLF_RAW = ('---\r\nid: old\r\ntitle: 老记忆\r\nimportance: 8\r\ntags:\r\n- 那年\r\n---\r\n'
@@ -81,11 +80,6 @@ class BrainFixture(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = Store(Path(self.temp.name) / 'data')
         self.db = self.store.root / 'fake' / 'brain.db'
-        self.db.parent.mkdir(parents=True)
-        connection = sqlite3.connect(str(self.db))
-        connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
-        connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         self.settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
@@ -99,25 +93,17 @@ class BrainFixture(unittest.TestCase):
 
 
 class CardAndMetadataTests(BrainFixture):
-    def test_card_text_reads_a_crlf_card_completely(self):
-        card = card_text(CRLF_RAW)
+    def test_card_text_reads_structured_crlf_body_without_markdown(self):
+        from test_recall_rotation import seed_brain_rows
+        from veil.brain.storage.brain_read import BrainRead
+
+        body = CRLF_RAW.partition('---\r\n')[2].partition('---\r\n')[2]
+        seed_brain_rows(self.db, {'test-card': {'title': '老记忆', 'content': body}})
+        with BrainRead(self.db) as reader:
+            card = card_text(reader.memory('test-card'))
         self.assertIn('老记忆', card)
         self.assertIn('开头一句关于蓝色玩笑', card)
         self.assertIn('结尾是那只蓝色风筝', card)
-        self.assertIn('蓝色玩笑', card)
-        self.assertIn('那年', card)
-        # The old hard-coded split found no body at all on CRLF files: that is the defect fixed here.
-        self.assertEqual(CRLF_RAW.partition('\n---\n')[2], '')
-        head, body = split_card(CRLF_RAW)
-        self.assertIn('title: 老记忆', head)
-        self.assertTrue(body.startswith('开头一句'))
-        # LF, CRLF and a UTF-8 BOM describe the same memory and produce the same card.
-        self.assertEqual(card, card_text(CRLF_RAW.replace('\r\n', '\n')))
-        self.assertEqual(card, card_text('\ufeff' + CRLF_RAW))
-        self.assertEqual(card, card_text(CRLF_RAW.encode('utf-8')))
-
-    def test_card_text_still_reads_a_plain_body(self):
-        self.assertEqual(card_text('just a plain body'), '…opening: just a plain body')
         self.assertEqual(card_text(None), '')
 
     def test_with_metadata_updates_crlf_front_matter_and_keeps_the_body(self):
@@ -301,6 +287,7 @@ class JudgeTimerTests(unittest.TestCase):
         judge.memory = SimpleNamespace(
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
             budget=SimpleNamespace(clock=time.monotonic),
+            _brain_read=lambda read, default=None: default,
             store=SimpleNamespace(append=lambda *_a, **_k: None))
         judge.clock = time.monotonic
         judge.last = None

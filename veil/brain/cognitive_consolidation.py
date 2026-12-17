@@ -15,7 +15,7 @@ import hashlib
 import logging
 import json
 
-from veil.brain.storage.brain_read import connect_readonly
+from veil.brain.storage.brain_read import read_dream_memories
 import threading
 import time
 import uuid
@@ -29,15 +29,15 @@ from veil import prompts
 from veil.brain.event_story import preview
 from veil.core.facts import autonomy_tool_refs
 from veil.brain.learned_evidence import (
-    SOURCE_REF, _EvidenceBudget,
+    _EvidenceBudget,
     _norm_text,
 )
 from veil.brain import dream_profile
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
-    MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
-    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, ending_quote, inputs_summary_for,
+    POLICY_VERSION,
+    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
@@ -55,7 +55,6 @@ MAX_PROCESSED_AUTONOMY = 2000
 MAX_PROCESSED_BATCHES = 500
 DREAM_WINDOW = timedelta(hours=8)
 MAX_COMMIT_ATTEMPTS = 3
-MAX_PENDING_COGNITION = 60
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
@@ -300,7 +299,6 @@ class CognitiveConsolidator:
         # Bound auxiliary maps without evicting live active memory/autonomy fingerprints.
         for key, cap in (
             ('processed_batches', MAX_PROCESSED_BATCHES),
-            ('reflection_operations', MAX_REFLECTION_OPERATIONS),
         ):
             mapping = state.get(key)
             if isinstance(mapping, dict) and len(mapping) > cap:
@@ -314,13 +312,6 @@ class CognitiveConsolidator:
         if isinstance(pa, dict) and len(pa) > MAX_PROCESSED_AUTONOMY and active_autonomy_ids is not None:
             active_set = set(active_autonomy_ids)
             state['processed_autonomy'] = {k: v for k, v in pa.items() if k in active_set}
-
-        pend_cogs = state.get('pending_cognition_updates')
-        if isinstance(pend_cogs, list) and len(pend_cogs) > MAX_PENDING_COGNITION:
-            open_items = [p for p in pend_cogs if isinstance(p, dict) and p.get('status') == 'pending']
-            closed_items = [p for p in pend_cogs if isinstance(p, dict) and p.get('status') != 'pending']
-            room = max(0, MAX_PENDING_COGNITION - len(open_items))
-            state['pending_cognition_updates'] = open_items + (closed_items[-room:] if room > 0 else [])
 
         if lock:
             with write_lock(self.store, self.cfg.id):
@@ -506,185 +497,7 @@ class CognitiveConsolidator:
 
     # ------------------------------------------------------------------ step 1: incremental batch selection
     def _read_db_memories(self, memory_id=None):
-        db = self._db_path()
-        if db is None or not db.is_file():
-            return []
-        conn = connect_readonly(db)
-        try:
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if 'memories' not in tables:
-                return []
-            pending_deletes = set()
-            if 'delete_requests' in tables:
-                for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):
-                    if dr[0]:
-                        pending_deletes.add(str(dr[0]))
-
-            locked_mems = set()
-            sidecar_links_by_mem = {}
-            if 'sidecar_state' in tables:
-                sc_cols = {r[1] for r in conn.execute('PRAGMA table_info(sidecar_state)')}
-                sc_rows = conn.execute('SELECT * FROM sidecar_state').fetchall()
-                merged_mems = {
-                    str(sr['memory_id']) for sr in sc_rows
-                    if 'merged_into' in sc_cols and sr['memory_id'] and str(sr['merged_into'] or '').strip()
-                }
-                for sr in sc_rows:
-                    mid_s = str(sr['memory_id'] or '')
-                    if not mid_s:
-                        continue
-                    if 'locked' in sc_cols and sr['locked']:
-                        locked_mems.add(mid_s)
-                    if 'links_json' in sc_cols and mid_s not in merged_mems and sr['links_json']:
-                        try:
-                            raw_links = json.loads(sr['links_json'])
-                        except (TypeError, ValueError):
-                            raw_links = None
-                        if isinstance(raw_links, list):
-                            for target in raw_links:
-                                target_s = str(target or '').strip()
-                                if target_s and target_s != mid_s and target_s not in merged_mems:
-                                    sidecar_links_by_mem.setdefault(mid_s, set()).add(target_s)
-                                    sidecar_links_by_mem.setdefault(target_s, set()).add(mid_s)
-
-            target = (memory_id,) if memory_id is not None else ()
-            rows = conn.execute(
-                'SELECT id, title, body, body_sha256, created, last_active, '
-                'type, bucket, importance, pinned, meaning, why_remembered '
-                'FROM memories WHERE is_tombstone=0 AND is_deleted=0'
-                + (' AND id=?' if target else '') + ' ORDER BY created DESC, id DESC', target,
-            ).fetchall()
-            if not rows:
-                return []
-
-            events_by_mem = {}
-            stage_counts = {}
-            if 'events' in tables:
-                ev_cols = {r[1] for r in conn.execute('PRAGMA table_info(events)')}
-                for er in conn.execute('SELECT * FROM events WHERE memory_id IS NOT NULL'
-                                       + (' AND memory_id=?' if target else ''), target):
-                    rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
-                    for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
-                        rec[opt] = er[opt] if opt in ev_cols else ''
-                    payload = json.loads(er['payload_json'] or '{}') if 'payload_json' in ev_cols else {}
-                    if rec['status'] == 'uncertain':
-                        rec['candidate_links'] = payload.get('candidate_links') or []
-                    if not payload.get('story_pending'):
-                        rec['source_stage'] = payload.get('story_through_id')
-                    if not payload.get('first_at_known', True):
-                        rec['first_at'] = ''
-                    events_by_mem[er['memory_id']] = rec
-            if events_by_mem and 'event_stages' in tables:
-                event_target = (events_by_mem[memory_id]['event_id'],) if target else ()
-                for sr in conn.execute("SELECT event_id, COUNT(*) AS cnt FROM event_stages WHERE state='committed'"
-                                       + (' AND event_id=?' if event_target else '') + ' GROUP BY event_id',
-                                       event_target):
-                    stage_counts[sr['event_id']] = int(sr['cnt'] or 0)
-
-            activation_by_mem = {}
-            if 'memory_activation' in tables:
-                for ar in conn.execute(
-                    'SELECT memory_id, delivery_count, distinct_days '
-                    'FROM memory_activation' + (' WHERE memory_id=?' if target else ''), target,
-                ):
-                    activation_by_mem[ar['memory_id']] = dict(ar)
-
-            # Collect verified user chat references attached to events/memories so S3 can verify them.
-            user_chat_refs, latest_user_evidence, stage_chat = {}, {}, {}
-            if 'event_ledger' in tables:
-                for lr in conn.execute(
-                    "SELECT event_id, memory_id, payload_json FROM event_ledger "
-                    "WHERE kind='stage-evidence' ORDER BY ledger_seq DESC, id DESC LIMIT 1000"
-                ):
-                    try:
-                        payload = json.loads(lr['payload_json'])
-                    except (TypeError, ValueError):
-                        continue
-                    if not isinstance(payload, dict):
-                        continue
-                    if payload.get('kind') == 'chat' and payload.get('role') == 'user':
-                        cid = payload.get('message_id') or payload.get('id')
-                        if isinstance(cid, str) and SOURCE_REF.fullmatch(f'chat:{cid}'):
-                            ref = f'chat:{cid}'
-                            stage, text = payload.get('stage_id'), payload.get('text')
-                            if isinstance(stage, str) and isinstance(text, str):
-                                size = len(text.strip())
-                                if size > stage_chat.get(stage, (0, None))[0]:
-                                    stage_chat[stage] = (size, cid)
-                            if lr['memory_id']:
-                                user_chat_refs.setdefault(lr['memory_id'], set()).add(ref)
-                            if lr['event_id']:
-                                user_chat_refs.setdefault('ev:' + lr['event_id'], set()).add(ref)
-                                latest_user_evidence.setdefault(lr['event_id'], (ref, payload.get('text')))
-            if 'sources' in tables:
-                for sr in conn.execute(
-                    "SELECT memory_id, kind, ref FROM sources WHERE kind='chat' LIMIT 2000"
-                ):
-                    raw_ref = str(sr['ref'] or '').strip()
-                    ref = raw_ref if raw_ref.startswith('chat:') else (f'chat:{raw_ref}' if raw_ref else '')
-                    if ref and SOURCE_REF.fullmatch(ref):
-                        user_chat_refs.setdefault(sr['memory_id'], set()).add(ref)
-
-            memories = []
-            for row in rows:
-                mid = row['id']
-                if mid in pending_deletes:
-                    continue
-                if str(row['bucket'] or '') == 'archive' or str(row['type'] or '') == 'archived':
-                    continue
-                ev = events_by_mem.get(mid)
-                if ev and ev.get('status') == 'closed':
-                    continue   # a matter at rest (M3): neither new material nor a related anchor
-                ev_id = ev['event_id'] if ev else ''
-                sc = stage_counts.get(ev_id, 0) if ev_id else 0
-                act = activation_by_mem.get(mid) or {}
-                chat_refs = set(user_chat_refs.get(mid) or ())
-                if ev_id:
-                    chat_refs.update(user_chat_refs.get('ev:' + ev_id) or ())
-                fp = _sha([
-                    mid,
-                    str(row['title'] or ''),
-                    row['body_sha256'] or hashlib.sha256((row['body'] or '').encode('utf-8')).hexdigest()[:16],
-                    str(row['meaning'] or ''),
-                    str(row['why_remembered'] or ''),
-                    int(row['importance'] or 5),
-                    int(bool(row['pinned'])),
-                    ev_id,
-                    sc,
-                    (ev.get('updated_at') or '') if ev else '',
-                ])[:16]
-                ref, quote = latest_user_evidence.get(ev_id, ('', None))
-                memories.append({
-                    'id': mid,
-                    'title': str(row['title'] or mid),
-                    'body': str(row['body'] or ''),
-                    'created': str(row['created'] or ''),
-                    'last_active': str(row['last_active'] or ''),
-                    'type': str(row['type'] or ''),
-                    'bucket': str(row['bucket'] or ''),
-                    'importance': int(row['importance'] or 5),
-                    'pinned': bool(row['pinned']),
-                    'locked': mid in locked_mems,
-                    'links': sorted(sidecar_links_by_mem.get(mid) or ()),
-                    'meaning': str(row['meaning'] or ''),
-                    'why_remembered': str(row['why_remembered'] or ''),
-                    'event_id': ev_id,
-                    'candidate_links': (ev or {}).get('candidate_links', []),
-                    'event_status': str(ev.get('status') or '') if ev else '',
-                    'event_first_at': (ev or {}).get('first_at') or '',
-                    'event_title': str(ev.get('title') or '') if ev else '',
-                    'event_story': str(ev.get('story') or '') if ev else '',
-                    'stage_count': sc,
-                    'deliveries': int(act.get('delivery_count') or 0),
-                    'distinct_days': int(act.get('distinct_days') or 0),
-                    'chat_refs': sorted(chat_refs)[:6],
-                    'source_chat_id': stage_chat.get((ev or {}).get('source_stage'), (0, None))[1],
-                    'ending_evidence': {ref: quote} if ending_quote(quote) and not _contains_secret(quote) else {},
-                    'fingerprint': fp,
-                })
-            return memories
-        finally:
-            conn.close()
+        return read_dream_memories(self._db_path(), memory_id)
 
     def _read_autonomy_experiences(self):
         """Read autonomy history, admitting valid runs while excluding withdrawn or explicitly rejected rows."""
@@ -1278,18 +1091,18 @@ class CognitiveConsolidator:
                 'message': '',
                 'item_id': '',
             }
-            msg, st_label = '', '被拒绝'
+            msg, st_label, detail = '', '被拒绝', {}
             if self.profile is None:
                 retryable_refs.update(valid_refs)
             elif section == 'relationship':
-                msg, st_label = dream_profile.apply_relationship(
+                msg, st_label, detail = dream_profile.apply_relationship(
                     self.profile, upd,
                     sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (),
                     status=req_status)
             else:
                 # Content-deterministic idempotency key survives partial crashes & batch shifts.
                 idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
-                msg, st_label, _ = self.profile.rewrite_dream_section(
+                msg, st_label, detail = self.profile.rewrite_dream_section(
                     section, replace_old, text, status=req_status, sources=s3_sources,
                     idempotency_key=idem_key,
                 )
@@ -1302,7 +1115,7 @@ class CognitiveConsolidator:
                 else:
                     state['totals']['cognition_written'] += 1
                 if section == 'relationship':
-                    rel_state = self._find_relationship_state(text)
+                    rel_state = detail.get('item') or {}
                     entry['item_id'] = rel_state.get('id', '')
                     eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
                     if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
@@ -1312,20 +1125,19 @@ class CognitiveConsolidator:
                 else:
                     entry['effective_status'] = 'effective_learned'
             elif self.profile is not None:
-                lower = str(msg or '').lower()
-                if any(tok in lower for tok in ('locked', 'vetoed', 'corrected', 'saved by lan', 'written by lan',
-                                               'approve', 'higher-priority', 'removed by lan')):
+                code = detail.get('code')
+                if code == 'blocked_sovereignty':
                     entry['governance_outcome'] = 'blocked_sovereignty'
                     entry['effective_status'] = 'blocked_sovereignty'
                     state['totals']['cognition_blocked'] += 1
-                elif any(tok in lower for tok in ('limit is', '超出', ' is full:', 'would reach')):
+                elif code == 'rejected_budget':
                     entry['governance_outcome'] = 'rejected_budget'
                     entry['effective_status'] = 'rejected_budget'
                     retryable_refs.update(valid_refs)
                 else:
                     entry['governance_outcome'] = 'rejected'
                     entry['effective_status'] = 'rejected'
-                    if kind == 'rewrite' and lower.startswith('section changed since the request;'):
+                    if kind == 'rewrite' and code == 'conflict_stale':
                         # Keep the sent material for the next normal Dream. A rewrite can
                         # cite an event, chat, or anchor instead of a new memory's own ref.
                         retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
@@ -1335,16 +1147,7 @@ class CognitiveConsolidator:
         return summary, retryable_refs
 
     def _dream_events(self):
-        """The role's event layer (no model: Dream moves and closes, it never pays for a second story)."""
-        settings = (getattr(self.cfg, 'memory', None) or {}).get('events')
-        if self.memory is None or not isinstance(settings, dict) or not settings.get('enabled'):
-            return None
-        from veil.brain.event_memory import EventMemory
-        from veil.brain.memory_sidecar import Sidecar
-        sidecar = Sidecar(self.memory.store, self.cfg.id, self._now)
-        events = EventMemory(self.memory, settings, model=None, sidecar=sidecar, budget=self.budget)
-        events.locked = sidecar.locked
-        return events
+        return self.memory.event_memory() if self.memory is not None else None
 
     @staticmethod
     def _revise_event(events, mem, op):
@@ -1405,10 +1208,14 @@ class CognitiveConsolidator:
         for op in closures:
             entry = {'event_ref': op['event_ref']}
             ref, quote = op.get('evidence_ref'), op.get('evidence_quote')
+            if (not isinstance(ref, str) or not ref.startswith('chat:')
+                    or not isinstance(quote, str) or not quote.strip()):
+                summary['rejected_ungrounded'] += 1
+                continue
             cited = next((m for m in batch['mem_by_id'].values()
                           if 'event:' + m.get('event_id', '') == op['event_ref']
                           and m.get('ending_evidence', {}).get(ref) == quote), None)
-            if not ending_quote(quote) or cited is None:
+            if cited is None:
                 summary['rejected_ungrounded'] += 1
                 continue
 
@@ -1416,7 +1223,7 @@ class CognitiveConsolidator:
                 if self.profile is None:
                     return False
                 chat, _ = self.profile._chat_lookup(ref[5:], _EvidenceBudget(self.profile.evidence_budget_ms))
-                return (chat is not None and ' '.join(chat['text'].split()) == quote
+                return (chat is not None and ' '.join(chat['text'].split()) == ' '.join(quote.split())
                         and any(m['fingerprint'] == cited['fingerprint']
                                 and m['ending_evidence'].get(ref) == quote for m in self._read_db_memories(cited['id'])))
 
@@ -1424,29 +1231,6 @@ class CognitiveConsolidator:
                 cited['event_id'], '梦境整理：' + op['reason'], if_current=is_current))
             summary['event_closures'].append(entry)
 
-    def _find_relationship_state(self, text):
-        if self.profile is None:
-            return {}
-        try:
-            items = self.profile.relationship_items()
-        except Exception:
-            return {}
-        norm = _norm_text(text)
-        for item in reversed(items):
-            if isinstance(item, dict) and _norm_text(item.get('text')) == norm:
-                return item
-        return {}
-
-    def _read_profile_raw_checked(self):
-        """Return (data, readable). Unreadable profile data must fail closed for injection."""
-        if self.profile is None or not hasattr(self.profile, 'read'):
-            return None, True
-        try:
-            return self.profile.read(), True
-        except Exception:
-            return None, False
-
-    # ------------------------------------------------------------------ execution engine
     def _due_check(self, state, values, *, trigger, force):
         if not values['enabled'] and trigger != 'manual':
             return False, 'disabled'

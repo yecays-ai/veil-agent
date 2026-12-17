@@ -74,8 +74,6 @@ class LegacyHiddenContextTests(unittest.TestCase):
                 self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
 
     def test_deletion_pending_state_is_still_excluded(self):
-        self.memory.state['entries']['legacy'] = {'title': 'old', 'hidden': True,
-                                                  'deleted': True, 'delete_pending': True}
         conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
         try:
             conn.execute(
@@ -104,7 +102,7 @@ class LegacyHiddenContextTests(unittest.TestCase):
 
     def test_unreadable_metadata_is_still_withheld(self):
         from veil.brain.storage.brain_read import BrainRead
-        with patch.object(BrainRead, 'memory', side_effect=RuntimeError('unreadable')):
+        with patch.object(BrainRead, 'memories', side_effect=RuntimeError('unreadable')):
             self.assertNotIn('FICTIONAL_VISIBLE_MARKER', self.context())
         self.assertTrue(self.memory.notices())
 

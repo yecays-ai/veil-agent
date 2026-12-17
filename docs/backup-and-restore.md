@@ -53,14 +53,8 @@ $backup = "X:\VEIL-backups\VEIL-Agent-Backup-实际时间戳"
 `.venv\Scripts\python.exe backup_restore.py usage` 只统计数字，不删除任何东西：旧版留下的 `memory.backup-*`、遗留 `.tmp`、`*.before-restore-*` 安全副本、备份位置里的备份和中断留下的临时目录。
 
 
-### Brain 数据库专用恢复（重要）
+### Brain 数据随整份冷备恢复
 
-官方恢复流程使用 `brain_backup.py` 的 SQLite 在线备份/恢复接口时：
+冷备包含每个角色的 Brain 数据库。已有目标的 SQLite 永久删除标记及历史反馈删除标记会在安装备份前应用，避免旧备份复活已删除的内容。全新目标没有更新的删除依据，恢复只知道备份当时的状态。
 
-1. **停服与锁**：先完全退出 Peter，确认没有 VEIL 进程；恢复会检查 `brain-write.lock`，仍在运行会拒绝。
-2. **WAL**：检测到 `brain.db-wal` / `brain.db-shm` 时拒绝直接覆盖；先正常退出程序让 SQLite checkpoint，不能手工删除 WAL 后覆盖。
-3. **完整校验**：读取备份时重新计算 `quick_check`、canonical digest 和表计数，并核对备份内保存的 digest；只有全部通过才允许替换。
-4. **原子替换**：先写临时文件、fsync 并再次校验，再用原子 rename 替换目标；替换前自动保留 `brain.db.pre-restore-<时间>` 和一份可读导出 `...-export/`。
-5. **保留备份后新增数据**：恢复旧备份时，会把当前库里备份之后新增的 memory、事件、事件附账本和 state 合并回恢复后的 live 库；旧备份中的同一 ID 仍保持旧版本。新增数据也同时保留在 safety copy 和 export 里，冲突时可人工核对，**不会直接用旧备份清空后来产生的新记忆和事件**。
-
-如果恢复过程在替换阶段中断，目标会保持替换前状态或安全副本；不要删除临时/安全文件，先运行 `brain_backup.snapshot`/`verify` 检查，再重试。
+旧单库和 bundle 不属于冷备格式。单库仍可用 Brain 的只读 check / inspect 查看与核验；不要把单个旧库覆盖到角色目录。

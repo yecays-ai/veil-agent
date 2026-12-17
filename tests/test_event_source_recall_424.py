@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory
 from test_recall_rotation import seed_brain_rows
@@ -28,22 +28,6 @@ ROWS = {
     'V2': {'content': 'kiln glaze spanish examination ' + STORY_V2, 'title': 'V2 event'},
     'other': {'content': 'unrelated grocery list for the week'},
 }
-
-
-class FlakyStore:
-    """A store whose first events.jsonl read fails, like a transient disk error."""
-
-    def __init__(self, real):
-        self.real, self.fail = real, True
-
-    def read(self, path):
-        if self.fail and str(path).endswith('events.jsonl'):
-            self.fail = False
-            raise OSError('transient read failure')
-        return self.real.read(path)
-
-    def __getattr__(self, name):
-        return getattr(self.real, name)
 
 
 class EventSourceRecallTests(unittest.TestCase):
@@ -177,10 +161,14 @@ class EventSourceRecallTests(unittest.TestCase):
     # ---- transient disk failure ----
     def test_a_transient_ledger_read_failure_is_retried_next_turn(self):
         memory = self.memory()
-        memory.store = FlakyStore(memory.store)
-        refs, text = self.recalled(memory, 'fragment alpha beta')
+        from veil.brain.storage import brain_events
+
+        real_read = brain_events.read_rows
+        with patch.object(brain_events, 'read_rows', side_effect=OSError('transient read failure')):
+            refs, text = self.recalled(memory, 'fragment alpha beta')
         self.assertEqual(['frag'], refs)
         self.assertIn('FRAGMARK', text)                     # failed closed: fragment kept as itself
+        self.assertIs(brain_events.read_rows, real_read)
         refs, text = self.recalled(memory, 'fragment alpha beta')
         self.assertIn('The kiln fired twice', text)         # retried, now upgraded
 

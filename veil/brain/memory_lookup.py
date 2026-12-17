@@ -7,8 +7,7 @@ import re
 from sqlite3 import Error as SQLiteError
 
 from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read_page
-from veil.brain.storage.brain_read import BrainRead
-from veil.brain.storage.veil_brain import parse_frontmatter
+from veil.brain.storage.brain_read import BrainRead, recall_visible, record_wall_time
 
 CATALOG_PAGE = 5
 
@@ -32,54 +31,27 @@ class MemoryLookup:
     def __init__(self, memory):
         self.memory = memory
 
-    def _visible_records(self):
-        try:
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                entries = reader.panel_entries(limit=10000)
-                records = {}
-                for entry in entries:
-                    if self._public_memory(entry):
-                        records[entry['memory_id']] = (entry['title'], reader.raw(entry['memory_id']) or '')
-                return records
-        except Exception:
-            return {}
+    def _catalog_snapshot(self):
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            return reader.catalog_snapshot()
 
     @staticmethod
     def _public_memory(row):
-        return (row and not row.get('is_hidden') and not row.get('delete_pending')
-                and not row.get('is_deleted') and not row.get('is_tombstone')
-                and row['bucket'] in ('dynamic', 'permanent')
+        return (recall_visible(row) and not row.get('is_hidden')
                 and (row.get('type') or row['bucket']).casefold() in ('dynamic', 'permanent', 'feel'))
 
     @staticmethod
-    def _created_of(raw):
-        """Creation time as written in the memory (local time, offset dropped); None if unreadable."""
-        created = parse_frontmatter(raw)[0].get('created')
-        if not isinstance(created, str) or not created.strip():
-            return None
-        try:
-            return datetime.fromisoformat(created.strip().replace('Z', '+00:00')).replace(tzinfo=None)
-        except ValueError:
-            return None
-
-    def _library_stats(self, records, stamps):
-        """One status line for memory_catalog: counts, newest write and size from Brain."""
-        events = sum(1 for _, raw in records.values() if 'import_marker:' in raw[:600])
-        try:
-            with BrainRead(self.memory.brain_authority.db_path) as reader:
-                archived = len(reader.archived(limit=10000))
-        except Exception:
-            archived = 0
-        size = sum(len(raw.encode('utf-8')) for _, raw in records.values())
+    def _library_stats(records, stamps, counts):
+        events, archived = counts
+        size = sum(size for _, _, size in records.values())
         latest = max((stamp for stamp in stamps.values() if stamp is not None), default=None)
-        newest = latest.strftime('%Y-%m-%d') if latest else ''
         parts = [f'{len(records)} memories']
         if events:
             parts.append(f'{events} events')
         if archived:
             parts.append(f'{archived} archived')
-        if newest:
-            parts.append(f'newest {newest}')
+        if latest:
+            parts.append(f'newest {latest:%Y-%m-%d}')
         if size:
             parts.append(f'{max(1, round(size / 1024 / 1024))} MB')
         return ', '.join(parts)
@@ -98,9 +70,9 @@ class MemoryLookup:
             return 'created_from and created_to must be dates written YYYY-MM-DD.', '被拒绝', 'memory_catalog'
         if created_from and created_to and created_from > created_to:
             return 'created_from cannot be later than created_to.', '被拒绝', 'memory_catalog'
-        records = self._visible_records()
-        stamps = {key: self._created_of(raw) for key, (_, raw) in records.items()}
-        stats = self._library_stats(records, stamps)
+        records, counts = self._catalog_snapshot()
+        stamps = {key: record_wall_time(created) for key, (_, created, _) in records.items()}
+        stats = self._library_stats(records, stamps, counts)
         if created_from or created_to:
             # A memory whose creation time cannot be read cannot prove it is inside the period: leave it out.
             matching = [key for key, stamp in stamps.items() if stamp is not None
@@ -181,8 +153,7 @@ class MemoryLookup:
         if not self._public_memory(entry):
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
         summary = entry.get('title') or entry.get('name') or memory_id
-        rows = [row for row in self.memory.store.read(f'{self.memory.cfg.id}/memory-versions.jsonl')
-                if row.get('memory_id') == memory_id]
+        rows = list(reversed(self.memory._brain_read(lambda reader: reader.versions(memory_id), default=[])))
         if not rows:
             return 'This memory has no earlier versions edited by you.', '成功', f'历史：{summary}'
         rendered = '\n\n---\n\n'.join(

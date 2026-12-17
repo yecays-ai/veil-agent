@@ -35,8 +35,8 @@ from veil.brain.profile_maintenance import ProfileMaintenance, format_ongoing_hi
 from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint, _full_section
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
-from veil.core.character_config import identity_fields
-from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
+from veil.core.character_config import identity_fields, preserve_identity_rows
+from veil.paths import atomic_write_bytes, sync_directory
 
 
 # Independent UTF-8 byte budgets per section.
@@ -46,7 +46,6 @@ SECTION_BUDGETS = {
     'relationship': 1500,
     'ongoing': 900,
 }
-TIGHT_REMAINING_BYTES = 300  # at or below this room, a successful write also says how to make room
 
 
 # Ticket 422: the stable relationship base. Each item is one thing Peter currently understands about
@@ -64,11 +63,6 @@ ONGOING_LEGACY = {'archived': 'completed'}
 DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())
 VERSION = 1
 
-# A semantic request judges at most this many unique counters. At or below the limit every
-# counter is sent together, including a cross-language veto with no shared tokens. Above it,
-# counters that do not touch this claim or its evidence are irrelevant history: they must not
-# stop a different cognition. Relevant counters are judged in batches of this size. Clearing an
-# earlier batch does not promote; any contradicted batch stops.
 # Persisted receipts for one write. Identity is the tool call (or an explicit idempotency_key),
 # never a hash of the arguments: the same text on a new call is a new write. A retry of the same
 # call replays only while its result is still current. call: and explicit: keys that age out are
@@ -114,7 +108,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         self.section_budgets = _resolve_section_budgets(settings)
         self.evidence_budget_ms = _resolve_evidence_budget(settings)
         self.max_bytes = sum(self.section_budgets.values())
-        self.legacy_max_bytes = settings.get('max_bytes')
         self.versions = self.root / (Path(self.path).stem + '.versions.jsonl')
         self.error_path = self.root / 'peter-page-errors.jsonl'
         self._instance_lock = threading.RLock()
@@ -145,9 +138,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     yield
                 finally:
                     self._storage_lock_held = False
-
-    def invalidate_evidence_cache(self):
-        return None
 
     # ---------- reading ----------
 
@@ -324,21 +314,19 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 )
             return projection
 
-        relations = self._apply_live_evidence_check(data)
+        relations = [dict(item) for item in data['relationship']['items']]
         projection['relationship_items'] = relations
-        conflicts = self.relationship_conflict_texts(data)
-        # A bare duplicate must not undo the live evidence downgrade or its caveat.
-        conflicts.extend(item['text'] for item in relations
-                         if item.get('evidence_degraded') or item.get('prompt_vetoed')
-                         or item.get('evidence_state') == 'rebutted')
+        for item in relations:
+            if item.get('source') != 'user' and not item.get('locked'):
+                item['prompt_vetoed'] = self._is_rebutted_by_lan(item['text'], data)
+
+        conflicts = [item['text'] for item in relations
+                     if item.get('status') == 'outdated' or item.get('prompt_vetoed')
+                     or item.get('evidence_state') == 'rebutted']
 
         def rejected(text, section, explicit=False):
             return not explicit and (self._is_rebutted_by_lan(text, data, section=section)
                                      or any(_matches_governed_claim(text, old) for old in conflicts))
-
-        for item in relations:
-            if item.get('source') != 'user' and not item.get('locked'):
-                item['prompt_vetoed'] = item.get('prompt_vetoed', False) or self._is_rebutted_by_lan(item['text'], data)
 
         def project_notes(section):
             block = data[section]
@@ -389,37 +377,12 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         projection['ongoing'] = '\n'.join(lines) or None
         return projection
 
-    def _apply_live_evidence_check(self, data, budget=None):
-        """Return stored relationship state; semantic re-evaluation happens on writes/background work."""
-        return [dict(item) for item in (data.get('relationship') or {}).get('items', ())
-                if isinstance(item, dict)]
-
     def relationship_items(self):
-        """Ticket 422 / P6-S3: relationship items with live evidence health. Never raises."""
         try:
-            data = self._load()
+            return self._load()['relationship']['items']
         except UserError as exc:
             self._log_error('relationship_items', exc)
             return []
-        return self._apply_live_evidence_check(data)
-
-    def relationship_conflict_texts(self, data=None):
-        """Conflict references for the read-only prompt projection, never copied into diagnostics."""
-        if data is None:
-            try:
-                data = self._load()
-            except UserError:
-                return []
-        return [item['text'] for item in data['relationship']['items']
-                if item.get('status') == 'outdated']
-
-    def notes_text(self):
-        """facts + growth as one string, for de-duplicating the relationship base against them."""
-        try:
-            data = self._load()
-        except UserError:
-            return self._legacy_text()
-        return data['facts']['text'] + '\n' + data['growth']['text']
 
     def dynamic_context(self):
         """Projected ongoing items, injected late so updates do not break the stable prefix."""
@@ -427,9 +390,13 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     # ---------- writing & consistency ----------
 
-    def _write(self, data):
+    def _write(self, data, original):
         data['updated_at'] = _now()
-        text = json.dumps(self._identity_storage_projection(data), ensure_ascii=False, indent=2) + '\n'
+        old = json.loads(original.decode('utf-8')) if original is not None else {}
+        relationship = data['relationship']
+        items = preserve_identity_rows(relationship['items'], old.get('relationship', {}).get('items', []))
+        saved = {**data, 'relationship': {**relationship, 'items': items}}
+        text = json.dumps(saved, ensure_ascii=False, indent=2) + '\n'
         atomic_write_bytes(self.path, text.encode('utf-8'))
 
     def _record(self, tool, before, after, *, sources=()):
@@ -448,7 +415,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         sync_directory(self.versions.parent)
 
     def _recover_storage_transaction(self):
-        """Recover with the role's Brain write lock already held (including bundle callers)."""
+        """Recover with the role's Brain write lock already held."""
         try:
             try:
                 record = json.loads(self._journal.read_bytes())
@@ -511,10 +478,15 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     size = self.versions.stat().st_size
                 except FileNotFoundError:
                     size = None
-                record = {'state': 'prepared', 'body': snapshot_base64(self.path),
+                try:
+                    original = self.path.read_bytes()
+                except FileNotFoundError:
+                    original = None
+                record = {'state': 'prepared',
+                          'body': base64.b64encode(original).decode('ascii') if original is not None else None,
                           'versions_size': size}
                 atomic_write_bytes(self._journal, json.dumps(record).encode('utf-8'))
-                self._write(data)
+                self._write(data, original)
                 self._record(tool, before, data, sources=sources)
                 atomic_write_bytes(self._journal, b'{"state":"committed"}')
             except Exception as exc:
@@ -565,14 +537,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         if not isinstance(guard, dict) or not guard:
             return True
         kind = guard.get('kind')
-        if kind == 'section_append':
-            paragraph = guard.get('paragraph')
-            section = guard.get('section')
-            if section not in SECTIONS or not isinstance(paragraph, str) or not paragraph:
-                return False
-            body = (data.get(section) or {}).get('text', '')
-            parts = [_norm_text(part) for part in re.split(r'\n[ \t]*\n', body) if part.strip()]
-            return paragraph in parts
         if kind == 'section_text':
             text = guard.get('text')
             section = guard.get('section')
@@ -589,24 +553,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             if 'text' in guard and _norm_text(row.get('text')) != guard.get('text'):
                 return False
             return True
-        if kind in ('relationship_item', 'relationship_refresh'):
-            row = next((item for item in (data.get('relationship') or {}).get('items') or []
-                        if item.get('id') == guard.get('id')), None)
-            if row is None or row.get('status') == 'outdated':
-                return False
-            if 'status' in guard and row.get('status') != guard.get('status'):
-                return False
-            if 'text' in guard and _norm_text(row.get('text')) != guard.get('text'):
-                return False
-            if 'sources' in guard:
-                current = sorted(str(source) for source in (row.get('sources') or []))
-                if current != list(guard.get('sources') or []):
-                    return False
-            return True
-        if kind == 'relationship_retired':
-            return any(row.get('id') == guard.get('id') and row.get('status') == 'outdated'
-                       for row in (data.get('relationship') or {}).get('items') or [])
-        return True
+        return False
 
     @classmethod
     def _idempotent_result(cls, data, key, fingerprint):
@@ -805,7 +752,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     row['created_at'] = previous.get('created_at', now)
                     row['updated_at'] = previous.get('updated_at', now)
                     for key in ('sources', 'superseded_by', 'stale_ref', 'missing_refs',
-                                'evidence_state', 'restored_from', 'verification'):
+                                'evidence_state', 'restored_from'):
                         if key in previous:
                             row[key] = previous[key]
                     cleaned.append(row)
@@ -818,7 +765,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     row['created_at'] = previous.get('created_at', now)
                     row['updated_at'] = now
                     for key in ('sources', 'superseded_by', 'stale_ref', 'missing_refs',
-                                'evidence_state', 'restored_from', 'verification'):
+                                'evidence_state', 'restored_from'):
                         if key in previous:
                             row[key] = previous[key]
                     cleaned.append(row)
@@ -1088,7 +1035,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 'section_budgets': dict(self.section_budgets),
             }
         budgets = self.section_budget_status(data)
-        rel_items = self._apply_live_evidence_check(data)
+        rel_items = data['relationship']['items']
         result = {
             'available': True, 'error': '', 'path': str(self.path),
             'max_bytes': self.max_bytes,

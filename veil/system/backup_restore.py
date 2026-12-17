@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -666,27 +667,141 @@ def _verify_restored_files(root, files, failure):
             raise BackupError(failure)
 
 
-def _filter_staged_feedback_tombstones(stage, sources, manifest):
-    """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
-    from veil.brain.storage.brain_backup import (
-        LEGACY_FEEDBACK_FILE, filter_purged_feedback_text, legacy_feedback_purge_tombstones,
-    )
+def _restore_ledgers(stage, sources, filename, replacing):
+    installed = {file.relative_to(stage) for file in (stage / "data").glob(f"*/{filename}")}
+    carried = {file.relative_to(source) for source in sources
+               for file in (Path(source) / "data").glob(f"*/{filename}")} if replacing else set()
+    return installed, sorted(installed | carried)
 
-    data = stage / "data"
-    if not data.is_dir():
-        return False
+
+def _apply_brain_tombstones(stage, sources, manifest, *, replacing):
+    """Apply SQLite privacy deletions before installing a historical role snapshot."""
+    from contextlib import closing
+
+    from veil.brain.storage.brain_events import EVENT_LEDGER_FILES, EVENT_STATE_FILE
+    from veil.brain.storage.brain_read import connect_readonly
+    from veil.brain.storage.brain_writer import apply_restore_tombstones, connect_write
+
+    existing, roles = _restore_ledgers(stage, sources, 'brain.db', replacing)
+    changed = False
+    for relative in roles:
+        staged = stage / relative
+        markers = {}
+        try:
+            for source in (*sources, stage):
+                source = Path(source)
+                current = source / relative
+                paths = (source, source / "data", current.parent, current,
+                         current.with_name("brain.db-wal"), current.with_name("brain.db-shm"))
+                if any(path.is_symlink() for path in paths):
+                    raise BackupError("恢复的记忆删除依据含链接。")
+                if not current.is_file():
+                    continue
+                with closing(connect_readonly(current, row_factory=None)) as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='tombstones' AND type='table'").fetchone():
+                        for row in db.execute("SELECT memory_id,deleted_at,reason_hash FROM tombstones"):
+                            markers.setdefault(row[0], row)
+            if not markers:
+                continue
+            if relative not in existing:
+                raise BackupError(f"此备份缺少 {relative.parent.name} 的记忆库，替换会丢失永久删除记录。"
+                                  "未改动原数据，请先恢复到单独目录。")
+            # Startup can import old event files and their story text again after this SQLite
+            # cleanup. Their relationship to a deleted memory is not always recorded.
+            if any((staged.parent / name).is_file()
+                   for name in ('events.jsonl', 'event-stages.jsonl', EVENT_STATE_FILE, *EVENT_LEDGER_FILES)):
+                raise BackupError("此备份混有旧事件账本和永久删除记录，恢复可能让已删内容重现。"
+                                  "未改动原数据，请改用事件已迁入 Brain 的备份。")
+            with closing(connect_write(staged)) as db:
+                db.execute("PRAGMA journal_mode=DELETE")
+                apply_restore_tombstones(db, markers.values())
+        except sqlite3.Error as exc:
+            raise BackupError("记忆永久删除标记无法核验或应用，恢复未安装。") from exc
+        payload = f"payload/{relative.as_posix()}"
+        for entry in manifest["files"][:]:
+            if entry["path"] == payload:
+                entry.update(size=staged.stat().st_size, sha256=sha256_file(staged))
+            elif entry["path"] in (payload + "-wal", payload + "-shm"):
+                manifest["files"].remove(entry)
+        changed = True
+    return changed
+
+
+def _read_jsonl_lines(text):
+    """Physical lines of a JSONL document.
+
+    A JSON string may legally contain U+2028; str.splitlines() would split it and corrupt both the
+    merge and the reread of the file (P6-S2 review). Only '\n' separates records.
+    """
+    return [line.rstrip('\r') for line in (text or '').split('\n')]
+
+
+def _parse_jsonl_lines(text):
+    rows = []
+    for line in _read_jsonl_lines(text):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            item = None
+        rows.append((line, item if isinstance(item, dict) else None))
+    return rows
+
+
+LEGACY_FEEDBACK_FILE = 'experience-feedback.jsonl'
+
+
+def legacy_feedback_purge_tombstones(text, *, role=None):
+    """Extract {removed_event_id: raw_line} from legacy `feedback_purged` tombstone rows."""
+    tombstones = {}
+    for line, item in _parse_jsonl_lines(text):
+        if (isinstance(item, dict) and item.get('event_type') == 'feedback_purged'
+                and isinstance(item.get('removed_event_id'), str) and item['removed_event_id']
+                and (role is None or not item.get('role') or item.get('role') == role)):
+            tombstones.setdefault(item['removed_event_id'], line)
+    return tombstones
+
+
+def filter_purged_feedback_text(text, tombstones):
+    """Drop legacy feedback rows whose event_id was permanently purged, keeping tombstones."""
+    if not tombstones:
+        return text
+    ids = set(tombstones)
+    kept, seen, seen_tombstone_ids = [], set(), set()
+    for line, item in _parse_jsonl_lines(text):
+        if isinstance(item, dict):
+            if item.get('event_type') == 'feedback_purged':
+                removed_id = item.get('removed_event_id')
+                if isinstance(removed_id, str) and removed_id:
+                    if removed_id in seen_tombstone_ids:
+                        continue
+                    seen_tombstone_ids.add(removed_id)
+            elif item.get('event_id') in ids or item.get('removed_event_id') in ids:
+                continue
+        if line not in seen:
+            kept.append(line)
+            seen.add(line)
+    for removed_id, line in tombstones.items():
+        if removed_id not in seen_tombstone_ids and line and line not in seen:
+            kept.append(line)
+            seen.add(line)
+            seen_tombstone_ids.add(removed_id)
+    return '\n'.join(kept) + ('\n' if kept else '')
+
+
+def _filter_staged_feedback_tombstones(stage, sources, manifest, *, replacing):
+    """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
+    existing, ledgers = _restore_ledgers(stage, sources, LEGACY_FEEDBACK_FILE, replacing)
     entries = {entry["path"]: entry for entry in manifest["files"]}
     changed = False
-    for role in sorted((p for p in data.iterdir() if p.is_dir()), key=lambda p: p.name):
-        staged_fb = role / LEGACY_FEEDBACK_FILE
-        if staged_fb.is_symlink():
-            raise BackupError("恢复的反馈删除依据含链接。")
-        if not staged_fb.is_file():
-            continue
+    for relative in ledgers:
+        staged_fb = stage / relative
+        role = relative.parent.name
         tombstones = {}
         for origin in [*sources, stage]:
             old_data = Path(origin) / "data"
-            old_role = old_data / role.name
+            old_role = old_data / role
             candidate = old_role / LEGACY_FEEDBACK_FILE
             if any(path.is_symlink() for path in (Path(origin), old_data, old_role, candidate)):
                 raise BackupError("恢复的反馈删除依据含链接。")
@@ -695,9 +810,11 @@ def _filter_staged_feedback_tombstones(stage, sources, manifest):
                     raw = candidate.read_text(encoding="utf-8")
                 except (OSError, UnicodeDecodeError) as exc:
                     raise BackupError("反馈删除依据无法核验，恢复未安装。") from exc
-                tombstones.update(legacy_feedback_purge_tombstones(raw, role=role.name))
+                tombstones.update(legacy_feedback_purge_tombstones(raw, role=role))
         if not tombstones:
             continue
+        if relative not in existing:
+            raise BackupError(f"此备份缺少 {role} 的旧反馈账本，替换会丢失永久删除记录。未改动原数据。")
         try:
             original_text = staged_fb.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
@@ -705,7 +822,7 @@ def _filter_staged_feedback_tombstones(stage, sources, manifest):
         filtered_text = filter_purged_feedback_text(original_text, tombstones)
         if filtered_text != original_text:
             staged_fb.write_text(filtered_text, encoding="utf-8")
-            entry = entries.get(f"payload/data/{role.name}/{LEGACY_FEEDBACK_FILE}")
+            entry = entries.get(f"payload/{relative.as_posix()}")
             if entry is not None:
                 entry["sha256"] = sha256_file(staged_fb)
                 entry["size"] = staged_fb.stat().st_size
@@ -779,7 +896,9 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
             tombstone_sources = [target]
             if original_safety is not None:
                 tombstone_sources.append(original_safety)
-            if _filter_staged_feedback_tombstones(stage, tombstone_sources, manifest):
+            if _apply_brain_tombstones(stage, tombstone_sources, manifest, replacing=replace):
+                notice("已按既有永久删除标记过滤旧记忆。")
+            if _filter_staged_feedback_tombstones(stage, tombstone_sources, manifest, replacing=replace):
                 notice("已按既有永久删除标记过滤旧反馈记录。")
 
             if replace:

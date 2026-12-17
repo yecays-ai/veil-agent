@@ -20,7 +20,6 @@ from unittest.mock import patch
 
 from veil.brain.storage import brain_writer
 from veil.system import diagnostics
-from veil.brain.storage import veil_brain
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
@@ -60,11 +59,6 @@ class MemoryFixture(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = Store(Path(self.temp.name) / 'data')
         self.db = self.store.root / 'fake' / 'brain.db'
-        self.db.parent.mkdir(parents=True)
-        connection = sqlite3.connect(str(self.db))
-        connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
-        connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         self.settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',

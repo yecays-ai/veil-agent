@@ -30,7 +30,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   let finishQuotedSend;
   let relationshipPosted = null, failRelationshipOnce = true;
   let relationshipRows = [
-    { id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', evidence_degraded: true },
+    { id: 'fictional-rel-1', text: 'Fictional relation', status: 'uncertain', source: 'peter', stale_ref: true },
     { id: 'fictional-rel-2', text: 'Stale confirmed relation', status: 'confirmed', source: 'evidence', stale_ref: true },
   ];
   const relationshipRevision = '2026-12-01T12:00:00+00:00';
@@ -211,7 +211,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
             return;
           }
           relationshipRows = body.items.map(row => row.id === 'fictional-rel-1'
-            ? { ...row, source: 'lan', evidence_degraded: false }
+            ? { ...row, source: 'lan', stale_ref: false }
             : row);
         }
       }

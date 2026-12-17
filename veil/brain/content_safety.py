@@ -3,6 +3,9 @@ import json
 import re
 
 
+SECRET = re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|Bearer\s+\S+|'
+                    r'(?:api[_ -]?key|password|access[_ -]?token|密码|密钥)\s*[:=：]\s*\S+)', re.I)
+
 SENSITIVE_ACTIVITY_VALUE = re.compile(
     r'(?i)(api[_ -]?key|password|passwd|secret|access[_ -]?token|authorization|bearer|密码|密钥)'
     r'(\s*[=:：]\s*(?:bearer\s+)?|(?<=\bbearer)\s+)'
@@ -61,7 +64,6 @@ def safe_tool_activity_detail(value, limit=2000):
 
 def contains_secret(*values):
     """Use the shared activity matcher without its truncation or redaction."""
-    from veil.brain.experience_memory import SECRET
     def matches(value):
         if isinstance(value, dict):
             return any(_sensitive_activity_key(k) or matches(k) or matches(v)

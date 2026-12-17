@@ -7,7 +7,7 @@ from unittest.mock import patch
 from unittest.mock import Mock
 
 from veil.brain.brain_p4_api import library
-from veil.brain.storage import brain_writer
+from veil.brain.storage import brain_events, brain_writer
 from veil.brain.storage import veil_brain
 from veil.brain.memory_agent import Memory
 from veil.core.veil_agent import Budget, Character, Store
@@ -30,6 +30,8 @@ class MemoryAuthorityTests(unittest.TestCase):
         connection = sqlite3.connect(str(self.db))
         connection.executescript(veil_brain.SCHEMA)
         brain_writer.ensure_schema(connection)
+        brain_events.ensure_schema(connection)
+        brain_writer.refresh_digest(connection)
         connection.close()
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}

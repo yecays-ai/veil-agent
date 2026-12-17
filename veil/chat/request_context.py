@@ -991,7 +991,7 @@ class InitialRequest:
             return
         from veil.brain.recall.recall_budget import without_recalled_notes
         pending = self.chat.memory._pending_recall
-        content, plain = without_recalled_notes(self.experience_original['content'], self.experience_entries, pending)
+        content = without_recalled_notes(self.experience_original['content'], self.experience_entries, pending)
         previous = self.experience_message
         index = next((i for i, row in enumerate(messages) if row is previous), insert_at)
         if index is not None:
@@ -999,8 +999,6 @@ class InitialRequest:
                 messages.pop(index)
             self.experience_message = {'role': 'system', 'content': content} if content else None
             if self.experience_message:
-                if pending and plain != content:
-                    pending['experience'] = self.experience_message, content, plain
                 messages.insert(index, self.experience_message)
                 self.labels[id(self.experience_message)] = 'memory.experience'
 

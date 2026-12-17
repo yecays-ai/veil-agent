@@ -333,7 +333,6 @@ class StrictEvidenceChainTests(unittest.TestCase):
             json.dumps({'role': 'user', 'message_id': 'u2', 'content': '其他消息'}) + '\n',
             encoding='utf-8',
         )
-        self.lc.invalidate_evidence_cache()
         live2 = self.lc.reverify_relationship_evidence()['items']
         self.assertEqual(live2[0]['evidence_state'], 'invalid')
         self.assertEqual(live2[0]['status'], 'uncertain')

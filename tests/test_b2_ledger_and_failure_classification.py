@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory
-from veil.brain.storage import brain_authority, brain_writer, veil_brain
+from veil.brain.storage import brain_authority, brain_writer
 from veil.core.agent_types import RequestFailed, RequestNotSent
 from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store,
                                   load_character)
@@ -41,11 +41,9 @@ class FakeEmbedder:
 
 def create_brain(store, role='fake'):
     database = store.root / role / 'brain.db'
-    database.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(database))
-    connection.executescript(veil_brain.SCHEMA)
-    brain_writer.ensure_schema(connection)
-    connection.close()
+    from veil.brain.storage.brain_authority_init import initialize
+
+    initialize(database)
     return database
 
 

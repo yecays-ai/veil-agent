@@ -37,7 +37,11 @@ class ApiRoutes:
         if url.path == '/api/memory/library':
             from veil.brain.brain_p4_api import library as brain_library
             try:
-                self._send(200, brain_library(self.hub, query))
+                result = brain_library(self.hub, query)
+                if query.get('id', [''])[0] and not result['items']:
+                    self._send(404, {'error': '找不到这条记忆。'})
+                else:
+                    self._send(200, result)
             except sqlite3.Error:
                 self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
             return

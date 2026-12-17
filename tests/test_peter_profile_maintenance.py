@@ -317,11 +317,14 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
             {'kind': 'revision', 'section': 'relationship', 'text': '她喜欢安静的店。',
              'replace_id': 'c', 'reason': 'same note', 'evidence_refs': ['chat:y'], 'claim_status': 'uncertain'},
         ], 4, ('relationship', 'growth', 'facts'))
-        first, first_state = dream_profile.apply_relationship(chat.profile, updates[0], 'cons:u')
+        first, first_state, first_detail = dream_profile.apply_relationship(chat.profile, updates[0], 'cons:u')
         self.assertEqual('被拒绝', first_state, first)
-        second, second_state = dream_profile.apply_relationship(chat.profile, updates[1], 'cons:c')
+        self.assertEqual('blocked_sovereignty', first_detail['code'])
+        second, second_state, second_detail = dream_profile.apply_relationship(chat.profile, updates[1], 'cons:c')
         self.assertEqual('成功', second_state, second)
+        self.assertEqual('accepted', second_detail['code'])
         entries = self.manifest(chat, 'relationship')['relationship']['entries']
+        self.assertIn(second_detail['item']['id'], {row['id'] for row in entries})
         self.assertEqual(1, len([row for row in entries if row['id'] == 'u' and row['text'] == '她不喜欢被追问行程。']))
         self.assertTrue(any('安静的店' in row['text'] for row in entries))
 
