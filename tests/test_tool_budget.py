@@ -18,7 +18,7 @@ PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self
 SCHEMA_MODULES = ('veil.core.veil_agent', 'veil.core.model_routing', 'veil.chat.tool_schemas', 'veil.brain.memory_native', 'veil.autonomy.long_tasks', 'veil.tools.tools_agent', 'veil.tools.host_execution', 'veil.tools.subagents', 'veil.integrations.browser_tools', 'veil.life.life_records',
                   'veil.tools.host_files', 'veil.integrations.xiaohongshu_tools', 'veil.windows.windows_interaction', 'veil.windows.windows_observer', 'veil.autonomy.thoughts',
                   'veil.chat.chat_search', 'veil.chat.mcp_turn', 'veil.chat.interactions', 'veil.integrations.mcp_services', 'veil.life.virtual_cards',
-                  'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview',
+                  'veil.integrations.web_tools', 'veil.integrations.github_readonly', 'veil.windows.screen_pop', 'veil.life.lab_games', 'veil.life.lab_preview', 'veil.life.lab_python',
                   )
 
 
@@ -68,7 +68,7 @@ class RegistryTests(unittest.TestCase):
     def test_retired_agent_runtimes_and_file_approval_tools_are_not_registered(self):
         grouped = {name for names in GROUP_TOOL_NAMES.values() for name in names}
         retired = {
-            'workbench', 'maintenance', 'run_lab_python', 'delegate',
+            'workbench', 'maintenance', 'delegate',
             'windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
             'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
             'desktop_tidy_apply', 'desktop_tidy_revert',

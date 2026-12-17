@@ -52,7 +52,7 @@ ALLOW = {
 ASK = {'grant_append'}
 DENY = {'move_file'}
 OWN_WORK = {'move_lab_file', 'lab_file_digest'}
-LAB_ONLY = {'preview_lab_page', 'open_lab_game'}
+LAB_ONLY = {'preview_lab_page', 'open_lab_game', 'run_lab_python'}
 # Memory tools (ticket 007) are offered by memory_native.ToolSet, never by the filesystem server.
 # Ticket 427: letters, plan, pulse, I, anchor and release are gone from Ombre's toolbox.
 NATIVE = {'hold', 'breath_search', 'trace',
@@ -230,7 +230,7 @@ class FilesystemTools:
             raise UserError('角色数据目录被重定向，文件工具已停止。')
         self.cap_path = role_path / 'capabilities.json'
         self.lab = None
-        self.lab_preview = None
+        self.lab_preview, self.lab_python = None, None
         self.host_jobs = None
         self.browser_tools = BrowserTools(cfg)
         integration_cfg = SimpleNamespace(**vars(cfg))
@@ -326,6 +326,11 @@ class FilesystemTools:
             self.lab_preview = LabPreview(self.workspace, platform_enabled=os.name == 'nt',
                                           legacy_lab_name=self.lab.name)
             self.tools.extend(self.lab_preview.tools)
+            if settings.get('python_sandbox') is True:
+                from veil.life.lab_python import LabPython
+                self.lab_python = LabPython(self.workspace, self.lab, self._checked_own_path,
+                                            self.workspace_operation_lock)
+                self._refresh_lab_python()
             self.game_manager = None
             self.game_tool_schema = SimpleNamespace(name='open_lab_game',
                 description=("Open a playable HTML game from your workspace in the user's browser and return its "
@@ -525,7 +530,19 @@ class FilesystemTools:
                    if (self.cfg.tools or {}).get('persistent_append_file') else ''))
         return description
 
+    def _refresh_lab_python(self):
+        lab_python = getattr(self, 'lab_python', None)
+        if lab_python is None:
+            return
+        from veil.life.lab_python import TOOL
+        if lab_python.ready():
+            if TOOL not in self.tools:
+                self.tools.append(TOOL)
+        elif TOOL in self.tools:
+            self.tools.remove(TOOL)
+
     def begin_request(self):
+        self._refresh_lab_python()
         for name in ('xiaohongshu_tools', 'lab_preview', 'windows_tools'):
             if service := getattr(self, name, None):
                 service.begin_request()
@@ -548,6 +565,11 @@ class FilesystemTools:
             if current_subagent_id():
                 return browser.invoke(name, args, approval, should_stop=should_stop, background=True)
             return browser.invoke(name, args, approval, should_stop=should_stop)
+        if name == 'run_lab_python':
+            lab_python = getattr(self, 'lab_python', None)
+            if lab_python is None:
+                return 'Offline Python is not enabled for this role.', '被拒绝', name
+            return lab_python.invoke(args, should_stop=should_stop)
         if name == 'preview_lab_page':
             if self.lab_preview is None:
                 return 'Lab page preview is unavailable because this character has no safe Lab folder.', '被拒绝', 'Lab preview'
