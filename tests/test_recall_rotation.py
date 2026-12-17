@@ -366,13 +366,13 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_a_damaged_sidecar_only_means_no_directory(self):
         memory = self.story(recall={'association_enabled': False})
-        from veil.brain.memory_sidecar import Sidecar
-        orig_all = Sidecar.all
-        Sidecar.all = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError('damaged sidecar'))
+        from veil.brain.storage.brain_read import BrainRead
+        orig_all = BrainRead.sidecars
+        BrainRead.sidecars = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError('damaged sidecar'))
         try:
             text, refs = self.recall(memory, 'domino stacked')
         finally:
-            Sidecar.all = orig_all
+            BrainRead.sidecars = orig_all
         self.assertEqual(refs, ['story_a'])
         self.assertNotIn('one stage of a longer experience', text)
 

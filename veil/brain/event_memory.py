@@ -128,11 +128,11 @@ class EventMemory(EventStory):
     def _db_path(self):
         return self.store.root / self.cfg.id / 'brain.db'
 
-    def _read_events(self, table, event_id=None):
+    def _read_events(self, table, event_id=None, **filters):
         from veil.brain.storage.brain_read import BrainRead
 
         with BrainRead(self._db_path) as reader:
-            return brain_events.read_rows(reader.connection, table, event_id)
+            return brain_events.read_rows(reader.connection, table, event_id, **filters)
 
     def _read_ledger(self, kind, limit=None, **filters):
         from veil.brain.storage.brain_read import BrainRead
@@ -140,23 +140,12 @@ class EventMemory(EventStory):
         with BrainRead(self._db_path) as reader:
             return brain_events.read_ledger(reader.connection, kind, limit=limit, **filters)
 
-    def _write_brain(self, write):
-        from contextlib import closing
-        from veil.brain.storage.brain_lock import write_lock
-        from veil.brain.storage.brain_writer import apply_digest, connect_write
-
-        with write_lock(self.store, self.cfg.id), closing(connect_write(self._db_path)) as db:
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                write(db)
-                apply_digest(db)
-
     def _save_event_row(self, table, row):
         write = brain_events.upsert_event if table == 'events' else brain_events.upsert_stage
-        self._write_brain(lambda db: write(db, row, commit=False, ensure=False))
+        self.memory.brain_authority.write_event_rows(lambda db: write(db, row, commit=False, ensure=False))
 
     def append_ledger(self, kind, row):
-        self._write_brain(lambda db: brain_events.append_ledger(db, kind, row))
+        self.memory.brain_authority.write_event_rows(lambda db: brain_events.append_ledger(db, kind, row))
 
     # --- read side -------------------------------------------------------------------------
     def events(self):
@@ -167,15 +156,15 @@ class EventMemory(EventStory):
         return latest
 
     def _event(self, event_id):
-        return next(iter(self._read_events('events', event_id)), None)
+        return next(iter(self._read_events('events', event_id)), None) if event_id else None
+
+    def event_row_for_memory(self, memory_id):
+        rows = self._read_events('events', memory_id=memory_id) if memory_id else ()
+        return max(rows, key=lambda event: str(event.get('last_at') or ''), default=None)
 
     def event_for_memory(self, memory_id):
-        active = [event for event in self.events().values()
-                  if event.get('memory_id') == memory_id and event.get('status') != 'merged']
-        if not active:
-            return None
-        active.sort(key=lambda event: str(event.get('last_at') or ''), reverse=True)
-        return active[0]['event_id']
+        row = self.event_row_for_memory(memory_id)
+        return row['event_id'] if row else None
 
     def event_map(self):
         return {event['memory_id']: event['event_id'] for event in self.events().values()
@@ -192,22 +181,21 @@ class EventMemory(EventStory):
         return [row for row in self._stage_rows().values()
                 if row.get('state') not in ('committed', 'superseded')]
 
-    def _supersede_pending(self, source_key, keep_stage_id):
-        """Ticket 421 review: one source entry has one journal row. Older duplicate pending rows from a
-        reworded retry are retired so recovery cannot commit the same batch twice."""
-        if not source_key:
-            return
-        for row in self._stage_rows().values():
-            if (row.get('state') == 'pending' and row.get('source_key') == source_key
-                    and row.get('stage_id') != keep_stage_id):
-                clean = {key: value for key, value in row.items() if key != 'event_row'}
-                self._save_event_row('event-stages', {**clean, 'state': 'superseded'})
+    @staticmethod
+    def _committed_stages(rows):
+        return sorted((row for row in rows if row.get('state') == 'committed'),
+                      key=lambda row: str(row.get('at') or row.get('saved_at') or ''))
 
     def stages(self, event_id=None):
-        rows = [row for row in self._stage_rows(event_id).values()
-                if row.get('state') == 'committed']
-        rows.sort(key=lambda row: str(row.get('at') or row.get('saved_at') or ''))
-        return rows
+        return self._committed_stages(self._stage_rows(event_id).values())
+
+    def _record_snapshot(self, event_id):
+        from veil.brain.storage.brain_read import BrainRead
+
+        with BrainRead(self._db_path) as reader:
+            reader.connection.execute('BEGIN')
+            event = next(iter(brain_events.read_rows(reader.connection, 'events', event_id)), None)
+            return event, self._committed_stages(brain_events.read_rows(reader.connection, 'event-stages', event_id))
 
     def _visible(self, event):
         memory_id = event.get('memory_id')
@@ -381,6 +369,35 @@ class EventMemory(EventStory):
         })
         return view
 
+    def _find_recorded_stage(self, stage_id, source_key):
+        rows = self._read_events('event-stages', record_stage=(stage_id, source_key))
+        exact = next((row for row in rows if row['stage_id'] == stage_id), None)
+        matching = [row for row in rows if source_key and row.get('source_key') == source_key]
+        committed = next((row for row in matching if row['state'] == 'committed'), None)
+        pending = [row for row in matching
+                   if row['state'] == 'pending' and isinstance(row.get('event_id'), str)]
+        # A reworded retry reuses the newest journal entry rather than grouping a new stage.
+        retry = max(pending, key=lambda row: str(row.get('saved_at') or row.get('at') or ''), default=None)
+        if retry is None and exact is not None and exact['state'] == 'pending':
+            retry = exact
+        return committed or exact, retry
+
+    def _duplicate_stage_receipt(self, existing, event_id, title, interpretation):
+        if event_id and existing.get('event_id') != event_id:
+            raise ValueError('stage already belongs to another event')
+        event = self._event(existing.get('event_id')) or {}
+        if interpretation and existing.get('interpretation') != interpretation:
+            self._save_event_row('event-stages', {**existing, 'state': 'committed',
+                                                 'interpretation': ' '.join(interpretation.split())[:300]})
+            if event:
+                event.update(story_pending=True, dirty=True,
+                             belief_history=self._belief_history(event['event_id']))
+                self._save_event_row('events', event)
+                self.retry_dirty()
+        return {'event_id': existing.get('event_id'), 'title': event.get('title') or title,
+                'memory_id': event.get('memory_id'), 'updated': True, 'changed': True,
+                'locked': False, 'confidence': event.get('confidence'), 'duplicate': True}
+
     @_serialized
     def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
                interpretation='', event_id=None, source=None, source_key=''):
@@ -396,79 +413,30 @@ class EventMemory(EventStory):
         key = source_key or order_at.strftime('%Y-%m-%d')
         stage_id = 's-' + hashlib.sha1(
             f'{title or ""}|{text}|{key}'.encode('utf-8')).hexdigest()[:16]
-        stage_rows = self._stage_rows()
-        existing = stage_rows.get(stage_id)
-        pending_reuse = None
-        if source_key:
-            committed = next((row for row in stage_rows.values()
-                              if row.get('state') == 'committed' and row.get('source_key') == source_key),
-                             None)
-            if committed is not None:
-                existing = committed
-            else:
-                pending_rows = [row for row in stage_rows.values()
-                                if row.get('state') == 'pending' and row.get('source_key') == source_key
-                                and isinstance(row.get('event_id'), str)]
-                if pending_rows:
-                    # Ticket 421 review: a crash after the journal write leaves the stage pending. A retry
-                    # of the same source batch must resume that row, not create a second stage that may
-                    # later be grouped elsewhere. The newest wording wins, the identity does not change.
-                    pending_reuse = max(pending_rows, key=lambda row: str(row.get('saved_at') or row.get('at') or ''))
-                    stage_id = str(pending_reuse.get('stage_id') or stage_id)
-        if pending_reuse is None and existing is not None and existing.get('state') == 'pending':
-            pending_reuse = existing
-            stage_id = str(existing.get('stage_id') or stage_id)
-        if existing is not None and existing.get('state') == 'committed':
-            if event_id and existing.get('event_id') != event_id:
-                # The same source batch was already recorded in another experience; never silently
-                # pretend the explicit target was used (ticket 421).
-                raise ValueError('stage already belongs to another event')
-            event = self.events().get(existing.get('event_id')) or {}
-            if interpretation and existing.get('interpretation') != interpretation:
-                self._save_event_row('event-stages', {**existing, 'state': 'committed',
-                                                     'interpretation': ' '.join(interpretation.split())[:300]})
-                if event:
-                    event.update(story_pending=True, dirty=True,
-                                 belief_history=self._belief_history(event['event_id']))
-                    self._save_event_row('events', event)
-                    self.retry_dirty()
-            return {'event_id': existing.get('event_id'), 'title': event.get('title') or title,
-                    'memory_id': event.get('memory_id'), 'updated': True, 'changed': True,
-                    'locked': False, 'confidence': event.get('confidence'), 'duplicate': True}
-        seen_event = None
+        existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
+        if existing is not None and existing['state'] == 'committed':
+            return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
         if pending_reuse is not None:
-            reused_event_id = str(pending_reuse.get('event_id') or '')
-            if event_id and event_id != reused_event_id:
-                self._review(reused_event_id, 'retry target differed from the journaled pending stage; '
-                                              'kept the journaled experience to avoid a duplicate')
-            event_id = reused_event_id
-            event = self._event(event_id) if event_id else None
-            if event is not None:
-                if is_retired(event) or not self._visible(event):
+            stage_id = str(pending_reuse.get('stage_id') or stage_id)
+        if pending_reuse is not None or event_id:
+            if pending_reuse is not None:
+                reused_event_id = str(pending_reuse.get('event_id') or '')
+                if event_id and event_id != reused_event_id:
+                    self._review(reused_event_id, 'retry target differed from the journaled pending stage; '
+                                                  'kept the journaled experience to avoid a duplicate')
+                event_id = reused_event_id
+            seen_event = self._event(event_id) if event_id else None
+            if seen_event is not None:
+                if is_retired(seen_event) or not self._visible(seen_event):
                     raise ValueError('unknown event')
-                seen_event = event
-                event = _reopened(event)
+                event = _reopened(seen_event)
                 if occurred is not None:
                     event['last_at'] = occurred.isoformat()
             else:
-                snapshot = pending_reuse.get('event_row')
-                if not isinstance(snapshot, dict) or not snapshot.get('event_id'):
-                    raise ValueError('unknown event')
-                if is_retired(snapshot):
+                snapshot = (pending_reuse or {}).get('event_row')
+                if not isinstance(snapshot, dict) or not snapshot.get('event_id') or is_retired(snapshot):
                     raise ValueError('unknown event')
                 event = dict(snapshot)
-            confidence = event.get('confidence') or 0.5
-            updated = True
-        elif event_id:
-            event = self._event(event_id)
-            # An explicit target must still be a real, visible experience; a stale or hidden one is
-            # refused instead of silently overwriting it (ticket 421).
-            if event is None or is_retired(event) or not self._visible(event):
-                raise ValueError('unknown event')
-            seen_event = event
-            event = _reopened(event)
-            if occurred is not None:
-                event['last_at'] = occurred.isoformat()
             confidence = event.get('confidence') or 0.5
             updated = True
         else:
@@ -476,8 +444,8 @@ class EventMemory(EventStory):
                      'saved_at': saved_at.isoformat(),
                      'stage_id': stage_id, 'text': text, 'source': source}
             event, updated, confidence = self._attach(probe, title)
+            seen_event = event if updated else None
             if updated:
-                seen_event = event
                 event = _reopened(event, last_at=probe['at'])
         limit = self.settings.get('stage_chars') or 0
         stage = {
@@ -495,13 +463,8 @@ class EventMemory(EventStory):
         if interpretation:
             stage['interpretation'] = ' '.join(interpretation.split())[:300]
         stage['event_id'] = event['event_id']
-        # Journal first: a pending row carries the event snapshot, so a later write failure can be resumed
-        # with the same stage_id instead of creating a duplicate.
-        self._save_event_row('event-stages', {**stage, 'state': 'pending', 'event_row': event})
-        if pending_reuse is not None and source_key:
-            # Retire older duplicate journal rows only after the replacement journal row is safely written;
-            # a refused or failed retry must leave the original pending stage recoverable.
-            self._supersede_pending(source_key, stage_id)
+        authority.write_event_rows(lambda db: brain_events.journal_stage(
+            db, stage, event, supersede=bool(pending_reuse is not None and source_key)))
         old_story = event.get('story')
         memory_id = event.get('memory_id')
         # P6-S2 review: capture the committed projection baseline before calling the story model so
@@ -512,7 +475,8 @@ class EventMemory(EventStory):
             self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
         projection = self._projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
-        if self._event(event['event_id']) != seen_event:
+        current, committed_now = self._record_snapshot(event['event_id'])
+        if current != seen_event:
             # Keep the journaled stage for recovery without overwriting the newer version.
             return {'event_id': event['event_id'], 'title': event.get('title') or title,
                     'memory_id': event.get('memory_id'), 'updated': updated, 'changed': False,
@@ -536,7 +500,6 @@ class EventMemory(EventStory):
         if source_seen and not stage.get('source'):
             stage['source'] = source_seen
 
-        committed_now = self.stages(event['event_id'])
         reviewed = {key: event.get(key) for key in
                     ('story_source', 'story_through', 'story_through_id', 'story_coverage', 'last_story_at')}
         event.update({
@@ -1258,7 +1221,7 @@ class EventMemory(EventStory):
             return 0
         state.update({'status': 'running', 'lease_until': (now + timedelta(minutes=5)).isoformat(),
                       'attempt': int(state.get('attempt') or 0) + 1, 'started_at': now.isoformat()})
-        self._write_brain(lambda db: brain_events.write_state(db, 'event-dream', state, commit=False))
+        self.memory.brain_authority.write_event_rows(lambda db: brain_events.write_state(db, 'event-dream', state, commit=False))
         try:
             fixed = self.retry_dirty()
             if check_dupes:
@@ -1272,7 +1235,7 @@ class EventMemory(EventStory):
                       'last_outcome': outcome, 'last_fixed': fixed, 'last_error': error,
                       'covered_through': str((max((event.get('last_at') or '' for event in self.events().values()),
                                                    default='')))})
-        self._write_brain(lambda db: brain_events.write_state(db, 'event-dream', state, commit=False))
+        self.memory.brain_authority.write_event_rows(lambda db: brain_events.write_state(db, 'event-dream', state, commit=False))
         self.append_ledger('event-dream-report', {'at': end.isoformat(), 'why': why, 'outcome': outcome,
                                         'fixed': fixed, 'error': error})
         return fixed

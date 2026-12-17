@@ -8,6 +8,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -280,6 +281,12 @@ class BrainAuthority:
             settings=self.retrieval_settings(), model=self.embedding_model(),
             date_from=date_from, date_to=date_to)
         return text
+
+    def write_event_rows(self, write):
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            write(db)
+            brain_writer.apply_digest(db)
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='',
                             importance=None, pinned=None, embedder=None,

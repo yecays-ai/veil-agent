@@ -356,6 +356,49 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(len(self.native.events.stages()), 1)
 
+    def test_reworded_retry_keeps_the_latest_journal_and_rolls_back_failed_supersession(self):
+        from veil.brain.storage import brain_events
+
+        events = self.native.events
+        new = {'event_id': 'e-fixture', 'title': 'Lantern', 'status': 'open'}
+        for stage_id, when in (('s-old', '2026-01-01'), ('s-latest', '2026-01-02')):
+            events._save_event_row('event-stages', {
+                'stage_id': stage_id, 'event_id': new['event_id'], 'state': 'pending',
+                'text': stage_id, 'source_key': 'retry-key', 'saved_at': when, 'event_row': new})
+
+        upsert = brain_events.upsert_stage
+
+        def fail_retirement(db, row, **kwargs):
+            if row['state'] == 'superseded':
+                raise OSError('interrupted while retiring old journal')
+            return upsert(db, row, **kwargs)
+
+        with patch.object(brain_events, 'upsert_stage', side_effect=fail_retirement):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                events.record('rewritten lantern', 'Lantern', source_key='retry-key')
+        self.assertEqual({row['stage_id']: row['text'] for row in events.pending_stages()},
+                         {'s-old': 's-old', 's-latest': 's-latest'})
+        result = events.record('rewritten lantern', 'Lantern', source_key='retry-key')
+        self.assertEqual(result['stage_id'], 's-latest')
+        self.assertEqual(events.pending_stages(), [])
+        self.assertEqual([row['text'] for row in events.stages()], ['rewritten lantern'])
+        self.assertTrue(events.record('another retry', 'Lantern', source_key='retry-key')['duplicate'])
+
+    def test_record_reopens_finished_event_but_not_a_merged_event(self):
+        events = self.native.events
+        first = events.record('lit the small lantern', 'Lantern', at='2026-01-01')
+        eid = first['event_id']
+        self.assertTrue(events.close_event(eid, why='finished for now'))
+        self.assertEqual(events._event(eid)['closed_reason'], 'finished')
+        reopened = events.record('lit the lantern again', 'Lantern', event_id=eid, at='2026-01-02')
+        self.assertEqual(reopened['memory_id'], first['memory_id'])
+        self.assertEqual(events._event(eid)['status'], 'open')
+        events._save_event_row('events', {**events._event(eid), 'status': 'merged'})
+        with self.assertRaisesRegex(ValueError, 'unknown event'):
+            events.record('not another stage', 'Lantern', event_id=eid, source_key='new')
+        self.assertEqual(events.pending_stages(), [])
+        self.assertEqual(len(events.stages(eid)), 2)
+
     def test_old_revision_recovery_never_replaces_a_newer_story(self):
         self.save('She left the charcoal note on the desk after the argument.', 'The charcoal note')
         events = self.native.events

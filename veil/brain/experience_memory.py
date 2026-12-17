@@ -634,7 +634,7 @@ class ExperienceMemory:
                 return 'historical', {'reason': 'target missing or hidden'}
             if self.sidecar.locked(memory_id):
                 return 'pending', {'reason': 'target locked'}
-            if self._event_status(memory_id) in ('merged', 'closed'):
+            if self._event_status(self._source_event(memory_id)) in ('merged', 'closed'):
                 return 'historical', {'reason': 'target event merged or closed'}
             if self._message_coverage(message_ids, memory_id=memory_id) >= 0.5:
                 return 'covered', {'reason': 'messages already in the target event'}
@@ -773,27 +773,26 @@ class ExperienceMemory:
         """Still stored and not hidden, archived or deleted (a memory Lan deleted is simply gone)."""
         return self.memory.raw_content_for(memory_id) is not None and self.memory.refresh_visibility(memory_id)
 
-    def _event_status(self, memory_id):
-        """Ticket 421 review: a closed or merged experience must not be offered for a rewrite."""
-        events = getattr(self, 'events', None)
-        if events is None:
-            return ''
+    @staticmethod
+    def _event_status(event):
         from veil.brain.event_memory import is_finished
+        if is_finished(event):
+            return ''   # a matter at rest is still a place to continue; writing to it reopens it
+        return str((event or {}).get('status') or '')
+
+    def _source_event(self, memory_id):
         try:
-            event_id = events.event_for_memory(memory_id)
-            event = (events.events() or {}).get(event_id) if event_id else None
-            if is_finished(event):
-                return ''   # a matter at rest is still a place to continue; writing to it reopens it
-            return str((event or {}).get('status') or '')
+            return self.events.event_row_for_memory(memory_id) if self.events else None
         except Exception:
-            return ''
+            return None
 
     def _offer(self, memory_id):
         """Offer the full draft first. Fit the actual request after collecting candidates."""
         try:
             if not self._alive(memory_id) or self.sidecar.locked(memory_id):
                 return None
-            if self._event_status(memory_id) in ('merged', 'closed'):
+            event = self._source_event(memory_id)
+            if self._event_status(event) in ('merged', 'closed'):
                 return None
             body = self.memory.content_for(memory_id, refresh=True)
             if not body:
@@ -808,16 +807,13 @@ class ExperienceMemory:
                 'full_chars': len(body),
                 'stages': [{'id': other, 'title': (titled(other) if titled else '') or ''}
                            for other in (stages(memory_id) if stages else [])][:4]}
-        if self.events:
-            eid = self.events.event_for_memory(memory_id)
-            if eid:
-                event = self.events.events()[eid]
-                if self.events._lan_edited(event):
-                    return None
-                item.update(event_id=eid, written=event.get('last_saved_at') or '',
-                            stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
-                if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
-                    item['whole'] = False
+        if event:
+            if self.events._lan_edited(event):
+                return None
+            item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
+                        stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
+            if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
+                item['whole'] = False
         return item
 
     def _own_saves(self):
@@ -1210,7 +1206,7 @@ class ExperienceMemory:
             return False
         if self.sidecar.locked(memory_id):
             return 'locked'
-        status = self._event_status(memory_id)
+        status = self._event_status(self._source_event(memory_id))
         if status in ('merged', 'closed'):
             # Ticket 421 review: revise() refuses a closed experience. Do not raise (that would keep the
             # whole batch uncommitted and buy the same model answer again); keep the draft and move on.

@@ -7,6 +7,7 @@ from pathlib import Path
 import queue
 import random
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -361,9 +362,7 @@ class Memory(RecallDelivery):
         return self._brain_read(_read, default=False)
 
     def _read_event_rows(self):
-        from veil.brain.storage.brain_events import read_rows
-
-        return self._brain_read(lambda reader: read_rows(reader.connection, 'events'), default=[])
+        return self._brain_read(lambda reader: reader.recall_events(), default=[])
 
     def _event_ledger(self, rows=None):
         """Ticket 407/424: ownership read from the event ledger, rebuilt whenever the file changes.
@@ -451,8 +450,6 @@ class Memory(RecallDelivery):
         return memory_id in self._visible_memory_ids((memory_id,))
 
     def _visible_memory_ids(self, ids, *, failure_stage=None):
-        from veil.brain.storage.brain_read import recall_visible
-
         def error(exc):
             if failure_stage:
                 self.retrieval_failure(failure_stage, exc)
@@ -461,6 +458,13 @@ class Memory(RecallDelivery):
         if not ids:
             return set()
         rows = self._brain_read(lambda reader: reader.memories(ids), on_error=error)
+        return self._visible_rows(ids, rows)
+
+    def _visible_rows(self, ids, rows):
+        if not ids:
+            return set()
+        from veil.brain.storage.brain_read import recall_visible
+
         visible = {key for key, row in (rows or {}).items() if recall_visible(row)}
         with self.mutex:
             self.native_hidden.difference_update(visible)
@@ -532,22 +536,16 @@ class Memory(RecallDelivery):
         visible = self._visible_memory_ids((key for key, _ in candidates), failure_stage=failure_stage)
         return self.visible([(key, body) for key, body in candidates if key in visible])
 
-    def visibility_reason(self, memory_id):
-        """Why a candidate may not be shown (ticket 391); returns a code, never content."""
-        def _read(reader):
-            row = reader.memory(memory_id)
-            if row is None:
-                return 'missing'
-            if row.get('type') == 'archived':
-                return 'archived'
-            if row.get('is_tombstone'):
-                return 'tombstone'
-            if row.get('is_deleted') or row.get('delete_pending'):
-                return 'deleted'
-            return None
-        reason = self._brain_read(_read, default=None)
-        if reason is not None:
-            return reason
+    @staticmethod
+    def _visibility_reason(row):
+        if row is None:
+            return 'missing'
+        if row.get('type') == 'archived':
+            return 'archived'
+        if row.get('is_tombstone'):
+            return 'tombstone'
+        if row.get('is_deleted') or row.get('delete_pending'):
+            return 'deleted'
         return 'unavailable'
 
     def note_budget_dropped(self, keys, reason='final_trim'):
@@ -797,45 +795,23 @@ class Memory(RecallDelivery):
             pass
 
     def _recall_meta(self, keys):
-        """Business metadata of the candidates from brain.db columns."""
-        def _read(reader):
-            metas = {}
-            for key, row in reader.memories(keys).items():
-                metas[key] = {
-                    'id': row['id'], 'title': row['title'] or row['name'] or '',
-                    'created': row['created'] or '', 'type': row['type'] or '',
-                    'importance': row['importance'],
-                    'pinned': 'true' if row['pinned'] else '',
-                    'why_remembered': row.get('why_remembered') or '',
-                    'last_active': row.get('last_active') or '',
-                    'effective_importance': row.get('effective_importance'),
-                    'dynamic_importance': row.get('dynamic_importance'),
-                    'body': row['body'] or ''}
-            return metas
-        return self._brain_read(_read, default={})
+        return self._brain_read(lambda reader: self._recall_metadata(reader.memories(keys)), default={})
 
-    def _recall_vectors(self, keys):
-        """Stored content vectors, read-only from Brain."""
-        return self._brain_read(lambda reader: reader.all_vectors(keys), default={})
-
-    def _event_adjacency(self):
-        """Ticket 365: {memory_id: ids it shares an experience with} from Peter's own link_to notes (sidecar), both
-        directions. Merged-away memories are left out. A damaged sidecar only means no chains this turn."""
-        from veil.brain.memory_sidecar import Sidecar
-        try:
-            notes = Sidecar(self.store, self.cfg.id, self.budget.clock).all()
-        except Exception:
-            return {}
-        adjacency = {}
-        for key, note in notes.items():
-            if note.get('merged_into'):
-                continue
-            for target in note.get('links', []):
-                if notes.get(target, {}).get('merged_into'):
-                    continue
-                adjacency.setdefault(key, set()).add(target)
-                adjacency.setdefault(target, set()).add(key)
-        return adjacency
+    @staticmethod
+    def _recall_metadata(rows):
+        metas = {}
+        for key, row in rows.items():
+            metas[key] = {
+                'id': row['id'], 'title': row['title'] or row['name'] or '',
+                'created': row['created'] or '', 'type': row['type'] or '',
+                'importance': row['importance'],
+                'pinned': 'true' if row['pinned'] else '',
+                'why_remembered': row.get('why_remembered') or '',
+                'last_active': row.get('last_active') or '',
+                'effective_importance': row.get('effective_importance'),
+                'dynamic_importance': row.get('dynamic_importance'),
+                'body': row['body'] or ''}
+        return metas
 
     def recently_created(self, since, limit=8):
         """Ticket 368: ids of the memories created at or after `since` (a datetime), newest first."""
@@ -855,61 +831,97 @@ class Memory(RecallDelivery):
         )
 
     def experience_stages(self, key):
-        """Ticket 368: the other visible memories that are stages of the same experience as `key` (Peter's own
-        link_to notes in both directions), nearest first. Any failure only means no stages are shown."""
         from veil.brain.recall.recall_rotation import experience_chain
-        try:
-            adjacency = self._event_adjacency()
 
-            def neighbours(memory_id):
-                return set(adjacency.get(memory_id, ()))
+        def read(reader):
+            reader.connection.execute('BEGIN')
+            adjacency = reader.experience_adjacency()
+            members = experience_chain(key, lambda node: adjacency.get(node, ()))[1:]
+            return members, reader.memories(members)
 
-            return [member for member in experience_chain(key, neighbours)[1:]
-                    if self.refresh_visibility(member) and self.visible([(member, '')])]
-        except Exception as exc:
-            self.retrieval_failure('experience_stages', exc)
-            return []
+        members, rows = self._brain_read(read, default=([], None),
+                                       on_error=lambda exc: self.retrieval_failure('experience_stages', exc))
+        visible = self._visible_rows(set(members), rows)
+        return [member for member, _ in self.visible([(key, '') for key in members if key in visible])]
 
     def _experience_directories(self, kept, metas, adjacency, size):
         """Ticket 365: {memory_id: one line} for each recalled memory that is one stage of a longer experience: the
         others' dates and titles, so Peter sees the whole thing instead of one slice. Hidden, archived or deleted
         stages are left out; any failure just means no line for that memory."""
         from veil.brain.recall.recall_rotation import directory_line, experience_chain
-        cache = {}
-
-        def meta_of(key):
-            if key not in metas:
-                metas[key] = self._recall_meta([key]).get(key, {})
-            return metas[key]
-
-        def neighbours(key):
-            return set(adjacency.get(key, ()))
-
         lines = {}
         for key, _ in kept:
             try:
-                members = experience_chain(key, neighbours)
                 entries = []
-                for member in members:
-                    if member != key:
-                        meta = meta_of(member)
-                        if 'title' not in meta and 'name' not in meta:
-                            continue  # no such memory record
-                        if member not in cache:
-                            # Brain lifecycle flags, then local state: same checks automatic recall applies.
-                            cache[member] = bool(self.refresh_visibility(member)
-                                                 and self.visible([(member, '')]))
-                        if not cache[member]:
-                            continue
-                    meta = meta_of(key if member == key else member)
-                    entries.append((member, meta.get('created') or '',
-                                    meta.get('title') or meta.get('name') or ''))
+                for member in experience_chain(key, lambda node: adjacency.get(node, ())):
+                    meta = metas.get(member)
+                    if meta is not None:
+                        entries.append((member, meta['created'], meta['title']))
                 line = directory_line(key, entries, size)
                 if line:
                     lines[key] = line
             except Exception as exc:
                 self.retrieval_failure('experience_directory', exc)
         return lines
+
+    def _recall_snapshot(self, normal, opening, config):
+        from veil.brain.recall.recall_rotation import experience_chain
+        from veil.brain.storage.brain_read import recall_visible
+
+        ids = {key for key, _ in normal + opening}
+
+        def read(reader):
+            # Copy local facts from one SQLite snapshot; never keep it open across a model call.
+            reader.connection.execute('BEGIN')
+            events = reader.recall_events()
+            adjacency = {}
+            if config['directory'] and normal:
+                try:
+                    adjacency = reader.experience_adjacency()
+                except Exception as exc:
+                    self.retrieval_failure('experience_directory', exc)
+            neighbours = {member for key, _ in normal
+                          for member in experience_chain(key, lambda node: adjacency.get(node, ()))}
+            rows = reader.memories(ids | neighbours)
+            vectors = {}
+            if config['dedup']:
+                try:
+                    vectors = reader.all_vectors(key for key, _ in normal if recall_visible(rows.get(key)))
+                except (sqlite3.Error, ValueError) as exc:
+                    self.retrieval_failure('recall_vectors', exc)
+            return events, adjacency, rows, vectors
+
+        events, adjacency, rows, vectors = self._brain_read(
+            read, default=([], {}, None, {}),
+            on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
+        visible = self._visible_rows(ids | set(rows or {}), rows)
+        ledger = self._event_ledger(events)
+        eligible = visible - ledger['cold']
+        metas = self._recall_metadata({key: rows[key] for key in visible})
+        return eligible, metas, vectors, adjacency, ledger, self._event_stories(events)
+
+    def _recall_pool(self, normal, breath_blocks, association_enabled):
+
+        candidate_ids = {key for key, _ in normal + (breath_blocks if association_enabled else [])}
+
+        def read_pool(reader):
+            reader.connection.execute('BEGIN')
+            return reader.recall_events(), reader.memories(candidate_ids)
+
+        event_rows, candidate_rows = self._brain_read(
+            read_pool, default=([], None),
+            on_error=lambda exc: self.retrieval_failure('recall_visibility', exc))
+        cold = self._event_ledger(event_rows)['cold']
+        visible = self._visible_rows(candidate_ids, candidate_rows)
+        normal = [(key, body) for key, body in normal if key not in cold]
+        breath_blocks = [(key, body) for key, body in breath_blocks if key not in cold]
+        self.last_recall_debug['ombre'] = [key for key, _ in normal]
+        pool = self.visible([(key, body) for key, body in normal if key in visible])
+        self.last_recall_debug['hidden'] = [
+            {'id': key, 'reason': (self._visibility_reason(candidate_rows.get(key))
+                                   if candidate_rows is not None else 'unavailable')}
+            for key, _ in normal if key not in visible]
+        return pool, breath_blocks, cold, visible
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False,
                 defer=False):
@@ -949,9 +961,7 @@ class Memory(RecallDelivery):
             self.rotation.turn += 1
         normal = []
         pool = []
-        # Weak association uses the bounded importance/opening pool (already fetched and cached
-        # for this conversation) so the judge sees search hits plus important memories.
-        # The same query is embedded once per turn; starting it here overlaps with reading the event ledger.
+        # Association lets the judge consider both search hits and the bounded opening pool.
         judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
                  and query.strip() else None)
         prefetched = None
@@ -959,42 +969,33 @@ class Memory(RecallDelivery):
         if judge is not None and judge.active():
             prefetched = judge.prefetch(query)
             prefetched_timeout = float(judge.settings['timeout_seconds']) + 1.0
-        event_rows = self._read_event_rows()
-        ledger = self._event_ledger(event_rows)
-        cold = ledger['cold']
+        association_enabled = recall_cfg.get('association_enabled') and prefetched is not None
         try:
-            breath_blocks = [(key, body) for key, body in blocks(self.opening) if key not in cold]
+            breath_blocks = list(blocks(self.opening))
         except Exception as exc:
             self.retrieval_failure('association_pool', exc)
             breath_blocks = []
         try:
-            # Ask for spare hits so archived or hidden ones can be dropped before capping.
-            # Explicit hybrid candidate_k controls hybrid search & judge's hybrid pool.
             candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
             asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
-            rows = self.search_candidates(query, asked, prefetched=prefetched,
+            hits = self.search_candidates(query, asked, prefetched=prefetched,
                                           prefetched_timeout=prefetched_timeout)
-            normal = [(row['id'], format_hit(row)) for row in rows if row['id'] not in cold]
-            self.last_recall_debug['ombre'] = [key for key, _ in normal]
-            pool = self.context_visible(normal, failure_stage='recall_visibility')
-            visible = {key for key, _ in pool}
-            self.last_recall_debug['hidden'] = [{'id': key, 'reason': self.visibility_reason(key)}
-                                                for key, _ in normal if key not in visible]
-            # Ticket 419: the candidate pool stays finite (search cost), but its size is the
-            # configured pool, not a hidden "at most three shown".
-            normal = pool
+            normal = [(row['id'], format_hit(row)) for row in hits]
         except Exception as exc:
             self.last_recall_debug['failure'] = 'breath_search'
             self.last_recall_debug['degraded'] = {'stage': 'retrieval',
                                                   'error': type(exc).__name__}
             self.retrieval_failure('breath_search', exc)
+
+        pool, breath_blocks, cold, visible = self._recall_pool(normal, breath_blocks, association_enabled)
+        normal = pool
         # Association is candidate expansion, not a second semantic governor. The same judge sees
         # search hits and the bounded importance/opening pool and may choose any or none.
         association_added = 0
-        if recall_cfg.get('association_enabled') and breath_blocks and prefetched is not None:
+        if association_enabled and breath_blocks:
             seen = {key for key, _body in pool}
-            association = [(key, body) for key, body in self.context_visible(
-                breath_blocks, failure_stage='recall_visibility') if key not in seen]
+            association = self.visible([(key, body) for key, body in breath_blocks
+                                        if key in visible and key not in seen])
             # Ticket 422 review: these come after the ordinary search hits, so a judge capped at
             # the plain candidate limit dropped them whenever search filled the pool first. Raise
             # the cap by their count; the model still decides whether any of them are shown.
@@ -1045,21 +1046,16 @@ class Memory(RecallDelivery):
                 if wake:
                     normal = list(pool)
         kinds = {key: 'search' for key, _ in normal}
-        combined = self.context_visible(normal, failure_stage='recall_visibility')
         opening_candidates = breath_blocks if include_opening else []
-        opening_visible = self.context_visible(opening_candidates, failure_stage='opening_visibility')
-        metas = self._recall_meta([key for key, _ in combined + opening_visible + breath_blocks])
+        eligible, metas, vectors, adjacency, ledger, stories = self._recall_snapshot(
+            normal, opening_candidates, recall_cfg)
+        combined = self.visible([(key, body) for key, body in normal if key in eligible])
+        opening_visible = self.visible([(key, body) for key, body in opening_candidates if key in eligible])
         candidates = list(dict(combined).items())
         if widen and not wake:
             candidates = rotated(candidates, metas, self.rotation.last)
-        vectors = (self._recall_vectors([key for key, _ in combined])
-                   if recall_cfg['dedup'] else {})
         threshold = recall_cfg['dedup_similarity']
-
-        adjacency = self._event_adjacency() if recall_cfg['directory'] else {}
-
         event_of, owners, own_ids = ledger['unique'], ledger['owners'], ledger['own']
-        stories = self._event_stories(event_rows)
 
         def duplicate(key, kept):
             # Ticket 407: one event is one recalled thing even if several of its stages are still separate memories.
@@ -1129,7 +1125,9 @@ class Memory(RecallDelivery):
 
         def resolved(key, body):
             event_id = event_of.get(key) or ''
-            text = body
+            meta = metas[key]
+            text = (f'[bucket_id:{key}]\n{meta["body"].strip()}' if body.startswith(f'[bucket_id:{key}]\n')
+                    else format_hit(meta))
             if event_id:
                 story_row = stories.get(event_id) or {}
                 story = story_row.get('story') or ''
@@ -1140,7 +1138,7 @@ class Memory(RecallDelivery):
                 # when exactly one event owns it — a shared fragment keeps its own text.
                 if story and (key in own_ids or story_row.get('authoritative')):
                     text = f'[bucket_id:{key}]\n{story}'
-                    return text, event_id, story.split() == (self.content_for(key) or '').split()
+                    return text, event_id, story.split() == meta['body'].split()
             return text, event_id, True
 
         blocks_out = []

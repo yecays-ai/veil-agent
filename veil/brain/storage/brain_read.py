@@ -155,6 +155,19 @@ class BrainRead:
         return {row['memory_id']: self._sidecar(row) for row in self.connection.execute(
             'SELECT * FROM sidecar_state')}
 
+    def experience_adjacency(self):
+        notes = self.sidecars()
+        adjacency = {}
+        for key, note in notes.items():
+            if note.get('merged_into'):
+                continue
+            for target in note.get('links', []):
+                if notes.get(target, {}).get('merged_into'):
+                    continue
+                adjacency.setdefault(key, set()).add(target)
+                adjacency.setdefault(target, set()).add(key)
+        return adjacency
+
     def state(self, memory_id):
         return self._sidecar(self.connection.execute(
             'SELECT * FROM sidecar_state WHERE memory_id=?', (memory_id,)).fetchone())
@@ -246,6 +259,15 @@ class BrainRead:
         except sqlite3.OperationalError:
             return ''
         return str((row[0] if row else '') or '').strip()
+
+    def recall_events(self):
+        from veil.brain.storage.brain_events import read_rows
+
+        try:
+            return read_rows(self.connection, 'events')
+        except (sqlite3.Error, OSError, ValueError):
+            # Event ownership is optional for recall: still show verified original fragments.
+            return []
 
     def events(self, limit=100):
         return [{'event_id': row['event_id'], 'title': row['title'], 'status': row['status'],
