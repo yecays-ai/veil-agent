@@ -186,12 +186,15 @@ tool_groups = ["web", "github"]
         self.assertNotIn('web_search', self.names())
 
     def test_a_group_opened_in_a_wake_closes_when_the_next_request_starts(self):
+        self.tools.tools.append(tool('web_research'))
         self.chat.autonomy_mode = True
+        self.assertNotIn('web_research', self.names())
         self.chat.expand_capability(json.dumps({'groups': ['web']}))
-        self.assertIn('web_search', self.names())
-        self.assertIn('web_search', self.names())  # still open on later steps of the same wake
+        self.assertIn('web_research', self.names())
+        self.assertIn('web_research', self.names())  # still open on later steps of the same wake
         self.chat._tick_expanded_groups(False)
-        self.assertNotIn('web_search', self.names())
+        self.assertNotIn('web_research', self.names())
+        self.assertIn('web_search', self.names())  # wake lookup does not depend on the open group
 
     def test_role_without_groups_offers_everything(self):
         store = Store(Path(self.tmp.name) / 'data2')

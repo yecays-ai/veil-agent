@@ -113,8 +113,10 @@ def group_of(name):
     return _service_group(name) or 'other'
 
 
-def effective_group(name, configured):
-    """The group that hides `name` for a role configured with these groups, or None when it is always offered."""
+def effective_group(name, configured, *, autonomy=False):
+    """The group that hides a tool for this role and request kind, or None if directly offered."""
+    if autonomy and name in ('web_search', 'web_fetch'):
+        return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
     if group is None or not configured:
         return None

@@ -528,7 +528,7 @@ class Chat(MessageDelivery):
             kept, hidden = [], []
             for schema in schemas:
                 name = schema['function']['name']
-                group = effective_group(name, self.tool_groups)
+                group = effective_group(name, self.tool_groups, autonomy=self.autonomy_mode)
                 if group is not None and group not in self.expanded_groups:
                     if group not in hidden:
                         hidden.append(group)
@@ -579,7 +579,7 @@ class Chat(MessageDelivery):
         schemas = self.tool_schemas()
         names = [schema['function']['name'] for schema in schemas
                  if effective_group(self._resolve_tool_name(schema['function']['name'], schemas),
-                                    self.tool_groups) in opened]
+                                    self.tool_groups, autonomy=self.autonomy_mode) in opened]
         return (f'Opened: {", ".join(opened)}. Available from your next step: {", ".join(names) or "none"}.',
                 '成功', 'expand_capability')
 

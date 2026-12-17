@@ -185,6 +185,51 @@ tool_groups = [{groups}]
     def names(self):
         return {item['function']['name'] for item in self.chat.tool_schemas()}
 
+    def test_first_autonomous_request_can_search_and_read_public_pages(self):
+        from tests.test_subagents import _call, _text_msg, _tool_msg
+        from veil.integrations.web_tools import WebTools
+        from veil.tools.tools_agent import FilesystemTools
+
+        root, store = Path(self.tmp.name), self.chat.store
+        self.cfg.web = {'enabled': True}
+        self.cfg.tool_aliases = {'web_search': 'rabbit_hole', 'web_fetch': 'skim_page'}
+        self.cfg.provider['max_input_tokens'] = 16000
+        result_url = 'https://example.org/fixture'
+        worker = Mock()
+        worker.call.return_value = 'Fictional public page excerpt.'
+        with patch('veil.integrations.web_tools._fetch_python', return_value='fixture'), \
+             patch('veil.integrations.web_tools.DDGS', new=Mock()):
+            tools = FilesystemTools(root, self.cfg, store, web_factory=lambda r, c: WebTools(
+                r, c, worker_factory=lambda _: worker))
+        self.addCleanup(tools.__exit__)
+        seen = []
+        def model(messages, **kwargs):
+            names = {item['function']['name'] for item in kwargs['tools']}
+            seen.append(names)
+            if len(seen) == 1:
+                self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
+                self.assertTrue({'web_research', 'browser', 'run_command'}.isdisjoint(names))
+                reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
+            elif len(seen) == 2:
+                self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
+                reply = _tool_msg([_call('skim_page', {'url': result_url}, 'read')])
+            else:
+                self.assertTrue(any('Fictional public page excerpt.' in str(row['content'])
+                                    for row in messages if row['role'] == 'tool'))
+                reply = _text_msg('Read it.')
+            return reply, 10, 2, 0
+
+        chat = Chat(self.cfg, store, Budget(store), model, tools=tools, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        with patch.object(tools.web_tools, '_find_results',
+                          return_value=([('Fictional result', result_url, 'sample')], None)):
+            chat.send('Look up this fictional example.', autonomy=True)
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(worker.call.call_args.args[1]['url'], result_url)
+        chat.autonomy_mode = False
+        self.assertTrue({'rabbit_hole', 'skim_page'}.isdisjoint(
+            {item['function']['name'] for item in chat.tool_schemas()}))
+
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.provider['max_input_tokens'] = 65536
