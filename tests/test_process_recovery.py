@@ -9,7 +9,6 @@ import threading
 import unittest
 
 from veil.system import backup_restore
-from veil.autonomy.long_tasks import LongTaskStore
 from veil.core.veil_agent import Store, UserError
 
 
