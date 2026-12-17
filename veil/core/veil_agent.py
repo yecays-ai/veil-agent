@@ -752,7 +752,7 @@ class Chat(MessageDelivery):
 
 
     @staticmethod
-    def _message_id(event, index=None):
+    def _message_id(event):
         existing = event.get('message_id')
         if isinstance(existing, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', existing):
             return existing
@@ -763,7 +763,7 @@ class Chat(MessageDelivery):
 
     def _chat_rows(self):
         rows = self.store.read(self.path)
-        return [{**row, 'message_id': self._message_id(row, index)} for index, row in enumerate(rows)]
+        return [{**row, 'message_id': self._message_id(row)} for row in rows]
 
 
     def life_state_context(self, stamp=None):
@@ -1758,7 +1758,7 @@ class Chat(MessageDelivery):
                 result, state, summary = connection_tool(self, call.function, autonomy)
             elif call.function.name == 'model_routing':
                 ctx = getattr(self.model_router.turn, 'tool_request', {})
-                result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'), has_images=bool(ctx.get('has_images')))
+                result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'))
             elif call.function.name == 'capability_history':
                 result = self.capability_history_record or 'No capability changes are recorded yet.'
                 state, summary = '成功', 'capability_history'

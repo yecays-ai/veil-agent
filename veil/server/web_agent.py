@@ -140,14 +140,13 @@ def valid_media_row(row):
 
 
 class ChatInput(str):
-    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, force_reply=False,
+    def __new__(cls, text, media, complete=None, message_id=None, user_events=None,
                 persisted=False, source=None):
         value = super().__new__(cls, text)
         value.media = media
         value.complete = complete or (lambda _committed: None)
         value.message_id = message_id
         value.user_events = user_events
-        value.force_reply = force_reply
         value.persisted, value.source = persisted, source
         return value
 

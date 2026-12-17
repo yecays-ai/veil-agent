@@ -1334,7 +1334,7 @@ max_result_bytes = 200
     def test_truncated_preview_does_not_claim_omitted_screenshot_was_seen(self):
         from veil.life.lab_preview import LabPreviewResult
         self.cfg.tools['max_steps'] = 2
-        preview = LabPreviewResult('Screenshot captured: yes.\n' + 'secret ' * 15000,
+        preview = LabPreviewResult('Page loaded: yes.\n' + 'details ' * 15000,
                                    'data:image/png;base64,aGVsbG8=')
         first = self.message([self.tool_call('read_text_file', '{"path":"preview"}', 'preview')])
         final = self.message(content='The preview text was read.')
@@ -1352,7 +1352,7 @@ max_result_bytes = 200
         self.assertTrue(any(row['role'] == 'system' and 'Tool steps are finished' in row['content']
                             for row in request))
         self.assertIn('Screenshot was not sent to the model', forwarded)
-        self.assertNotIn('Screenshot captured: yes.', forwarded)
+        self.assertIn('Page loaded: yes.', forwarded)
         self.assertRegex(forwarded, '结果已截断|工具结果已缩短')
 
     def test_eight_large_results_mask_older_results_and_keep_latest_before_send(self):

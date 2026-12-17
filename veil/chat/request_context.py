@@ -343,21 +343,23 @@ class ToolRequestContext:
                 return True
         return self.request_size(offered) <= self.limit
 
+    def _without_tool_image(self, raw, name):
+        if name in PRIVATE_PRINT_TOOLS:
+            return PRINT_PROOF_OMITTED
+        warning = ('The note pictures were not sent to the model' if name == 'xiaohongshu'
+                   else 'Screenshot was not sent to the model')
+        return identity_text(warning + ' (the current request input limit was reached); '
+                             '{character_name} has not seen it.\n', self.cfg) + raw
+
     def truncate_tool_result(self, message, execution, name, offered, screenshot_omitted=False):
         """Keep the largest result prefix that fits in the current input budget."""
         raw = execution.result if isinstance(execution.result, str) else None
         if raw is None:
             return None
-        if screenshot_omitted and name in PRIVATE_PRINT_TOOLS:
-            raw = PRINT_PROOF_OMITTED
-        if screenshot_omitted and name == 'read_image':
-            return None
         if screenshot_omitted:
-            raw = raw.replace(
-                'Screenshot captured: yes.',
-                identity_text('Screenshot was not sent to the model (the current request input limit was reached); '
-                '{character_name} has not seen the page.', self.cfg),
-            )
+            if name == 'read_image':
+                return None
+            raw = self._without_tool_image(raw, name)
         marker = '\n[结果已截断，完整内容未提供。]'
         result_type = SubagentResult if isinstance(execution.result, SubagentResult) else str
         low, high = 0, len(raw)
@@ -400,18 +402,10 @@ class ToolRequestContext:
             self.pending_image_messages.pop()
             image_pending = False
             image_was_omitted = True
-            reason = 'the current request input limit was reached'
-            raw = str(execution.result).replace(
-                'Screenshot captured: yes.',
-                identity_text(f'Screenshot was not sent to the model ({reason}); {{character_name}} has not seen the page.', self.cfg),
-            )
-            if name in PRIVATE_PRINT_TOOLS:
-                raw = PRINT_PROOF_OMITTED
             if name == 'read_image':
                 tool_message['content'] = fallback_content
                 return fallback_display
-            if name == 'xiaohongshu':
-                raw += identity_text(f'\nThe note pictures were not sent to the model ({reason}); {{character_name}} has not seen them.', self.cfg)
+            raw = self._without_tool_image(str(execution.result), name)
             tool_message['content'] = self.render_result(name, raw, execution.state)
             return ('帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else
                     '界面文字已读取；截图因输入长度上限未发送。')
@@ -899,11 +893,12 @@ class InitialRequest:
             self.history, self.recalled_memories, self.auxiliary_context, history_with_search,
             history_allowance, auxiliary_allowance, self.calibration, self.image_tokens,
             lambda: self.bound() > self.limit, chat._degrade_oldest_history_photo)
-        surviving_text = '\n'.join(message.get('content') for message in self.recalled_memories
-                                   if isinstance(message.get('content'), str))
+        sources = getattr(chat.memory, 'last_context_sources', None)
+        sources = sources if isinstance(sources, dict) else {}
         if len(self.recalled_memories) != len(budgeted_messages) and chat.memory is not None:
-            dropped_keys = [key for key in self.recalled_memory_refs
-                            if key not in set(re.findall(r'\[bucket_id:([\w-]+)\]', surviving_text))]
+            retained = {key for message in self.recalled_memories for key in sources.get(id(message), ('', ()))[1]}
+            dropped_keys = [key for message in budgeted_messages for key in sources.get(id(message), ('', ()))[1]
+                            if key not in retained]
             note = getattr(chat.memory, 'note_budget_dropped', None)
             if callable(note):
                 note(dropped_keys)
@@ -950,9 +945,7 @@ class InitialRequest:
                               + '、'.join(usage) + f'；上限 {self.limit}。完整聊天仍保存在本机。）')
 
         for message in self.recalled_memories:
-            content = message.get('content')
-            opening = isinstance(content, str) and content.startswith(prompts.text('memory.opening.head'))
-            self.labels[id(message)] = 'memory.opening' if opening else 'memory.recalled'
+            self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]
         self.labels.setdefault(id(self.user), 'user')
         # Fit the heart independently, then use the existing volatile ledger block.
         auxiliary = []

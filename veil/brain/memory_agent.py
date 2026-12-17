@@ -925,6 +925,7 @@ class Memory(RecallDelivery):
         from veil.brain.recall.recall_rotation import rotate as rotated, same_event
         self._turn_notice_local.seen = set()
         self.last_context_refs = []
+        self.last_context_sources = {}
         self.last_context_kinds = {}
         self.last_recall_skipped = {'cooldown': 0, 'same_event': 0, 'stage_cap': 0, 'budget': 0}
         self.last_recall_marks = None
@@ -1267,6 +1268,11 @@ class Memory(RecallDelivery):
         messages = messages_for([item['text'] for item in recall_items],
                                 [item['text'] for item in opening_items])
         pending['selected'] = opening_items + recall_items
+        groups = [(opening_items, 'memory.opening')] if include_opening and (opening_items or emit_empty) else []
+        if recall_items or emit_empty:
+            groups.append((recall_items, 'memory.recalled'))
+        self.last_context_sources = {id(msg): (label, tuple(item['id'] for item in items))
+                                     for msg, (items, label) in zip(messages, groups)}
         memory_used = recall_budget.tokens_for_messages(messages, calibration)
         refs = ([item['id'] for item in opening_items] + [item['id'] for item in recall_items])
         self._previous_injected_refs = list(self.last_injected_refs)

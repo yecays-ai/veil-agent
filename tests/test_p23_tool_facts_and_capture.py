@@ -517,14 +517,14 @@ max_result_bytes = 500
         chat_one.send('hello')
         self.assertEqual(model_one.call_count, 1)
 
-        # 3. Partial overlap deduplicates only already-delivered paragraph while keeping new lines.
+        # 3. Partial overlap is a new reply and must not be rewritten.
         model_dup = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"text":"先发第一句","done":false}', 's1')]), 100, 20, 0),
             (self.message(content='先发第一句\n\n再补充一句刚刚想到的'), 120, 20, 0),
         ])
         chat_dup = Chat(self.cfg, self.store, self.budget, model_dup, output=lambda _: None)
         final_dup = chat_dup.send('还有呢')
-        self.assertEqual(final_dup, '再补充一句刚刚想到的')
+        self.assertEqual(final_dup, '先发第一句\n\n再补充一句刚刚想到的')
 
         model_multi = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"text":"第一句\\n\\n第二句","done":false}', 'multi')]), 100, 20, 0),

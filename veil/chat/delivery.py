@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import json
 import re
 import signal
+from threading import current_thread, main_thread
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
@@ -48,6 +49,9 @@ def record_read_receipts(chat, message_ids):
 
 @contextmanager
 def saving():
+    if current_thread() is not main_thread():
+        yield
+        return
     # Once a reply is available, finish saving before honoring Ctrl+C.
     interrupted = []
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))

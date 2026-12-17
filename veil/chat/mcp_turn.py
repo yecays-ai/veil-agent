@@ -82,8 +82,6 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
     result, state, summary = self.mcp_services.invoke(
         name, args, self.approval, should_stop=should_stop,
         host_task=not autonomy and self.host_turn.host_access())
-    if state == '出错' and '执行结果未知' in str(result):
-        state = '结果未知'
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
             notice = self._deliver_message(
