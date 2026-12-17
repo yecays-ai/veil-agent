@@ -235,7 +235,6 @@ def publish_interaction_update(hub, chat, payload):
     """Project interaction updates into the chat UI and send phone push when warranted."""
     kind = payload.get('kind')
     mid = payload.get('message_id')
-    name = getattr(getattr(chat, 'cfg', None), 'name', '对方')
     if kind == 'user_activity':
         hub.push('interaction_activity', payload['text'], time=payload['time'])
         if payload.get('offer_reply'):
@@ -246,21 +245,11 @@ def publish_interaction_update(hub, chat, payload):
     elif kind in ('favorite', 'unfavorite') and mid:
         hub.push('message_updated', '', message_id=mid,
                  character_favorite=bool(payload.get('character_favorite')))
-    excerpt = payload.get('excerpt') or ''
-    quote = f'「{excerpt}」' if excerpt else ''
-    text = ''
-    if kind == 'favorite' and payload.get('soft_notice'):
-        text = f'{name} 收藏了你的消息{("：" + quote) if quote else ""}'
-    elif kind == 'react' and payload.get('soft_notice'):
-        text = f'{name} 给消息贴了 {payload.get("emoji", "")}{(" " + quote) if quote else ""}'
-    elif kind == 'chat_review' and payload.get('soft_notice'):
-        period = payload.get('period') or ''
-        text = f'{name} 正在回顾过去的聊天{("（" + period + "）") if period else ""}'
-    if text:
-        event_id = hub.push('interaction_notice', text, message_id=mid, interaction_kind=kind)
-        if kind in ('favorite', 'react'):
+    if activity := payload.get('activity'):
+        event_id = hub.push('interaction_activity', **activity)
+        if kind in ('favorite', 'react') and payload.get('soft_notice'):
             from veil.autonomy import phone_push
-            phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=text, view=(hub, event_id))
+            phone_push.notify(chat.cfg, 'interaction', store=chat.store, body=activity['text'], view=(hub, event_id))
 
 
 def restore_chat_timeline(hub, chat):
@@ -269,7 +258,7 @@ def restore_chat_timeline(hub, chat):
     states = project_message_states(chat)
     cutoff = getattr(chat, 'history_window', {}).get('cutoff', '')
     activities = [{'role': 'interaction_activity', 'content': item['text'], 'time': item['time']}
-                  for item in recent_interaction_activity(chat, after=cutoff)]
+                  for item in recent_interaction_activity(chat, after=cutoff, include_character=True)]
     for message in sorted([*chat.history_events, *activities], key=lambda row: timeline_time(row['time'])):
         if message['role'] == 'interaction_activity':
             hub.push('interaction_activity', message['content'], time=message['time'], history=True)

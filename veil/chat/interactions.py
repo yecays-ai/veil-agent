@@ -227,16 +227,44 @@ def _describe_user_event(event, reader, character, row=None, *, include_partial=
 
 
 def interaction_activity(chat, event, row=None, *, include_partial=False):
-    text = _describe_user_event(event, user_name(chat.cfg), chat.cfg.name, row, include_partial=include_partial)
+    if event.get('actor') == 'character':
+        name = chat.cfg.name
+        kind = event['kind']
+        if kind == 'react':
+            text = f'{name} 给消息贴了 {event["emoji"]}'
+        elif kind == 'favorite':
+            text = f'{name} 收藏了消息'
+        elif kind == 'chat_review' and event.get('announce'):
+            period = event.get('period')
+            text = f'{name} 正在回顾过去的聊天' + (f'（{period}）' if period else '')
+        else:
+            return None
+        if row and not row.get('recalled') and (quote := _snippet(row.get('content'), 50)):
+            text += f' 「{quote}」'
+    else:
+        text = _describe_user_event(event, user_name(chat.cfg), chat.cfg.name, row, include_partial=include_partial)
     return {'text': text, 'time': event['at'], 'message_id': event.get('message_id')} if text else None
 
 
-def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False):
+def recent_interaction_activity(chat, *, after='', exclude=None, include_partial=False, include_character=False):
     cutoff = _parse_iso(after)
-    events = [event for event in read_interactions(chat) if event.get('actor') == 'user'
-              and (cutoff is None or (at := _parse_iso(event['at'])) is not None and at > cutoff)
-              and not (exclude and event['kind'] == 'react'
-                       and (event.get('message_id'), event['at'], event.get('emoji')) == exclude)]
+    events, reactions = [], {}
+    for event in read_interactions(chat):
+        kind, actor = event['kind'], event.get('actor')
+        mid, emoji = event.get('message_id'), event.get('emoji')
+        if actor == 'character' and include_character:
+            if kind == 'unreact':
+                reactions.pop(mid, None)
+            if kind == 'react':
+                if not emoji or reactions.get(mid) == emoji:
+                    continue
+                reactions[mid] = emoji
+            elif not (kind == 'favorite' or kind == 'chat_review' and event.get('announce')):
+                continue
+        elif actor != 'user' or (kind == 'react' and (mid, event['at'], emoji) == exclude):
+            continue
+        if cutoff is None or (at := _parse_iso(event['at'])) is not None and at > cutoff:
+            events.append(event)
     if not events:
         return []
     rows = {row['message_id']: row for row in chat._chat_rows()}
@@ -351,16 +379,17 @@ def record_character_chat_review(chat, *, since=None, until=None, found=False):
                 should_notify = False
             break
     period = ' ~ '.join(part for part in (since, until) if isinstance(part, str) and part.strip())
-    _append_event(chat, {
+    event = _append_event(chat, {
         'kind': 'chat_review',
         'actor': 'character',
+        'announce': should_notify,
         **({'period': period} if period else {}),
     })
     callback = getattr(chat, 'interaction_updated', None)
     if should_notify and callable(callback):
         callback({
             'kind': 'chat_review',
-            'period': period,
+            'activity': interaction_activity(chat, event),
             'soft_notice': True,
         })
     return True
@@ -390,7 +419,6 @@ def execute_message_interact(chat, raw_arguments):
         return 'That message could not be found or cannot be interacted with.', '被拒绝', 'message_interact'
     states = project_message_states(chat)
     callback = getattr(chat, 'interaction_updated', None)
-    excerpt = _snippet(row.get('content'), 50)
     if action == 'react':
         try:
             emoji = _clean_emoji(args.get('emoji'))
@@ -406,15 +434,17 @@ def execute_message_interact(chat, raw_arguments):
             if callable(callback):
                 callback({'kind': 'unreact', 'message_id': mid, 'reactions': reactions})
             return f'Removed your {current} reaction from chat:{mid}.', '成功', 'message_interact'
-        _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
-        reactions['character'] = emoji
+        if current == emoji:
+            chat.interaction_reply_ids.add(mid)
+            return f'Reacted {emoji} to chat:{mid}.', '成功', 'message_interact'
+        event = _append_event(chat, {'kind': 'react', 'actor': 'character', 'message_id': mid, 'emoji': emoji})
         chat.interaction_reply_ids.add(mid)
-        soft_notice = (current != emoji
-                       and (_is_older_message(chat, mid) or bool(getattr(chat, 'autonomy_mode', False))))
+        reactions['character'] = emoji
+        soft_notice = _is_older_message(chat, mid) or bool(getattr(chat, 'autonomy_mode', False))
         if callable(callback):
             callback({
                 'kind': 'react', 'message_id': mid, 'emoji': emoji, 'reactions': reactions,
-                'excerpt': excerpt, 'message_time': row.get('time'),
+                'activity': interaction_activity(chat, event, row),
                 'soft_notice': soft_notice,
             })
         return f'Reacted {emoji} to chat:{mid}.', '成功', 'message_interact'
@@ -424,7 +454,7 @@ def execute_message_interact(chat, raw_arguments):
         return 'action="favorite" requires boolean favorite (true or false).', '被拒绝', 'message_interact'
     if bool(states.get(mid, {}).get('character_favorite')) == favorite:
         return f'Favorite state is already set for chat:{mid}.', '成功', 'message_interact'
-    _append_event(chat, {
+    event = _append_event(chat, {
         'kind': 'favorite' if favorite else 'unfavorite',
         'actor': 'character',
         'message_id': mid,
@@ -433,7 +463,7 @@ def execute_message_interact(chat, raw_arguments):
         callback({
             'kind': 'favorite' if favorite else 'unfavorite',
             'message_id': mid, 'character_favorite': favorite,
-            'excerpt': excerpt, 'message_time': row.get('time'),
+            'activity': interaction_activity(chat, event, row),
             'soft_notice': favorite,
         })
     return (f'Favorited chat:{mid}.' if favorite else f'Removed chat:{mid} from your favorites.'), '成功', 'message_interact'
