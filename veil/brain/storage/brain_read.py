@@ -167,6 +167,17 @@ class BrainRead:
                  f"FROM memories m WHERE m.id IN ({marks})")
         return {row['id']: dict(row) for row in self.connection.execute(query, ids)}
 
+    def experience_candidates(self, keys, *, events):
+        values = ','.join('?' for _ in keys)
+        event = ("(SELECT payload_json FROM events e WHERE e.memory_id=m.id AND e.status IS NOT 'merged' "
+                 "ORDER BY e.last_at DESC,e.event_id LIMIT 1)" if events else 'NULL')
+        return {row['id']: dict(row) for row in self.connection.execute(
+            "SELECT m.id,m.title,m.name,m.body,m.bucket,m.type,m.is_deleted,m.is_tombstone,"
+            "s.locked,s.lan_edited,(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions,"
+            "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending,"
+            f"{event} AS event_json FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
+            f"WHERE m.id IN ({values})", keys)}
+
     def content(self, memory_id):
         row = self.memory(memory_id)
         return row['body'] if row else None
@@ -193,13 +204,14 @@ class BrainRead:
             'SELECT * FROM sidecar_state')}
 
     def experience_adjacency(self):
-        notes = self.sidecars()
+        rows = self.connection.execute('SELECT memory_id,links_json,merged_into FROM sidecar_state').fetchall()
+        merged = {key for key, _, merge in rows if merge}
         adjacency = {}
-        for key, note in notes.items():
-            if note.get('merged_into'):
+        for key, links, _ in rows:
+            if key in merged:
                 continue
-            for target in note.get('links', []):
-                if notes.get(target, {}).get('merged_into'):
+            for target in _json(links, []):
+                if target in merged:
                     continue
                 adjacency.setdefault(key, set()).add(target)
                 adjacency.setdefault(target, set()).add(key)

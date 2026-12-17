@@ -505,7 +505,7 @@ class ApiRoutes:
             cons = getattr(self.hub.chat, 'consolidation', None)
             if cons is not None:
                 try:
-                    from veil.brain.cognitive_consolidation import load_persisted as load_cons_persisted
+                    from veil.brain.consolidation_state import load_persisted as load_cons_persisted
                     persisted_cons = load_cons_persisted(getattr(self.hub.chat, 'store', None), cfg.id)
                     runtime_cons = cons.settings()
                     cons_view = consolidation_config_overview(

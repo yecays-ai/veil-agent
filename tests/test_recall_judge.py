@@ -142,9 +142,20 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual(0, memory.judge.failures)
 
     def test_legacy_hidden_and_digested_reach_the_judge_but_archived_and_plan_do_not(self):
-        memory = self.memory()
+        denied = ('letter', 'feel', 'i')
+        rows = {
+            **ROWS,
+            **{kind: {'title': 'Private ' + kind, 'content': 'succulent died', 'type': kind}
+               for kind in denied},
+        }
+        memory = self.memory(rows=rows)
+        hits = memory.call('breath_search', {'query': QUERY}, search_rows=True)
+        self.assertTrue(hits)
+        self.assertFalse({hit['id'] for hit in hits} & {*denied, 'plan', 'gone'})
         self.recall(memory)
         sent = self.model.calls[0][0][1]['content']
+        for kind in denied:
+            self.assertNotIn('Private ' + kind, sent)
         self.assertIn('Hidden plants', sent)
         self.assertIn('Digested plants', sent)
         for banned in ('Archived plants', 'A plan'):
@@ -470,13 +481,6 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual(['m26', 'm27'], parse_choice('{"ids": ["A2", "B2"]}', letters))
 
 
-class JudgeHiddenTypeTests(unittest.TestCase):
-    def test_the_judge_skips_the_same_hidden_types_as_retrieval(self):
-        from veil.brain.recall.brain_retrieval import HIDDEN_TYPES
-        from veil.brain.recall.brain_retrieval import HIDDEN_TYPES as SKIPPED_TYPES
-        # 'archived' is handled by its own bucket check; every other hidden type must also be
-        # skipped here, or the judge can pick a memory automatic search never offers.
-        self.assertLessEqual(set(HIDDEN_TYPES) - {'archived'}, set(SKIPPED_TYPES))
 
 
 if __name__ == '__main__':

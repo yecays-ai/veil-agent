@@ -318,11 +318,37 @@ class RecallRotationTests(unittest.TestCase):
     def test_experience_stages_gives_the_other_stages_both_ways_and_skips_deleted_ones(self):
         """Ticket 368: the tidying asks for the same chain the recall directory uses."""
         memory = self.story(recall={'association_enabled': False})
-        self.assertEqual(sorted(memory.experience_stages('story_a')), ['story_b', 'story_c'])
-        self.assertEqual(sorted(memory.experience_stages('story_c')), ['story_a', 'story_b'])
+        def stages(key):
+            rows = memory.experience_candidates([key], events=False).get(key, {}).get('stages', [])
+            return sorted(row['id'] for row in rows)
+
+        self.assertEqual(stages('story_a'), ['story_b', 'story_c'])
+        self.assertEqual(stages('story_c'), ['story_a', 'story_b'])
         memory._mark_delete_retry('story_b')
-        self.assertNotIn('story_b', memory.experience_stages('story_a'))
-        self.assertEqual(memory.experience_stages('nobody'), [])
+        self.assertNotIn('story_b', stages('story_a'))
+        self.assertEqual(stages('nobody'), [])
+
+    def test_experience_candidates_use_one_snapshot_and_skip_a_locked_candidate(self):
+        from unittest.mock import patch
+        from veil.brain.storage import brain_read
+        from veil.brain.memory_sidecar import Sidecar
+
+        memory = self.story(recall={'association_enabled': False})
+        Sidecar(memory.store, memory.cfg.id, memory.budget.clock).set_locked('story_b', True)
+        opened = brain_read.connect_readonly
+        sql = []
+
+        def trace(*args, **kwargs):
+            db = opened(*args, **kwargs)
+            db.set_trace_callback(sql.append)
+            return db
+
+        with patch.object(brain_read, 'connect_readonly', side_effect=trace) as connect:
+            offers = memory.experience_candidates(['story_a', 'story_b', 'story_c'], events=False)
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(set(offers), {'story_a', 'story_c'})
+        self.assertEqual(sum('SELECT memory_id,links_json,merged_into FROM sidecar_state' in q for q in sql), 1)
+        self.assertEqual({stage['id'] for stage in offers['story_a']['stages']}, {'story_b', 'story_c'})
 
     def test_recently_created_finds_memories_by_their_creation_time_newest_first(self):
         """Ticket 368: the tidying finds what Peter saved lately even where the sidecar has no note of it."""
@@ -362,13 +388,10 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_a_damaged_sidecar_only_means_no_directory(self):
         memory = self.story(recall={'association_enabled': False})
-        from veil.brain.storage.brain_read import BrainRead
-        orig_all = BrainRead.sidecars
-        BrainRead.sidecars = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError('damaged sidecar'))
-        try:
-            text, refs = self.recall(memory, 'domino stacked')
-        finally:
-            BrainRead.sidecars = orig_all
+        from contextlib import closing
+        with closing(sqlite3.connect(memory.brain_authority.db_path)) as db, db:
+            db.execute('DROP TABLE sidecar_state')
+        text, refs = self.recall(memory, 'domino stacked')
         self.assertEqual(refs, ['story_a'])
         self.assertNotIn('one stage of a longer experience', text)
 

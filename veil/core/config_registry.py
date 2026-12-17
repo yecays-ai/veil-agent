@@ -173,7 +173,7 @@ def recall_config_overview(*, role_id: str, memory_cfg: Mapping | None = None,
 def consolidation_config_overview(*, role_id: str, persisted: Mapping | None = None,
                                   runtime: Mapping | None = None) -> dict:
     _check_role(role_id)
-    from veil.brain.cognitive_consolidation import settings_from
+    from veil.brain.consolidation_state import settings_from
 
     saved = persisted if isinstance(persisted, Mapping) else {}
     cfg_vals = settings_from(saved)

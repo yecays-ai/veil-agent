@@ -70,7 +70,7 @@ class BrainAuthority:
         method = getattr(embedder, 'embed', None)
         return method if callable(method) else embedder
 
-    def call(self, name, args, embedder=None, *, operation_id=None):
+    def call(self, name, args, embedder=None, *, operation_id=None, search_rows=False):
         if name in ('hold', 'trace'):
             with write_lock(self.store, self.cfg.id):
                 return self._write(name, args, embedder, operation_id)
@@ -80,7 +80,7 @@ class BrainAuthority:
             return self.breath_search(args.get('query') or '',
                                       args.get('max_results') or 8, embedder,
                                       date_from=str(args.get('date_from') or ''),
-                                      date_to=str(args.get('date_to') or ''))
+                                      date_to=str(args.get('date_to') or ''), rows=search_rows)
         raise ValueError('unsupported authority tool: %s' % name)
 
     def _write(self, name, args, embedder, operation_id):
@@ -265,15 +265,16 @@ class BrainAuthority:
     def embedding_model(self):
         return str(((getattr(self.cfg, 'memory', {}) or {}).get('model')) or '').strip()
 
-    def breath_search(self, query, limit, embedder, *, date_from='', date_to=''):
+    def breath_search(self, query, limit, embedder, *, date_from='', date_to='', rows=False):
         """Active search: the same BrainRetrieval path automatic recall uses, including the
         configured weights and the date_from/date_to filter (P6-S1 G-A09)."""
         from veil.brain.recall import brain_retrieval
-        text, _meta = brain_retrieval.search_text(
+        search = brain_retrieval.search_rows if rows else brain_retrieval.search_text
+        results, _ = search(
             self.db_path, query, limit=limit, embedder=embedder,
             settings=self.retrieval_settings(), model=self.embedding_model(),
             date_from=date_from, date_to=date_to)
-        return text
+        return results
 
     def write_event_rows(self, write):
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, db:

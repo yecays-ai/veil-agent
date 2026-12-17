@@ -26,11 +26,20 @@ PROVIDER = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million':
 
 
 class FakeOmbre:
-    def _brain_read(self, fn, default=None):
-        from types import SimpleNamespace
-        return fn(SimpleNamespace(version_count=lambda key: self.version_counts.get(key, 0)))
-
     """The slice of memory_agent.Memory this feature uses."""
+
+    def context_visible(self, hits):
+        return [(key, text) for key, text in hits if self.refresh_visibility(key)]
+
+    def experience_candidates(self, keys, *, events):
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.db) as reader:
+            return {
+                key: {'id': key, 'title': self.items[key]['title'], 'text': self.items[key]['content'],
+                      'written': '', 'whole': True, 'rewritten_times': self.version_counts.get(key, 0),
+                      'full_chars': len(self.items[key]['content']), 'stages': []}
+                for key in keys if self.refresh_visibility(key) and not reader.state(key)['locked']
+            }
 
     def __init__(self):
         self.items, self.calls, self.hidden = {}, [], set()
@@ -39,10 +48,12 @@ class FakeOmbre:
     def begin_write(self, args):
         return f'op{len(self.calls)}', None
 
-    def call(self, name, args, *, write_operation=None):
+    def call(self, name, args, *, write_operation=None, search_rows=False):
         if name == 'breath_search':
             self.searches.append(args['query'])
-            return '\n\n'.join(f'[bucket_id:{key}] {self.items[key]["content"]}' for key in self.found)
+            assert search_rows
+            return [{'id': key, 'title': self.items[key]['title'], 'body': self.items[key]['content']}
+                    for key in self.found]
         self.calls.append((name, dict(args)))
         if name == 'hold':
             memory_id = f'm{len(self.items) + 1}'
@@ -105,6 +116,7 @@ class Fixture(unittest.TestCase):
         from veil.brain.storage.brain_authority_init import initialize
         initialize(self.store.root / 'fake' / 'brain.db')
         self.ombre = FakeOmbre()
+        self.ombre.db = self.store.root / 'fake' / 'brain.db'
         self.ombre.event_memory = lambda model: self._event_stub(model)
 
         self.ombre.version_counts = {}

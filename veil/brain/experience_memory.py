@@ -12,7 +12,7 @@ from veil.brain.event_story import preview
 from veil.core.facts import estimate_request_tokens
 from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
-from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
+from veil.brain.memory_agent import SEARCH_SPARE_HITS
 from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick
@@ -776,34 +776,6 @@ class ExperienceMemory:
         except Exception:
             return None
 
-    def _offer(self, memory_id):
-        """Offer the full draft first. Fit the actual request after collecting candidates."""
-        try:
-            if not self._alive(memory_id) or self.sidecar.locked(memory_id):
-                return None
-            event = self._source_event(memory_id)
-            if self._event_status(event) in ('merged', 'closed') or (event and self.events._lan_edited(event)):
-                return None
-            body = self.memory.content_for(memory_id, refresh=True)
-            if not body:
-                return None
-            versions = self.memory._brain_read(lambda reader: reader.version_count(memory_id), default=0)
-        except Exception:
-            return None
-        titled = getattr(self.memory, 'title_for', None)
-        stages = getattr(self.memory, 'experience_stages', None)
-        item = {'id': memory_id, 'title': (titled(memory_id) if titled else '') or '', 'written': '',
-                'text': body, 'whole': True, 'rewritten_times': versions,
-                'full_chars': len(body),
-                'stages': [{'id': other, 'title': (titled(other) if titled else '') or ''}
-                           for other in (stages(memory_id) if stages else [])][:4]}
-        if event:
-            item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
-                        stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
-            if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
-                item['whole'] = False
-        return item
-
     def _own_saves(self):
         """Include recent event saves even when they updated an older projection."""
         try:
@@ -837,21 +809,11 @@ class ExperienceMemory:
 
     def _search_ids(self, query):
         try:
-            hits = ordinary_hits(self.memory.call('breath_search', {
-                'query': query, 'mode': 'automatic', 'with_ids': True, 'max_results': 3 + SEARCH_SPARE_HITS}),
-                limit=3 + SEARCH_SPARE_HITS)
+            hits = self.memory.call('breath_search', {
+                'query': query, 'max_results': 3 + SEARCH_SPARE_HITS}, search_rows=True)
+            return [key for key, _ in self.memory.context_visible([(hit['id'], '') for hit in hits])[:3]]
         except Exception:
             return []  # a failed search only means fewer candidates
-        found = []
-        for memory_id, _ in hits:
-            try:
-                if self._alive(memory_id):
-                    found.append(memory_id)
-            except Exception:
-                continue  # an unreadable one is simply not offered
-            if len(found) == 3:
-                break
-        return found
 
     def _library(self, batch, skip):
         """2026-11-15 (Lan): memories anywhere in the library about what these messages talk about, so the same
@@ -865,29 +827,26 @@ class ExperienceMemory:
             if query:
                 found += [memory_id for memory_id in self._search_ids(query)
                           if memory_id not in skip and memory_id not in found]
-        out, taken = [], set(skip)
-
-        def add(memory_id, limit):
-            if memory_id in taken or len(out) >= limit:
-                return
-            item = self._offer(memory_id)
-            taken.add(memory_id)
-            if item:
-                out.append(item)
-        for memory_id in found:
-            add(memory_id, LIBRARY_HITS)
-        hits = len(out)
-        for item in list(out):
-            for stage in item['stages']:
-                add(stage['id'], hits + STAGE_HITS)
-        own = 0
-        for memory_id in self._own_saves():
-            before = len(out)
-            add(memory_id, len(out) + 1)
-            own += len(out) - before
-            if own >= OWN_SAVES:
-                break
+        taken = set(skip)
+        out = self._ordered_offers(found, taken, LIBRARY_HITS)
+        stage_ids = [stage['id'] for item in out for stage in item['stages']]
+        out.extend(self._ordered_offers(stage_ids, taken, STAGE_HITS))
+        out.extend(self._ordered_offers(self._own_saves(), taken, OWN_SAVES))
         return out
+
+    def _ordered_offers(self, keys, taken, limit):
+        keys = [key for key in dict.fromkeys(keys) if key not in taken]
+        result = []
+        for start in range(0, len(keys), CANDIDATES * 2):
+            part = keys[start:start + CANDIDATES * 2]
+            offers = self.memory.experience_candidates(part, events=self.events is not None)
+            for key in part:
+                taken.add(key)
+                if key in offers:
+                    result.append(offers[key])
+                    if len(result) == limit:
+                        return result
+        return result
 
     def _fit_candidates(self, candidates, build):
         limit = int((self.cfg.provider or {}).get('max_input_tokens') or 30000)
@@ -913,20 +872,16 @@ class ExperienceMemory:
 
     def _candidates(self, events):
         """His latest entries that still exist and are not hidden, newest first."""
-        seen, out = set(), []
+        receipts = {}
         for event in reversed(events):
-            memory_id = event.get('memory_id')
-            if event.get('kind') != 'entry' or not isinstance(memory_id, str) or memory_id in seen:
-                continue
-            seen.add(memory_id)
-            item = self._offer(memory_id)
-            if item is None:
-                continue
-            item['title'] = event.get('title') or item['title']
-            item['written'] = item['written'] or str(event.get('time', ''))[:10]
-            out.append(item)
-            if len(out) >= CANDIDATES:
-                break
+            key = event.get('memory_id')
+            if event.get('kind') == 'entry' and isinstance(key, str):
+                receipts.setdefault(key, event)
+        out = self._ordered_offers(receipts, set(), CANDIDATES)
+        for item in out:
+            receipt = receipts[item['id']]
+            item['title'] = receipt.get('title') or item['title']
+            item['written'] = item['written'] or str(receipt.get('time', ''))[:10]
         return out
 
     def _request_cfg(self):

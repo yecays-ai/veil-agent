@@ -147,9 +147,11 @@ class ModelSettingsTests(unittest.TestCase):
         _, name, provider = cfg.models.use('delegate', model_id)
         self.assertEqual((name, provider['model']), ('relay', '[k]fake-sonnet'))
         self.assertEqual(cfg.models.public()['use']['delegate'], model_id)
+        self.assertEqual(cfg.models.primary_id('delegate'), model_id)
         cfg.models.use('delegate', '')
         self.assertIsNone(cfg.models.public()['use']['delegate'])
         self.assertEqual(cfg.models.chosen('delegate'), cfg.models.chosen('peter'))
+        self.assertTrue(cfg.models.is_authorized(cfg.models.primary_id('peter'), role='delegate'))
 
     def test_subagent_follows_chat_model_by_default_and_uses_selected_delegate_model(self):
         from dataclasses import replace
@@ -948,7 +950,7 @@ model = "sonnet"
         view = cfg.models.save({'request_options': {'peter': options}, 'presets': {'日常': options}})
         self.assertEqual(view['request_options']['peter'], options)
         self.assertEqual(load_character(self.root, 'test').models.public()['presets']['日常'], options)
-        for invalid in ({'max_tokens': 2000001}, {'temperature': 3},
+        for invalid in ({'max_tokens': 2000001}, {'temperature': 3}, {'reasoning_effort': 'made-up'},
                         {'extra_body': {'api_key': 'oops'}}, {'extra_body': {'n': 3}},
                         {'extra_body': {'thinking': {'api_key': 'oops'}}},
                         {'extra_body': {'thinking': {'budget_tokens': 'not an int'}}},
@@ -965,11 +967,18 @@ model = "sonnet"
         raw = json.loads(path.read_text(encoding='utf-8'))
         raw['builtin_overrides']['fake']['supports_tools'] = False
         path.write_text(json.dumps(raw), encoding='utf-8')
+        old_file = path.read_bytes()
 
         reopened = load_character(self.root, 'test')
         view = reopened.models.public()
         self.assertEqual(view['builtin_overrides']['fake'], {'model': 'fixture-model'})
         self.assertTrue(all('supports_tools' not in model for model in view['models']))
+        self.assertEqual(path.read_bytes(), old_file)
+        with self.assertRaises(SettingsError):
+            reopened.models.save({'builtin_overrides': {'fake': {'supports_tools': False}}})
+        reopened.models.save({'limits': {'daily_cny': '11'}})
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['builtin_overrides'],
+                         {'fake': {'model': 'fixture-model'}})
 
     def test_builtin_model_and_reply_limits_are_editable_and_survive_restart(self):
         cfg = load_character(self.root, 'test')
@@ -1075,7 +1084,7 @@ model = "sonnet"
         from veil.brain.experience_memory import ExperienceMemory, load_settings
         cfg = load_character(self.root, 'test')
         cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
-            'max_tokens': 25, 'extra_body': {'vendor_mode': 'fast'},
+            'max_tokens': 25, 'reasoning_effort': 'xhigh', 'extra_body': {'vendor_mode': 'fast'},
             'extra_headers': {'X-Route': 'local'}}, 'background': {'temperature': 0.7}}})
         seen = []
 
@@ -1105,8 +1114,10 @@ model = "sonnet"
         self.assertEqual((seen[0][1]['temperature'], seen[0][1]['top_p'], seen[0][1]['max_tokens']),
                          (0.3, 0.9, 25))
         self.assertEqual(seen[0][1]['vendor_mode'], 'fast')
+        self.assertEqual(seen[0][1]['reasoning_effort'], 'xhigh')
         self.assertEqual(seen[1][1]['temperature'], 0.7)
         self.assertNotIn('vendor_mode', seen[1][1])
+        self.assertNotIn('reasoning_effort', seen[1][1])
         self.assertEqual(seen[2][1]['max_tokens'], 777)
         tidy_header, tidy_body = seen[3]
         self.assertEqual(tidy_header, 'local')

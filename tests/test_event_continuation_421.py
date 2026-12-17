@@ -1051,7 +1051,7 @@ class BackgroundFlowTests(Fixture):
                                                   'content': 'A fictional reply about the closed lamp. ' + 'reply ' * 100,
                                                   'time': f'2026-11-20T10:{index * 2 + 1:02d}:00+08:00'})
         clock[0] = '2026-11-20T11:00:00+08:00'
-        self.assertEqual(feature._offer(memory_id), None)      # closed is never offered
+        self.assertNotIn(memory_id, feature.memory.experience_candidates([memory_id], events=True))
         fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'open'})
         original = feature._offer
 

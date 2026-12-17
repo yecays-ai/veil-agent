@@ -45,6 +45,11 @@ class OpeningSearchTests(unittest.TestCase):
         search = self.memory.call('breath_search', {'query': 'blue harbour', 'max_results': 3})
         self.assertIn('[bucket_id:', search)
         self.assertIn('blue harbour', search)
+        from veil.brain.recall.brain_retrieval import render
+
+        hits = self.memory.call('breath_search', {'query': 'blue harbour', 'max_results': 3}, search_rows=True)
+        self.assertEqual(hits[0]['body'], 'the blue harbour story')
+        self.assertEqual(search, render(hits))
 
     def test_context_recall_uses_brain(self):
         rows = self.memory.context('blue harbour', include_opening=False)

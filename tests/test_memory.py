@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from veil.brain.memory_agent import Memory, MemoryToolError, memory_dir, ordinary_hits
+from veil.brain.memory_agent import Memory, MemoryToolError, memory_dir
 from veil.brain.storage import brain_events, brain_writer, veil_brain
 from veil.core.veil_agent import Budget, Character, Chat, Store, UserError
 
@@ -205,11 +205,6 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('relevant remembered event', context[0]['content'])
         self.assertEqual(self.memory.last_context_refs, ['fictional'])
         self.assertEqual(self.memory.last_context_sources[id(context[0])], ('memory.recalled', ('fictional',)))
-
-    def test_ordinary_hits_parses_bucket_blocks_and_respects_limit(self):
-        raw = '[bucket_id:m1] one\n\n[bucket_id:m2] two\n\n[bucket_id:m3] three'
-        self.assertEqual([k for k, _ in ordinary_hits(raw, limit=2)], ['m1', 'm2'])
-        self.assertEqual(ordinary_hits(''), [])
 
     def diagnostics_text(self):
         return (Path(self.temp.name) / 'data/fake/memory/_agent/diagnostics.jsonl').read_text(encoding='utf-8')

@@ -48,50 +48,6 @@ class MemoryToolError(RuntimeError):
         super().__init__(messages[code])
 
 
-_RESULT_IDS_MARKER = '=== brain:result-ids ==='
-
-
-def _split_result_ids(text):
-    """Split rendered search text into (clean_body, explicit_bucket_ids_or_None)."""
-    if not text:
-        return '', None
-    head, marker, tail = text.rpartition(_RESULT_IDS_MARKER)
-    if not marker:
-        return text, None
-    match = re.match(r'\s*```json\s*(\{.*?\})\s*```\s*$', tail, re.S)
-    if not match:
-        return text, None
-    try:
-        ids = json.loads(match.group(1)).get('bucket_ids')
-    except (ValueError, AttributeError):
-        return text, None
-    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
-        return text, None
-    return (head[:-2] if head.endswith('\n\n') else head), ids
-
-
-def blocks(text):
-    clean, _ = _split_result_ids(text)
-    matches = list(re.finditer(r'\[bucket_id:([\w-]+)\]', clean))
-    return [(m.group(1), clean[m.start():matches[i + 1].start() if i + 1 < len(matches) else len(clean)])
-            for i, m in enumerate(matches)]
-
-
-def ordinary_hits(text, limit=3):
-    clean, allowed = _split_result_ids(text)
-    if allowed is not None:
-        allowed_set = set(allowed)
-        matches = [m for m in re.finditer(r'(?:^|\n\n)\[bucket_id:([\w-]+)\]', clean)
-                   if m.group(1) in allowed_set]
-        found = {}
-        for i, m in enumerate(matches):
-            start = m.start() + (2 if clean[m.start():m.start() + 2] == '\n\n' else 0)
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(clean)
-            found.setdefault(m.group(1), clean[start:end])
-        return [(key, found[key]) for key in allowed[:limit] if key in found]
-    return blocks(clean)[:limit]
-
-
 # Extra search hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.
 SEARCH_SPARE_HITS = 5
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'
@@ -276,7 +232,7 @@ class Memory(RecallDelivery):
         self.finish_write(operation_id, status, error=exc)
         return status
 
-    def call(self, name, args, *, write_operation=None):
+    def call(self, name, args, *, write_operation=None, search_rows=False):
         authority = getattr(self, 'brain_authority', None)
         budget = getattr(self, 'budget', None)
         cfg = getattr(self, 'cfg', None)
@@ -291,8 +247,8 @@ class Memory(RecallDelivery):
         try:
             if authority is None:
                 raise MemoryToolError('closed')
-            result = authority.call(name, args, embedder=call_embedder,
-                                    operation_id=write_operation)
+            result = authority.call(name, args, embedder=call_embedder, operation_id=write_operation,
+                                    **({'search_rows': True} if search_rows else {}))
         except Exception as exc:
             if hasattr(self, 'tool_failure'):
                 self.tool_failure(name, exc, write_operation)
@@ -807,19 +763,46 @@ class Memory(RecallDelivery):
             on_error=lambda exc: self.retrieval_failure('recently_created', exc),
         )
 
-    def experience_stages(self, key):
+    def experience_candidates(self, keys, *, events):
+        from veil.brain.event_memory import is_retired, story_edited_after_save
         from veil.brain.recall.recall_rotation import experience_chain
+        from veil.brain.storage.brain_read import recall_visible
+
+        if not keys:
+            return {}
 
         def read(reader):
             reader.connection.execute('BEGIN')
+            candidates = reader.experience_candidates(keys, events=events)
             adjacency = reader.experience_adjacency()
-            members = experience_chain(key, lambda node: adjacency.get(node, ()))[1:]
-            return members, reader.memories(members)
+            chains = {k: experience_chain(k, lambda node: adjacency.get(node, ()))[1:] for k in candidates}
+            neighbours = reader.memories(k for chain in chains.values() for k in chain)
+            offers = {}
+            for key, row in candidates.items():
+                body = row['body']
+                if not recall_visible(row) or row['locked'] or not body:
+                    continue
+                try:
+                    event = json.loads(row['event_json']) if row['event_json'] else None
+                except ValueError:
+                    continue
+                if event and (not isinstance(event, dict) or is_retired(event)
+                              or story_edited_after_save(row['lan_edited'], event)):
+                    continue
+                stages = [{'id': other, 'title': neighbours[other]['title'] or neighbours[other]['name'] or ''}
+                          for other in chains[key] if recall_visible(neighbours.get(other))]
+                item = {'id': key, 'title': row['title'] or row['name'] or '',
+                        'written': '', 'text': body, 'whole': True, 'rewritten_times': row['versions'],
+                        'full_chars': len(body), 'stages': stages[:4]}
+                if event:
+                    item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
+                                stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
+                    item['whole'] = not (item['story_pending'] or body != ' '.join((event.get('story') or '').split()))
+                offers[key] = item
+            return offers
 
-        members, rows = self._brain_read(read, default=([], None),
-                                       on_error=lambda exc: self.retrieval_failure('experience_stages', exc))
-        visible = self._visible_rows(set(members), rows)
-        return [member for member, _ in self.visible([(key, '') for key in members if key in visible])]
+        return self._brain_read(read, default={},
+                                on_error=lambda exc: self.retrieval_failure('experience_candidates', exc))
 
     def _experience_directories(self, kept, metas, adjacency, size):
         """Ticket 365: {memory_id: one line} for each recalled memory that is one stage of a longer experience: the
