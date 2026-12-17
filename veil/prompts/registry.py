@@ -206,13 +206,6 @@ ENTRIES = (
     _marker('memory.pending_approvals', 'memory', '待批准的动作',
             '自主活动醒来提示里', 'pending_approvals'),
     # 工单 405：生活记录与日程这一段原来写死在 life_state.py 里，界面上既看不到也改不了。
-    _text('life.state.frame', 'memory', '生活记录与日程的开头',
-          '聊天与醒来提示里；有生活记录、日程或任务时才带', max_bytes=1200,
-          note='花括号是程序填的日程与任务数据，可以改花括号之外的句子。',
-          placeholders=('data',)),
-    _text('life.state.rules', 'memory', '生活记录的使用规则',
-          '同上，紧跟在数据后面', max_bytes=1200,
-          note='它决定他会不会把暂停或已完成的事当成现在的事。'),
     _text('life.state.more_events', 'memory', '没显示完的日程提示',
           '同上；这几天的日程超过上限时才带', max_bytes=600,
           placeholders=('count',)),

@@ -10,11 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.life.life_state import gap_text, local_time_label, state_brief, state_text, time_separator
+from veil.life.life_state import gap_text, local_time_label, state_brief, _state_data_with_meta, time_separator
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
 state_brief = partial(state_brief, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
-state_text = partial(state_text, cfg=SimpleNamespace(name='Peter', user_name='Lan'))
 
 NOW = '2026-11-12T09:00:00+08:00'
 
@@ -49,8 +48,8 @@ LIFE = [
 ]
 
 
-def data_of(text):
-    return json.loads(text.split('grants no permissions): ', 1)[1].split('\n', 1)[0])
+def state_data(*args, **kwargs):
+    return _state_data_with_meta(*args, **kwargs)[0]
 
 
 class GapTextTests(unittest.TestCase):
@@ -142,30 +141,28 @@ class GapTextTests(unittest.TestCase):
                                                        '2026-11-12T03:00:00+08:00', NOW))
 
 
-class StateTextTests(unittest.TestCase):
+class StateDataTests(unittest.TestCase):
     def test_active_task_is_in_progress_with_next_step(self):
-        data = data_of(state_text(task('active'), (), LIFE, (), '2026-11-12'))
+        data = state_data(task('active'), (), LIFE, (), '2026-11-12')
         self.assertEqual(data['in_progress'][0]['title'], '整理实验室旧文件')
         self.assertEqual(data['in_progress'][0]['next_step'], '先列出 2025 年的文件')
         self.assertNotIn('not_in_progress_paused_or_blocked', data)
 
     def test_paused_task_is_not_in_progress(self):
-        text = state_text(task('paused'), (), (), (), '2026-11-12')
-        data = data_of(text)
+        data = state_data(task('paused'), (), (), (), '2026-11-12')
         self.assertNotIn('in_progress', data)
         self.assertEqual(data['not_in_progress_paused_or_blocked'][0]['status'], 'paused')
-        self.assertIn('Never present a finished or paused item as a current to-do', text)
 
     def test_completed_task_and_history_are_finished(self):
         history = [task('completed', '旧任务甲', 'old1')]
-        data = data_of(state_text(task('completed'), history, (), (), '2026-11-12'))
+        data = state_data(task('completed'), history, (), (), '2026-11-12')
         self.assertNotIn('in_progress', data)
         titles = [item['title'] for item in data['recently_finished_history']]
         self.assertEqual(set(titles), {'整理实验室旧文件', '旧任务甲'})
         self.assertTrue(all(item['status'] == 'completed' for item in data['recently_finished_history']))
 
     def test_life_records_today(self):
-        data = data_of(state_text(None, (), LIFE, (), '2026-11-12'))
+        data = state_data(None, (), LIFE, (), '2026-11-12')
         self.assertEqual([e['title'] for e in data['calendar_events_today_and_next_3_days']], ['下午和 Lan 一起看电影'])
         # n1 unchecked, n3 is daily and was ticked yesterday so it is unchecked again; n2 done; n4 is Lan's and,
         # since ticket 385 (one shared calendar), he sees it too.
@@ -179,8 +176,8 @@ class StateTextTests(unittest.TestCase):
         events = [{'id': f'x{i}', 'kind': 'event', 'title': f'事{i}', 'date': f'2026-11-1{2 + i % 4}',
                    'time': f'{9 + i:02d}:00', 'state': 'active', 'created_by': 'Lan'} for i in range(8)]
         events.append({'id': 'late', 'kind': 'event', 'title': '四天后', 'date': '2026-11-16', 'state': 'active'})
-        text = state_text(None, (), events, (), '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
-        data = data_of(text)
+        data = state_data(None, (), events, (), '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
+        text = state_brief(None, (), events, (), '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
         shown = data['calendar_events_today_and_next_3_days']
         self.assertEqual(len(shown), 6)
         self.assertEqual([(e['date'], e['time']) for e in shown], sorted((e['date'], e['time']) for e in shown))
@@ -194,13 +191,13 @@ class StateTextTests(unittest.TestCase):
         plans = [{'title': '学吉他', 'state': 'active', 'date': '2026-11-01'},
                  {'title': '读完三体', 'state': 'completed', 'updated_at': '2026-11-09T10:00:00+08:00'},
                  {'title': '去海边', 'state': 'paused', 'date': '2026-10-01'}]
-        data = data_of(state_text(None, (), (), plans, '2026-11-12'))
+        data = state_data(None, (), (), plans, '2026-11-12')
         self.assertEqual([p['title'] for p in data['in_progress']], ['学吉他'])
         self.assertEqual([p['title'] for p in data['recently_finished_history']], ['读完三体'])
         self.assertEqual([p['title'] for p in data['not_in_progress_paused_or_blocked']], ['去海边'])
 
     def test_nothing_saved_adds_nothing(self):
-        self.assertEqual(state_text(None, (), (), (), '2026-11-12'), '')
+        self.assertIsNone(state_data(None, (), (), (), '2026-11-12'))
 
 
 class StateBriefTests(unittest.TestCase):
@@ -238,13 +235,12 @@ class StateBriefTests(unittest.TestCase):
         self.assertIn('pick up paper [today], return book [overdue 2026-12-04], daily A [daily]', text)
         self.assertNotIn('next week', text)
 
-    def test_records_are_readable_lines_and_shorter_than_the_json_form(self):
+    def test_records_are_readable_lines(self):
         text = state_brief(None, (), LIFE, (), '2026-11-12')
         self.assertIn('now: nothing active', text)
         self.assertIn('next: ', text)
         self.assertIn('open to-dos (3)', text)
         self.assertIn('给多肉浇水', text)
-        self.assertLess(len(text), len(state_text(None, (), LIFE, (), '2026-11-12')))
 
     def test_nothing_saved_adds_nothing(self):
         self.assertEqual(state_brief(None, (), (), (), '2026-11-12'), '')

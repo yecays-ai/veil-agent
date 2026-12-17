@@ -5,7 +5,6 @@ No model call, no new storage. Ordinary chat puts the result in the per-turn tai
 so the cached prefix is untouched); the autonomous wake uses the same task/life text.
 """
 from veil.core.agent_types import identity_text
-import json
 from datetime import date as calendar_date, datetime
 
 from veil import prompts
@@ -285,29 +284,6 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
             'completed_today_by_lan': completed_today_by_lan}
     data = {key: value for key, value in data.items() if value or key == 'unchecked_todo_count'}
     return data, hidden_events, today_mood_times, today_stamp
-
-
-def _state_data(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
-    """The current task / plans / life records as one dict, or (None, 0) when nothing is saved.
-
-    Status comes from the stored records, never from the model. Only items under `in_progress` are
-    things Peter is doing now; everything else is history or on hold and is labelled as such."""
-    data, hidden_events, _, _ = _state_data_with_meta(
-        task, task_history, life_rows, plans, today, moods, reference=reference)
-    return data, hidden_events
-
-
-def state_text(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, cfg=None):
-    """Structured current task / plans / life records, or '' when there is nothing to show."""
-    data, hidden_events = _state_data(task, task_history, life_rows, plans, today, moods)
-    if data is None:
-        return ''
-    text = prompts.fill(prompts.text('life.state.frame'),
-                        {'data': json.dumps(data, ensure_ascii=False, separators=(',', ':'))})
-    text += '\n' + identity_text(prompts.text('life.state.rules'), cfg)
-    if hidden_events:
-        text += ' ' + prompts.fill(prompts.text('life.state.more_events'), {'count': hidden_events})
-    return text
 
 
 def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None, cfg=None):
