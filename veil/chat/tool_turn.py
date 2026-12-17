@@ -397,6 +397,8 @@ class ToolTurn:
             self.context.set_provider(step_cfg.provider, chat.budget.input_token_ratio(step_cfg))
         self.active_cfg = step_cfg
         message, prompt, completion, cached, *finish = response
+        if not self.tools_enabled:
+            return message, prompt, completion, finish
         usage_status = self.context.observe_usage(prompt, sent_bytes, self.offered)
         cached_value = getattr(cached, 'tokens', None) if not isinstance(cached, int) else cached
         self.log_context_estimate(self.offered, step, estimated_input_tokens,
