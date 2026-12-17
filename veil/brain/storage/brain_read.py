@@ -175,6 +175,20 @@ class BrainRead:
         return [row[0] for row in self.connection.execute(
             'SELECT id FROM memories WHERE pinned=1 AND is_deleted=0 AND is_tombstone=0')]
 
+    def catalog_snapshot(self):
+        records = {key: (title or key, created, size) for key, title, created, size in self.connection.execute(
+            "SELECT m.id,COALESCE(NULLIF(m.title,''),m.name),m.created,LENGTH(CAST(m.raw_markdown AS BLOB)) "
+            "FROM memories m WHERE m.bucket IN ('dynamic','permanent') AND NOT m.is_hidden "
+            "AND NOT m.is_deleted AND NOT m.is_tombstone "
+            "AND LOWER(COALESCE(NULLIF(m.type,''),m.bucket)) IN ('dynamic','permanent','feel') "
+            "AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')")}
+        events = self.connection.execute(
+            "SELECT COUNT(DISTINCT memory_id) FROM events WHERE status IS NULL OR status!='merged'").fetchone()[0]
+        archived = self.connection.execute(
+            "SELECT COUNT(*) FROM memories WHERE bucket='archive' AND NOT is_tombstone AND NOT is_deleted"
+        ).fetchone()[0]
+        return records, (events, archived)
+
     def panel_entries(self, limit=100, *, active_only=False):
         extra = (" AND m.bucket IN ('dynamic','permanent') AND m.type!='archived' "
                  "AND NOT EXISTS(SELECT 1 FROM delete_requests d "

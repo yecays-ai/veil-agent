@@ -46,7 +46,7 @@ def seed_brain_memory(memory, memory_id, content, *, title='Fictional memory',
                 'VALUES(?,?,?,?,?,?)',
                 (memory_id, len(vector), blob, veil_brain.sha256_bytes(blob),
                  created, veil_brain.sha256_text(content)))
-        conn.commit()
+        brain_writer.refresh_digest(conn)
     finally:
         conn.close()
     memory.bucket_details_cache.pop(memory_id, None)

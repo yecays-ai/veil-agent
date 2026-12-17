@@ -202,7 +202,8 @@ class NativeMemoryTools:
         return out
 
     def panel_unarchive(self, memory_id):
-        if not isinstance(memory_id, str) or memory_id not in {row['memory_id'] for row in self.panel_archived()}:
+        row = self.memory._brain_read(lambda reader: reader.memory(memory_id)) if isinstance(memory_id, str) else None
+        if not row or row.get('bucket') != 'archive' or row.get('is_deleted') or row.get('is_tombstone'):
             return False, '找不到这条已归档的记忆。'
         try:
             self.memory.call('trace', {'bucket_id': memory_id, 'restore': True})
