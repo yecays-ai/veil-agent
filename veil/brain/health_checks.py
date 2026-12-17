@@ -342,7 +342,7 @@ def _check_integrity(conn, checks, live_mems, empty_versions, deadline):
     for i, r in enumerate(live_mems):
         if i % 500 == 0:
             _guard(deadline)
-        if isinstance(r['raw_markdown'], str) and '\r\n' in r['raw_markdown']:
+        if r['has_crlf']:
             crlf_count += 1
         calc = hashlib.sha256((r['body'] or '').encode('utf-8')).hexdigest()
         if r['body_sha256'] and calc != r['body_sha256']:
@@ -468,10 +468,13 @@ def _check_retrieval_index(conn, tables, checks, active_mems, live_ids, vector_r
                 f"；主导维度 {dominant_dim} 维（未假定固定维度）"),
             'basis': 'vectors.dim GROUP BY',
         })
+    issues_by_id = {}
     for i, r in enumerate(active_mems):
         if i % 500 == 0:
             _guard(deadline)
-        vec_issues.extend(_memory_vector_issues(r, vec_by_id.get(r['id']), vector_identity))
+        issues = _memory_vector_issues(r, vec_by_id.get(r['id']), vector_identity)
+        issues_by_id[r['id']] = issues
+        vec_issues.extend(issues)
     residual_tomb_vecs = [vr['memory_id'] for vr in vector_rows if vr['memory_id'] not in live_ids]
     for tid in residual_tomb_vecs[:10]:
         vec_issues.append({'label': f"残留向量 {tid}", 'note': '对应记忆已删除或成为墓碑',
@@ -500,4 +503,4 @@ def _check_retrieval_index(conn, tables, checks, active_mems, live_ids, vector_r
         'evidences': vec_issues[:20],
         'vector_identity': vector_identity,
     })
-    return vec_by_id, vector_identity
+    return vec_by_id, vector_identity, issues_by_id

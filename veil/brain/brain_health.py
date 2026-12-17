@@ -278,7 +278,7 @@ def _save_report(root, role_id, report):
 
 def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows,
                         event_rows, event_total, events_sampled, stage_total, version_total,
-                        dangling_evidences, ev_link_issues, vec_by_id, vector_identity):
+                        dangling_evidences, ev_link_issues, vec_by_id, vector_identity, vector_issues):
     # Period slice: only facts that are actually dated by the database are claimed.
     # Whole-database health above stays labelled "current"; this block answers what changed
     # inside [from_date, to_date] without pretending to reconstruct an unrecorded past state.
@@ -301,8 +301,13 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
     p_dups = list(_exact_duplicate_groups(period_mems))
     p_dangling = [ev for ev in dangling_evidences if ev.get('memId') in period_ids]
     p_dangling.extend(ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids)
-    p_index = [issue for row in period_mems
-               for issue in _memory_vector_issues(row, vec_by_id.get(row['id']), vector_identity)]
+    p_index = []
+    for row in period_mems:
+        mid = row['id']
+        issues = vector_issues.get(mid)
+        if issues is None:  # Archived rows are checked only for the requested range.
+            issues = _memory_vector_issues(row, vec_by_id.get(mid), vector_identity)
+        p_index.extend(issues)
 
     missing_mem_created = sum(
         1 for r in mem_rows
@@ -793,7 +798,8 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             _guard(deadline)
             mem_rows = conn.execute(
                 'SELECT id, title, name, created, bucket, type, importance, pinned, '
-                'vector_state, is_tombstone, is_deleted, body, body_sha256, raw_markdown, why_remembered '
+                'vector_state, is_tombstone, is_deleted, body, body_sha256, '
+                'instr(raw_markdown, char(13) || char(10)) AS has_crlf, why_remembered '
                 'FROM memories'
             ).fetchall() if 'memories' in tables else []
 
@@ -850,7 +856,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             dangling_evidences = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
             ev_link_issues = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline)
             _check_integrity(conn, checks, live_mems, empty_versions, deadline)
-            vec_by_id, vector_identity = _check_retrieval_index(
+            vec_by_id, vector_identity, vector_issues = _check_retrieval_index(
                 conn, tables, checks, active_mems, live_ids, vector_rows, configured_embedding_model, deadline)
             stats['embedding_model'] = vector_identity['stored_model'] or vector_identity['configured_model']
             stats['vector_dimensions'] = vector_identity['dimensions']
@@ -859,7 +865,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                                     mem_rows=mem_rows, event_rows=event_rows, event_total=event_total,
                                     events_sampled=events_sampled, stage_total=stage_total, version_total=version_total,
                                     dangling_evidences=dangling_evidences,
-                                    ev_link_issues=ev_link_issues, vec_by_id=vec_by_id, vector_identity=vector_identity)
+                                    ev_link_issues=ev_link_issues, vec_by_id=vec_by_id, vector_identity=vector_identity, vector_issues=vector_issues)
         except _ScanTimeout:
             timed_out = True
         finally:
