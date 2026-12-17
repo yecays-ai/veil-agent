@@ -47,14 +47,15 @@ class BrainReadTests(unittest.TestCase):
 
     def test_archived_and_events(self):
         with brain_read.BrainRead(self.db) as reader:
-            self.assertEqual(reader.archived(), [])
+            self.assertTrue(all(row['bucket'] != 'archive' for row in reader.panel_entries()))
         connection = sqlite3.connect(self.db)
         try:
             brain_writer.merge_into(connection, self.created['memory_id'], self.target['memory_id'], 'dup')
         finally:
             connection.close()
         with brain_read.BrainRead(self.db) as reader:
-            self.assertEqual(reader.archived()[0]['memory_id'], self.created['memory_id'])
+            archived = [row['memory_id'] for row in reader.panel_entries() if row['bucket'] == 'archive']
+            self.assertEqual(archived, [self.created['memory_id']])
 
 
 if __name__ == '__main__':

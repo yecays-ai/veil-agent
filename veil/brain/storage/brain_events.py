@@ -136,16 +136,8 @@ def write_state(connection, key, value, *, commit=True):
 
 
 def read_state(connection, key):
-    try:
-        row = connection.execute('SELECT payload_json FROM event_state WHERE key=?', (str(key),)).fetchone()
-    except sqlite3.Error:
-        return None
-    if row is None:
-        return None
-    try:
-        return json.loads(row[0])
-    except ValueError:
-        return None
+    row = connection.execute('SELECT payload_json FROM event_state WHERE key=?', (str(key),)).fetchone()
+    return json.loads(row[0]) if row is not None else {}
 
 
 def upsert_event(connection, row, *, commit=True, ensure=True):
@@ -202,16 +194,26 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
         connection.commit()
 
 
-def read_rows(connection, table, event_id=None):
+def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=None):
     """JSONL-shaped rows, merging the lossless payload with the extracted columns."""
     rows = []
     where = ' WHERE event_id=?' if event_id is not None else ''
     args = (event_id,) if event_id is not None else ()
     if table == 'events':
+        if memory_id is not None:
+            where = " WHERE memory_id=? AND status IS NOT 'merged'"
+            args = (memory_id,)
         for item in connection.execute('SELECT payload_json FROM events' + where + ' ORDER BY event_id', args):
             payload = json.loads(item[0]) if item[0] else {}
             rows.append(payload)
     elif table == 'event-stages':
+        if record_stage is not None:
+            stage_id, source_key = record_stage
+            where = ' WHERE stage_id=?'
+            args = (stage_id,)
+            if source_key:
+                where += " OR (state IN ('pending', 'committed') AND json_extract(payload_json, '$.source_key')=?)"
+                args += (source_key,)
         for item in connection.execute('SELECT text, facts_json, at, state, stage_id, event_id, '
                                        'payload_json FROM event_stages' + where + ' ORDER BY ord, stage_id', args):
             payload = json.loads(item[6]) if item[6] else {}
@@ -220,6 +222,17 @@ def read_rows(connection, table, event_id=None):
                             'facts': json.loads(item[1]) if item[1] else None})
             rows.append(payload)
     return rows
+
+
+def journal_stage(connection, stage, event, *, supersede):
+    # The replacement and retirement of older retries are one recoverable journal write.
+    upsert_stage(connection, {**stage, 'state': 'pending', 'event_row': event}, commit=False, ensure=False)
+    if supersede:
+        rows = read_rows(connection, 'event-stages', record_stage=(stage['stage_id'], stage['source_key']))
+        for row in rows:
+            if row['state'] == 'pending' and row['stage_id'] != stage['stage_id']:
+                row.pop('event_row', None)
+                upsert_stage(connection, {**row, 'state': 'superseded'}, commit=False, ensure=False)
 
 
 def read_event(connection, event_id):

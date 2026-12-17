@@ -70,6 +70,10 @@ def _fingerprint(data, section):
         [block.get('text', ''), block.get('lan_text') or []], ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
+def _owned_paragraphs(lan_text, counts):
+    return Counter(part for part in (lan_text or []) if isinstance(part, str)) & counts
+
+
 def preserved_lan_text(old_text, new_text, old_lan):
     """Paragraphs Lan wrote keep their authorship when she saves a whole section.
 
@@ -77,7 +81,7 @@ def preserved_lan_text(old_text, new_text, old_lan):
     become hers. One desktop save therefore no longer freezes the whole section.
     """
     remaining = Counter(_paragraphs(old_text))
-    mine = Counter(part for part in (old_lan or []) if isinstance(part, str))
+    mine = _owned_paragraphs(old_lan, remaining)
     result = []
     for part in _paragraphs(new_text):
         if remaining.get(part, 0) > 0:
@@ -91,9 +95,9 @@ def preserved_lan_text(old_text, new_text, old_lan):
 
 
 def text_entries(section, block):
-    lan = Counter(part for part in (block.get('lan_text') or []) if isinstance(part, str))
     paragraphs = _paragraphs(block.get('text'))
     totals = Counter(paragraphs)
+    lan = _owned_paragraphs(block.get('lan_text'), totals)
     rows = []
     for index, text in enumerate(paragraphs, 1):
         author = 'character' if not lan[text] else 'user' if lan[text] >= totals[text] else 'unknown'
@@ -276,7 +280,7 @@ class ProfileMaintenance:
                 return 'Section changed since the request; nothing was changed.', '被拒绝', {'code': 'conflict_stale'}
             after = re.sub(r'\n{3,}', '\n\n', new_text).strip()
             old_parts, new_parts = Counter(_paragraphs(before)), Counter(_paragraphs(after))
-            user_parts = Counter(data[section].get('lan_text', [])) & old_parts
+            user_parts = _owned_paragraphs(data[section].get('lan_text'), old_parts)
             if user_parts - new_parts:
                 message = identity_text('Cannot replace text saved by {user_name}.', self.cfg)
                 return message, '被拒绝', {'code': 'blocked_sovereignty'}
@@ -440,10 +444,7 @@ class ProfileMaintenance:
         before = self._section_bytes(work, section)
         limit = self.section_budgets[section]
         originals = [{'text': text, 'lan': False} for text in _paragraphs(block.get('text'))]
-        present = {entry['text'] for entry in originals}
-        before_lan = [part for part in (block.get('lan_text') or [])
-                      if isinstance(part, str) and part in present]
-        remaining_lan = Counter(before_lan)
+        remaining_lan = _owned_paragraphs(block.get('lan_text'), Counter(entry['text'] for entry in originals))
         for entry in originals:
             entry['lan'] = bool(remaining_lan[entry['text']])
         removed, replaced, additions, changes, protected = set(), {}, [], [], []

@@ -88,19 +88,19 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.assertEqual(state_shrink, '成功')
         self.assertFalse(self.lc.status()['capacity_degraded'])
 
-    def test_migration_dry_run_and_idempotent(self):
+    def test_old_profile_without_veto_list_keeps_data_until_an_owner_edit(self):
         self.lc.save_section('facts', 'Lan drinks oolong.')
-        dry = self.lc.migrate_storage(dry_run=True)
-        self.assertTrue(dry['dry_run'])
-        self.assertFalse(dry['applied'])
-        applied = self.lc.migrate_storage(dry_run=False)
-        self.assertFalse(applied['dry_run'])
-        # Second run is idempotent
-        second = self.lc.migrate_storage(dry_run=False)
-        self.assertFalse(second['needs_upgrade'])
-        self.assertFalse(second['applied'])
-        if applied['backup_path']:
-            self.assertTrue(Path(applied['backup_path']).is_file())
+        raw = json.loads(self.lc.path.read_text(encoding='utf-8'))
+        raw['relationship'].pop('vetoed')
+        self.lc.path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+        original = self.lc.path.read_bytes()
+        self.lc = LearnedContext(self.root, 'peter', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'})
+        self.assertIn('Lan drinks oolong.', self.lc.context())
+        self.assertEqual(self.lc.path.read_bytes(), original)
+        self.lc.save_relationship([{'id': 'old', 'text': 'An old relationship note', 'status': 'confirmed'}])
+        self.lc.save_relationship([])
+        self.assertIn('Lan drinks oolong.', self.lc.context())
+        self.assertTrue(self.lc.read()['relationship']['vetoed'])
 
     def test_load_character_ignores_legacy_max_bytes_cap(self):
         char_dir = self.root / 'characters' / 'peter'
@@ -496,8 +496,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
     def test_cross_section_veto_rephrase_and_s6_contract(self):
         lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
         lc.save_section('facts', 'Lan likes oolong.')
-        plan = lc.migrate_storage(dry_run=False)
-        # Add post-migration cognition
+        # Keep an unrelated note while exercising cross-section vetoes
         lc.save_relationship([
             {'id': 'post1', 'text': '晚上十一点以后不谈工作排期和代码问题。', 'status': 'confirmed', 'locked': True},
             {'id': 'veto1', 'text': '每天早上八点准时发送新闻摘要提醒。', 'status': 'confirmed'},

@@ -1,4 +1,5 @@
 """Build recall turn history and detailed reports from recorded request evidence."""
+from collections import deque
 import json
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from veil.core.agent_types import UserError
 def _read_all_jsonl(path, max_rows=5000):
     if not path:
         return []
-    rows = []
+    rows = deque(maxlen=max_rows or None)
     try:
         with Path(path).open(encoding='utf-8') as fh:
             for line_number, line in enumerate(fh, 1):
@@ -25,7 +26,7 @@ def _read_all_jsonl(path, max_rows=5000):
         return []
     except (OSError, UnicodeError) as exc:
         raise UserError(f'{Path(path).name} 暂时无法读取。') from exc
-    return rows[-max_rows:] if max_rows else rows
+    return rows
 
 
 def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
@@ -158,11 +159,17 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     }
 
 
-def _load_recall_indexes(data_root, role_id):
+def _load_recall_indexes(data_root, role_id, *, request_id=''):
     role_dir = Path(data_root) / role_id
     raw_snaps = []
     snap_dir = role_dir / 'request-snapshots'
-    if snap_dir.is_dir():
+    if request_id:
+        from veil.system.request_snapshots import for_request
+
+        snapshot = for_request(data_root, role_id, request_id)
+        if snapshot:
+            raw_snaps = snapshot['steps'][-1:]
+    elif snap_dir.is_dir():
         try:
             snap_entries = []
             for p in snap_dir.glob('*.json'):
@@ -201,19 +208,19 @@ def _load_recall_indexes(data_root, role_id):
     ctx_by_rid = {}
     for cr in _read_all_jsonl(role_dir / 'context-log.jsonl', max_rows=5000):
         rid = str(cr.get('request_id') or '')
-        if rid:
+        if rid and (not request_id or request_id == rid):
             ctx_by_rid.setdefault(rid, []).append(cr)
 
     recall_by_rid = {}
     for rr in _read_all_jsonl(role_dir / 'recall-diagnostics.jsonl', max_rows=5000):
         rid = str(rr.get('request_id') or '')
-        if rid:
+        if rid and (not request_id or request_id == rid):
             recall_by_rid[rid] = rr
 
     costs_by_rid = {}
     for cor in _read_all_jsonl(Path(data_root) / 'costs.jsonl', max_rows=5000):
         rid = str(cor.get('id') or cor.get('request_id') or '')
-        if rid:
+        if rid and (not request_id or request_id == rid):
             costs_by_rid.setdefault(rid, []).append(cor)
 
     # Synthesize base turn rows for historical context-log / recall-diagnostics turns
@@ -317,7 +324,8 @@ def recall_turn_report(hub, request_id):
     if data_root is None or cfg is None or not request_id:
         return {'ok': False, 'error': '未找到对应的轮次记录'}
 
-    ordered_snaps, ctx_by_rid, recall_by_rid, costs_by_rid = _load_recall_indexes(data_root, cfg.id)
+    ordered_snaps, ctx_by_rid, recall_by_rid, costs_by_rid = _load_recall_indexes(
+        data_root, cfg.id, request_id=str(request_id))
     raw_match = next((r for r in ordered_snaps if str(r.get('request_id') or r.get('id') or '') == str(request_id)), None)
     if raw_match is None:
         return {'ok': False, 'error': '未找到对应的轮次记录'}

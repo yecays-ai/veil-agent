@@ -291,7 +291,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.story(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'tiles domino letter fell')
         self.assertEqual(len(refs), 2)                          # ticket 369: both stages that were hits come
-        self.assertEqual(memory.last_recall_skipped['same_event'], 0)
         self.assertIn('The letter', text)
         self.assertIn('Domino night', text)
 
@@ -300,7 +299,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.story(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'tiles domino letter fell')
         self.assertEqual(len(refs), 2)
-        self.assertEqual(memory.last_recall_skipped['stage_cap'], 0)
         self.assertIn('Domino night', text)
 
     def test_continuation_chain_keeps_every_hit_stage(self):
@@ -316,8 +314,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.memory(rows=rows, recall={'association_enabled': False})
         text, refs = self.recall(memory, 'kite flying attempt')
         self.assertEqual(len(refs), 3)
-        self.assertEqual(memory.last_recall_skipped['stage_cap'], 0)
-        self.assertEqual(memory.last_recall_skipped['same_event'], 0)
 
     def test_experience_stages_gives_the_other_stages_both_ways_and_skips_deleted_ones(self):
         """Ticket 368: the tidying asks for the same chain the recall directory uses."""
@@ -366,13 +362,13 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_a_damaged_sidecar_only_means_no_directory(self):
         memory = self.story(recall={'association_enabled': False})
-        from veil.brain.memory_sidecar import Sidecar
-        orig_all = Sidecar.all
-        Sidecar.all = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError('damaged sidecar'))
+        from veil.brain.storage.brain_read import BrainRead
+        orig_all = BrainRead.sidecars
+        BrainRead.sidecars = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError('damaged sidecar'))
         try:
             text, refs = self.recall(memory, 'domino stacked')
         finally:
-            Sidecar.all = orig_all
+            BrainRead.sidecars = orig_all
         self.assertEqual(refs, ['story_a'])
         self.assertNotIn('one stage of a longer experience', text)
 

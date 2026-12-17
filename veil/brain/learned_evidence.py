@@ -89,17 +89,6 @@ def _lexical_tokens(text):
     return tokens
 
 
-def _jaccard_similar(text_a, text_b, *, threshold=0.72, min_tokens=4):
-    """Conservative lexical Jaccard check to catch minor rephrasings of vetoed/locked rules."""
-    ta = _lexical_tokens(text_a)
-    tb = _lexical_tokens(text_b)
-    if len(ta) < min_tokens or len(tb) < min_tokens:
-        return False
-    inter = len(ta & tb)
-    union = len(ta | tb)
-    return union > 0 and (inter / union) >= threshold
-
-
 def _claim_units(text):
     """Split for comparison only; never use these units to rewrite a stored note."""
     return [piece.strip() for piece in re.split(r'\n+|(?<=[.!?;])\s+|(?<=[。！？；])', text)
@@ -122,35 +111,6 @@ def _matches_governed_claim(text, reference):
         right = ref.rstrip('.!?。！？;；')
         if left == right:
             return True
-    return False
-
-
-def _veto_grounded_in_origins(evidence, counters):
-    """Do not let translating the candidate hide an overlap in the original language.
-
-    Explicitly quoted names/phrases in user vetoes are conservative protected anchors,
-    not proof of agreement. Escalate to the user rather than authorizing another model
-    to declare an overlapping source unrelated.
-    """
-    for row in counters:
-        if row['kind'] != 'veto':
-            continue
-        veto = row['text']
-        anchors = re.findall(r'[「『“"]([^」』”"]{3,80})[」』”"]', veto)
-        for origin in evidence:
-            text = origin['text']
-            if _matches_governed_claim(text, veto):
-                return True
-            normalized = _norm_text(text)
-            for anchor in anchors:
-                anchor = _norm_text(anchor)
-                if len(anchor) < 3:
-                    continue
-                # Whitespace-delimited scripts require a whole phrase; CJK does not
-                # use word spacing. Only consider anchors taken verbatim from a veto.
-                if ((_CJK_RE.search(anchor) and anchor in normalized)
-                        or re.search(r'(?<!\w)' + re.escape(anchor) + r'(?!\w)', normalized)):
-                    return True
     return False
 
 
@@ -502,7 +462,7 @@ class LearnedEvidence:
             budget = _EvidenceBudget(self.evidence_budget_ms)
         if chat_index is None:
             chat_index = self._chat_user_index(budget)
-        kept_refs, dropped, missing_refs, unverified_support = [], [], [], []
+        kept_refs, dropped, missing_refs = [], [], []
         valid_origins, resolved_infos, provenance = set(), {}, {}
         any_unavailable = chat_index is None
         for source in dict.fromkeys(s for s in (sources or []) if isinstance(s, str)):
@@ -574,8 +534,6 @@ class LearnedEvidence:
             evidence_state = 'invalid'
         elif valid_origins:
             evidence_state = 'valid'
-        elif kept_refs:
-            evidence_state = 'none'
         else:
             evidence_state = 'none'
 
@@ -583,7 +541,6 @@ class LearnedEvidence:
             'kept_refs': kept_refs,
             'dropped': dropped,
             'missing_refs': missing_refs,
-            'unverified_support': unverified_support,
             'valid_origin_count': len(valid_origins),
             'raw_origins': [
                 {'id': 'chat:' + mid, 'text': resolved_infos[mid]['text'],
@@ -661,29 +618,17 @@ class LearnedEvidence:
         `event:`/`memory:` traced to user `stage-evidence` / `quotes`) can be `confirmed`.
         """
         ev = self._evaluate_sources(sources, claim_text=claim_text, data=data)
-        if ev['rebutted']:
-            return {
-                'status': 'uncertain', 'source': 'character', 'sources': ev['kept_refs'],
-                'dropped_sources': ev['dropped'], 'missing_refs': ev['missing_refs'], 'evaluation': ev,
-                'unverified_support': ev['unverified_support'],
-                'evidence_state': 'rebutted', 'downgraded': status == 'confirmed',
-                'rebutted': True,
-            }
-        if ev['valid_origin_count'] >= 1:
-            return {
-                'status': 'confirmed' if status == 'confirmed' else 'uncertain',
-                'source': 'evidence', 'sources': ev['kept_refs'],
-                'dropped_sources': ev['dropped'], 'missing_refs': ev['missing_refs'], 'evaluation': ev,
-                'unverified_support': ev['unverified_support'],
-                'evidence_state': ev['evidence_state'], 'downgraded': False,
-                'rebutted': False,
-            }
+        rebutted = ev['rebutted']
+        supported = not rebutted and ev['valid_origin_count'] >= 1
         return {
-            'status': 'uncertain', 'source': 'character', 'sources': ev['kept_refs'],
-            'dropped_sources': ev['dropped'], 'missing_refs': ev['missing_refs'], 'evaluation': ev,
-            'unverified_support': ev['unverified_support'],
-            'evidence_state': ev['evidence_state'], 'downgraded': status == 'confirmed',
-            'rebutted': False,
+            'status': 'confirmed' if supported and status == 'confirmed' else 'uncertain',
+            'source': 'evidence' if supported else 'character',
+            'sources': ev['kept_refs'], 'dropped_sources': ev['dropped'],
+            'missing_refs': ev['missing_refs'], 'evaluation': ev,
+            'evidence_state': ev['evidence_state'],
+            'downgraded': not supported and status == 'confirmed',
+            'rebutted': rebutted,
         }
+
 
     # ---------- independent 4-section budget ----------

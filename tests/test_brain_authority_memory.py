@@ -77,7 +77,6 @@ class MemoryAuthorityTests(unittest.TestCase):
 
     def test_archive_page_reads_brain_not_stale_vault(self):
         """P2-B: after the switch the vault archive is an old Ombre copy; the page must read Brain."""
-        from veil.brain.memory_native import NativeMemoryTools
         connection = sqlite3.connect(str(self.db))
         try:
             created = brain_writer.create_memory(
@@ -88,7 +87,8 @@ class MemoryAuthorityTests(unittest.TestCase):
         stale = self.store.root / 'fake' / 'memory' / 'archive'
         stale.mkdir(parents=True)
         (stale / 'old.md').write_text('---\nid: stale\n---\nstale row\n', encoding='utf-8')
-        rows = NativeMemoryTools(self.memory).panel_archived()
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory))
+        rows = library(hub, {'status': ['archived']})['items']
         ids = [row['memory_id'] for row in rows]
         self.assertIn(created['memory_id'], ids)
         self.assertNotIn('stale', ids)
@@ -102,10 +102,11 @@ class MemoryAuthorityTests(unittest.TestCase):
         tools = NativeMemoryTools(self.memory)
         ok, message = tools.panel_archive(memory_id)
         self.assertTrue(ok, message)
-        self.assertIn(memory_id, [row['memory_id'] for row in tools.panel_archived()])
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory))
+        self.assertIn(memory_id, [row['memory_id'] for row in library(hub, {'status': ['archived']})['items']])
         ok, message = tools.panel_unarchive(memory_id)
         self.assertTrue(ok, message)
-        self.assertNotIn(memory_id, [row['memory_id'] for row in tools.panel_archived()])
+        self.assertNotIn(memory_id, [row['memory_id'] for row in library(hub, {'status': ['archived']})['items']])
 
     def test_panel_edit_refuses_a_stale_hash_and_saves_with_the_current_one(self):
         from veil.brain.memory_native import NativeMemoryTools

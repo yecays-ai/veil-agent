@@ -1156,7 +1156,7 @@ class CognitiveConsolidator:
         story = ' '.join(op.get('story', '').split())
         if not mem.get('whole') or not story or _contains_secret(story):
             return 'needs_full_revision'
-        event = events.events().get(mem['event_id']) or {}
+        event = events._event(mem['event_id']) or {}
         if (event.get('memory_id') != mem['id'] or event.get('story_pending')
                 or event.get('status') not in ('open', 'uncertain')
                 or len(events.stages(mem['event_id'])) != mem['stage_count']):

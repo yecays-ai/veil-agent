@@ -1307,9 +1307,7 @@ class Chat(MessageDelivery):
             if delivered:
                 confirm = getattr(self.memory, 'confirm_delivery', None)
                 if callable(confirm):
-                    confirm(req_id, session_key=self._conversation_key(),
-                            regenerated=bool(getattr(self, 'regeneration_parent_message_id', None)),
-                            activation=bool(self.sent_messages or self.reply_row_saved))
+                    confirm(req_id)
             elif getattr(self.memory, 'last_recall_marks', None):
                 self.memory.rollback_recall(req_id)
             save_debug = getattr(self.memory, 'save_recall_debug', None)

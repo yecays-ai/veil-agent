@@ -185,22 +185,6 @@ class NativeMemoryTools:
         note = '已恢复，恢复前的样子也留了一份。'
         return True, note
 
-    def panel_archived(self):
-        """Archived memories (merged copies and archived entries), never deleted ones."""
-        from veil.brain.storage.brain_read import BrainRead
-        with BrainRead(self.memory.brain_authority.db_path) as reader:
-            rows = reader.archived(limit=10000)
-            titles = {into: reader.title(into) or into
-                      for into in {row['merged_into'] for row in rows} if into}
-        out = []
-        for row in rows:
-            into = row['merged_into']
-            out.append({'memory_id': row['memory_id'], 'title': row['title'],
-                        'created': row['created'] or '', 'body': (row['body'] or '').strip(),
-                        'merged_into': into,
-                        'merged_into_title': titles.get(into, '')})
-        return out
-
     def panel_unarchive(self, memory_id):
         row = self.memory._brain_read(lambda reader: reader.memory(memory_id)) if isinstance(memory_id, str) else None
         if not row or row.get('bucket') != 'archive' or row.get('is_deleted') or row.get('is_tombstone'):

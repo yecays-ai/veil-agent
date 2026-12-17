@@ -430,6 +430,27 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('未记录未入选原因', rep1['markdown'])
         self.assertNotIn('预算/相关性筛选', rep1['markdown'])
 
+    def test_recall_detail_reads_only_this_requests_sent_steps_and_legacy_snapshot(self):
+        snapshots = request_snapshots.folder(self.data_root, 'peter')
+        snapshots.mkdir(exist_ok=True)
+        step1 = {'step': 1, 'request_id': 'wanted', 'user_preview': 'first sent'}
+        (snapshots / 'wanted.01.json').write_text(json.dumps(step1), encoding='utf-8')
+        (snapshots / 'wanted.02.json').write_text(
+            json.dumps({**step1, 'step': 2, 'user_preview': 'last sent'}), encoding='utf-8')
+        (snapshots / 'wanted.03.json').write_text(
+            json.dumps({**step1, 'step': 3, 'sent': False, 'user_preview': 'never sent'}), encoding='utf-8')
+        (snapshots / 'wanted.04.json').write_text('[1]', encoding='utf-8')
+        (snapshots / 'unrelated.01.json').write_text(json.dumps(step1), encoding='utf-8')
+        (snapshots / 'legacy.json').write_text(json.dumps({'user_preview': 'legacy standalone'}), encoding='utf-8')
+        with patch.object(request_snapshots, '_read', wraps=request_snapshots._read) as reads:
+            report = recall_reports.recall_turn_report(self.hub, 'wanted')
+        self.assertTrue(report['ok'])
+        self.assertEqual(report['turn']['summary'], 'last sent')
+        self.assertTrue(all(call.args[0].name.startswith('wanted.') for call in reads.call_args_list))
+        report = recall_reports.recall_turn_report(self.hub, 'legacy')
+        self.assertEqual(report['turn']['summary'], 'legacy standalone')
+        self.assertFalse(recall_reports.recall_turn_report(self.hub, 'w*')['ok'])
+
     def test_layer_toggle_persistence_and_shared_budget_consistency(self):
         from veil.brain import brain_p4_api
         # Unready association/judge/experience modules without real backend return 503 (no fake json fallback).

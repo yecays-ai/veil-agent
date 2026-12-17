@@ -832,7 +832,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             vector_rows = conn.execute(
                 'SELECT memory_id, dim, content_hash, length(vector) AS bytes FROM vectors').fetchall() if 'vectors' in tables else []
             _guard(deadline)
-            tomb_rows = conn.execute('SELECT memory_id, deleted_at FROM tombstones').fetchall() if 'tombstones' in tables else []
+            tombstones = conn.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0] if 'tombstones' in tables else 0
 
             live_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']]
             active_mems = [r for r in live_mems if r['bucket'] != 'archive']
@@ -842,7 +842,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 'active_memories': len(active_mems),
                 'pinned_memories': sum(1 for r in active_mems if r['pinned']),
                 'archived_memories': len(live_mems) - len(active_mems),
-                'tombstones': len(tomb_rows),
+                'tombstones': tombstones,
                 'events_total': event_total,
                 'event_stages_total': stage_total,
                 'versions_total': version_total,

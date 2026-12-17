@@ -379,11 +379,11 @@ class RecallJudgeTests(unittest.TestCase):
 
     def test_judged_opening_keeps_pins_without_reintroducing_unrelated_memories(self):
         memory = self.memory(model=FakeJudgeModel(pick=[]))
-        memory.opening = '[bucket_id:junk]\nUnrelated weather talk'
+        memory.opening = [{'id': 'junk', 'title': '', 'body': 'Unrelated weather talk'}]
         memory.context('hi')
         self.assertNotIn('junk', memory.last_context_refs)
         self.assertEqual('empty', memory.last_recall_debug['judge']['status'])
-        memory.opening = '[bucket_id:junk] 核心准则\nA user pin'
+        memory.opening = [{'id': 'junk', 'title': '核心准则', 'body': 'A user pin'}]
         memory.context('hi')
         self.assertIn('junk', memory.last_context_refs)
 
@@ -403,7 +403,7 @@ class RecallJudgeTests(unittest.TestCase):
 
     def test_cold_event_cannot_reenter_by_vector_on_chat_or_wake(self):
         memory = self.memory()
-        ledger = memory._event_ledger()
+        ledger = memory._event_ledger([])
         memory._event_ledger = lambda _rows: {**ledger, 'cold': frozenset({'cactus'})}
         for wake in (False, True):
             refs, _ = self.recall(memory, wake=wake)

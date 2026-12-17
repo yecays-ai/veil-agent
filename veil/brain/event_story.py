@@ -132,7 +132,7 @@ class EventStory:
 
     def _story_evidence_for_stage(self, stage):
         try:
-            collected = self._capture_evidence(stage, persist=False)
+            collected = self._capture_evidence(stage)
         except Exception:
             collected = []
         explicit_quotes = self._explicit_user_quotes(stage)
@@ -148,7 +148,7 @@ class EventStory:
         if not wanted:
             return []
         try:
-            rows = self.store.read(f'{self.cfg.id}/chat.jsonl')
+            rows = self.store.read_incremental(f'{self.cfg.id}/chat.jsonl')
         except Exception:
             return []
         quotes = []
@@ -299,7 +299,7 @@ class EventStory:
                         **({'nearby_records': stage['nearby_records']} if stage.get('nearby_records') else {}),
                         **({'part': stage['part']} if stage.get('part') else {})} for stage in chunk],
             'beliefs': [{'at': stage.get('at'), 'belief': stage.get('interpretation'),
-                         'valid_from': stage.get('at'), 'invalid_at': stage.get('invalid_at')}
+                         'valid_from': stage.get('at')}
                         for stage in chunk if stage.get('interpretation')],
         }
         persona = str(getattr(self.cfg, 'persona', '') or '')

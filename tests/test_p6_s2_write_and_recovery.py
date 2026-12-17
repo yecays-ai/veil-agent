@@ -224,7 +224,7 @@ class TestCaptureEvidence(unittest.TestCase):
         em.settings = {'evidence_minutes': 180, 'evidence_items': 8, 'evidence_chars': 500}
         stage = {'stage_id': 'st-evidence', 'event_id': 'evt-evidence',
                  'at': '2026-11-25T11:02:00+08:00', 'source': {}}
-        evidence = em._capture_evidence(stage, persist=False)
+        evidence = em._capture_evidence(stage)
         user_ids = [e['message_id'] for e in evidence
                     if e.get('kind') == 'chat' and e.get('role') == 'user']
         self.assertEqual(set(user_ids), {'user-msg-0', 'user-msg-1', 'user-msg-2'})

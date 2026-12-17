@@ -1,8 +1,9 @@
 """P3-1: Brain works as the only memory backend; no Ombre process is needed."""
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.brain.storage.brain_authority_init import initialize
 from veil.brain.storage.brain_read import BrainRead
@@ -87,17 +88,141 @@ class BrainOnlyTests(unittest.TestCase):
         memory_id = self.memory.call('hold', {'content': 'core promise', 'title': 'Core',
                                               'pinned': True,
                                               'why_remembered': 'core'}).split('→')[1]
-        meta = self.memory._recall_meta([memory_id])[memory_id]
+        meta = self.memory._recall_snapshot(
+            [(memory_id, '')], [], {'directory': False, 'dedup': False})[1][memory_id]
         self.assertEqual(meta['pinned'], 'true')
         self.assertEqual(meta['importance'], 10)
         self.memory.call('trace', {'bucket_id': memory_id, 'pinned': False, 'importance': 3,
                                    'edit_reason': 'not core anymore'})
-        meta = self.memory._recall_meta([memory_id])[memory_id]
+        meta = self.memory._recall_snapshot(
+            [(memory_id, '')], [], {'directory': False, 'dedup': False})[1][memory_id]
         self.assertEqual(meta['pinned'], '')
         self.assertEqual(meta['importance'], 3)
         raw = self.memory.raw_content_for(memory_id)
         self.assertIn('pinned: false', raw)
         self.assertIn('importance: 3', raw)
+
+    def test_structured_opening_preserves_public_bytes_and_pinned_order_without_reparsing(self):
+        from veil.brain.storage import brain_read
+
+        low = self.memory.created_id(self.memory.call('hold', {
+            'title': 'Plain', 'content': 'plain body', 'importance': 2}))
+        pin = self.memory.created_id(self.memory.call('hold', {
+            'title': 'Pinned', 'content': 'full pin [bucket_id:literal] inside the body', 'pinned': True}))
+        hidden = self.memory.created_id(self.memory.call('hold', {
+            'title': 'Pending', 'content': 'private story', 'pinned': True}))
+        NativeMemoryTools(self.memory)._save_delete_request({
+            'request_id': 'fixture-delete', 'memory_id': hidden, 'status': 'pending'})
+        read = brain_read.connect_readonly
+        with patch.object(brain_read, 'connect_readonly', wraps=read) as reads:
+            self.memory.refresh_opening()
+            self.assertEqual(reads.call_count, 1)
+            self.assertEqual([row['id'] for row in self.memory.opening], [pin, low])
+        text = self.memory.call('breath', {})
+        self.assertEqual(text, f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'
+                               f'\n\n[bucket_id:{low}] Plain\nplain body')
+        with patch('veil.brain.memory_agent.blocks', side_effect=AssertionError('unexpected parse')), \
+                patch.object(self.memory, 'search_candidates', return_value=[]):
+            messages = self.memory.context('hello')
+        self.assertIn('full pin [bucket_id:literal] inside the body', str(messages))
+        self.assertNotIn(hidden, str(messages))
+        self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
+
+    def test_context_uses_two_brain_snapshots_and_skips_optional_columns(self):
+        from veil.brain.storage import brain_read
+        first = self.memory.created_id(self.memory.call('hold', {'content': 'lantern trail', 'title': 'Lantern'}))
+        second = self.memory.created_id(self.memory.call('hold', {'content': 'later bridge', 'title': 'Bridge'}))
+        from veil.brain.memory_sidecar import Sidecar
+        Sidecar(self.store, self.cfg.id, self.memory.budget.clock).link(first, second)
+        hits = [row for row in self.memory.search_candidates('lantern', 5) if row['id'] == first]
+        self.assertTrue(hits)
+        connect = brain_read.connect_readonly
+        for enabled in (False, True):
+            statements = []
+
+            def traced(*args, **kwargs):
+                db = connect(*args, **kwargs)
+                statements.append([])
+                db.set_trace_callback(statements[-1].append)
+                return db
+
+            config = dict(self.memory.effective_recall_settings(), dedup=enabled, directory=enabled)
+            with patch.object(brain_read, 'connect_readonly', side_effect=traced), \
+                    patch.object(self.memory, 'effective_recall_settings', return_value=config), \
+                    patch.object(self.memory, 'search_candidates', return_value=hits):
+                self.memory.context('lantern', defer=True)
+            item = next(item for item in self.memory._pending_recall['blocks'] if item['id'] == first)
+            self.assertEqual('Bridge' in item['directory'], enabled)
+            self.assertEqual(len(statements), 2, statements)
+            self.assertTrue(all(sql[0] == 'BEGIN' for sql in statements))
+            self.assertEqual(sum('FROM sidecar_state' in sql for sql in statements[1]), int(enabled))
+            self.assertEqual(sum('FROM vectors' in sql for sql in statements[1]), int(enabled))
+
+    def test_context_rechecks_pending_deletion_after_judge_and_recovers(self):
+        marker = 'fixture lantern protected text'
+        memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern', 'pinned': True}))
+        self.memory.refresh_opening()
+        judge = Mock(settings={'timeout_seconds': 2}, last_choice={'status': 'chosen'})
+        self.memory.judge = judge
+
+        def delete_during_judge(_query, pool, *_args, **_kwargs):
+            self.assertIn(memory_id, dict(pool))
+            NativeMemoryTools(self.memory)._save_delete_request({
+                'request_id': 'r-late', 'memory_id': memory_id, 'status': 'pending'})
+            return pool
+
+        judge.choose.side_effect = delete_during_judge
+        with patch.object(self.memory, 'search_candidates', return_value=[
+                {'id': memory_id, 'title': 'Lantern', 'body': marker}]):
+            messages = self.memory.context('lantern')
+            self.assertNotIn(marker, str(messages))
+            self.assertIn(memory_id, self.memory.native_hidden)
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute("UPDATE delete_requests SET status='rejected' WHERE request_id='r-late'")
+            judge.choose.side_effect = lambda _query, pool, *_args, **_kwargs: pool
+            messages = self.memory.context('lantern')
+            self.assertIn(marker, str(messages))
+            self.assertNotIn(memory_id, self.memory.native_hidden)
+
+    def test_context_uses_the_new_text_after_an_edit_during_judging(self):
+        old = 'uncorrected lantern text'
+        new = 'corrected private draft'
+        memory_id = self.memory.created_id(self.memory.call('hold', {'content': old, 'title': 'Old title',
+                                                                    'pinned': True}))
+        self.memory.refresh_opening()
+        hits = self.memory.search_candidates('lantern', 5)
+        judge = Mock(settings={'timeout_seconds': 2}, last_choice={'status': 'chosen'})
+        self.memory.judge = judge
+
+        def edit_during_judge(_query, pool, *_args, **_kwargs):
+            self.assertIn(old, dict(pool)[memory_id])
+            ok, message = NativeMemoryTools(self.memory).panel_edit(
+                memory_id, {'content': new, 'title': 'New title'})
+            self.assertTrue(ok, message)
+            return pool
+
+        judge.choose.side_effect = edit_during_judge
+        with patch.object(self.memory, 'search_candidates', return_value=hits):
+            messages = str(self.memory.context('lantern'))
+        self.assertIn(new, messages)
+        self.assertIn('New title', messages)
+        self.assertNotIn(old, messages)
+        self.assertNotIn('Old title', messages)
+
+    def test_context_withholds_failed_snapshot_without_caching_failure(self):
+        from veil.brain.storage import brain_read
+        marker = 'fixture lantern snapshot failure'
+        memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern'}))
+        hits = self.memory.search_candidates('lantern', 5)
+        connect = brain_read.connect_readonly
+        with patch.object(self.memory, 'search_candidates', return_value=hits):
+            with patch.object(brain_read, 'connect_readonly',
+                              side_effect=[connect(self.db), sqlite3.OperationalError('busy')]):
+                messages = self.memory.context('lantern')
+            self.assertNotIn(marker, str(messages))
+            self.assertIn(memory_id, self.memory.native_hidden)
+            self.assertIn(marker, str(self.memory.context('lantern')))
+            self.assertNotIn(memory_id, self.memory.native_hidden)
 
     def test_keyword_only_fallback_works_when_configured_keyword_weight_is_zero(self):
         memory_id = self.memory.call('hold', {'content': 'unique keyword lantern', 'title': 'Lantern'}).split('→')[1]
@@ -132,14 +257,14 @@ class BrainOnlyTests(unittest.TestCase):
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'Old', 'story': 'old story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
-        self.assertEqual(self.memory._event_stories(self.memory._read_event_rows())['e-test']['story'], 'old story')
-        self.assertIn('m-source', self.memory._event_ledger()['owners'])
+        self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'old story')
+        self.assertIn('m-source', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
         events._save_event_row('events', {
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})
-        self.assertEqual(self.memory._event_stories(self.memory._read_event_rows())['e-test']['story'], 'new story')
-        self.assertIn('m-source-2', self.memory._event_ledger()['owners'])
+        self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'new story')
+        self.assertIn('m-source-2', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
 
     def test_autonomous_delete_request_does_not_depend_on_tags(self):
         memory_id = self.memory.call('hold', {'content': 'delete me', 'title': 'Delete'}).split('→')[1]

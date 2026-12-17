@@ -23,8 +23,6 @@ TICK_SECONDS = 300
 MAX_ENTRIES = 2           # 2026-11-15 Lan: small things may simply be forgotten
 MAX_UPDATES = 3
 TITLE_CHARS = 60
-ENTRY_CHARS = 0           # ticket 421: no fixed cap; the model's output budget is the real limit
-UPDATE_CHARS = 0          # ticket 421: an update rewrites the whole memory, however long it is
 MESSAGE_CHARS = 1500      # one chunk of a pasted wall; long messages are split, never clipped
 REQUEST_CHARS = 12000     # visible chat text per model call; the rest waits for the next tick
 MAX_OUTPUT_TOKENS = 8000
@@ -39,7 +37,6 @@ LIBRARY_HITS = 6          # at most this many library memories are added to the 
 LOOKS = 2                # ticket 368: at most this many more asks after the first answer (the 2nd shows the exact problem again)
 STAGE_HITS = 4            # ticket 368: and this many more, the other stages of an experience a hit belongs to
 OWN_SAVES = 3             # ticket 368: and the memories Peter saved or rewrote himself most recently
-FIX_MARGIN = 100          # ticket 386: an overlong draft is asked for about this much under the cap
 RECOVERY_ATTEMPTS = 3     # ticket 478: bounded automatic retries for one recovery item
 RECOVERY_RETRY = timedelta(hours=1)
 RECOVERY_BATCH = 3        # per run, so a broken item never blocks normal tidying
@@ -585,13 +582,12 @@ class ExperienceMemory:
                                           'time': self.budget.clock()})
         return legacy_sources
 
-    def _message_coverage(self, message_ids, memory_id=None):
+    def _message_coverage(self, message_ids, event_id):
         """Fraction of this batch's messages already present in an existing event stage."""
         wanted = {str(item) for item in (message_ids or []) if item}
-        if not wanted or self.events is None:
+        if not wanted or not event_id:
             return 0.0
         try:
-            event_id = self.events.event_for_memory(memory_id) if memory_id else None
             for stage in self.events.stages(event_id):
                 source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
                 got = {str(item) for item in (source.get('message_ids') or [])}
@@ -611,7 +607,7 @@ class ExperienceMemory:
         covers = item.get('covers') or []
         message_ids = item.get('message_ids') or []
         draft = str(item.get('draft') or '').strip()
-        if not draft or self._problem(draft, ENTRY_CHARS if kind == 'entry' else UPDATE_CHARS, None):
+        if not draft or self._problem(draft):
             return 'needs-review', {'reason': 'draft fails safety or length review'}
         if kind == 'entry':
             if not source_key or not message_ids or not draft or not item.get('title'):
@@ -634,9 +630,10 @@ class ExperienceMemory:
                 return 'historical', {'reason': 'target missing or hidden'}
             if self.sidecar.locked(memory_id):
                 return 'pending', {'reason': 'target locked'}
-            if self._event_status(memory_id) in ('merged', 'closed'):
+            event = self._source_event(memory_id)
+            if self._event_status(event) in ('merged', 'closed'):
                 return 'historical', {'reason': 'target event merged or closed'}
-            if self._message_coverage(message_ids, memory_id=memory_id) >= 0.5:
+            if self._message_coverage(message_ids, (event or {}).get('event_id')) >= 0.5:
                 return 'covered', {'reason': 'messages already in the target event'}
             seen = item.get('seen')
             if not isinstance(seen, str) or not seen.strip():
@@ -773,27 +770,26 @@ class ExperienceMemory:
         """Still stored and not hidden, archived or deleted (a memory Lan deleted is simply gone)."""
         return self.memory.raw_content_for(memory_id) is not None and self.memory.refresh_visibility(memory_id)
 
-    def _event_status(self, memory_id):
-        """Ticket 421 review: a closed or merged experience must not be offered for a rewrite."""
-        events = getattr(self, 'events', None)
-        if events is None:
-            return ''
+    @staticmethod
+    def _event_status(event):
         from veil.brain.event_memory import is_finished
+        if is_finished(event):
+            return ''   # a matter at rest is still a place to continue; writing to it reopens it
+        return str((event or {}).get('status') or '')
+
+    def _source_event(self, memory_id):
         try:
-            event_id = events.event_for_memory(memory_id)
-            event = (events.events() or {}).get(event_id) if event_id else None
-            if is_finished(event):
-                return ''   # a matter at rest is still a place to continue; writing to it reopens it
-            return str((event or {}).get('status') or '')
+            return self.events.event_row_for_memory(memory_id) if self.events else None
         except Exception:
-            return ''
+            return None
 
     def _offer(self, memory_id):
         """Offer the full draft first. Fit the actual request after collecting candidates."""
         try:
             if not self._alive(memory_id) or self.sidecar.locked(memory_id):
                 return None
-            if self._event_status(memory_id) in ('merged', 'closed'):
+            event = self._source_event(memory_id)
+            if self._event_status(event) in ('merged', 'closed'):
                 return None
             body = self.memory.content_for(memory_id, refresh=True)
             if not body:
@@ -808,16 +804,13 @@ class ExperienceMemory:
                 'full_chars': len(body),
                 'stages': [{'id': other, 'title': (titled(other) if titled else '') or ''}
                            for other in (stages(memory_id) if stages else [])][:4]}
-        if self.events:
-            eid = self.events.event_for_memory(memory_id)
-            if eid:
-                event = self.events.events()[eid]
-                if self.events._lan_edited(event):
-                    return None
-                item.update(event_id=eid, written=event.get('last_saved_at') or '',
-                            stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
-                if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
-                    item['whole'] = False
+        if event:
+            if self.events._lan_edited(event):
+                return None
+            item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
+                        stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
+            if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
+                item['whole'] = False
         return item
 
     def _own_saves(self):
@@ -1035,15 +1028,10 @@ class ExperienceMemory:
                              output=output if isinstance(output, str) else '')
         raise UserError('经历整理被截断：思考用完了字数，关掉思考重试也没写出结果；聊天记录不受影响。')
 
-    def _problem(self, text, limit, batch):
+    def _problem(self, text):
         """What is wrong with a text that cannot be written as it is, or None. Never shows a secret back."""
         if contains_secret(text):
             return 'contains secret-like text; remove credentials and keep only the non-secret fact.'
-        if limit and len(text) > limit:
-            # Leave room for the model to miscount when a caller sets a real length cap.
-            return (f'{len(text)} characters; the most is {limit}. Rewrite it to about {limit - FIX_MARGIN} characters '
-                    '(well under the limit, since counting is easy to get wrong), keeping the facts and the attitude; '
-                    'what belongs to a later stage is not part of this one.')
         return None
 
     def _fix(self, pending):
@@ -1090,7 +1078,7 @@ class ExperienceMemory:
             refs = item.get('messages') if isinstance(item, dict) else None
             continues = item.get('continues') if isinstance(item, dict) else None
             continues = continues if isinstance(continues, str) and continues in known else None
-            fault = self._problem(text, ENTRY_CHARS, batch) if title and text else None
+            fault = self._problem(text) if title and text else None
             if fault and not final:
                 flagged.append({'kind': 'entry', 'title': title, 'text': text, 'continues': continues,
                                 'entry_index': index, 'messages': refs, 'problem': fault})
@@ -1105,7 +1093,7 @@ class ExperienceMemory:
             text = item.get('text') if isinstance(item, dict) else None
             text = text.strip() if isinstance(text, str) else ''
             refs = item.get('messages') if isinstance(item, dict) else None
-            fault = self._problem(text, UPDATE_CHARS, batch) if memory_id in rewritable and text else None
+            fault = self._problem(text) if memory_id in rewritable and text else None
             if fault and not final and not any(update['id'] == memory_id for update in updates):
                 flagged.append({'kind': 'update', 'id': memory_id, 'text': text, 'messages': refs,
                                 'seen': next((c.get('text') for c in candidates if c.get('id') == memory_id), None),
@@ -1210,7 +1198,7 @@ class ExperienceMemory:
             return False
         if self.sidecar.locked(memory_id):
             return 'locked'
-        status = self._event_status(memory_id)
+        status = self._event_status(self._source_event(memory_id))
         if status in ('merged', 'closed'):
             # Ticket 421 review: revise() refuses a closed experience. Do not raise (that would keep the
             # whole batch uncommitted and buy the same model answer again); keep the draft and move on.
@@ -1283,7 +1271,7 @@ class ExperienceMemory:
                     {'role': 'system', 'content': prompt},
                     {'role': 'user', 'content': json.dumps(data, ensure_ascii=False, separators=(',', ':'))}]
         first_day = batch[0]['time']
-        prompt = prompts.text('memory.experience.prompt').format(entry_chars=ENTRY_CHARS, update_chars=UPDATE_CHARS, max_entries=MAX_ENTRIES, user_name=user_name(self.cfg), character_name=character_name(self.cfg),
+        prompt = prompts.text('memory.experience.prompt').format(entry_chars=0, update_chars=0, max_entries=MAX_ENTRIES, user_name=user_name(self.cfg), character_name=character_name(self.cfg),
                                example_date=f'{first_day.strftime("%b")} {first_day.day} or {first_day.month}月{first_day.day}日')
         candidates.sort(key=lambda c: c.get('written') or '', reverse=True)
         candidates = self._fit_candidates(candidates, build)
@@ -1337,7 +1325,7 @@ class ExperienceMemory:
                 still = []
                 for item in pending:
                     text = fixed.get(item['ref'])
-                    fault = self._problem(text, ENTRY_CHARS if item['kind'] == 'entry' else UPDATE_CHARS, batch) \
+                    fault = self._problem(text) \
                         if text else 'came back empty'
                     if text and not fault and item['kind'] == 'entry':
                         entries.append({'title': item['title'], 'text': text,
@@ -1453,10 +1441,6 @@ class ExperienceMemory:
         return 'written' if written or updated else 'skipped'
 
     # --- what the chat and Lan see ------------------------------------------------------------
-    def entry_ids(self):
-        return {event['memory_id'] for event in self._events()
-                if event.get('kind') == 'entry' and isinstance(event.get('memory_id'), str)}
-
     def context(self, *, entries=None, read_tool=None):
         """Read current bodies for the recent experience block, including edits and deletions."""
         if not self.enabled() or self.memory is None or not self.settings['recent_days']:

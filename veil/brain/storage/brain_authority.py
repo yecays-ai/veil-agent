@@ -8,6 +8,7 @@ import json
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -241,8 +242,7 @@ class BrainAuthority:
         return EditedMemoryBody(reply) if body_changed else reply
 
 
-    def breath(self):
-        """Opening list: pinned/important visible memories, rendered as [bucket_id:...] blocks."""
+    def opening_rows(self):
         from veil.brain.storage import brain_read
         with brain_read.BrainRead(self.db_path) as reader:
             query = ('SELECT id,title,name,body,importance,pinned,created FROM memories '
@@ -259,8 +259,13 @@ class BrainAuthority:
                     raise
                 rows = reader.connection.execute(
                     query + 'ORDER BY pinned DESC, importance DESC, created DESC LIMIT 8').fetchall()
-        return '\n\n'.join('[bucket_id:%s] %s\n%s' % (row['id'], row['title'] or row['name'] or row['id'],
-                                                       row['body']) for row in rows)
+        return [{'id': row['id'], 'title': row['title'] or row['name'] or row['id'], 'body': row['body']}
+                for row in rows]
+
+    def breath(self):
+        from veil.brain.recall.brain_retrieval import format_hit
+
+        return '\n\n'.join(map(format_hit, self.opening_rows()))
 
     def retrieval_settings(self):
         """The operator's [memory.retrieval] weights, not a second hard-coded default (P6-S1 G-A09)."""
@@ -280,6 +285,12 @@ class BrainAuthority:
             settings=self.retrieval_settings(), model=self.embedding_model(),
             date_from=date_from, date_to=date_to)
         return text
+
+    def write_event_rows(self, write):
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            write(db)
+            brain_writer.apply_digest(db)
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='',
                             importance=None, pinned=None, embedder=None,

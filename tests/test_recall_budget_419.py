@@ -570,26 +570,29 @@ class FinalStateTests(MemoryLevelBudgetTests):
                          tokens_for_messages(messages, 0.4))
         self.assertGreater(empty.last_memory_budget['memory_used'], 0)
 
-    def test_final_trim_removes_a_memory_from_last_injected_refs(self):
+    def test_final_trim_removes_a_memory_from_request_refs(self):
         memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
         memory.context('video night brass lamp', include_opening=False, defer=True)
         memory.finish_recall()
-        self.assertIn('ev0', memory.last_injected_refs)
+        self.assertIn('ev0', memory.last_context_refs)
         memory.note_budget_dropped(['ev0'])
-        self.assertNotIn('ev0', memory.last_injected_refs)
         self.assertNotIn('ev0', memory.last_context_refs)
         self.assertIn('ev0', memory.last_recall_debug['budget_dropped'])
         self.assertTrue(memory.last_recall_debug['final_trim'])
 
-    def test_a_failed_turn_restores_the_previous_successful_refs(self):
+    def test_failed_turn_restores_prior_cooldown_without_authorizing_undelivered_memory(self):
         memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
         memory.context('video night brass lamp', include_opening=False, defer=True)
-        memory.finish_recall()
-        first = list(memory.last_injected_refs)
+        memory.finish_recall(request_id='previous')
+        memory.confirm_delivery('previous')
+        first = dict(memory.rotation.last)
+        surfaced = set(memory.surfaced_ids)
         memory.context('video night brass lamp', include_opening=False, defer=True)
-        memory.finish_recall()
-        memory.rollback_recall()
-        self.assertEqual(first, memory.last_injected_refs)
+        memory.finish_recall(request_id='failed')
+        memory.rollback_recall('failed')
+        self.assertEqual(first, memory.rotation.last)
+        self.assertEqual(surfaced, set(memory.surfaced_ids))
+        self.assertTrue(memory.last_recall_debug['lifecycle']['rolled_back'])
 
     def test_budget_drops_are_also_in_budget_dropped(self):
         memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
@@ -614,7 +617,7 @@ class EffectiveHistoryReuseRemovedTests(MemoryLevelBudgetTests):
         self.assertFalse(hasattr(memory, 'reuse_recall'))
         self.assertIn(block, messages[-1]['content'])
         self.assertEqual([], memory.last_recall_debug['reused'])
-        self.assertIn('long', memory.last_injected_refs)
+        self.assertIn('long', memory.last_context_refs)
 
 
 class BoundaryTests(unittest.TestCase):

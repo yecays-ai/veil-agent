@@ -98,6 +98,22 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(status, '成功', result)
         self.assertEqual(self.ctx.read()['facts']['text'], after)
 
+    def test_both_profile_edit_paths_protect_the_users_copy_of_a_duplicate_paragraph(self):
+        stored = self.ctx.read()
+        old = 'Same sentence.\n\nSame sentence.\n\nPeters note.'
+        stored['facts']['text'] = old
+        stored['facts']['lan_text'] = ['Same sentence.', 'Stale metadata.']
+        self.ctx.path.write_text(json.dumps(stored), encoding='utf-8')
+
+        replace_note(self.ctx, 'facts', 'Same sentence.', 'Unauthorized new wording.')
+        self.assertEqual(self.ctx.read()['facts']['text'], old)
+        _, _, blocked = self.ctx.rewrite_dream_section('facts', old, 'Peters note.')
+        self.assertEqual(blocked['code'], 'blocked_sovereignty')
+        new = 'Same sentence.\n\nPeters note.'
+        _, _, accepted = self.ctx.rewrite_dream_section('facts', old, new)
+        self.assertEqual(accepted['code'], 'accepted')
+        self.assertEqual(self.ctx.read()['facts']['text'], new)
+
     def test_append_and_replace_report_a_three_value_success(self):
         # Ticket 409: the save path returned a 1-tuple, so the caller's three-value unpack
         # raised and every successful save was reported as invalid JSON.
