@@ -16,47 +16,72 @@ from veil.tools.host_files import _atomic_write_bytes
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 IMAGE = 'python:3.12-slim'
-MAX_BYTES = 128_000
-MAX_WIRE = 220_000
-MAX_FILES = 6
-MAX_TIMEOUT = 25
+MIB = 1024 * 1024
+MAX_SCRIPT_BYTES = 2 * MIB
+MAX_STAGED_BYTES = 50 * MIB
+MAX_OUTPUT_BYTES = 20 * MIB
+MAX_OUTPUT_FILE_BYTES = 5 * MIB
+MAX_OUTPUT_FILES = 20
+MAX_INPUT_FILES = 30
+MAX_STDOUT_BYTES = 6144
+# JSON allows six bytes per escaped output character and Base64 rounds each file up.
+MAX_WIRE = 4 * ((MAX_OUTPUT_BYTES + 2) // 3 + MAX_OUTPUT_FILES) + 6 * MAX_STDOUT_BYTES + 8192
+MAX_TIMEOUT = 30
 
 # Fixed guest bootstrap, not an interpolation of model-supplied code/arguments.
 # No binds: the guest sees only bytes the host selected and its bounded tmpfs.
 GUEST = r"""
-import base64, json, os, stat, subprocess, sys
+import base64, json, stat, subprocess, sys
 from pathlib import Path
+from threading import Thread
 
-request = json.load(sys.stdin)
+stream = sys.stdin.buffer
+request = json.loads(stream.readline())
 work = Path('/tmp/lab')
 work.mkdir()
-for name, data in request['files'].items():
-    (work / name).write_bytes(base64.b64decode(data, validate=True))
-with open('/tmp/log', 'w+b') as log:
-    try:
-        result = subprocess.run([sys.executable, '-I', '-B', request['script'], *request['args']],
-                                cwd=work, stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=request['timeout'])
-        code = result.returncode
-    except subprocess.TimeoutExpired:
-        code = None
-    log.seek(0)
-    text = log.read(6144).decode('utf-8', 'replace')
-outputs, remaining = {}, request['max_bytes']
+for name, size in request.pop('files'):
+    with (work / name).open('xb') as target:
+        while size:
+            chunk = stream.read(min(size, 64 * 1024))
+            if not chunk:
+                raise ValueError('Incomplete staged file')
+            target.write(chunk)
+            size -= len(chunk)
+child = subprocess.Popen([sys.executable, '-I', '-B', request['script'], *request['args']],
+                         cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT)
+captured = bytearray()
+def drain():
+    with child.stdout:
+        while chunk := child.stdout.read(64 * 1024):
+            captured.extend(chunk[:max(0, request['max_stdout'] - len(captured))])
+logs = Thread(target=drain, daemon=True)
+logs.start()
+try:
+    code = child.wait(timeout=request['timeout'])
+except subprocess.TimeoutExpired:
+    child.kill()
+    child.wait()
+    code = None
+logs.join(0.5)
+text = captured.decode('utf-8', 'replace')
+outputs, remaining = {}, request['max_output']
 if code == 0:
     for name in request['outputs']:
         artifact = work / name
         try:
             info = artifact.lstat()
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > remaining:
+            allowed = min(remaining, request['max_output_file'])
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > allowed:
                 continue
             with artifact.open('rb') as f:
-                data = f.read(remaining + 1)
-            if len(data) <= remaining:
+                data = f.read(allowed + 1)
+            if len(data) <= allowed:
                 outputs[name] = base64.b64encode(data).decode('ascii')
                 remaining -= len(data)
         except OSError:
             continue
-print(json.dumps({'code': code, 'text': text, 'outputs': outputs}, ensure_ascii=False), flush=True)
+json.dump({'code': code, 'text': text, 'outputs': outputs}, sys.stdout, ensure_ascii=False)
 """
 
 TOOL = SimpleNamespace(name='run_lab_python', description=(
@@ -66,16 +91,16 @@ TOOL = SimpleNamespace(name='run_lab_python', description=(
     'script; existing files are never replaced. Return bounded stdout and saved paths.'),
     inputSchema={'type': 'object', 'properties': {
         'path': {'type': 'string', 'description': 'Workspace-relative .py path under the Lab folder.'},
-        'inputs': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_FILES,
+        'inputs': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_INPUT_FILES,
                    'description': 'Optional workspace-relative Lab files to copy by basename.'},
-        'outputs': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_FILES,
+        'outputs': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_OUTPUT_FILES,
                     'description': 'Optional flat output filenames to save beside the script.'},
         'args': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 12},
         'timeout': {'type': 'integer', 'minimum': 1, 'maximum': MAX_TIMEOUT},
     }, 'required': ['path'], 'additionalProperties': False})
 
 
-def _names(value, *, count=MAX_FILES):
+def _names(value, *, count):
     if (not isinstance(value, list) or len(value) > count or
             any(not isinstance(s, str) or not s or len(s) > 240 or '\0' in s for s in value)):
         raise ValueError('Expected a bounded list of names or arguments.')
@@ -148,15 +173,15 @@ class LabPython:
         timeout = arguments.get('timeout', 15)
         if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT:
             raise ValueError(f'timeout must be 1–{MAX_TIMEOUT} seconds.')
-        files, remaining = {}, MAX_BYTES
-        for src in [script, *(self._lab_path(item) for item in _names(arguments.get('inputs', [])))]:
+        files, remaining = {}, MAX_STAGED_BYTES
+        for src in [script, *(self._lab_path(item) for item in _names(arguments.get('inputs', []), count=MAX_INPUT_FILES))]:
             if any(src.name.casefold() == name.casefold() for name in files):
                 raise ValueError('Staged files must have different names.')
-            data = self._read(src, remaining)
-            files[src.name] = base64.b64encode(data).decode('ascii')
+            data = self._read(src, min(remaining, MAX_SCRIPT_BYTES) if src == script else remaining)
+            files[src.name] = data
             remaining -= len(data)
         outputs = {}
-        for name in _names(arguments.get('outputs', [])):
+        for name in _names(arguments.get('outputs', []), count=MAX_OUTPUT_FILES):
             if PureWindowsPath(name).name != name or ':' in name:
                 raise ValueError('Output names cannot contain a directory.')
             relative = (script.parent.relative_to(self.workspace) / name).as_posix()
@@ -164,23 +189,27 @@ class LabPython:
             if target.exists() or any(name.casefold() == used.casefold() for used in (*files, *outputs)):
                 raise ValueError('Each output must be a new filename next to the script.')
             outputs[name] = relative
-        request = {'script': script.name, 'files': files, 'outputs': list(outputs),
-                   'args': _names(arguments.get('args', []), count=12), 'timeout': timeout, 'max_bytes': MAX_BYTES}
-        return request, outputs
+        request = {'script': script.name, 'files': [(name, len(data)) for name, data in files.items()],
+                   'outputs': list(outputs), 'args': _names(arguments.get('args', []), count=12),
+                   'timeout': timeout, 'max_output': MAX_OUTPUT_BYTES,
+                   'max_output_file': MAX_OUTPUT_FILE_BYTES, 'max_stdout': MAX_STDOUT_BYTES}
+        return request, files, outputs
 
-    def _run(self, request, stopped):
+    def _run(self, request, files, stopped):
         name = 'veil-lab-' + uuid4().hex
         docker = [self.docker, '--host', self.engine]
         cmd = [*docker, 'run', '--rm', '-i', '--name', name, '--pull=never',
                '--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-               '--read-only', '--user=65534:65534', '--cpus=0.5', '--memory=128m',
-               '--memory-swap=128m', '--pids-limit=24', '--ipc=none', '--log-driver=none',
-               '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=8m,uid=65534,gid=65534,mode=700']
+               '--read-only', '--user=65534:65534', '--cpus=1.0', '--memory=256m',
+               '--memory-swap=256m', '--pids-limit=64', '--ipc=none', '--log-driver=none',
+               '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=72m,uid=65534,gid=65534,mode=700']
         for proxy in ('HTTP_PROXY', 'HTTPS_PROXY', 'FTP_PROXY', 'ALL_PROXY', 'NO_PROXY'):
             cmd.extend(['-e', proxy + '=', '-e', proxy.lower() + '='])
         cmd.extend([IMAGE, 'python', '-I', '-B', '-c', GUEST])
         with TemporaryFile() as payload:
-            payload.write(json.dumps(request, ensure_ascii=False).encode('utf-8'))
+            payload.write((json.dumps(request, ensure_ascii=False) + '\n').encode('utf-8'))
+            payload.writelines(files.values())
+            files.clear()
             payload.seek(0)
             if stopped():
                 return None, '已停止'
@@ -234,17 +263,17 @@ class LabPython:
                 return 'Lab was stopped or the local offline Python image is not ready.', '被拒绝', tool
             with self.workspace_lock:
                 try:
-                    request, outputs = self._prepare(arguments)
+                    request, files, outputs = self._prepare(arguments)
                 except (OSError, ValueError):
                     return 'Choose a local Lab .py, small explicit inputs and unused output filenames.', '被拒绝', tool
-            outcome, state = self._run(request, stopped)
+            outcome, state = self._run(request, files, stopped)
             if not isinstance(outcome, dict):
                 return 'Lab did not finish; no workspace output was saved.', state, tool
             code = outcome.get('code')
-            text = str(outcome.get('text', ''))[:6144]
+            text = str(outcome.get('text', ''))[:MAX_STDOUT_BYTES]
             if code is None or code != 0:
                 return 'Lab did not finish successfully; no output was saved.\n' + text, '超时' if code is None else '出错', tool
-            saved, remaining = [], MAX_BYTES
+            saved, remaining = [], MAX_OUTPUT_BYTES
             artifacts = outcome.get('outputs')
             if not isinstance(artifacts, dict):
                 return 'Lab returned no usable artifacts.', '出错', tool
@@ -254,7 +283,7 @@ class LabPython:
                         break
                     try:
                         data = base64.b64decode(artifacts[name], validate=True)
-                        if len(data) > remaining:
+                        if len(data) > min(remaining, MAX_OUTPUT_FILE_BYTES):
                             continue
                         _atomic_write_bytes(self._lab_path(relative), data)
                     except (KeyError, OSError, ValueError):

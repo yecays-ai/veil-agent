@@ -83,6 +83,33 @@ class LabPythonTests(unittest.TestCase):
         self.assertEqual((files.lab / 'answer.txt').read_text(encoding='utf8'), '21')
 
     @unittest.skipUnless(os.environ.get('VEIL_LAB_PYTHON_TEST') == '1', 'requires local Docker image')
+    def test_real_lab_uses_historical_staging_script_and_artifact_capacity(self):
+        files = self.files()
+        mib = 1024 * 1024
+        names = [f'part-{index:02d}.bin' for index in range(20)]
+        code = (
+            'from pathlib import Path\n'
+            'source = Path("bulk.bin")\n'
+            'assert source.stat().st_size == 48 * 1024 * 1024\n'
+            f'names = {names!r}\n'
+            'with source.open("rb") as stream:\n'
+            '    for name in names:\n'
+            '        Path(name).write_bytes(stream.read(1024 * 1024))\n'
+            'print("processed staged data")\n'
+        ).encode('ascii')
+        (files.lab / 'bulk.py').write_bytes(code + b'#' * (2 * mib - len(code)))
+        with (files.lab / 'bulk.bin').open('wb') as stream:
+            block = b'B' * mib
+            for _ in range(48):
+                stream.write(block)
+        value, state, _ = files.invoke('run_lab_python', {'path': 'lab/bulk.py',
+            'inputs': ['lab/bulk.bin'], 'outputs': names, 'timeout': 30})
+        self.assertEqual(state, '成功', value)
+        self.assertIn('processed staged data', value)
+        self.assertEqual(sum((files.lab / name).stat().st_size for name in names), 20 * mib)
+        self.assertEqual((files.lab / names[-1]).read_bytes()[-1:], b'B')
+
+    @unittest.skipUnless(os.environ.get('VEIL_LAB_PYTHON_TEST') == '1', 'requires local Docker image')
     def test_real_container_stop_leaves_no_late_output(self):
         files = self.files()
         (files.lab / 'wait.py').write_text(
