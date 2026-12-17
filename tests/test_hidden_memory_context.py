@@ -102,7 +102,7 @@ class LegacyHiddenContextTests(unittest.TestCase):
 
     def test_unreadable_metadata_is_still_withheld(self):
         from veil.brain.storage.brain_read import BrainRead
-        with patch.object(BrainRead, 'memory', side_effect=RuntimeError('unreadable')):
+        with patch.object(BrainRead, 'memories', side_effect=RuntimeError('unreadable')):
             self.assertNotIn('FICTIONAL_VISIBLE_MARKER', self.context())
         self.assertTrue(self.memory.notices())
 

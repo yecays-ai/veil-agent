@@ -140,16 +140,17 @@ class TestEventWriteGuards(unittest.TestCase):
 
 class TestEvidenceTimeBoundary(unittest.TestCase):
     def test_autonomy_evidence_uses_completion_time_and_real_body_fields(self):
+        from veil.brain.storage.brain_authority_init import initialize
+
         with tempfile.TemporaryDirectory() as temp:
             store = Store(Path(temp) / 'data')
+            initialize(store.root / 'fake' / 'brain.db')
             em = EventMemory.__new__(EventMemory)
             em.store, em.cfg = store, SimpleNamespace(id='fake')
-            em.evidence_path = 'fake/stage-evidence.jsonl'
             em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 100}
-            stage = {'stage_id': 'st-auto', 'event_id': 'evt-auto', 'at': '2026-11-25T10:00:00+08:00'}
             for field in ('note', 'decision', 'result_reason'):
                 with self.subTest(field=field):
-                    (store.root / 'fake').mkdir(exist_ok=True)
+                    stage = {'stage_id': f'st-{field}', 'event_id': f'evt-{field}', 'at': '2026-11-25T10:00:00+08:00'}
                     (store.root / 'fake' / 'autonomy.jsonl').write_text('', encoding='utf-8')
                     for started, finished, text in (
                         ('09:00', '09:10', 'earlier activity body'),
@@ -178,8 +179,8 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
                     self.assertEqual(len(limited), 1)
                     self.assertLessEqual(len(limited[0]['text']), 12)
                     self.assertTrue(limited[0]['text'].startswith('失败 '))
-                    saved = store.read(em.evidence_path)[-1]
-                    self.assertEqual((saved['event_id'], saved['stage_id']), ('evt-auto', 'st-auto'))
+                    saved = em._read_ledger('stage-evidence', event_id=stage['event_id'])[-1]
+                    self.assertEqual((saved['event_id'], saved['stage_id']), (stage['event_id'], stage['stage_id']))
                     em.settings.update(evidence_items=8, evidence_chars=100)
 
     def test_unreadable_autonomy_evidence_keeps_chat_and_logs_without_content(self):
