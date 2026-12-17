@@ -907,14 +907,24 @@ class AutonomyController:
         return (f'Recent chat:\n{recent}\nActive long task: {active_task}\n'
                 f'Previous wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:600]
 
-    def _wake_situation(self, wake_reason=None):
-        return wake_context.situation(self, wake_reason)
-
     def _threads_text(self):
-        return wake_context.threads_text(self)
+        if not self.chat.cfg.autonomy.get('threads', True) or len(self.rows) < 2:
+            return ''
+        return wake_context.threads_text(*thread_lines(self.rows))
 
     def _reads_text(self):
-        return wake_context.reads_text(self)
+        if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
+            return ''
+        files = getattr(self.chat.tools, 'files', self.chat.tools)
+        workspace = getattr(files, 'workspace', None)
+        if not isinstance(workspace, (str, os.PathLike)):
+            return ''
+        try:
+            tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
+        except (OSError, UserError, ValueError):
+            return ''
+        return wake_context.reads_text(
+            unchanged_read_lines(self.rows, tool_rows, workspace, self.chat.canonical_tool_name))
 
     def _capture_approval(self, prompt): return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, self.chat.autonomy_run_id)
 
@@ -1106,18 +1116,8 @@ class AutonomyController:
             self.chat.autonomy_run_budget = self.activity.wake_budget(
                 self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
-            wake_situation = self._wake_situation(wake_reason)
             with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
-                import inspect
-                send_kwargs = {'autonomy': True, 'memory_query': self._recall_query()}
-                try:
-                    sig = inspect.signature(self.chat.send)
-                    if ('wake_context' in sig.parameters
-                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())):
-                        send_kwargs['wake_context'] = wake_situation
-                except (TypeError, ValueError):
-                    pass
-                answer = self.chat.send(self._context(wake_reason), **send_kwargs)
+                answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
                 self._mark_missed_reported()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
             run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None

@@ -579,7 +579,7 @@ class InitialRequest:
             bind(request_id)
         return request_id
 
-    def __init__(self, chat, text, *, opening_turn, autonomy, memory_query, wake_context):
+    def __init__(self, chat, text, *, opening_turn, autonomy, memory_query):
         self.chat = chat
         self.current_text = str(text)
         self.opening_turn = opening_turn
@@ -597,18 +597,6 @@ class InitialRequest:
                             and getattr(chat.memory, 'budgets_recall', None) is True)
         self.recall_context_kwargs = {'defer': True} if self.defer_recall else {}
         if chat.memory and not self.skip_recall:
-            if autonomy and isinstance(wake_context, dict):
-                import inspect
-                try:
-                    sig = inspect.signature(chat.memory.context)
-                    accepts_wake_ctx = (
-                        'wake_context' in sig.parameters
-                        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-                    )
-                except (TypeError, ValueError):
-                    accepts_wake_ctx = False
-                if accepts_wake_ctx:
-                    self.recall_context_kwargs['wake_context'] = wake_context
             self.recalled = chat.memory.context(recall_query, include_opening=opening_turn,
                                            recent=chat.history[-8:], **self.recall_context_kwargs, **self.recall_mode)
         else:

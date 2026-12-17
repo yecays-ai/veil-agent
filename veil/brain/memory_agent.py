@@ -912,7 +912,7 @@ class Memory(RecallDelivery):
         return lines
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False,
-                wake_context=None, defer=False):
+                defer=False):
         """This turn's automatic memories. `wake` selects related context for an autonomous activity.
 
         Ticket 419: retrieval, dedup and cooldown run here; how many memories are sent and how much

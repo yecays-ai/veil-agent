@@ -1496,7 +1496,7 @@ class Chat(MessageDelivery):
 
     def _send(self, text, *, autonomy=False, extra_context=None, media=None, message_id=None,
               persist_user=True, regeneration_parent_message_id=None, force_reply=False,
-              reply_later_batch=None, user_events=None, memory_query=None, wake_context=None,
+              reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
               allow_auto_resume=True):
@@ -1510,7 +1510,7 @@ class Chat(MessageDelivery):
             self.memory.refresh_opening()
             self.opening_refresh_needed = False
         context = InitialRequest(self, text, opening_turn=opening_turn, autonomy=autonomy,
-                                 memory_query=memory_query, wake_context=wake_context)
+                                 memory_query=memory_query)
         stable, changing, stamp, incoming_times = self._turn_life_facts(
             autonomy, context.skip_recall, message_id, user_events)
         context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
