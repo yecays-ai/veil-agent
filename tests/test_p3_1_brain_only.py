@@ -4,8 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
+from veil.brain.storage.brain_authority_init import initialize
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -28,10 +27,7 @@ class BrainOnlyTests(unittest.TestCase):
         self.store = Store(self.temp.name + '/data')
         self.db = self.store.root / 'fake' / 'brain.db'
         self.db.parent.mkdir(parents=True)
-        connection = sqlite3.connect(str(self.db))
-        connection.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(connection)
-        connection.close()
+        initialize(self.db)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
                     'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
         settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
