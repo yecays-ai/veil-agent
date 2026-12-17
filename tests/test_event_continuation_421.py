@@ -1053,15 +1053,14 @@ class BackgroundFlowTests(Fixture):
         clock[0] = '2026-11-20T11:00:00+08:00'
         self.assertNotIn(memory_id, feature.memory.experience_candidates([memory_id], events=True))
         fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'open'})
-        original = feature._offer
 
-        def race(mid):
-            item = original(mid)
-            if mid == memory_id and item is not None:
-                fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'closed'})
-            return item
+        def model_while_event_closes(messages, **kwargs):
+            offered = json.loads(messages[-1]['content'])['earlier_entries']
+            self.assertIn(memory_id, [item['id'] for item in offered])
+            fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'closed'})
+            return self.model(messages, **kwargs)
 
-        feature._offer = race
+        feature.model = model_while_event_closes
         before = self.rows()[memory_id]['content']
         self.model.updates = [{'id': memory_id, 'text': 'A draft for a closed experience.'}]
         self.assertEqual(feature.run_if_due(), 'skipped')

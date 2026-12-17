@@ -25,7 +25,17 @@ function activityDetails(record){
   lines.push('本次费用：¥'+record.cost_cny);
   return lines.join('\n');
 }
-const TOOL_LABELS={subagent:'子 Agent',run_command:'运行命令',desktop_icons_read:'查看桌面图标',desktop_icons_arrange:'排列桌面图标',desktop_icons_restore:'恢复桌面图标',read_text_file:'读取文件',read_multiple_files:'读取多个文件',read_image:'查看图片',write_file:'写入文件',append_file:'追加文件',edit_file:'编辑文件',delete_file:'删除文件',list_directory:'查看文件夹',directory_tree:'查看目录树',search_files:'查找文件',get_file_info:'查看文件信息',create_directory:'创建文件夹',move_lab_file:'移动 Lab 文件',lab_file_digest:'核对 Lab 文件',hold:'保存记忆',breath_search:'查找记忆',trace:'更新记忆',dream:'整理记忆',letter_write:'写记忆信件',letter_read:'读记忆信件',memory_history:'查看记忆历史',memory_catalog:'查看记忆目录',memory_read:'读取记忆',long_task_status:'查看长期任务',long_task_update:'更新长期任务',web_search:'联网搜索',web_fetch:'读取网页',send_message:'发送消息',screen_pop:'屏幕弹出'};
+const TOOL_LABELS={
+  subagent:'子 Agent', run_command:'运行命令', desktop_icons_read:'查看桌面图标', desktop_icons_arrange:'排列桌面图标',
+  desktop_icons_restore:'恢复桌面图标', read_text_file:'读取文件', read_multiple_files:'读取多个文件', read_image:'查看图片',
+  write_file:'写入文件', append_file:'追加文件', edit_file:'编辑文件', delete_file:'删除文件',
+  list_directory:'查看文件夹', directory_tree:'查看目录树', search_files:'查找文件', get_file_info:'查看文件信息',
+  create_directory:'创建文件夹', move_lab_file:'移动 Lab 文件', lab_file_digest:'核对 Lab 文件', hold:'保存记忆',
+  breath_search:'查找记忆', trace:'更新记忆', dream:'整理记忆', letter_write:'写记忆信件',
+  letter_read:'读记忆信件', memory_history:'查看记忆历史', memory_catalog:'查看记忆目录', memory_read:'读取记忆',
+  long_task_status:'查看长期任务', long_task_update:'更新长期任务', web_search:'联网搜索', web_fetch:'读取网页',
+  send_message:'发送消息', screen_pop:'屏幕弹出',
+};
 const NOWHERE_TOOL_LABELS={say:'记录乌有乡语录',quotes:'查看旅程语录',bury:'埋藏纪念品'};
 function combinedActivity(){
   const tools=toolActivity.map(item=>({...item,kind:item.category||'tool'}));

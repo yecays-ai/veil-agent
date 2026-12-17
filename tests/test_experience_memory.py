@@ -37,12 +37,13 @@ class FakeOmbre:
             return {
                 key: {'id': key, 'title': self.items[key]['title'], 'text': self.items[key]['content'],
                       'written': '', 'whole': True, 'rewritten_times': self.version_counts.get(key, 0),
-                      'full_chars': len(self.items[key]['content']), 'stages': []}
+                      'full_chars': len(self.items[key]['content']), 'stages': self.stages.get(key, [])}
                 for key in keys if self.refresh_visibility(key) and not reader.state(key)['locked']
             }
 
     def __init__(self):
         self.items, self.calls, self.hidden = {}, [], set()
+        self.stages = {}
         self.searches, self.found = [], []   # library search: queries asked, ids it returns
 
     def begin_write(self, args):
@@ -485,8 +486,7 @@ class WritingTests(Fixture):
     def test_the_model_sees_how_often_a_memory_was_rewritten_and_its_other_stages(self):
         self.ombre.items['a'] = {'title': '围巾', 'content': '11月1日说起围巾。'}
         self.ombre.found = ['a']
-        self.ombre.title_for = lambda key: self.ombre.items[key]['title']
-        self.ombre.experience_stages = lambda key: ['b'] if key == 'a' else []
+        self.ombre.stages['a'] = [{'id': 'b', 'title': '围巾后来'}]
         self.ombre.items['b'] = {'title': '围巾后来', 'content': '后来织好了。'}
         self.ombre.version_counts['a'] = 1
         self.add(long_talk(DAY1))

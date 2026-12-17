@@ -196,11 +196,9 @@
   <section id="life-view" class="page" data-page-view="life" hidden>
     <div class="life-shell">
       <aside class="life-nav surface">
-        <div class="life-brand"><span>✦</span><div><b>生活记录中心</b><small><span data-identity-text="{character_name} &amp; {user_name}">角色 &amp; 用户</span></small></div>
-    </div>
         <div class="life-filter" role="group" aria-label="只看谁写的"><button data-life-owner="all" aria-pressed="true" title="两个人写的都显示">全部</button><button data-life-owner="character" aria-pressed="false" title="只看 角色 写的" data-identity-title="只看 {character_name} 写的"><span data-identity-text="{character_name}">角色</span></button><button data-life-owner="user" aria-pressed="false" title="只看你写的"><span data-identity-text="{user_name}">用户</span></button>
     </div>
-        <div class="life-section" role="group" aria-label="记录视图"><small>记录</small><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="sticky">便签</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button>
+        <div class="life-section" role="group" aria-label="记录视图"><button data-life-kind="all" class="active">总览</button><button data-life-kind="event">日程</button><button data-life-kind="note">待办</button><button data-life-kind="sticky">便签</button><button data-life-kind="plan">计划</button><button data-life-kind="completed">已完成</button>
     </div>
         <label class="life-date" hidden>查看日期<input id="life-day" type="date"></label>
       </aside>
@@ -356,7 +354,19 @@
         <div class="model-parameter"><div class="model-parameter-head"><label for="model-advanced-temperature">温度</label><input id="model-advanced-temperature" aria-label="温度" type="number" min="0" max="2" step="any" inputmode="decimal" placeholder="默认"><button type="button" id="model-default-temperature">默认</button></div><div id="model-slider-temperature" class="model-parameter-track"></div></div>
         <div class="model-parameter"><div class="model-parameter-head"><label for="model-advanced-top-p">Top P</label><input id="model-advanced-top-p" aria-label="Top P" type="number" min="0" max="1" step="any" inputmode="decimal" placeholder="默认"><button type="button" id="model-default-top-p">默认</button></div><div id="model-slider-top-p" class="model-parameter-track"></div></div>
         <div class="model-parameter model-parameter-head"><label for="model-advanced-max-tokens">输出上限</label><input id="model-advanced-max-tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="默认"></div>
-        <div class="model-parameter model-parameter-head"><label for="model-advanced-reasoning">推理强度</label><select id="model-advanced-reasoning"><option value="">使用接口默认值</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></div>
+        <div class="model-parameter model-parameter-head">
+          <label for="model-advanced-reasoning">推理强度</label>
+          <select id="model-advanced-reasoning">
+            <option value="">使用接口默认值</option>
+            <option value="none">none</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+          </select>
+        </div>
         </div>
       <div class="model-json-grid" data-desktop-model-settings><div><div class="settings-title"><div class="setting-help"><button class="setting-help-button" type="button" aria-label="自定义请求的说明" popovertarget="setting-help-20"><span data-lucide="info" data-size="16"></span></button><div class="setting-help-panel" popover id="setting-help-20"><p class="setting-hint">请求体不能覆盖模型、消息、工具和费用边界；请求头中的认证凭据使用上方接口的 API Key。</p></div></div><label for="model-advanced-body">自定义请求体 JSON</label></div><textarea id="model-advanced-body" rows="3" spellcheck="false" placeholder="{}"></textarea></div><div><div class="settings-title"><label for="model-advanced-headers">自定义请求头 JSON</label></div><textarea id="model-advanced-headers" rows="3" spellcheck="false" placeholder="{}"></textarea></div></div>
       <div class="tool-row model-advanced-actions"><button id="model-advanced-save" type="button">保存高级参数</button><button id="model-advanced-reset" type="button">恢复此用途默认</button></div>

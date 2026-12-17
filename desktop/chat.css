@@ -435,14 +435,8 @@ body{isolation:isolate}
 
 .page[data-page-view="life"]{overflow:hidden;color:var(--text)}
 .life-shell{height:100%;display:grid;gap:0;}
-.life-brand{align-items:center;gap:12px;padding:3px 4px 15px;border-bottom:1px solid var(--line)}
-.life-brand>span{display:grid;place-items:center;width:38px;height:38px;border-radius:13px;background:var(--accent);color:#f8f5ec;font-size:19px}
-.life-brand b,.life-brand small{display:block}
-.life-brand b{font-family:Georgia,serif;font-size:16px}
-.life-brand small{margin-top:3px;color:#88877e;font-size:11px}
 .life-filter{display:flex;}
 .life-filter button[aria-pressed=true]{background:var(--panel-2);color:var(--accent);box-shadow:0 1px 4px #0000000b}
-.life-section>small{margin:0 0 5px 8px;color:var(--muted);font-size:10px;letter-spacing:1.3px}
 .life-section button,.life-date button{border-radius:9px;text-align:left;font-size:12px}
 .life-date{border-radius:12px;}
 .life-date button{border:1px solid var(--line);padding:8px;background:var(--panel-2);color:var(--muted)}
