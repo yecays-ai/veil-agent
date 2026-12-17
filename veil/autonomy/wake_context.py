@@ -39,12 +39,16 @@ def _desktop_lock_label(controller, glance):
         return probe()
     if os.name != 'nt' or not getattr(glance, 'platform_enabled', False):
         return ''
+    return 'desktop unlocked' if desktop_unlocked() else 'desktop locked or screen unavailable'
+
+
+def desktop_unlocked():
     try:
         from veil.windows.windows_observer import WindowsDesktopBackend
         WindowsDesktopBackend._check_default_desktop()
-        return 'desktop unlocked'
+        return True
     except Exception:
-        return 'desktop locked or screen unavailable'
+        return False
 
 
 def _last_user_source(chat_rows, stamp):

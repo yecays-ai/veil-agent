@@ -1064,21 +1064,20 @@ class AutonomyController:
         record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '',
                   'tools': [], 'lab_files_changed': [], 'result': '失败', 'result_reason': '',
                   'current_focus': '', 'next_step': '', 'cost_cny': '0'}
-        self.active_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.active_path.with_suffix('.tmp')
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            handle.write(json.dumps({'started_at': started_at}) + '\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, self.active_path)
         old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
         delivery = ExitStack()
         grant = Decimal(0)
         budget_exhausted = False
         try:
             delivery.enter_context(self.chat.background_turn(
-                started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
-                should_yield=self.should_yield, approval=self._capture_approval))
+                started_at, hub=self.hub, should_yield=self.should_yield, approval=self._capture_approval))
+            self.active_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.active_path.with_suffix('.tmp')
+            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+                handle.write(json.dumps({'started_at': started_at}) + '\n')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.active_path)
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
                 grant = pending_approvals.take_next_budget_grant(self.should_yield, wake_id=started_at)
@@ -1163,8 +1162,6 @@ class AutonomyController:
                 delivery.close()
                 self.chat.autonomy_run_budget = old_run_budget
                 self.active = False
-                self.hub.autonomy_busy = False
-                self.hub.autonomy_interrupted.clear()
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
             self.active_path.unlink(missing_ok=True)
@@ -1264,10 +1261,8 @@ class GlanceController:
                 return False
             current = time.monotonic()
             if current - self._last_lock_check >= 1.0:
-                from veil.windows.windows_observer import WindowsDesktopBackend
-                WindowsDesktopBackend._check_default_desktop()
+                self._desktop_ready = wake_context.desktop_unlocked()
                 self._last_lock_check = current
-                self._desktop_ready = True
             return self._desktop_ready
         except Exception:
             self._desktop_ready = False
@@ -1352,16 +1347,9 @@ class GlanceController:
             return None, None, '无法安全确认当前前台窗口。'
         if callable(getattr(tools, 'begin_request', None)):
             tools.begin_request()
-        import inspect
-        invoke_kwargs = {'should_stop': self.should_yield}
-        try:
-            if 'allow_browser_visual' in inspect.signature(tools.invoke).parameters:
-                invoke_kwargs['allow_browser_visual'] = True
-        except (TypeError, ValueError):
-            pass
         observed, state, _ = tools.invoke(
             'windows_observe', {'window_id': window_id, 'visual_fallback': 'force'},
-            **invoke_kwargs)
+            should_stop=self.should_yield)
         if state != '成功':
             # Window known but its contents unreadable (games, canvases, or protected):
             # keep the glance going with the application name and title only, never faking sight.
@@ -1378,13 +1366,16 @@ class GlanceController:
         self._claimed = False
         started_at = now()
         from veil.brain.recent_experiences import begin_glance, glance_activity_outcome, record_glance
-        begin_glance(self.chat.store, self.chat.cfg, started_at)
         self.chat.last_tool_summaries = []
         row = {'started_at': started_at, 'finished_at': None, 'decision': '',
                'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
         before = Decimal(0)
         delivery = ExitStack()
         try:
+            delivery.enter_context(self.chat.background_turn(
+                'glance:' + started_at, hub=self.hub, should_yield=self.should_yield,
+                approval=not_asked, glance_steps=self.max_steps))
+            begin_glance(self.chat.store, self.chat.cfg, started_at)
             before = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
             metadata, observed, error = self._observe()
             if metadata:
@@ -1406,22 +1397,9 @@ class GlanceController:
                 transient_image = None
             context = (identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg) + '\n' + window_context)
             context += ('\n' + prompts.text('autonomy.glance.note'))
-            delivery.enter_context(self.chat.background_turn(
-                'glance:' + started_at, gate=self.hub.cond, is_composing=self.hub.is_user_composing,
-                should_yield=self.should_yield, approval=not_asked, glance_steps=self.max_steps))
-            self.hub.autonomy_busy = True
             send_kwargs = {'autonomy': True, 'extra_context': context}
-            image_sent = False
             if captured_image:
-                import inspect
-                try:
-                    sig = inspect.signature(self.chat.send)
-                    if ('transient_images' in sig.parameters
-                            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())):
-                        send_kwargs['transient_images'] = [transient_image]
-                        image_sent = True
-                except (TypeError, ValueError):
-                    pass
+                send_kwargs['transient_images'] = [transient_image]
             try:
                 with self.chat.budget.glancing(self.chat.cfg.id):
                     answer = self.chat.send(
@@ -1430,7 +1408,7 @@ class GlanceController:
                 # Immediately drop the transient screenshot reference; never persist image bytes.
                 transient_image = None
                 send_kwargs.pop('transient_images', None)
-            if image_sent:
+            if captured_image:
                 row['visual_status'] = (
                     'rejected_by_model' if getattr(self.chat, 'last_transient_image_rejected', False)
                     else 'seen'
@@ -1459,8 +1437,6 @@ class GlanceController:
                 record_glance(self.chat.store, self.chat.cfg, row)
             finally:
                 delivery.close()
-                self.hub.autonomy_busy = False
-                self.hub.autonomy_interrupted.clear()
 
     def status(self):
         try:

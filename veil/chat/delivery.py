@@ -108,15 +108,15 @@ class MessageDelivery:
                       extract, text, flags=re.I | re.S).strip()
 
     @contextmanager
-    def background_turn(self, run_id, *, gate=None, is_composing=None, should_yield=None,
+    def background_turn(self, run_id, *, hub=None, should_yield=None,
                         approval=None, on_message=None, glance_steps=None):
         """Bind the delivery policy for one background turn; keep queued bubbles after exit."""
         bindings = {
             'autonomy_run_id': run_id,
             'autonomy_message_output': self.output if on_message is None else on_message,
         }
-        if gate is not None:
-            bindings.update(autonomy_message_lock=gate, autonomy_composing_active=is_composing,
+        if hub is not None:
+            bindings.update(autonomy_message_lock=hub.cond, autonomy_composing_active=hub.is_user_composing,
                             autonomy_should_yield=should_yield)
         if approval is not None:
             # Only explicit deliveries reach the user; thoughts and the final activity note do not.
@@ -126,10 +126,17 @@ class MessageDelivery:
         previous = {key: getattr(self, key) for key in bindings}
         vars(self).update(bindings)
         try:
+            if hub is not None:
+                with hub.cond:
+                    hub.autonomy_busy = True
             yield
         finally:
             vars(self).update(previous)
             self.autonomy_mode = False
+            if hub is not None:
+                with hub.cond:
+                    hub.autonomy_busy = False
+                    hub.autonomy_interrupted.clear()
 
     def is_replaced_reply(self, row):
         return bool(getattr(self, 'regeneration_parent_message_id', None)

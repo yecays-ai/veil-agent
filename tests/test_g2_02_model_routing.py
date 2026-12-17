@@ -901,6 +901,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 return httpx.Response(503, json={'error': {'message': 'offline until after wake'}})
             if not phase['called']:
                 phase['called'] = True
+                self.assertTrue(reopened_hub.autonomy_busy)
                 self.assertFalse(any(m.get('role') == 'tool' for m in req['messages']))
                 self.assertTrue(any(t['function']['name'] == 'bubble_up' for t in req['tools']))
                 return httpx.Response(200, json=_completion_json(req['model'], tool_calls=[
@@ -942,6 +943,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         reopened_hub.set_typing(True)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             settings_notices.paused_task_due(restarted, due, reopened_hub.output, runner=reopened)
+        self.assertFalse(reopened_hub.autonomy_busy)
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
                              for row in store.read('test/chat.jsonl')))

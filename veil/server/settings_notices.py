@@ -869,8 +869,7 @@ def paused_task_due(chat, task, output, *, runner=None):
             if not run_id:
                 raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
             with chat.background_turn(
-                    run_id, on_message=output, gate=runner.hub.cond if runner else None,
-                    is_composing=runner.hub.is_user_composing if runner else None,
+                    run_id, on_message=output, hub=runner.hub if runner else None,
                     should_yield=runner.should_yield if runner else None):
                 pending = getattr(chat, 'pending_approvals', None)
                 grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)

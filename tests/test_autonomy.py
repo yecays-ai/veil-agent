@@ -128,6 +128,19 @@ daily_budget_cny = "2"
         self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
 
+    def test_background_delivery_restores_the_hub_after_an_exception(self):
+        self.hub.autonomy_interrupted.set()
+        original = self.chat.output
+        with self.assertRaisesRegex(RuntimeError,'fictional send error'):
+            with self.chat.background_turn('fixture-wake', hub=self.hub, should_yield=self.controller.should_yield):
+                self.assertTrue(self.hub.autonomy_busy)
+                self.assertTrue(self.hub.autonomy_interrupted.is_set())
+                raise RuntimeError('fictional send error')
+        self.assertFalse(self.hub.autonomy_busy)
+        self.assertFalse(self.hub.autonomy_interrupted.is_set())
+        self.assertIsNone(self.chat.autonomy_run_id)
+        self.assertIs(self.chat.output,original)
+
     def test_natural_wait_stays_seeded_and_bounded_without_rerolling(self):
         from datetime import datetime, timedelta
         reference = datetime.fromisoformat('2026-12-17T08:00:00+08:00')
