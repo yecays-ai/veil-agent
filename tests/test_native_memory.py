@@ -206,6 +206,7 @@ class NativeMemoryTests(unittest.TestCase):
             self.assertEqual(state, '出错')
 
     def test_exact_read_exposes_only_visible_related_story_refs(self):
+        from veil.brain.storage import brain_read
         from veil.brain.storage.brain_events import upsert_event
 
         native = self.tools.native
@@ -225,7 +226,15 @@ class NativeMemoryTests(unittest.TestCase):
             db.execute("UPDATE memories SET is_deleted=1 WHERE id='deleted'")
             db.execute("UPDATE memories SET dont_surface=1 WHERE id='quiet'")
 
-        with patch.object(native.lookup, '_visible_records', side_effect=AssertionError('no catalog scan')):
+        queries = []
+        open_ro = brain_read.connect_readonly
+
+        def traced(*args, **kwargs):
+            db = open_ro(*args, **kwargs)
+            db.set_trace_callback(queries.append)
+            return db
+
+        with patch.object(brain_read, 'connect_readonly', side_effect=traced):
             text = native.invoke('memory_read', {'memory_id': 'anchor'})[0]
             page = json.loads(text)
             self.assertEqual(page['related_memories'], [
@@ -240,6 +249,10 @@ class NativeMemoryTests(unittest.TestCase):
             no_links = {k: v for k, v in page.items() if k != 'related_memories'}
             native.max_result_bytes = len(json.dumps(no_links, ensure_ascii=False).encode('utf-8'))
             self.assertEqual(json.loads(native.invoke('memory_read', {'memory_id': 'anchor'})[0]), no_links)
+        body_reads = [sql for sql in queries if 'SELECT * FROM memories' in sql]
+        self.assertTrue(body_reads)
+        self.assertTrue(all('WHERE id=' in sql for sql in body_reads), body_reads)
+        self.assertFalse(any('LENGTH(CAST(m.raw_markdown AS BLOB))' in sql for sql in queries))
 
     def test_memory_read_rejects_changed_page_version(self):
         native = self.tools.native

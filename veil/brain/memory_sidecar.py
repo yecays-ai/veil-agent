@@ -6,9 +6,6 @@ import sqlite3
 from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import BrainRead
 
-SOURCES_KEPT = 20
-
-
 class Sidecar:
     def __init__(self, store, role_id, clock):
         self.store, self.role_id = store, role_id

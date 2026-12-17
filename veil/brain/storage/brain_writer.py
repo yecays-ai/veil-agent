@@ -28,6 +28,7 @@ TABLE_DDLS = (
     'CREATE TABLE IF NOT EXISTS experience_recoveries(source_key TEXT PRIMARY KEY, memory_id TEXT NOT NULL, event_id TEXT NOT NULL, stage_id TEXT NOT NULL, created_at TEXT NOT NULL)',
 )
 TABLES = ';\n'.join(TABLE_DDLS) + ';\n'
+SOURCES_KEPT = 20
 
 
 class WriteConflict(Exception):
@@ -888,7 +889,6 @@ def add_source(connection, memory_id, via, when=None):
 
     The caller commits: this runs inside the same sidecar append as the event itself.
     """
-    from veil.brain.memory_sidecar import SOURCES_KEPT
     row = connection.execute('SELECT sources_json FROM sidecar_state WHERE memory_id=?',
                              (memory_id,)).fetchone()
     sources = []

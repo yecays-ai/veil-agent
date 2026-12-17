@@ -52,15 +52,22 @@ class MemoryPanelTests(unittest.TestCase):
         test_native_memory._seed_brain_md(self.memory, key, raw)
 
     def test_catalog_reports_a_status_line(self):
+        from contextlib import closing
+        from veil.brain.storage import brain_events, brain_writer
+
         self.write('stat001', '2026-10-20T10:00:00+08:00', 'First')
-        self.write('stat002', '2026-10-21T10:00:00+08:00', 'Second',
-                   extra='import_marker: final-import\n')
+        self.write('stat002', '2026-10-21T10:00:00+08:00', 'Second')
+        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            brain_events.upsert_event(db, {'event_id': 'event-001', 'memory_id': 'stat002',
+                                          'title': 'Second'}, commit=False, ensure=False)
+            brain_writer.apply_digest(db)
         text, state, _ = self.native().invoke('memory_catalog', {})
         self.assertEqual(state, '成功')
         data = json.loads(text)
         self.assertIn('stats', data)
         self.assertIn('memories', data['stats'])
-        self.assertIn('events', data['stats'])
+        self.assertIn('1 events', data['stats'])
 
     def test_confirmed_delete_can_retry_on_the_memory_panel(self):
         from unittest.mock import patch

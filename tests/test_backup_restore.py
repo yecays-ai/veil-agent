@@ -145,6 +145,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         from veil.brain.recall.brain_retrieval import search_rows
         from veil.brain.storage.brain_writer import hard_delete
 
+        backup_without_db = self._create()
         role = self.source / "data" / "fixture"
         path = role / "brain.db"
         with closing(_init_db(path)) as db:
@@ -156,6 +157,22 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             hard_delete(db, "mem-backup-001", "privacy deletion after T0")
             marker = db.execute("SELECT * FROM tombstones").fetchone()
             self.assertIsNone(db.execute("SELECT 1 FROM events WHERE event_id='evt-backup-001'").fetchone())
+
+        before = path.read_bytes()
+        legacy = role / "events.jsonl"
+        legacy.write_text(json.dumps({"event_id": "evt-backup-001", "memory_id": "mem-backup-001",
+                                      "story": "amberfrog private story"}) + "\n", encoding="utf-8")
+        mixed_backup = self._create()
+        legacy.unlink()
+        confirm = mock.Mock(return_value="RESTORE")
+        with self.assertRaisesRegex(backup_restore.BackupError, "恢复可能让已删内容重现"):
+            backup_restore.restore_backup(mixed_backup, self.target, desktop_dir=None)
+        self.assertFalse((self.target / "data" / "fixture" / "events.jsonl").exists())
+        with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
+            backup_restore.restore_backup(backup_without_db, self.source, replace=True,
+                                          confirm=confirm, desktop_dir=None)
+        confirm.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
 
         backup_restore.restore_backup(backup, self.source, replace=True,
                                       confirm=lambda _: "RESTORE", desktop_dir=None)
@@ -498,6 +515,7 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         self.assertTrue((copy / "note.md").exists() and (self.source / "data" / "stray.tmp").exists())
 
     def test_restore_backup_enforces_legacy_feedback_purge_tombstones(self):
+        backup_without_feedback = self._create()
         fb_old = (
             json.dumps({"event_id": "fb-1", "role": "fixture", "event_type": "user_feedback", "note": "secret"}) + "\n"
             + json.dumps({"event_id": "fb-2", "role": "fixture", "event_type": "user_feedback", "note": "keep"}) + "\n"
@@ -518,12 +536,18 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
             + tombstone_line,
             encoding="utf-8",
         )
+        feedback = self.target / "data" / "fixture" / "experience-feedback.jsonl"
+        before = feedback.read_bytes()
+        with self.assertRaisesRegex(backup_restore.BackupError, "替换会丢失永久删除记录"):
+            backup_restore.restore_backup(backup_without_feedback, self.target, replace=True,
+                                          confirm=lambda _: "RESTORE", desktop_dir=None)
+        self.assertEqual(feedback.read_bytes(), before)
         notices = []
         backup_restore.restore_backup(
             backup, self.target, replace=True,
             confirm=lambda _: "RESTORE", desktop_dir=None, notice=notices.append,
         )
-        restored = (self.target / "data" / "fixture" / "experience-feedback.jsonl").read_text(encoding="utf-8")
+        restored = feedback.read_text(encoding="utf-8")
         self.assertNotIn("secret", restored)
         self.assertIn("fb-2", restored)
         self.assertIn("feedback_purged", restored)
