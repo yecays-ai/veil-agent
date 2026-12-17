@@ -154,45 +154,55 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         self.assertIn(UNDERSTANDING, sent)
         self.assertNotIn(story, sent)
 
-    def test_history_trim_restores_quote_in_the_short_story(self):
+    def test_history_trim_does_not_rewrite_the_initial_recall_card(self):
         from test_free_reply import _text_message, _tool_message
-        chat, model, memory = self.setup_story(8500, story='\n\n'.join((START, QUOTE, RESULT)))
+        chat, model, _memory = self.setup_story(30000, story='\n\n'.join((START, QUOTE, RESULT)))
         chat.cfg.tools['max_steps'] = 4
+        cards, quote_counts = [], []
+
         def respond(messages, **kwargs):
-            self.assertEqual(1, self.contents(messages).count(QUOTE))
-            recalled = self.contents([row for row in messages if row['role'] == 'system'])
-            self.assertIn(START, recalled)
-            if len(model.call_args_list) == 1:
-                self.assertNotIn(QUOTE, recalled)
+            recalled = self.contents([row for row in messages
+                                      if row['role'] == 'system' and START in row['content']])
+            cards.append(recalled)
+            quote_counts.append(self.contents(messages).count(QUOTE))
+            if len(cards) == 1:
+                self.assertIn(START, recalled)
                 self.assertIn('memory_catalog', {tool['function']['name'] for tool in kwargs['tools']})
-                # Model reports a nearly full first request so the actual tool result forces a history trim.
-                return _tool_message(('catalog', 'memory_catalog', {})), 8300, 20, 0
-            self.assertIn(QUOTE, recalled)
-            self.assertTrue(memory.last_recall_debug['items'][0]['complete'])
+                self.assertGreaterEqual(quote_counts[0], 1)
+                # Nearly full request: the actual tool result forces a history trim.
+                return _tool_message(('catalog', 'memory_catalog', {})), 29700, 20, 0
+            self.assertIn(recalled, ('', cards[0]))
+            self.assertLessEqual(quote_counts[-1], quote_counts[0])
             return _text_message('Done.'), 100, 10, 0
+
         model.side_effect = respond
         chat.send('observatory', message_id='trim')
-        self.assertEqual(2, model.call_count)
+        self.assertEqual(2, len(cards))
 
-    def test_text_only_step_withdraws_read_pointers_from_recall_and_recent_notes(self):
+    def test_text_only_step_keeps_the_recall_card_but_offers_no_tools(self):
         from test_free_reply import _text_message, _tool_message
         chat, model, memory = self.setup_story(stale=True)
         self.add_recent_notes(chat, model, memory)
         chat.cfg.tools['max_steps'] = 2
+        cards = []
+
         def respond(messages, **kwargs):
             sent = self.contents(messages)
             self.assertIn('New user correction', sent)
-            if len(model.call_args_list) == 1:
-                self.assertIn('memory_read with', sent)
+            card = self.contents([row for row in messages
+                                  if row['role'] == 'system' and '[bucket_id:observatory]' in row['content']])
+            cards.append(card)
+            if len(cards) == 1:
+                self.assertIn('memory_read with', card)
                 return _tool_message(('catalog', 'memory_catalog', {})), 100, 20, 0
             self.assertFalse(kwargs.get('tools'))
-            self.assertNotIn('memory_read with', sent)
-            self.assertNotIn('memory_timeline with', sent)
-            self.assertEqual([], memory.last_recall_debug['read_tools'])
+            self.assertEqual(cards[0], card)
+            self.assertIn('No callable tools are currently offered to the model.', sent)
             return _text_message('Done.'), 100, 10, 0
+
         model.side_effect = respond
         chat.send('observatory', message_id='text-only')
-        self.assertEqual(2, model.call_count)
+        self.assertEqual(2, len(cards))
 
     def test_non_opening_pinned_memory_is_not_shortened(self):
         chat, model, memory = self.setup_story()
