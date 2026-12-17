@@ -23,6 +23,7 @@ class _Cfg:
     max_output_tokens: int
     persona_path: Path
     memory_dir: Path
+    memory: dict
 
 
 def _make_cfg(root: Path, *, max_input_tokens: int = 128_000, max_output_tokens: int = 1024):
@@ -39,6 +40,7 @@ def _make_cfg(root: Path, *, max_input_tokens: int = 128_000, max_output_tokens:
         max_output_tokens=max_output_tokens,
         persona_path=root / 'persona.md',
         memory_dir=root / 'memory',
+        memory={},
     )
 
 

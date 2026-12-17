@@ -150,7 +150,8 @@ class ParallelSubagentTests(unittest.TestCase):
 
         files = FilesystemTools(self.root, cfg, store, web_factory=fake_web_factory)
         budget = Budget(store)
-        native = NativeMemoryTools(SimpleNamespace(cfg=cfg, store=store, budget=budget))
+        native = NativeMemoryTools(SimpleNamespace(
+            cfg=cfg, store=store, budget=budget, event_memory=lambda _model: None))
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host subagent task'))
 
         main_planned = []
