@@ -33,8 +33,6 @@ def write_lock(store, role, timeout=None):
     deadline = time.monotonic() + (LOCK_TIMEOUT_SECONDS if timeout is None else max(0.0, float(timeout)))
     locked = False
     try:
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b'0')
         os.lseek(fd, 0, os.SEEK_SET)
         if msvcrt is not None:
             # LK_LOCK gives up after ~10 seconds on Windows; keep retrying non-blocking so a slow

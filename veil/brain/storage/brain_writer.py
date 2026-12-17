@@ -93,14 +93,19 @@ def ensure_schema(connection):
     # apply_digest() leaves meta.digest stale across crashes.
     if connection.in_transaction:
         connection.commit()
+    from veil.brain.storage.veil_brain import digest_matches
+
     connection.execute('BEGIN IMMEDIATE')
     try:
-        if connection.execute("SELECT 1 FROM meta WHERE key='digest'").fetchone():
+        recorded = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+        trusted = not recorded or digest_matches(connection, recorded[0])
+        for ddl in TABLE_DDLS:
+            connection.execute(ddl)
+        if not trusted:
+            # Recreating an empty table can restore the exact prior fingerprint, never bless changed rows.
             verify_trusted_digest(connection)
         if need_vector_state:
             connection.execute(SCHEMA_ADDITIONS[0])
-        for ddl in TABLE_DDLS:
-            connection.execute(ddl)
         try:
             apply_digest(connection)
         except sqlite3.Error:

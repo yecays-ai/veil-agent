@@ -121,7 +121,7 @@ class BrainOnlyTests(unittest.TestCase):
         text = self.memory.call('breath', {})
         self.assertEqual(text, f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'
                                f'\n\n[bucket_id:{low}] Plain\nplain body')
-        with patch('veil.brain.memory_agent.blocks', side_effect=AssertionError('unexpected parse')), \
+        with patch.object(self.memory.brain_authority, 'breath', side_effect=AssertionError('unexpected text round trip')), \
                 patch.object(self.memory, 'search_candidates', return_value=[]):
             messages = self.memory.context('hello')
         self.assertIn('full pin [bucket_id:literal] inside the body', str(messages))

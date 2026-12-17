@@ -20,6 +20,7 @@ Covered:
 - a title-changing hold archives the complete previous Markdown so the old title is restorable
 """
 import json
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -316,6 +317,17 @@ class TestSchemaDigest(unittest.TestCase):
         result = veil_brain.check_db(db_path)
         self.assertTrue(result['digest_ok'], 'creating an empty table must not fake corruption')
 
+        with closing(sqlite3.connect(db_path)) as connection:
+            connection.execute("UPDATE memories SET body='unexpected content' WHERE id='mem-digest-001'")
+            connection.execute('DROP TABLE experience_recoveries')
+            connection.commit()
+            with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
+                brain_writer.ensure_schema(connection)
+            self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0],
+                             result['digest'])
+            self.assertIsNone(connection.execute(
+                "SELECT name FROM sqlite_master WHERE name='experience_recoveries'").fetchone())
+
 
 class TestVectorRetryGuards(unittest.TestCase):
     def setUp(self):
@@ -490,20 +502,20 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
             memory = _brain_memory(root)
             self.addCleanup(memory.__exit__, None, None, None)
             em = EventMemory(memory, {'enabled': True, 'min_chars': 1}, model=Mock(),
-                             sidecar=SimpleNamespace(all=lambda: {memory_id: {'lan_edited': '2026-11-26T12:00:00+08:00'}}),
+                             sidecar=SimpleNamespace(get=lambda _key: {}),
                              budget=memory.budget)
             created = em.record('initial stage', 'Trip')
             memory_id = created['memory_id']
             ev_before = em.events()[created['event_id']]
             orig_story_at = ev_before['last_story_at']
             # #5 locked branch preserves last_story_at
-            em.sidecar = SimpleNamespace(all=lambda: {memory_id: {'lan_edited': '2099-01-01T00:00:00+08:00'}})
+            em.sidecar = SimpleNamespace(get=lambda _key: {'lan_edited': '2099-01-01T00:00:00+08:00'})
             em.record('later stage', 'Trip', event_id=created['event_id'])
             ev_locked = em.events()[created['event_id']]
             self.assertEqual(ev_locked['last_story_at'], orig_story_at)
 
             # #4 concurrent panel edit during _write_story triggers ProjectionConflict
-            em.sidecar = SimpleNamespace(all=lambda: {})
+            em.sidecar = SimpleNamespace(get=lambda _key: {})
             orig_write_story = em._write_story
             def sneaky_edit(*args, **kwargs):
                 memory.brain_authority.call('trace', {'bucket_id': memory_id, 'content': 'Lan manual edit'})

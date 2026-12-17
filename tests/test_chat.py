@@ -1455,8 +1455,7 @@ output_cny_per_million = "8"
 
         with patch('veil.brain.recent_experiences.recent_experience_context', return_value='OPTIONAL_CONTEXT'), \
              patch('veil.windows.screen_pop.screen_pop_history_context', return_value='OPTIONAL_CONTEXT'), \
-             patch('veil.chat.request_context.estimate_request_tokens', side_effect=estimate), \
-             patch('veil.chat.tool_turn.estimate_request_tokens', side_effect=estimate):
+             patch('veil.chat.request_context.estimate_request_tokens', side_effect=estimate):
             self.chat.send('刚才那个事再帮我查查')
 
         self.assertIn('Work checkpoint:',

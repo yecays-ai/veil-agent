@@ -198,7 +198,7 @@ class ToolTurn:
             self.has_user_uploaded_photo |= chat._message_has_image(incoming)
             if self.loop_messages[-1].get('role') == 'user':
                 prior, extra = self.loop_messages[-1]['content'], incoming['content']
-                if isinstance(prior, str) and isinstance(extra, str):
+                if self.tools_enabled and isinstance(prior, str) and isinstance(extra, str):
                     incoming['content'] = prior + '\n' + extra
                 else:
                     incoming['content'] = [
