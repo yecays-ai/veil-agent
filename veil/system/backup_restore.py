@@ -671,7 +671,8 @@ def _apply_brain_tombstones(stage, sources, manifest):
     """Apply SQLite privacy deletions before installing a historical role snapshot."""
     from contextlib import closing
 
-    from veil.brain.storage.brain_writer import apply_restore_tombstones
+    from veil.brain.storage.brain_read import connect_readonly
+    from veil.brain.storage.brain_writer import apply_restore_tombstones, connect_write
 
     changed = False
     for staged in (stage / "data").glob("*/brain.db"):
@@ -687,13 +688,13 @@ def _apply_brain_tombstones(stage, sources, manifest):
                     raise BackupError("恢复的记忆删除依据含链接。")
                 if not current.is_file():
                     continue
-                with closing(sqlite3.connect(current.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                with closing(connect_readonly(current, row_factory=None)) as db:
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='tombstones' AND type='table'").fetchone():
                         for row in db.execute("SELECT memory_id,deleted_at,reason_hash FROM tombstones"):
                             markers.setdefault(row[0], row)
             if not markers:
                 continue
-            with closing(sqlite3.connect(staged)) as db:
+            with closing(connect_write(staged)) as db:
                 db.execute("PRAGMA journal_mode=DELETE")
                 apply_restore_tombstones(db, markers.values())
         except sqlite3.Error as exc:
