@@ -994,6 +994,26 @@ class InitialRequest:
                 messages.insert(index, self.experience_message)
                 self.labels[id(self.experience_message)] = 'memory.experience'
 
+    def refit_plain_input(self):
+        # A supplement can arrive after the first fit (and even after a paid draft).
+        messages = self.messages
+        history = self.history.copy()
+        auxiliary_ids = {id(m) for m in self.auxiliary_context}
+        auxiliary_ids.add(id(self.background_message))
+        auxiliary = [m for m in messages if id(m) in auxiliary_ids]
+        eligible = {id(m) for m in (*history, *auxiliary)}
+        if not eligible:
+            return
+        def current():
+            keep = {id(m) for m in (*history, *auxiliary)}
+            return [m for m in messages if id(m) not in eligible or id(m) in keep]
+        fit_initial_context(history, [], auxiliary, {}, None, None, self.calibration, self.image_tokens,
+                            lambda: estimate_request_tokens(current(), calibration=self.calibration,
+                                image_tokens=self.image_tokens) > self.limit, self.chat._degrade_oldest_history_photo)
+        messages[:] = current()
+        self.history = history
+        self.auxiliary_context = auxiliary
+
     def refresh_input(self, sent_messages, item, processing_batch):
         chat = self.chat
         self.current_text += '\n' + str(item)

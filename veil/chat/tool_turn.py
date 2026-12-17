@@ -1058,6 +1058,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
             *(prior if isinstance(prior, list) else [{'type': 'text', 'text': prior}]),
             *(extra if isinstance(extra, list) else [{'type': 'text', 'text': extra}])]
         context.refresh_input(messages, item, processing_batch)
+        context.refit_plain_input()
 
     # Without the tool loop, allow one fresh draft before handing the
     # still-unsent expression back to Request Reply.

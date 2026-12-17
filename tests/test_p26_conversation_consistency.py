@@ -67,6 +67,30 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0]['message_ids'], ['first', 'second', 'third'])
 
+    def test_plain_followup_refits_old_history_before_next_dispatch(self):
+        self.cfg = replace(self.cfg, tools={'enabled': False})
+        self.cfg.provider['max_input_tokens'] = 6000
+        for index in range(8):
+            self.store.append('test/chat.jsonl', {'role':'user','content':f'Old round {index}: ' + 'x' * 1200})
+            self.store.append('test/chat.jsonl', {'role':'assistant','content':'Old answer '+str(index)})
+        prompts = []
+        def reply(messages, **kwargs):
+            prompts.append(copy.deepcopy(messages))
+            if len(prompts)==1:
+                self.assertEqual(hub.submit('A new detail: ' + 'y' * 4500, 'second'),'accepted')
+                return 'Obsolete draft', 120, 10, 0
+            return 'Updated reply', 150, 10, 0
+
+        chat, hub, _ = self.make_chat(reply)
+        self.assertFalse(chat.tool_mode)
+        self.assertEqual(chat.send('First message', message_id='first'), 'Updated reply')
+        first, second = prompts
+        self.assertIn('First message',str(second[-1]['content']))
+        self.assertIn('A new detail',str(second[-1]['content']))
+        self.assertLess(sum('Old round' in str(m.get('content')) for m in second),
+                        sum('Old round' in str(m.get('content')) for m in first))
+        self.assertFalse(any(row['content']=='Obsolete draft' for row in self.store.read('test/chat.jsonl')))
+
     def test_picture_received_before_dispatch_keeps_native_image_and_text_order(self):
         self.cfg.provider['input_modalities'] = ['text', 'image']
         self.cfg.provider['max_input_tokens'] = 20000
