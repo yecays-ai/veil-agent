@@ -316,7 +316,6 @@ def record_relationship_selection(chat, request_id, sent_messages, labels, relat
         'items': injected_ids,
         'statuses': {item['id']: item['status'] for item in injected},
         'locked_items': [item['id'] for item in injected if item.get('locked')],
-        'compressed_items': [],
         'cross_section_conflicts': list(relationship.get('cross_section_conflicts') or []),
         'dropped': list(relationship.get('dropped') or []),
         'dropped_total': relationship.get('dropped_total', 0),

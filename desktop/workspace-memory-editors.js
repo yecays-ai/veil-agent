@@ -364,7 +364,6 @@ window.createVeilMemoryEditors = function ({
     // Relationship Base
     const isRelInjectable = it => (
       it.status === 'confirmed'
-      && !it.evidence_degraded
       && !it.prompt_vetoed
       && it.evidence_state !== 'rebutted'
     );
@@ -392,14 +391,14 @@ window.createVeilMemoryEditors = function ({
       for (const it of activeRel) {
         const row = el('div', 'layer-item');
         row.append(el('div', 'reader-prose', it.text || ''));
-        if (it.updated_at || it.source || it.locked || it.stale_ref || it.evidence_degraded || it.status) {
+        if (it.updated_at || it.source || it.locked || it.stale_ref || it.status) {
           const srcLabel = ({ lan: '你确认的', evidence: '有来源可查', peter: '角色自述' })[it.source] || it.source || '';
           const status = ({ confirmed: '已确认', uncertain: '未确认' })[it.status];
           const injectHint = isRelInjectable(it) ? '可注入' : '当前不注入';
           const badges = [formatTime(it.updated_at), srcLabel, status, injectHint, it.locked && '已锁定',
             it.prompt_vetoed && '已被笔记否决',
             it.evidence_state === 'rebutted' && '证据已被反驳',
-            it.evidence_degraded ? '证据失效已降级' : it.stale_ref && '部分引用失效'].filter(Boolean);
+            it.stale_ref && '部分引用失效'].filter(Boolean);
           row.append(el('small', 'muted', badges.join(' · ')));
         }
         const evDet = el('details');
