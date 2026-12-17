@@ -13,6 +13,7 @@ from veil.chat.stickers import sticker_write_requested
 from veil.tools.tool_access import replay_has_side_effect
 
 
+UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
 MAX_EVIDENCE = 16
 WORK_KEEP_FOR = timedelta(hours=48)
 MAX_WORK_CONFIRMED = 6
@@ -69,7 +70,7 @@ class InvestigationCheckpoint:
         for row in value['evidence']:
             if row['state'] == '结果不确定':
                 row['read_only'] = False
-            if row['state'] in ('结果不确定', '结果未知'):
+            if row['state'] in UNCONFIRMED_STATES:
                 row['state'] = '结果未确认'
         return value
 
@@ -172,8 +173,9 @@ class InvestigationCheckpoint:
             if not autonomy and side_effect and current_rows:
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
                 switched = bool(model_switched()) if callable(model_switched) else bool(model_switched)
-                blocked_states = (('成功', '进行中', '结果未确认', '已停止', '部分完成')
-                                  if switched else ('进行中', '结果未确认'))
+                blocked_states = ('进行中', *UNCONFIRMED_STATES)
+                if switched:
+                    blocked_states += ('成功', '已停止', '部分完成')
                 latest = {}
                 for idx, row in enumerate(current_rows):
                     latest[row.get('call_id') or f'_row_{idx}'] = row
@@ -188,7 +190,7 @@ class InvestigationCheckpoint:
                 for row in prior_actions.values():
                     if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
                             and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in ('成功', '进行中', '结果未确认', '已停止', '部分完成')):
+                            and row.get('state') in ('成功', '进行中', *UNCONFIRMED_STATES, '已停止', '部分完成')):
                         return ('This side effect was already completed or has an unconfirmed outcome in an '
                                 'earlier attempt; check the recorded result before doing anything else. '
                                 + str(row.get('detail') or row.get('path') or '')[:600])
@@ -238,7 +240,7 @@ class InvestigationCheckpoint:
                                                      if canonical == 'stickers' else None)
                 if canonical.startswith('mcp__'):
                     side_effect = True
-            if state in ('结果不确定', '结果未知'):
+            if state in UNCONFIRMED_STATES:
                 state = '结果未确认'
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,

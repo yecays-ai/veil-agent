@@ -566,7 +566,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_regeneration_checks_durable_unknown_operations_without_a_matching_checkpoint(self):
         from veil.autonomy.investigation_checkpoint import tool_arguments_hash
-        for state in ('进行中', '结果未知'):
+        for state in ('进行中', '结果未知', '结果不确定', '结果未确认'):
             with self.subTest(state=state):
                 arguments = _fact_edit('unconfirmed fact')
                 calls = iter([_text_message('old wording'),
@@ -580,7 +580,7 @@ class ConversationConsistencyTests(unittest.TestCase):
                     'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
                     'tool': 'profile_edit', 'state': '进行中',
                     'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
-                if state == '结果未知':
+                if state != '进行中':
                     self.store.append('test/tools.jsonl', {
                         'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
                         'tool': 'profile_edit', 'state': state, 'detail': 'interrupted during execution'})
