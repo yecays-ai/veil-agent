@@ -11,7 +11,6 @@ to the candidate pool. Three failures in a row switch the judge off for a few mi
 from veil.core.agent_types import identity_text, user_name, character_name
 import hashlib
 import json
-import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -89,63 +88,22 @@ class JudgeFailed(Exception):
         self.reason, self.detail = reason, detail
 
 
-def split_card(raw):
-    """(front matter, body) of one memory file, reading LF, CRLF and a UTF-8 BOM the same way.
-
-    P6-S1 G-A04: 154/225 stored memories use CRLF, so a hard-coded '\n---\n' split made the judge
-    read no body at all for most of the library. Only the marker search is newline-agnostic; the
-    returned body keeps its original line endings."""
-    if isinstance(raw, bytes):
-        raw = raw.decode('utf-8', 'replace')
-    if not isinstance(raw, str):
-        return '', ''
-    text = raw[1:] if raw.startswith('\ufeff') else raw
-    first, newline, rest = text.partition('\n')
-    if not newline or first.strip() != '---':
-        return '', text
-    lines = rest.splitlines(keepends=True)
-    head = []
-    for index, line in enumerate(lines):
-        if line.strip() == '---':
-            return ''.join(head), ''.join(lines[index + 1:])
-        head.append(line)
-    return '', text
-
-
-def card_text(raw):
-    """Title, keywords and both ends of one memory file: all the judge reads of it.
-
-    Ticket 419: an ending-only question ("what was the last thing that happened?") used to be
-    invisible to the judge because the card was only the opening. The card now also carries a short
-    closing line, so the judge can recognise a memory whose relevant detail comes at its end without
-    reading the whole body."""
-    head, body = split_card(raw)
-    if not head and not body:
+def card_text(row):
+    """The judge sees structured title/tags and both ends of the stored body."""
+    if not row:
         return ''
-    title = re.search(r'^title:\s*(.*)$', head, re.M) or re.search(r'^name:\s*(.*)$', head, re.M)
-    tags, inside = [], False
-    for line in head.splitlines():
-        if line.startswith('tags:'):
-            inside = True
-            continue
-        if inside:
-            if line.startswith('- '):
-                tags.append(line[2:].strip().strip('\'"'))
-            else:
-                inside = False
-    keywords = re.search(r'(?:关键词|检索词)[：:](.*)', body)
-    plain = ' '.join(body.split())
-    opening = plain[:150]
-    closing = ''
-    if plain:
-        tail = plain[-130:]
-        if len(tail) > 24 and tail not in opening:
-            closing = '…ending: ' + tail
-    parts = [(title.group(1).strip().strip('\'"')[:60] if title else ''),
-             (keywords.group(1).strip()[:60] if keywords else ''),
-             ('…opening: ' + opening[:90]) if opening else '',
-             closing[:130],
-             ' '.join(tags)[:30]]
+    title = row.get('title') or row.get('name') or ''
+    try:
+        tags = json.loads(row.get('tags_json') or '[]')
+    except (TypeError, ValueError):
+        tags = []
+    if not isinstance(tags, list):
+        tags = []
+    plain = ' '.join((row.get('body') or '').split())
+    tail = plain[-130:]
+    opening = '…opening: ' + plain[:90] if plain else ''
+    closing = ('…ending: ' + tail)[:130] if len(tail) > 24 and tail not in plain[:150] else ''
+    parts = (title[:60], opening, closing, ' '.join(tag for tag in tags if isinstance(tag, str))[:30])
     return ' | '.join(part for part in parts if part)[:CARD_CHARS]
 
 
@@ -191,8 +149,6 @@ class RecallJudge:
         # Ticket 391: IDs the judge was shown and picked, for the read-only recall panel (never text).
         self.last_choice = {'status': 'skipped', 'candidates': 0, 'picked': [], 'vector': []}
         self._embedder = None
-        self._files = {}
-        self._brain_rows = None
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix='recall-judge')
         self._last_turn = 0.0
@@ -448,10 +404,8 @@ class RecallJudge:
                 return []
             order = sorted(candidates, key=lambda item: hashlib.md5((query + item[0]).encode()).hexdigest())
             letters = {label: key for label, (key, _) in zip(labels_for(len(order)), order)}
-            lines = []
-            for letter, key in letters.items():
-                raw = self._raw(key) if callable(getattr(self, '_raw', None)) else None
-                lines.append(f'{letter}) {card_text(raw or self.memory.raw_content_for(key))}')
+            rows = self.memory._brain_read(lambda reader: reader.memories(letters.values()), default={})
+            lines = [f'{letter}) {card_text(rows.get(key))}' for letter, key in letters.items()]
             prompt = prompts.text('memory.judge.wake') if wake else identity_text(prompts.text('memory.judge.prompt'), self.cfg)
             context_label = 'Autonomous activity context' if wake else identity_text('{user_name} just said', self.cfg)
             recent_block = '' if wake else format_recent_context(recent, cfg=self.cfg)

@@ -2,7 +2,6 @@
 import json
 import logging
 import hashlib
-import re
 import threading
 from veil.core.model_settings import request_config
 from datetime import datetime, timedelta
@@ -16,6 +15,7 @@ from veil.brain.json_response import parse_json_object
 from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
 from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
+from veil.brain.background_tick import PeriodicBackgroundTick
 
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
@@ -111,8 +111,7 @@ class ExperienceMemory:
         self._failure_context = None  # ticket 478: source_key/covers/message_ids of the batch being tidied
         self._recovery_lock = threading.Lock()
         self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread = None
+        self._scheduler = PeriodicBackgroundTick(f'{cfg.id}-experience-memory', TICK_SECONDS, self.tick)
         self.sidecar = Sidecar(store, cfg.id, budget.clock)
         event_settings = (cfg.memory or {}).get('events')
         self.events = (memory.event_memory(model) if isinstance(event_settings, dict)
@@ -153,32 +152,26 @@ class ExperienceMemory:
     def _daily_cap(self):
         return experience_cap(self.store, self.switch_path, Decimal(str(self.settings['daily_budget_cny'])))
 
-    # --- scheduling ---------------------------------------------------------------------------
     def start(self):
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name=f'{self.cfg.id}-experience-memory', daemon=True)
-        self._thread.start()
+        self._scheduler.start()
 
     def stop(self):
-        self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1)
+        self._scheduler.stop()
 
-    def _run(self):
-        while not self._stop.wait(TICK_SECONDS):
+    def tick(self, stopped=lambda: False):
+        if stopped():
+            return
+        started = self._now()
+        try:
+            self.run_if_due()
+        except Exception as exc:
             try:
-                self._tick_started = self._now()
-                self.run_if_due()
-            except Exception as exc:
-                try:
-                    last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
-                    if (_when(last.get('time')) or self._tick_started - timedelta(seconds=1)) < self._tick_started.replace(microsecond=0):
-                        self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
-                                                      'detail': '后台循环未完成', 'time': self.budget.clock()})
-                except Exception:
-                    logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
+                last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
+                if (_when(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
+                    self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
+                                                  'detail': '后台循环未完成', 'time': self.budget.clock()})
+            except Exception:
+                logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
 
     def _event_maintenance(self):
         try:
@@ -264,9 +257,9 @@ class ExperienceMemory:
                                       'time': self.budget.clock()})
         return start
 
-    def pending(self):
+    def pending(self, events=None):
         rows = self.store.read(self.chat_path)
-        events = self._events()
+        events = self._events() if events is None else events
         start = self._cursor(rows, events)
         progress = self._chunk_progress(events)
         out = []
@@ -407,7 +400,7 @@ class ExperienceMemory:
     def _set_recovery_state(self, review, status, *, attempts=0, last_error='', memory_id='',
                             event_id='', next_retry_at=''):
         """Append one append-only state row for a pending draft. Latest row wins; nothing is deleted."""
-        self.store.append(self.path, {
+        row = {
             'kind': 'recovery-state',
             'source_key': review.get('source_key') or '',
             'ref': review.get('ref') or '',
@@ -419,9 +412,11 @@ class ExperienceMemory:
             'event_id': event_id or '',
             'next_retry_at': next_retry_at or '',
             'time': self.budget.clock(),
-        })
+        }
+        self.store.append(self.path, row)
+        return row
 
-    def _queue_recovery(self, review, source_key, covers, message_ids, source):
+    def _queue_recovery(self, review, source_key, covers, message_ids, source, rows=None):
         """Persist a pending draft in the existing ledger, without duplicating an existing state."""
         item = dict(review)
         item['source_key'] = str(source_key or '')
@@ -429,7 +424,7 @@ class ExperienceMemory:
         item['message_ids'] = list(message_ids or [])
         item['source'] = source
         key = self._recovery_key(item['source_key'], item['ref'])
-        if key in self._latest_recovery_states():
+        if key in self._latest_recovery_states(rows):
             return
         if not item['source_key'] or not item['message_ids']:
             status, error = 'needs-source', 'legacy record has no source window'
@@ -439,11 +434,13 @@ class ExperienceMemory:
             status, error = 'needs-review', 'draft still fails quality review'
         else:
             status, error = 'pending', ''
-        self._set_recovery_state(item, status, attempts=0, last_error=error)
+        saved = self._set_recovery_state(item, status, attempts=0, last_error=error)
+        if rows is not None:
+            rows.append(saved)
 
-    def recovery_items(self):
+    def recovery_items(self, rows=None):
         """All durable pending/closed drafts, with the latest state per (source_key, ref)."""
-        rows = self._events()
+        rows = self._events() if rows is None else rows
         reviews = {}
         for row in rows:
             kind = row.get('kind')
@@ -511,8 +508,8 @@ class ExperienceMemory:
         out.sort(key=lambda row: str(row.get('time') or ''))
         return out
 
-    def recovery_summary(self):
-        items = self.recovery_items()
+    def recovery_summary(self, events=None):
+        items = self.recovery_items(events)
         counts = {'pending': 0, 'needs-review': 0, 'needs-source': 0,
                   'recovered': 0, 'covered': 0, 'historical': 0, 'archived': 0}
         for item in items:
@@ -531,9 +528,9 @@ class ExperienceMemory:
         return {'total': len(items), **counts,
                 'last_terminal_time': max(terminal_times, default=''), 'items': clean}
 
-    def _ensure_recovery_ledger(self):
+    def _ensure_recovery_ledger(self, rows=None):
         """Import every retained failure draft not already represented in the durable ledger."""
-        rows = self._events()
+        rows = self._events() if rows is None else rows
         try:
             failures = self.store.read(self.failures_path)
         except Exception:
@@ -568,7 +565,7 @@ class ExperienceMemory:
                 'model': failure.get('model') or '',
                 'what': failure.get('what') or 'legacy',
             }
-            self.store.append(self.path, {
+            receipt = {
                 'kind': 'manual-review',
                 'legacy': True,
                 'source_key': failure.get('source_key') or '',
@@ -576,9 +573,11 @@ class ExperienceMemory:
                 'message_ids': list(failure.get('message_ids') or []),
                 'items': [review],
                 'time': failure.get('time') or self.budget.clock(),
-            })
+            }
+            self.store.append(self.path, receipt)
+            rows.append(receipt)
             self._queue_recovery(review, failure.get('source_key'), failure.get('covers'),
-                                 failure.get('message_ids'), None)
+                                 failure.get('message_ids'), None, rows)
             known.add(ref)
             added += 1
         if added:
@@ -680,11 +679,11 @@ class ExperienceMemory:
                            'from': start.isoformat(), 'to': end.isoformat(),
                            'message_ids': ids, 'count': len(ids)}}
 
-    def _recover_pending(self, force=False, legacy_sources=None):
+    def _recover_pending(self, force=False, legacy_sources=None, rows=None):
         """Consume the durable pending queue with a bounded, per-item try/except. Never blocks tidying."""
         attempted = written = 0
         visible = None
-        for item in self.recovery_items():
+        for item in self.recovery_items(rows):
             if item['status'] not in ('pending', 'needs-source', 'needs-review'):
                 continue
             next_retry = _when(item.get('next_retry_at'))
@@ -747,14 +746,15 @@ class ExperienceMemory:
         with self._lock:
             if not self.enabled():
                 return 'off'
-            legacy_sources = self._ensure_recovery_ledger()
+            events = self._events()
+            legacy_sources = self._ensure_recovery_ledger(events)
             self._failure_context = None
-            recovery = self._recover_pending(force=force, legacy_sources=legacy_sources)
-            pending = self.pending()
+            recovery = self._recover_pending(force=force, legacy_sources=legacy_sources, rows=events)
+            pending = self.pending(events)
             reason = 'forced' if force and pending else self.due(pending)
             if not reason:
                 return 'written' if recovery.get('written') else 'not_due'
-            retry_at = self.retry_at()
+            retry_at = self.retry_at(events)
             if not force and retry_at is not None and self._now() < retry_at:
                 return 'waiting'
             batch, used = [], 0
@@ -1522,7 +1522,7 @@ class ExperienceMemory:
         events = self._events()
         last = next((e for e in reversed(events) if e.get('kind') in ('checkpoint', 'error', 'budget')), None)
         try:
-            pending = self.pending()
+            pending = self.pending(events)
         except Exception:
             pending = []
         try:
@@ -1541,7 +1541,7 @@ class ExperienceMemory:
                 'retry_at': (lambda at: at.isoformat(timespec='minutes') if at else None)(self.retry_at(events)),
                 'failures_kept': len(failures),
                 'drafts_kept': sum(1 for row in failures if row.get('draft')),
-                'recovery': self.recovery_summary(),
+                'recovery': self.recovery_summary(events),
                 'pending_chars': sum(len(item['text']) for item in pending),
                 'min_chars': self.settings['min_chars'], 'spent_today': spent,
             'daily_budget_cny': format_cny(self._daily_cap()),

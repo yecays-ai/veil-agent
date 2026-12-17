@@ -78,49 +78,6 @@ def parse_consolidation_output(raw_text):
     }
 
 
-def dream_chat_evidence(db, tables, *, memory_id=None, event_id=None):
-    """Resolve saved chat citations (not inferred evidence); direct refresh selects only its subjects."""
-    from veil.brain.learned_evidence import SOURCE_REF
-
-    refs, latest, stage_chat = {}, {}, {}
-    if 'event_ledger' in tables:
-        filter_sql = " AND (memory_id=? OR event_id=?)" if memory_id is not None else ""
-        for event, memory, raw in db.execute(
-                "SELECT event_id,memory_id,payload_json FROM event_ledger WHERE kind='stage-evidence'"
-                + filter_sql + " ORDER BY ledger_seq DESC,id DESC LIMIT 1000",
-                (memory_id, event_id) if filter_sql else ()):
-            try:
-                item = json.loads(raw)
-            except (ValueError, TypeError):
-                continue
-            if not isinstance(item, dict) or item.get('kind') != 'chat' or item.get('role') != 'user':
-                continue
-            cid = item.get('message_id') or item.get('id')
-            if not isinstance(cid, str) or not SOURCE_REF.fullmatch(f'chat:{cid}'):
-                continue
-            ref, stage, text = f'chat:{cid}', item.get('stage_id'), item.get('text')
-            if isinstance(stage, str) and isinstance(text, str):
-                size = len(text.strip())
-                if size > stage_chat.get(stage, (0, None))[0]:
-                    stage_chat[stage] = (size, cid)
-            if memory:
-                refs.setdefault(memory, set()).add(ref)
-            if event:
-                refs.setdefault('ev:' + event, set()).add(ref)
-                if isinstance(text, str) and text.strip():
-                    latest.setdefault(event, (ref, text))
-    if 'sources' in tables:
-        filter_sql = ' AND memory_id=?' if memory_id is not None else ''
-        for memory, raw_ref in db.execute(
-                "SELECT memory_id,ref FROM sources WHERE kind='chat'" + filter_sql + " LIMIT 2000",
-                (memory_id,) if filter_sql else ()):
-            raw_ref = str(raw_ref or '').strip()
-            ref = raw_ref if raw_ref.startswith('chat:') else f'chat:{raw_ref}'
-            if raw_ref and SOURCE_REF.fullmatch(ref):
-                refs.setdefault(memory, set()).add(ref)
-    return refs, latest, stage_chat
-
-
 def build_run_record(*, run_id, started_at, finished_at, trigger, status, reason,
                      batch_key='', inputs=None, results=None, cost_cny=0.0,
                      original_cost_cny=None, resumed_from_pending_commit=None,

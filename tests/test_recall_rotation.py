@@ -65,7 +65,7 @@ def seed_brain_rows(db_path, rows, vectors=None):
                     'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
                     'VALUES(?,?,?,?,?)',
                     (key, len(vector), blob, veil_brain.sha256_bytes(blob), 'x'))
-        conn.commit()
+        brain_writer.refresh_digest(conn)
     finally:
         conn.close()
 

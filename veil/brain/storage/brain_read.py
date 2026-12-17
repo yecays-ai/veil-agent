@@ -284,3 +284,193 @@ def _json(value, default):
     except ValueError:
         return default
     return value if value is not None else default
+
+
+def read_dream_memories(db, memory_id=None):
+    """One read snapshot of the role's active memories and their original citations."""
+    import hashlib
+    from veil.brain.content_safety import contains_secret
+
+    def fingerprint(fields):
+        payload = json.dumps(fields, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
+        return hashlib.sha256(payload.encode('ascii')).hexdigest()
+
+    if db is None or not db.is_file():
+        return []
+    conn = connect_readonly(db)
+    try:
+        conn.execute('BEGIN')
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'memories' not in tables:
+            return []
+        target = (memory_id,) if memory_id is not None else ()
+        status_filter = (" AND NOT EXISTS(SELECT 1 FROM delete_requests d "
+                         "WHERE d.memory_id=memories.id AND d.status='pending')"
+                         if 'delete_requests' in tables else '')
+        rows = conn.execute(
+            "SELECT id,title,body,body_sha256,created,last_active,type,bucket,importance,pinned,meaning,why_remembered "
+            "FROM memories WHERE is_tombstone=0 AND is_deleted=0 "
+            "AND COALESCE(bucket,'')!='archive' AND COALESCE(type,'')!='archived'"
+            + status_filter + (' AND id=?' if target else '') + ' ORDER BY created DESC,id DESC',
+            target).fetchall()
+        if not rows:
+            return []
+        locked_mems, sidecar_links_by_mem = _dream_sidecar(conn, tables, target)
+
+        events_by_mem = {}
+        stage_counts = {}
+        if 'events' in tables:
+            ev_cols = {r[1] for r in conn.execute('PRAGMA table_info(events)')}
+            for er in conn.execute('SELECT * FROM events WHERE memory_id IS NOT NULL'
+                                   + (' AND memory_id=?' if target else ''), target):
+                rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
+                for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
+                    rec[opt] = er[opt] if opt in ev_cols else ''
+                payload = json.loads(er['payload_json'] or '{}') if 'payload_json' in ev_cols else {}
+                if rec['status'] == 'uncertain':
+                    rec['candidate_links'] = payload.get('candidate_links') or []
+                if not payload.get('story_pending'):
+                    rec['source_stage'] = payload.get('story_through_id')
+                if not payload.get('first_at_known', True):
+                    rec['first_at'] = ''
+                events_by_mem[er['memory_id']] = rec
+        if events_by_mem and 'event_stages' in tables:
+            event_target = (events_by_mem[memory_id]['event_id'],) if target else ()
+            for sr in conn.execute("SELECT event_id, COUNT(*) AS cnt FROM event_stages WHERE state='committed'"
+                                   + (' AND event_id=?' if event_target else '') + ' GROUP BY event_id',
+                                   event_target):
+                stage_counts[sr['event_id']] = int(sr['cnt'] or 0)
+
+        activation_by_mem = {}
+        if 'memory_activation' in tables:
+            for ar in conn.execute(
+                'SELECT memory_id, delivery_count, distinct_days '
+                'FROM memory_activation' + (' WHERE memory_id=?' if target else ''), target,
+            ):
+                activation_by_mem[ar['memory_id']] = dict(ar)
+
+        direct_event = (events_by_mem.get(memory_id) or {}).get('event_id') if memory_id else None
+        user_chat_refs, latest_user_evidence, stage_chat = _dream_chat_evidence(
+            conn, tables, memory_id=memory_id, event_id=direct_event)
+
+        memories = []
+        for row in rows:
+            mid = row['id']
+            ev = events_by_mem.get(mid)
+            if ev and ev.get('status') == 'closed':
+                continue   # a matter at rest (M3): neither new material nor a related anchor
+            ev_id = ev['event_id'] if ev else ''
+            sc = stage_counts.get(ev_id, 0) if ev_id else 0
+            act = activation_by_mem.get(mid) or {}
+            chat_refs = set(user_chat_refs.get(mid) or ())
+            if ev_id:
+                chat_refs.update(user_chat_refs.get('ev:' + ev_id) or ())
+            fp = fingerprint([
+                mid,
+                str(row['title'] or ''),
+                row['body_sha256'] or hashlib.sha256((row['body'] or '').encode('utf-8')).hexdigest()[:16],
+                str(row['meaning'] or ''),
+                str(row['why_remembered'] or ''),
+                int(row['importance'] or 5),
+                int(bool(row['pinned'])),
+                ev_id,
+                sc,
+                (ev.get('updated_at') or '') if ev else '',
+            ])[:16]
+            ref, quote = latest_user_evidence.get(ev_id, ('', None))
+            memories.append({
+                'id': mid,
+                'title': str(row['title'] or mid),
+                'body': str(row['body'] or ''),
+                'created': str(row['created'] or ''),
+                'last_active': str(row['last_active'] or ''),
+                'type': str(row['type'] or ''),
+                'bucket': str(row['bucket'] or ''),
+                'importance': int(row['importance'] or 5),
+                'pinned': bool(row['pinned']),
+                'locked': mid in locked_mems,
+                'links': sorted(sidecar_links_by_mem.get(mid) or ()),
+                'meaning': str(row['meaning'] or ''),
+                'why_remembered': str(row['why_remembered'] or ''),
+                'event_id': ev_id,
+                'candidate_links': (ev or {}).get('candidate_links', []),
+                'event_status': str(ev.get('status') or '') if ev else '',
+                'event_first_at': (ev or {}).get('first_at') or '',
+                'event_title': str(ev.get('title') or '') if ev else '',
+                'event_story': str(ev.get('story') or '') if ev else '',
+                'stage_count': sc,
+                'deliveries': int(act.get('delivery_count') or 0),
+                'distinct_days': int(act.get('distinct_days') or 0),
+                'chat_refs': sorted(chat_refs)[:6],
+                'source_chat_id': stage_chat.get((ev or {}).get('source_stage'), (0, None))[1],
+                'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not contains_secret(quote) else {},
+                'fingerprint': fp,
+            })
+        return memories
+    finally:
+        conn.close()
+
+def _dream_sidecar(db, tables, target):
+    if 'sidecar_state' not in tables:
+        return set(), {}
+    # A direct validation read needs the selected lock only; graph expansion happens for batch selection.
+    if target:
+        locked = {row[0] for row in db.execute(
+            'SELECT memory_id FROM sidecar_state WHERE memory_id=? AND locked', target)}
+        return locked, {}
+    states = list(db.execute('SELECT memory_id,locked,merged_into,links_json FROM sidecar_state'))
+    locked = {row['memory_id'] for row in states if row['locked']}
+    merged = {row['memory_id'] for row in states if row['merged_into']}
+    links = {}
+    for memory, _, _, raw in states:
+        if not memory or memory in merged:
+            continue
+        targets = _json(raw, [])
+        for other in targets if isinstance(targets, list) else ():
+            if isinstance(other, str) and other and other != memory and other not in merged:
+                links.setdefault(memory, set()).add(other)
+                links.setdefault(other, set()).add(memory)
+    return locked, links
+
+
+def _dream_chat_evidence(db, tables, *, memory_id=None, event_id=None):
+    """Resolve saved chat citations (not inferred evidence); direct refresh selects only its subjects."""
+    from veil.brain.learned_evidence import SOURCE_REF
+
+    refs, latest, stage_chat = {}, {}, {}
+    if 'event_ledger' in tables:
+        filter_sql = " AND (memory_id=? OR event_id=?)" if memory_id is not None else ""
+        for event, memory, raw in db.execute(
+                "SELECT event_id,memory_id,payload_json FROM event_ledger WHERE kind='stage-evidence'"
+                + filter_sql + " ORDER BY ledger_seq DESC,id DESC LIMIT 1000",
+                (memory_id, event_id) if filter_sql else ()):
+            try:
+                item = json.loads(raw)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(item, dict) or item.get('kind') != 'chat' or item.get('role') != 'user':
+                continue
+            cid = item.get('message_id') or item.get('id')
+            if not isinstance(cid, str) or not SOURCE_REF.fullmatch(f'chat:{cid}'):
+                continue
+            ref, stage, text = f'chat:{cid}', item.get('stage_id'), item.get('text')
+            if isinstance(stage, str) and isinstance(text, str):
+                size = len(text.strip())
+                if size > stage_chat.get(stage, (0, None))[0]:
+                    stage_chat[stage] = (size, cid)
+            if memory:
+                refs.setdefault(memory, set()).add(ref)
+            if event:
+                refs.setdefault('ev:' + event, set()).add(ref)
+                if isinstance(text, str) and text.strip():
+                    latest.setdefault(event, (ref, text))
+    if 'sources' in tables:
+        filter_sql = ' AND memory_id=?' if memory_id is not None else ''
+        for memory, raw_ref in db.execute(
+                "SELECT memory_id,ref FROM sources WHERE kind='chat'" + filter_sql + " LIMIT 2000",
+                (memory_id,) if filter_sql else ()):
+            raw_ref = str(raw_ref or '').strip()
+            ref = raw_ref if raw_ref.startswith('chat:') else f'chat:{raw_ref}'
+            if raw_ref and SOURCE_REF.fullmatch(ref):
+                refs.setdefault(memory, set()).add(ref)
+    return refs, latest, stage_chat

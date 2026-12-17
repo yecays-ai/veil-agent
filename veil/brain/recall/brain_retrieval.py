@@ -129,7 +129,8 @@ class BrainIndex:
         return self.db_path.is_file()
 
     def _connect(self):
-        return sqlite3.connect('file:%s?mode=ro' % self.db_path, uri=True)
+        from veil.brain.storage.brain_read import connect_readonly
+        return connect_readonly(self.db_path, row_factory=None)
 
     def _load(self):
         connection = self._connect()
@@ -226,7 +227,7 @@ class BrainIndex:
         return scores
 
     def search(self, query, limit=8, embedder=None, *, query_vector=None,
-               model='', date_from='', date_to='', diagnostics=None):
+               model='', date_from='', date_to='', diagnostics=None, weights=None):
         """Rank visible memories: vector cosine plus BM25, normalized and fused.
 
         P6-S1: (a) the caller may pass one shared query vector, so one turn pays for one embedding;
@@ -294,8 +295,9 @@ class BrainIndex:
         # A keyword-only call has no query vector. If the operator set weight_keyword=0 for the
         # normal vector search, still give the only available channel a real weight; otherwise
         # every BM25 hit would score 0 and the documented local fallback would return nothing.
-        vector_weight = self.weight_vector if query_vector else 0.0
-        keyword_weight = self.weight_keyword if (query_vector or self.weight_keyword) else 1.0
+        vector_weight, keyword_weight = weights or (self.weight_vector, self.weight_keyword)
+        if query_vector is None:
+            vector_weight, keyword_weight = 0.0, keyword_weight or 1.0
         scored = []
         for row in rows:
             memory_id = row[0]
@@ -357,14 +359,11 @@ _INDEX_LOCK = threading.Lock()
 
 def get_index(db_path, settings):
     stopwords = bool(settings.get('stopwords_enabled', False))
-    key = (str(Path(db_path).resolve()) + '|' + str(settings['weight_vector']) + '|'
-           + str(settings['weight_keyword']) + '|' + str(int(stopwords)))
+    key = (Path(db_path).resolve(), stopwords)
     with _INDEX_LOCK:
         index = _INDICES.get(key)
         if index is None:
-            index = BrainIndex(db_path, weight_vector=settings['weight_vector'],
-                               weight_keyword=settings['weight_keyword'],
-                               stopwords_enabled=stopwords)
+            index = BrainIndex(db_path, stopwords_enabled=stopwords)
             _INDICES[key] = index
             # Bounded cache: a long-lived process that edits settings must not retain an unbounded
             # number of full book indexes.
@@ -394,7 +393,8 @@ def search_rows(db_path, query, limit=8, embedder=None, settings=None, *, query_
     diagnostics = {}
     results = index.search(query, limit=limit, embedder=embedder, query_vector=query_vector,
                            model=model, date_from=date_from, date_to=date_to,
-                           diagnostics=diagnostics)
+                           diagnostics=diagnostics,
+                           weights=(settings['weight_vector'], settings['weight_keyword']))
     elapsed = (time.monotonic() - started) * 1000
     details = {'elapsed_ms': round(elapsed, 1), 'count': len(results),
                'ids': [item['id'] for item in results], **diagnostics}

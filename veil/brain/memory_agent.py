@@ -1197,7 +1197,8 @@ class Memory(RecallDelivery):
             overhead = 0
         if read_tools is None:
             read_tools = {'memory_read': 'memory_read', 'memory_timeline': 'memory_timeline'}
-        blocks_out = recall_budget.project_blocks(blocks_out, space, read_tools, recent)
+        debug['read_tools'] = list(read_tools.values())
+        blocks_out = recall_budget.project_blocks(blocks_out, space, read_tools)
         if space is None:
             selected = [dict(block, tokens=recall_budget.tokens_for(block.get('text') or '', calibration),
                              complete=not block.get('partial')) for block in blocks_out]
@@ -1265,11 +1266,7 @@ class Memory(RecallDelivery):
                 item['story'] = True
         messages = messages_for([item['text'] for item in recall_items],
                                 [item['text'] for item in opening_items])
-        groups = [(opening_head, opening_items)] if include_opening else []
-        groups.append((recall_head, recall_items))
-        pending.update(groups=list(zip(messages, (group for group in groups if group[1] or emit_empty))),
-                       selected=opening_items + recall_items, tools=read_tools,
-                       recent=recent, calibration=calibration)
+        pending['selected'] = opening_items + recall_items
         memory_used = recall_budget.tokens_for_messages(messages, calibration)
         refs = ([item['id'] for item in opening_items] + [item['id'] for item in recall_items])
         self._previous_injected_refs = list(self.last_injected_refs)

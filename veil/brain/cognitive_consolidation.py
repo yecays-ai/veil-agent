@@ -15,7 +15,7 @@ import hashlib
 import logging
 import json
 
-from veil.brain.storage.brain_read import connect_readonly
+from veil.brain.storage.brain_read import read_dream_memories
 import threading
 import time
 import uuid
@@ -37,7 +37,7 @@ from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     POLICY_VERSION,
-    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, dream_chat_evidence, inputs_summary_for,
+    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
@@ -497,153 +497,7 @@ class CognitiveConsolidator:
 
     # ------------------------------------------------------------------ step 1: incremental batch selection
     def _read_db_memories(self, memory_id=None):
-        db = self._db_path()
-        if db is None or not db.is_file():
-            return []
-        conn = connect_readonly(db)
-        try:
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if 'memories' not in tables:
-                return []
-            pending_deletes = set()
-            if 'delete_requests' in tables:
-                for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):
-                    if dr[0]:
-                        pending_deletes.add(str(dr[0]))
-
-            locked_mems = set()
-            sidecar_links_by_mem = {}
-            if 'sidecar_state' in tables:
-                sc_cols = {r[1] for r in conn.execute('PRAGMA table_info(sidecar_state)')}
-                sc_rows = conn.execute('SELECT * FROM sidecar_state').fetchall()
-                merged_mems = {
-                    str(sr['memory_id']) for sr in sc_rows
-                    if 'merged_into' in sc_cols and sr['memory_id'] and str(sr['merged_into'] or '').strip()
-                }
-                for sr in sc_rows:
-                    mid_s = str(sr['memory_id'] or '')
-                    if not mid_s:
-                        continue
-                    if 'locked' in sc_cols and sr['locked']:
-                        locked_mems.add(mid_s)
-                    if 'links_json' in sc_cols and mid_s not in merged_mems and sr['links_json']:
-                        try:
-                            raw_links = json.loads(sr['links_json'])
-                        except (TypeError, ValueError):
-                            raw_links = None
-                        if isinstance(raw_links, list):
-                            for target in raw_links:
-                                target_s = str(target or '').strip()
-                                if target_s and target_s != mid_s and target_s not in merged_mems:
-                                    sidecar_links_by_mem.setdefault(mid_s, set()).add(target_s)
-                                    sidecar_links_by_mem.setdefault(target_s, set()).add(mid_s)
-
-            target = (memory_id,) if memory_id is not None else ()
-            rows = conn.execute(
-                'SELECT id, title, body, body_sha256, created, last_active, '
-                'type, bucket, importance, pinned, meaning, why_remembered '
-                'FROM memories WHERE is_tombstone=0 AND is_deleted=0'
-                + (' AND id=?' if target else '') + ' ORDER BY created DESC, id DESC', target,
-            ).fetchall()
-            if not rows:
-                return []
-
-            events_by_mem = {}
-            stage_counts = {}
-            if 'events' in tables:
-                ev_cols = {r[1] for r in conn.execute('PRAGMA table_info(events)')}
-                for er in conn.execute('SELECT * FROM events WHERE memory_id IS NOT NULL'
-                                       + (' AND memory_id=?' if target else ''), target):
-                    rec = {'event_id': er['event_id'], 'memory_id': er['memory_id']}
-                    for opt in ('title', 'story', 'first_at', 'last_at', 'updated_at', 'status'):
-                        rec[opt] = er[opt] if opt in ev_cols else ''
-                    payload = json.loads(er['payload_json'] or '{}') if 'payload_json' in ev_cols else {}
-                    if rec['status'] == 'uncertain':
-                        rec['candidate_links'] = payload.get('candidate_links') or []
-                    if not payload.get('story_pending'):
-                        rec['source_stage'] = payload.get('story_through_id')
-                    if not payload.get('first_at_known', True):
-                        rec['first_at'] = ''
-                    events_by_mem[er['memory_id']] = rec
-            if events_by_mem and 'event_stages' in tables:
-                event_target = (events_by_mem[memory_id]['event_id'],) if target else ()
-                for sr in conn.execute("SELECT event_id, COUNT(*) AS cnt FROM event_stages WHERE state='committed'"
-                                       + (' AND event_id=?' if event_target else '') + ' GROUP BY event_id',
-                                       event_target):
-                    stage_counts[sr['event_id']] = int(sr['cnt'] or 0)
-
-            activation_by_mem = {}
-            if 'memory_activation' in tables:
-                for ar in conn.execute(
-                    'SELECT memory_id, delivery_count, distinct_days '
-                    'FROM memory_activation' + (' WHERE memory_id=?' if target else ''), target,
-                ):
-                    activation_by_mem[ar['memory_id']] = dict(ar)
-
-            direct_event = (events_by_mem.get(memory_id) or {}).get('event_id') if memory_id else None
-            user_chat_refs, latest_user_evidence, stage_chat = dream_chat_evidence(
-                conn, tables, memory_id=memory_id, event_id=direct_event)
-
-            memories = []
-            for row in rows:
-                mid = row['id']
-                if mid in pending_deletes:
-                    continue
-                if str(row['bucket'] or '') == 'archive' or str(row['type'] or '') == 'archived':
-                    continue
-                ev = events_by_mem.get(mid)
-                if ev and ev.get('status') == 'closed':
-                    continue   # a matter at rest (M3): neither new material nor a related anchor
-                ev_id = ev['event_id'] if ev else ''
-                sc = stage_counts.get(ev_id, 0) if ev_id else 0
-                act = activation_by_mem.get(mid) or {}
-                chat_refs = set(user_chat_refs.get(mid) or ())
-                if ev_id:
-                    chat_refs.update(user_chat_refs.get('ev:' + ev_id) or ())
-                fp = _sha([
-                    mid,
-                    str(row['title'] or ''),
-                    row['body_sha256'] or hashlib.sha256((row['body'] or '').encode('utf-8')).hexdigest()[:16],
-                    str(row['meaning'] or ''),
-                    str(row['why_remembered'] or ''),
-                    int(row['importance'] or 5),
-                    int(bool(row['pinned'])),
-                    ev_id,
-                    sc,
-                    (ev.get('updated_at') or '') if ev else '',
-                ])[:16]
-                ref, quote = latest_user_evidence.get(ev_id, ('', None))
-                memories.append({
-                    'id': mid,
-                    'title': str(row['title'] or mid),
-                    'body': str(row['body'] or ''),
-                    'created': str(row['created'] or ''),
-                    'last_active': str(row['last_active'] or ''),
-                    'type': str(row['type'] or ''),
-                    'bucket': str(row['bucket'] or ''),
-                    'importance': int(row['importance'] or 5),
-                    'pinned': bool(row['pinned']),
-                    'locked': mid in locked_mems,
-                    'links': sorted(sidecar_links_by_mem.get(mid) or ()),
-                    'meaning': str(row['meaning'] or ''),
-                    'why_remembered': str(row['why_remembered'] or ''),
-                    'event_id': ev_id,
-                    'candidate_links': (ev or {}).get('candidate_links', []),
-                    'event_status': str(ev.get('status') or '') if ev else '',
-                    'event_first_at': (ev or {}).get('first_at') or '',
-                    'event_title': str(ev.get('title') or '') if ev else '',
-                    'event_story': str(ev.get('story') or '') if ev else '',
-                    'stage_count': sc,
-                    'deliveries': int(act.get('delivery_count') or 0),
-                    'distinct_days': int(act.get('distinct_days') or 0),
-                    'chat_refs': sorted(chat_refs)[:6],
-                    'source_chat_id': stage_chat.get((ev or {}).get('source_stage'), (0, None))[1],
-                    'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not _contains_secret(quote) else {},
-                    'fingerprint': fp,
-                })
-            return memories
-        finally:
-            conn.close()
+        return read_dream_memories(self._db_path(), memory_id)
 
     def _read_autonomy_experiences(self):
         """Read autonomy history, admitting valid runs while excluding withdrawn or explicitly rejected rows."""
@@ -1369,7 +1223,7 @@ class CognitiveConsolidator:
                 if self.profile is None:
                     return False
                 chat, _ = self.profile._chat_lookup(ref[5:], _EvidenceBudget(self.profile.evidence_budget_ms))
-                return (chat is not None and ' '.join(chat['text'].split()) == quote
+                return (chat is not None and ' '.join(chat['text'].split()) == ' '.join(quote.split())
                         and any(m['fingerprint'] == cited['fingerprint']
                                 and m['ending_evidence'].get(ref) == quote for m in self._read_db_memories(cited['id'])))
 

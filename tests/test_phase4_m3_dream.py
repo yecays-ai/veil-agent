@@ -19,7 +19,6 @@ from veil.brain.event_memory import CLOSED_FINISHED, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.brain.storage.brain_events import append_ledger
 from veil.core.veil_agent import Budget, Character, Chat, RequestNotSent, Store
 from tests.test_learned_context import add_note
 
@@ -50,11 +49,10 @@ def _make_env(tmp_dir, *, now_ref=None):
 
 def _record_user_evidence(cons, event_id, message_id, text):
     # Synthetic input only. A real hold stores the same payload via the existing ledger route.
-    with closing(sqlite3.connect(cons._db_path())) as conn, conn:
-        append_ledger(conn, 'stage-evidence', {
-            'event_id': event_id, 'kind': 'chat', 'role': 'user',
-            'message_id': message_id, 'text': text,
-        })
+    cons.memory.event_memory().append_ledger('stage-evidence', {
+        'event_id': event_id, 'kind': 'chat', 'role': 'user',
+        'message_id': message_id, 'text': text,
+    })
 
 
 class Phase4M3DreamTests(unittest.TestCase):
@@ -133,7 +131,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             cons._apply_event_ops({'event_closures': [
                 {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
                 {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
-                 'evidence_ref': 'chat:garden-progress',
+                 'evidence_ref': 'chat:not-a-source-of-this-event',
                  'evidence_quote': 'The garden plan remains in progress.'},
                 {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
                  'evidence_ref': 'chat:garden-progress',
@@ -686,7 +684,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             mid = native.events.events()[eid]['memory_id']
 
             ref = 'router-finished'
-            quote = 'The router issue is completely settled.'
+            quote = 'We got the router working yesterday, so I took it off the list.'
 
             def close_model(messages, **kwargs):
                 payload = json.loads(messages[-1]['content'])

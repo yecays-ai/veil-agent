@@ -147,9 +147,8 @@ class Fixture(unittest.TestCase):
 
 class TriggerTests(Fixture):
     def test_background_tick_records_failure_before_digest_without_sending(self):
-        self.feature._stop.wait = Mock(side_effect=[False, True])
         self.feature._ensure_recovery_ledger = Mock(side_effect=OSError('synthetic unreadable drafts'))
-        self.feature._run()
+        self.feature.tick()
         last = self.feature.status()['last']
         self.assertEqual(last['kind'], 'error')
         self.assertIn('后台循环未完成', last['detail'])

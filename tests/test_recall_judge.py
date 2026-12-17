@@ -404,7 +404,7 @@ class RecallJudgeTests(unittest.TestCase):
     def test_cold_event_cannot_reenter_by_vector_on_chat_or_wake(self):
         memory = self.memory()
         ledger = memory._event_ledger()
-        memory._event_ledger = lambda: {**ledger, 'cold': frozenset({'cactus'})}
+        memory._event_ledger = lambda _rows: {**ledger, 'cold': frozenset({'cactus'})}
         for wake in (False, True):
             refs, _ = self.recall(memory, wake=wake)
             self.assertNotIn('cactus', memory.last_recall_debug['judge']['vector'])
@@ -454,10 +454,10 @@ class RecallJudgeTests(unittest.TestCase):
         for bad in ('', 'null', '[]', '{"ids": null}', '{"ids": [1]}', '{"ids": ["Q"]}', None):
             with self.assertRaises(JudgeFailed):
                 parse_choice(bad, letters)
-        raw = "---\nid: x\ntitle: 'A title'\ntags:\n- one\n- 'two words'\n---\nbody\n\n关键词：甲、乙"
-        self.assertEqual('A title | 甲、乙 | …opening: body 关键词：甲、乙 | one two words', card_text(raw))
-        old = "---\nid: old\nname: 'Old name'\ntags:\n- self\n---\nbody"
-        self.assertEqual('Old name | …opening: body | self', card_text(old))
+        row = {'title': 'A title', 'body': 'body\n\n关键词：甲、乙', 'tags_json': '["one", "two words"]'}
+        self.assertEqual('A title | …opening: body 关键词：甲、乙 | one two words', card_text(row))
+        self.assertEqual('Old name | …opening: body | self',
+                         card_text({'name': 'Old name', 'body': 'body', 'tags_json': '["self"]'}))
 
     def test_labels_stay_parseable_past_twenty_six_candidates(self):
         from veil.brain.recall.recall_judge import labels_for
