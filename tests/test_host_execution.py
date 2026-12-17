@@ -183,8 +183,10 @@ class HostCommandExecutionTests(unittest.TestCase):
             'time.sleep(60)\n', encoding='utf-8')
         marker = str(ready).replace("'", "''")
         script = str(writer).replace("'", "''")
+        working = str(self.root.parent).replace("'", "''")
         return ready, (
-            f"Start-Process -FilePath '{sys.executable}' -ArgumentList '\"{script}\"' -WindowStyle Hidden; "
+            f"Start-Process -FilePath '{sys.executable}' -ArgumentList '\"{script}\"' "
+            f"-WorkingDirectory '{working}' -WindowStyle Hidden; "
             f"while (!(Test-Path -LiteralPath '{marker}') -or "
             f"(Get-Item -LiteralPath '{marker}').Length -eq 0) {{ Start-Sleep -Milliseconds 20 }}"
         )
