@@ -150,7 +150,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertNotIn('autonomy', self.activity.snapshot())
 
     def test_grants_cover_only_the_requested_activity_not_the_receipt(self):
-        from veil.server.settings_notices import deliver
+        from veil.tools.user_notices import deliver
         self.budget.daily = self.budget.monthly = Decimal('0.000001')
         for scope in ('glance', 'chat'):
             row = self.chat.pending_approvals.add(scope, kind='budget', amount_cny='1',
@@ -185,7 +185,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
             self.assertEqual(self.budget.current_grant(), 0)
 
     def test_autonomy_budget_denial_keeps_receipt_without_model_request(self):
-        from veil.server.settings_notices import deliver
+        from veil.tools.user_notices import deliver
         item = self.chat.pending_approvals.add('自主活动预算审批', kind='budget', amount_cny='1',
                                               target={'activity': 'autonomy'})
         decision = self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
@@ -291,7 +291,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
                 self.assertFalse(self.controller.active_path.exists())
 
     def test_unscoped_denial_receipt_is_system_event_and_never_grants(self):
-        from veil.server.settings_notices import deliver
+        from veil.tools.user_notices import deliver
         item = self.chat.pending_approvals.add('预算 B', kind='budget', amount_cny='1')
         self.hub.decide_pending({'id': item['id'], 'decision': 'denied'})
         action = self.hub._input_fn()

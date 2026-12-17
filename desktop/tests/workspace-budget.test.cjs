@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const script = readFileSync(path.join(__dirname, '../workspace-budget.js'), 'utf8');
+const script = ['chat-inspection.js','workspace-budget.js'].map(file => readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
 
 class Element {
   constructor(tag) {

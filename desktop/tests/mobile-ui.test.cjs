@@ -98,16 +98,6 @@ test('shared bubble motion pairs a confirmed local send and the first reply with
   assert.equal(effects.length, 3);
 });
 
-test('live send paths connect confirmed messages to the shared motion renderer', () => {
-  const chat = fs.readFileSync(path.join(__dirname, '../chat.js'),'utf8');
-  assert.match(chat,/fromBox[^\n]+rememberBubbleOrigin\(requestId\)/);
-  const photos = fs.readFileSync(path.join(__dirname, '../chat-photos.js'),'utf8');
-  assert.match(photos,/rememberBubbleOrigin\(id,image\.cancel\?\.previousElementSibling\|\|box\)/);
-  assert.match(chat,/const firstReply=e\.kind==='assistant'&&!roundHasReply/);
-  assert.match(chat,/showEvent\(e,firstReply\?'first-reply':true\)/);
-  assert.match(chat,/renderBubbleWithMotion\(e,\(\)=>scrollIfFollowing\(\(\)=>add\(e\.kind.*\),motion\)/);
-});
-
 test('a pending phone reply keeps inspection available and waits to show dots until the keyboard closes', () => {
   const make = () => ({dataset:{},children:[],setAttribute(){}, querySelector(){return null}, remove(){}, append(...kids){this.children.push(...kids)}, appendChild(kid){this.children.push(kid)}});
   let keyboard = false, editing = true;
@@ -125,6 +115,7 @@ test('a pending phone reply keeps inspection available and waits to show dots un
     voicePermissionPending:false,scrollIfFollowing:action=>action(),
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../chat-bubbles.js'),'utf8'),context);
+  vm.runInNewContext('messageActionLayer=globalThis.messageActionLayer',context);
   context.setBusy(true);
   assert.equal(context.typing,null, 'do not flash dots before keyboard resize');
   assert.equal(edit.disabled,true);

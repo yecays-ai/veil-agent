@@ -255,7 +255,9 @@ class WebTools:
             return f'web_fetch ({host})'
         return name
 
-    def invoke(self, name, arguments, _approval=None):
+    def invoke(self, name, arguments, _approval=None, *, should_stop=None):
+        if should_stop and should_stop():
+            return self._bounded_output('Stopped before starting the web request.'), '已停止', name
         if name not in {tool.name for tool in self.tools}:
             return self._bounded_output('This web tool is not available for the current role.'), '被拒绝', name
         if not isinstance(arguments, dict):

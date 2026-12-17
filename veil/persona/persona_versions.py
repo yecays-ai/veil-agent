@@ -1,4 +1,7 @@
 """Ticket 214: keep a dated copy of persona/peter.md whenever its content is new."""
+import json
+import secrets
+from veil.core.agent_types import UserError, now, identity_text
 import hashlib
 import os
 import re
@@ -73,3 +76,166 @@ def snapshot(persona_path, now=None):
         print(f'[persona] 人设版本没能保存（不影响启动）：{exc}', file=sys.stderr)
         return None
     return None
+
+
+def _estimate_tokens(text):
+    if not isinstance(text, str) or not text:
+        return 0
+    ascii_chars = sum(1 for char in text if ord(char) < 128)
+    return int((ascii_chars + 3) // 4 + (len(text) - ascii_chars))
+
+def _page_versions(path):
+    try:
+        return [{'name': item.name,
+                 'time': item.stat().st_mtime}
+                for item in list_versions(path)[:20]]
+    except OSError:
+        return []
+
+def _page_error(chat, operation, path, exc):
+    try:
+        path = Path(path)
+        log = chat.store.root / chat.cfg.id / 'peter-page-errors.jsonl'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        row = {'time': now(), 'operation': operation, 'path': str(path),
+               'bytes': path.stat().st_size if path.exists() else 0,
+               'error': type(exc).__name__, 'message': str(exc)}
+        with log.open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+    except OSError:
+        pass
+
+def _write_page_file(path, text):
+    path = Path(path)
+    if not isinstance(text, str):
+        raise UserError('内容必须是文字。')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot(path)
+    temporary = path.with_name(path.name + f'.{secrets.token_hex(4)}.tmp')
+    try:
+        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+            handle.write(text.rstrip() + ('\n' if text.strip() else ''))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise UserError(f'写 {path.name} 失败：{exc}。修改没有保存；请重试。') from exc
+
+def peter_page(chat):
+    persona_path = Path(chat.cfg.persona_path) if getattr(chat.cfg, 'persona_path', None) else None
+    background_path = Path(chat.cfg.background) if getattr(chat.cfg, 'background', None) else None
+    persona_text = chat.cfg.persona or ''
+    try:
+        background_text = background_path.read_text(encoding='utf-8-sig') if background_path else ''
+    except OSError as exc:
+        _page_error(chat, 'read_background', background_path, exc)
+        background_text = ''
+    user = chat.user_persona.status() if getattr(chat, 'user_persona', None) else None
+    learned = chat.profile.status(with_text=True) if getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else None
+    if learned is not None:
+        learned['versions'] = (chat.profile.read_version_history()
+                               if hasattr(chat.profile, 'read_version_history') else [])
+    return {
+        'persona': {'text': persona_text, 'chars': len(persona_text),
+                    'bytes': len(persona_text.encode('utf-8')),
+                    'tokens': _estimate_tokens(persona_text),
+                    'mtime': persona_path.stat().st_mtime if persona_path and persona_path.exists() else 0,
+                    'path': str(persona_path) if persona_path else '',
+                    'versions': _page_versions(persona_path) if persona_path else []},
+        'background': {'text': background_text, 'chars': len(background_text),
+                       'bytes': len(background_text.encode('utf-8')),
+                       'tokens': _estimate_tokens(background_text),
+                       'mtime': background_path.stat().st_mtime if background_path and background_path.exists() else 0,
+                       'path': str(background_path) if background_path else '',
+                       'versions': _page_versions(background_path) if background_path else []},
+        'user_persona': user,
+        'learned': learned,
+        'error_log': str(chat.store.root / chat.cfg.id / 'peter-page-errors.jsonl'),
+    }
+
+def save_peter_page(chat, body):
+    action = body.get('action')
+    if action == 'load':
+        return peter_page(chat)
+    if action == 'save_persona':
+        text = body.get('text')
+        if not isinstance(text, str) or not text.strip():
+            raise UserError('人设不能为空。')
+        if not getattr(chat.cfg, 'persona_path', None):
+            raise UserError('这个角色没有本机人设文件。')
+        path = Path(chat.cfg.persona_path)
+        _write_page_file(path, text)
+        chat.reload_persona()
+        return peter_page(chat)
+    if action == 'save_background':
+        text = body.get('text')
+        if not isinstance(text, str):
+            raise UserError('背景资料必须是文字。')
+        path = Path(chat.cfg.background)
+        _write_page_file(path, text)
+        return peter_page(chat)
+    if action == 'save_user_persona':
+        if not getattr(chat, 'user_persona', None):
+            raise UserError(identity_text('这个角色没有配置关于你（{user_name} 的人设）。', getattr(getattr(chat, 'chat', None), 'cfg', None)))
+        chat.user_persona.save(body.get('text'))
+        return peter_page(chat)
+    if action == 'save_learned':
+        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_section'):
+            raise UserError('这个角色没有启用已学习的上下文。')
+        section = body.get('section')
+        chat.profile.save_section(section, body.get('text'),
+                                  expected_updated_at=body.get('expected_updated_at'),
+                                  force=body.get('force') is True)
+        return peter_page(chat)
+    if action == 'save_ongoing':
+        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_ongoing'):
+            raise UserError('这个角色没有启用已学习的上下文。')
+        chat.profile.save_ongoing(body.get('items'),
+                                  expected_updated_at=body.get('expected_updated_at'),
+                                  force=body.get('force') is True)
+        return peter_page(chat)
+    if action == 'save_relationship':
+        # Ticket 422: Lan edits the stable relationship base herchat; her text always wins.
+        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_relationship'):
+            raise UserError('这个角色没有启用已学习的上下文。')
+        chat.profile.save_relationship(body.get('items'),
+                                       expected_updated_at=body.get('expected_updated_at'),
+                                       force=body.get('force') is True)
+        return peter_page(chat)
+    if action == 'lock_relationship':
+        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'set_relationship_lock'):
+            raise UserError('这个角色没有启用关系锁定。')
+        chat.profile.set_relationship_lock(body.get('id'), bool(body.get('locked')),
+                                           expected_updated_at=body.get('expected_updated_at'))
+        return peter_page(chat)
+    if action == 'restore_relationship':
+        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'restore_relationship_item'):
+            raise UserError('这个角色没有启用关系恢复。')
+        chat.profile.restore_relationship_item(body.get('id'),
+                                               expected_updated_at=body.get('expected_updated_at'))
+        return peter_page(chat)
+    if action == 'reverify_relationship':
+        if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'reverify_relationship_evidence'):
+            raise UserError('这个角色没有启用证据核验。')
+        chat.profile.reverify_relationship_evidence()
+        return peter_page(chat)
+    if action == 'restore':
+        section = body.get('section')
+        version = body.get('version')
+        if section not in ('persona', 'background', 'user_persona') or not isinstance(version, str):
+            raise UserError('只能恢复人设、背景或关于你的人设。')
+        target = Path(chat.cfg.persona_path) if section == 'persona' else (
+            Path(chat.cfg.background) if section == 'background' else chat.user_persona.path)
+        folder = versions_dir(target)
+        source = folder / Path(version).name
+        if not source.is_file() or not source.resolve().is_relative_to(folder.resolve()):
+            raise UserError('这个历史版本不存在。')
+        _write_page_file(target, source.read_text(encoding='utf-8-sig'))
+        if section == 'persona':
+            chat.reload_persona()
+        return peter_page(chat)
+    raise UserError('未知的保存操作。')

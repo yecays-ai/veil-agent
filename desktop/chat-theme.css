@@ -150,7 +150,7 @@ body .voice-retry {
   box-shadow: none !important;
 }
 
-/* 保持贴纸胶囊与纯贴纸边界（兼容 #418 测试） */
+/* 保持贴纸胶囊与纯贴纸边界 */
 #log .msg.sticker-msg {
   background: transparent !important;
   border: 0 !important;

@@ -214,6 +214,11 @@
     return bar;
   }
 
+  const graphemes = Intl.Segmenter && new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+  const splitEmoji = text => graphemes ? Array.from(graphemes.segment(text), item => item.segment) : Array.from(text);
+  const isOneEmoji = text => splitEmoji(text).length === 1 && [...text].length <= 16
+    && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(text);
+
   function openReactionPicker(node, choose) {
     const dialog = document.createElement('dialog');
     dialog.className = 'chat-emoji-picker';
@@ -242,8 +247,7 @@
     custom.onsubmit = event => {
       event.preventDefault();
       const emoji = input.value.trim();
-      const one = [...new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(emoji)].length === 1;
-      if (!one || [...emoji].length > 16 || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(emoji)) {
+      if (!isOneEmoji(emoji)) {
         input.setCustomValidity('请选择一个 emoji');
         input.reportValidity();
         return;
@@ -328,7 +332,7 @@
 
   function handleInteractionNotice(e) {
     if (e && e.kind === 'interaction_notice' && e.text && typeof notify === 'function') {
-      notify(e.text);
+      notify(e.text, 'notice', e.id);
       return true;
     }
     return false;
@@ -404,6 +408,7 @@
   }
 
   window.veilInteractions = {
+    splitEmoji, isOneEmoji,
     activityLine,
     applyMessageUpdate,
     renderReactions,

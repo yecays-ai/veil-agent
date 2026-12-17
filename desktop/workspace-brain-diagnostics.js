@@ -1,7 +1,7 @@
 'use strict';
 // Read-only recall traces and the Brain health workspace.
 window.createVeilBrainDiagnostics = function ({
-  el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, openBrainModal, setHealthWarning,
+  el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, openBrainModal, downloadMarkdown, setHealthWarning,
 }) {
   let recallRenderSeq = 0;
 
@@ -644,13 +644,7 @@ window.createVeilBrainDiagnostics = function ({
             bannerMsg.textContent = '导出失败：后端没有返回报告正文。';
             return;
           }
-          const blob = new Blob([payload.text], { type: 'text/markdown;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `veil-brain-health-${new Date().toISOString().slice(0, 10)}.md`;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          downloadMarkdown(payload.text, 'veil-brain-health-' + new Date().toISOString().slice(0, 10) + '.md');
           bannerMsg.textContent = '已导出脱敏报告。';
         } catch (err) {
           bannerMsg.textContent = err?.message || '导出失败。';

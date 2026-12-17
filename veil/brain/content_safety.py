@@ -87,3 +87,27 @@ def contains_secret(*values):
 
 def redact_event_evidence_text(text):
     return safe_tool_activity_detail(text, limit=None) if text else ''
+
+
+LOG_SECRET = re.compile(r'sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}'
+                    r'|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}'
+                    r'|xox[baprs]-[A-Za-z0-9-]{10,}'
+                    r'|Bearer\s+[A-Za-z0-9._~+/=-]{8,}')
+CREDENTIAL = re.compile(
+    r'(?i)(["\']?(?:(?<![a-z0-9_-])(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|auth[_-]?token|'
+    r'client[_-]?secret|x-api-key|authorization|token|secret|password|passwd|pwd)(?:[_-][a-z0-9]+)*|密码|密钥)["\']?)'
+    r'([ \t]*[:=：][ \t]*)(?!["\']?\[已隐藏\]["\']?(?=$|[\s,;&}\]]))'
+    r'("[^"\r\n]*"|\'[^\'\r\n]*\'|(?:\[已隐藏\]|[^\s,;&}\]])+)')
+URL_CREDENTIAL = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@')
+QUERY_CREDENTIAL = re.compile(
+    r'(?i)([?&](?:api[_-]?key|access[_-]?token|key|token|secret|auth|password|passwd)=)'
+    r'(?!\[已隐藏\](?=$|[&\s"\']))([^&\s"\']+)')
+
+def redact_text(value, *, with_count=False):
+    '''Hide obvious secrets and optionally count actual replacements.'''
+    text, count = (str(value) if value is not None else ''), 0
+    for pattern, replacement in ((LOG_SECRET, '[已隐藏]'), (URL_CREDENTIAL, r'\1[已隐藏]@'),
+                                 (QUERY_CREDENTIAL, r'\1[已隐藏]'), (CREDENTIAL, r'\1\2[已隐藏]')):
+        text, replaced = pattern.subn(replacement, text)
+        count += replaced
+    return (text, count) if with_count else text

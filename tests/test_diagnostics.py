@@ -282,6 +282,12 @@ class ReportTests(Base):
 
 
 class ModuleTests(Base):
+    def test_overview_reads_one_health_snapshot_for_card_and_modules(self):
+        from unittest.mock import patch
+        with patch.object(diagnostics, '_brain_health_snapshot', wraps=diagnostics._brain_health_snapshot) as read:
+            overview(self.root, self.role)
+        read.assert_called_once_with(self.root, self.role)
+
     def test_an_empty_data_folder_is_unknown_not_running(self):
         modules = module_states(self.root, self.role)
         states = {module['id']: module['state'] for module in modules}

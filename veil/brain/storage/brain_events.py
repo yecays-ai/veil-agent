@@ -125,14 +125,6 @@ def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
     return rows if limit is None else list(reversed(rows))
 
 
-def ledger_count(connection, kind):
-    try:
-        row = connection.execute('SELECT COUNT(*) FROM event_ledger WHERE kind=?', (kind,)).fetchone()
-    except sqlite3.Error:
-        return 0
-    return int(row[0] if row else 0)
-
-
 def write_state(connection, key, value, *, commit=True):
     connection.execute(
         'INSERT INTO event_state(key,payload_json,updated_at) VALUES(?,?,?) '

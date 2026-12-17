@@ -177,10 +177,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     } else if (url.pathname === '/api/budget/summary') {
       const totals = { spent_cny: '0.18', limit_cny: '30', remaining_cny: '29.82' };
       json(res, { schema_version: 1, day, month: day.slice(0, 7), daily: totals, monthly: { ...totals, limit_cny: '800', remaining_cny: '799.82' }, pending_cny: '0.00', ledger_unverified: false, categories: [{ id: 'autonomy', spent_cny: '0.18', pending_cny: '0.00', limit_cny: '10' }], model_summary: 'Fictional model: ¥0.18' });
-    } else if (url.pathname === '/api/config/inventory') {
-      const fields = ['id','domain','module','item','key','source','storage','default','effective','range','modify','precedence','timing','persistence','risk','category','page','effective_class','effective_check'];
-      const fixture = Object.fromEntries(fields.map(k => [k, '']));
-      json(res, { schema_version: 1, audit: '#446', rows: [{ ...fixture, id: 'fixture-chat', item: 'fixture.chat', key: 'fixture.chat', domain: 'D', category: 'U', effective_class: 'source_default' }] });
     } else if (url.pathname === '/api/brain/overview') {
       json(res, {
         schema_version: 1, source: 'brain.db',
@@ -561,7 +557,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(()=>detachedMCP.isDestroyed(),'MCP detached window did not merge');
   // Stage 3 P4/P5 Brain, Themes, Detached Pin & Custom CSS E2E checks
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-home]").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view")?.hidden && document.querySelector("#brain-home-view .kpi-card") && !document.querySelector("#subnav-shell")?.hidden && document.querySelectorAll("#subnav-track .subnav-tab").length === 4'), 'brain-home or Nocturne 4-tab subnav did not render');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-home-view")?.hidden && document.querySelector("#brain-home-view .kpi-card") && !document.querySelector("#subnav-shell")?.hidden && document.querySelector("#subnav-track [data-subnav-page=brain-home][aria-selected=true]")'), 'active Brain overview did not render');
+  assert.deepEqual(await chat.webContents.executeJavaScript('[...document.querySelectorAll("#subnav-track [data-subnav-page]")].map(b => b.dataset.subnavPage)'),
+    ['brain-home', 'memory', 'workspace-events', 'brain-health', 'brain-cognition', 'brain-recall']);
   assert.equal(await chat.webContents.executeJavaScript('(() => {const icon=document.querySelector("#brain-home-view .six-layer-grid .setting-help-button"), p=icon.nextElementSibling; const hidden=!p.getClientRects().length; icon.click(); const shown=!!p.getClientRects().length; icon.click(); return hidden && shown && !p.getClientRects().length && !!icon.closest(".layer-item").querySelector(".veil-pill").getClientRects().length;})()'),true,'Brain help should fold without hiding the live status');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=brain-health]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#brain-health-view")?.hidden && document.querySelector("#brain-health-view .health-summary-banner") && document.querySelector("#brain-health-view details.tech-evidence")'), 'brain-health did not render summary or collapsible evidence');

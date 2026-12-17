@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const script = readFileSync(path.join(__dirname, '../chat.js'), 'utf8');
+const script = readFileSync(path.join(__dirname, '../workspace-shell.js'), 'utf8');
 const renderer = script.slice(script.indexOf('function renderMCP(){'), script.indexOf('function openMCPForm('));
 
 function render({ service = {}, enabled = true, allow = true, success = true, mobile = false } = {}) {

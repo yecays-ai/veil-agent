@@ -223,3 +223,91 @@ function openImageLightbox(src,alt){
   img.alt=alt||'图片';
   imageLightboxEl.hidden=false;
 }
+
+function removeImage(image){
+  selectedImages=selectedImages.filter(item=>item!==image);
+  if(image?.url)URL.revokeObjectURL(image.url);
+  renderImagePreviews();
+  if(!selectedImages.length){imageFile.value='';imagePreview.hidden=true;composer.classList.remove('image-drop-active')}
+  syncComposing();
+}
+function renderImagePreviews(){
+  imagePreview.replaceChildren();
+  selectedImages.forEach((image,index)=>{
+    const slot=document.createElement('span');slot.className='image-slot';
+    const img=document.createElement('img');img.src=image.url;img.alt='待发送图片 '+(index+1);slot.appendChild(img);
+    const cancel=document.createElement('button');
+    cancel.type='button';
+    cancel.textContent='×';
+    cancel.title='取消这张';
+    cancel.setAttribute('aria-label','取消这张图片');
+    cancel.onclick=()=>removeImage(image);
+    image.cancel=cancel;
+    slot.appendChild(cancel);
+    imagePreview.appendChild(slot);
+  });
+  imagePreview.hidden=!selectedImages.length;setBusy(busy);
+}
+async function detectImageType(file){
+  if(IMAGE_TYPES.has(file.type))return file.type;
+  if(file.type)return null;
+  const bytes=new Uint8Array(await file.slice(0,12).arrayBuffer());
+  if(bytes.length>=8&&[137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v))return'image/png';
+  if(bytes.length>=3&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return'image/jpeg';
+  if(bytes.length>=4&&String.fromCharCode(...bytes.slice(0,4))==='GIF8')return'image/gif';
+  if(bytes.length>=12&&String.fromCharCode(...bytes.slice(0,4))==='RIFF'&&String.fromCharCode(...bytes.slice(8,12))==='WEBP')return'image/webp';
+  return null;
+}
+function canvasBlob(canvas,quality){return new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality))}
+async function prepareImage(file,mime){
+  if(file.size>25*1024*1024)throw new Error('source too large');
+  if(typeof ImageDecoder==='function'){
+    const decoder=new ImageDecoder({data:file.stream(),type:mime});
+    try{await decoder.tracks.ready;const track=decoder.tracks.selectedTrack;if(!track||track.codedWidth*track.codedHeight>40_000_000)throw new Error('too many pixels')}
+    finally{decoder.close()}
+  }
+  const bitmap=await createImageBitmap(file);
+  const canvas=document.createElement('canvas');
+  const context=canvas.getContext('2d',{alpha:false});context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);
+  let blob=null;
+  for(const edge of [2048,1792,1536,1280,1024,896,768]){
+    const scale=Math.min(1,edge/Math.max(bitmap.width,bitmap.height));
+    canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+    context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);
+    context.drawImage(bitmap,0,0,canvas.width,canvas.height);
+    for(const quality of [.9,.82,.74,.66,.58,.5,.42,.34]){
+      blob=await canvasBlob(canvas,quality);
+      if(blob&&blob.size<=4.8*1024*1024)break;
+    }
+    if(blob&&blob.size<=4.8*1024*1024)break;
+  }
+  bitmap.close();
+  if(!blob||blob.size>4.8*1024*1024)throw new Error('encoded image too large');
+  const stem=(file.name||'photo').replace(/\.[^.]*$/,'').slice(0,100)||'photo';
+  return new File([blob],stem+'.jpg',{type:'image/jpeg'});
+}
+async function chooseImages(files){
+  const list=[...files].filter(Boolean);
+  if(!list.length)return;
+  const room=MAX_IMAGES-selectedImages.length;
+  if(room<=0){add('error','一次最多 '+MAX_IMAGES+' 张图片');return}
+  const choice=++imageChoice;choosingImage=true;syncComposing();setBusy(busy);
+  let problem='';
+  try{
+    for(const file of list.slice(0,room)){
+      const mime=await detectImageType(file);
+      if(!mime){problem='只支持 PNG、JPEG、GIF、WebP';continue}
+      let prepared;
+      try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
+      if(choice!==imageChoice)return;
+      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:newMessageId()});
+      renderImagePreviews();
+    }
+    imageFile.value='';
+    if(problem)add('error',problem);
+  }finally{
+    if(choice===imageChoice){choosingImage=false;syncComposing();setBusy(busy)}
+  }
+}
+
+function fileAsDataUrl(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(file)})}

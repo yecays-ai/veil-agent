@@ -129,6 +129,9 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile #phone-general-notifications:has(#phone-web-push:not([hidden])) { display: block; }
   html.mobile #more-view[data-phone-settings="general"] > #chat-preferences,
   html.mobile #more-view[data-phone-settings="chat"] > :is(article:not(#chat-preferences), .settings-section) { display: none; }
+  html.mobile #voice-style-text { font-size: 16px; }
+  html.mobile #more-view #voice-style-save { min-height: 44px; }
+  html.mobile body:has(#more-view[data-phone-settings="chat"]:not([hidden])) .workspace-jump { display: none; }
   html.mobile body[data-current-page="chat"] #phone-chat-streak:not([hidden]) {
     display: inline-flex; align-items: center; min-height: 22px; gap: 2px; flex: none;
     padding: 1px 6px 1px 4px; border-radius: 999px;
@@ -283,7 +286,6 @@ html.mobile :is(#open-custom-css-file, #reload-custom-css) { display: none !impo
   html.mobile #log .msg.assistant:not(.sticker-msg, .virtual-card-message) {
     max-width: min(34rem, calc(100% - 2 * var(--phone-avatar-column)));
   }
-  html.mobile .workspace-chat-jump { bottom: 82px; }
 
   html.mobile :is(#exit-service, #windows-apps-card) { display: none !important; }
   html.mobile .page:not([data-page-view="chat"]) { padding: 15px 12px; }

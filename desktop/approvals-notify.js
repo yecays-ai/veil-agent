@@ -61,8 +61,8 @@
     node.scrollIntoView?.({block:'center'});
     node.querySelector('button')?.focus({preventScroll:true});
   }
-  function openChat(approvalId){
-    window.setPage('chat');
+  async function openChat(approvalId){
+    if(!await window.veilWorkspace.go('chat'))return;
     requestedApproval=typeof approvalId==='string'?approvalId:'';
     if(requestedApproval){focusRequested();if(requestedApproval&&!requestedApproval.startsWith('live-'))void lookupApproval?.(requestedApproval);}
     else document.querySelector('#chat-pending-approvals button')?.focus({preventScroll:true});

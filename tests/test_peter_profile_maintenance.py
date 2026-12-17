@@ -3,6 +3,7 @@
 Every id, exact text, author and byte count used below comes from profile_manifest or from the
 receipt; the test never feeds him an id or original text that the product did not show him.
 """
+from veil.persona import persona_versions
 import json
 import re
 import tempfile
@@ -111,7 +112,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         from veil.server.web_agent import Hub
         hub = Hub('Fixture', ActivityState(self.root / 'activity.json'), media_root=self.root / 'media', data_root=self.store.root)
         hub.chat = chat
-        hub.save_peter_page({'action': 'save_learned', 'section': 'facts',
+        persona_versions.save_peter_page(hub.chat, {'action': 'save_learned', 'section': 'facts',
                              'text': 'The balcony stays closed at night.'})
         growth = self.manifest(chat, 'growth')['growth']
         self.assertEqual(growth['used_bytes'], len(mine.encode()))

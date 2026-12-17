@@ -7,12 +7,14 @@ import ipaddress
 import json
 from pathlib import Path
 import re
+from veil.server.chat_timeline import MESSAGE_ID, valid_message_action
 import ssl
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
 from veil.server.local_http import LocalRequestHandler
+from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
 
 # Share feature data with the paired phone, not the desktop process/control plane.
@@ -41,7 +43,7 @@ PAGE_WRITES = {
     '/api/diagnostics/memory-review',
 }
 POST = PAGE_WRITES | {
-    '/api/send', '/api/typing', '/api/composing', '/api/stop', '/api/media',
+    '/api/send', '/api/composing', '/api/stop', '/api/media',
     '/api/models/use', '/api/message/action', '/api/chat/translate', '/api/request-reply',
     '/api/life', '/api/pending-approvals', '/api/approve', '/api/stickers', '/api/chat/together',
     '/api/stickers/upload', '/api/voice', '/api/voice/retry', '/api/voice-style',
@@ -55,7 +57,6 @@ MCP_STATUS_FIELDS = {'id', 'builtin', 'adapter', 'managed', 'enabled', 'permissi
                      'status', 'tools', 'error_at'}
 FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
-MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
 BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/life': 20_000, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
                '/api/models/use': 2048, '/api/chat/together': 1024}
@@ -63,50 +64,6 @@ UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/requ
                     '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,
                     '/api/stickers/upload': 55}
-
-
-def valid_message_action(body):
-    if not isinstance(body, dict):
-        return False
-    action = body.get('action')
-    if action in ('memory', 'heart'):
-        item = body.get('message_id')
-        return (set(body) == {'action', 'message_id'} and isinstance(item, str)
-                and MESSAGE_ID.fullmatch(item) is not None)
-    if action in ('create_transfer', 'create_gift'):
-        card = body.get('card')
-        if set(body) != {'action', 'card'} or not isinstance(card, dict):
-            return False
-        fields = {'amount', 'note'} if action == 'create_transfer' else {'icon', 'content'}
-        return (set(card) == fields | {'client_id'}
-                and all(isinstance(card[field], str) for field in fields)
-                and isinstance(card['client_id'], str)
-                and re.fullmatch(r'[A-Za-z0-9_-]{8,64}', card['client_id']) is not None)
-    if action not in ('read', 'react', 'voice_state', 'delete', 'edit', 'favorite', 'recall', 'regenerate',
-                       'card_receive', 'card_accept', 'card_decline'):
-        return False
-    if action == 'read' or (action == 'delete' and 'message_ids' in body):
-        ids = body['message_ids']
-        return (set(body) == {'action', 'message_ids'} and isinstance(ids, list)
-                and 1 <= len(ids) <= 100
-                and all(isinstance(item, str) and MESSAGE_ID.fullmatch(item) for item in ids))
-    item = body.get('message_id')
-    if not isinstance(item, str) or not MESSAGE_ID.fullmatch(item):
-        return False
-    fields = {'action', 'message_id'}
-    if action == 'react':
-        emoji = body.get('emoji')
-        return (set(body) == fields | {'emoji'} and isinstance(emoji, str) and len(emoji.strip()) <= 16)
-    if action == 'voice_state':
-        return (set(body) == fields | {'state'}
-                and body.get('state') in ('transcript_viewed', 'played_partial', 'played_complete'))
-    if action == 'edit':
-        value = body.get('content')
-        return (set(body) == fields | {'content'} and isinstance(value, str)
-                and 0 < len(value) <= 12000 and bool(value.strip()))
-    if action == 'favorite':
-        return set(body) == fields | {'favorite'} and type(body.get('favorite')) is bool
-    return set(body) == fields
 
 
 def _mcp_config_for_phone(current, requested):
@@ -174,7 +131,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         path = url.path
         if not post and (path == '/mobile' or path.startswith('/mobile/')):
             item = path.removeprefix('/mobile').lstrip('/')
-            if item not in ('', 'assets/pep.png', 'assets/notification-icon', 'ui-styles.json') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
+            if item not in ('', 'assets/pep.png', 'assets/notification-icon') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
                 self._send(404, {'error':'asset not available'})
                 return
             self._get_mobile(url, query)
@@ -278,7 +235,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
             raise ValueError('invalid reply request')
         elif path == '/api/chat/translate':
             if (set(payload) != {'text'} or not isinstance(payload.get('text'), str)
-                    or len(payload['text']) > 3000):
+                    or len(payload['text']) > MAX_BUBBLE_CHARS):
                 raise ValueError('invalid translation request')
         elif path == '/api/message/action' and not valid_message_action(payload):
             raise ValueError('invalid message action')

@@ -20,7 +20,6 @@ ROOT_PRODUCTION = {
     'backup_restore.py', 'data_repair.py', 'setup_fetch.py', 'veil_agent.py', 'veil_brain.py',
     'web_agent.py', 'web_launcher.py',
 }
-CODE_ROOTS = {'veil', 'desktop', 'tests', 'scripts', '.github'}
 ARCHIVE_PREFIXES = ('docs/tickets/', 'docs/reports/', 'docs/archive/')
 
 CATEGORY_INFO = {
@@ -188,26 +187,6 @@ def snapshot(revision, cache=None):
         cache[revision] = result
     return result
 
-
-def shifted(snapshot_data, before):
-    """Compare the same module/path set and report additions, deletions and deltas."""
-    old = before or {}
-    old_categories = old.get('categories', {})
-    deltas = {}
-    for key in CATEGORY_INFO:
-        current = snapshot_data['categories'].get(key, {})
-        previous = old_categories.get(key, {})
-        deltas[key] = {
-            'files': current.get('files', 0) - previous.get('files', 0),
-            'lines': current.get('lines', 0) - previous.get('lines', 0),
-        }
-    current_files = snapshot_data['files']
-    old_files = old.get('files', {})
-    added = sum(max(0, current_files[p]['lines'] - old_files.get(p, {}).get('lines', 0))
-                for p in current_files if current_files[p]['category'] in CATEGORY_INFO)
-    deleted = sum(max(0, old_files[p]['lines'] - current_files.get(p, {}).get('lines', 0))
-                  for p in old_files if old_files[p]['category'] in CATEGORY_INFO)
-    return {'categories': deltas, 'added': added, 'deleted': deleted, 'net': added - deleted}
 
 
 def numstat(base, head):

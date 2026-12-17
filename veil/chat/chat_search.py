@@ -8,7 +8,7 @@ from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
-from veil.core.agent_types import timeline_time
+from veil.core.agent_types import UserError, timeline_time
 from veil.core.facts import autonomy_tool_refs, short_activity_text
 from veil.brain.content_safety import safe_tool_activity_detail
 
@@ -868,3 +868,215 @@ def project_search_history(history, events, tool_rows, wrap):
             if remaining < 100:
                 break
     return history_with_search
+
+
+def tool_activity(hub, limit=240):
+    """Project the append-only tool ledger into one current row per real call."""
+    chat = hub.chat
+    if chat is None:
+        return []
+    try:
+        stat = (chat.store.root / f'{chat.cfg.id}/tools.jsonl').stat()
+        key = (chat.cfg.id, stat.st_size, stat.st_mtime_ns, limit)
+    except OSError:
+        key = None
+    cached = getattr(hub, '_tool_activity_cache', None)
+    if key is not None and cached and cached[0] == key:
+        return cached[1]
+    rows = chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 5000)
+    projected = {}
+    memory_names = {'hold', 'breath_search', 'trace', 'dream', 'letter_write', 'letter_read',
+                    'letter_lock_update', 'I', 'memory_history', 'memory_catalog', 'memory_read'}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not isinstance(row.get('tool'), str):
+            continue
+        call_id = row.get('call_id')
+        if not isinstance(call_id, str) or not call_id:
+            call_id = 'legacy:' + ':'.join(str(row.get(key, '')) for key in
+                                           ('request_id', 'time', 'tool', 'path'))
+            if call_id == 'legacy::::':
+                call_id += str(index)
+        if call_id not in projected:
+            projected[call_id] = {'call_id': call_id, 'started_at': row.get('time'),
+                                  'request_id': row.get('request_id')}
+        item = projected[call_id]
+        item.update({key: row[key] for key in ('tool', 'path', 'state', 'result_state') if key in row})
+        if 'detail' in row:
+            item['detail'] = safe_tool_activity_detail(row['detail'])
+        if isinstance(row.get('tool_input'), str):
+            item['tool_input'] = safe_tool_activity_detail(row['tool_input'], limit=1000)
+        if row.get('tool_input_truncated') is True:
+            item['tool_input_truncated'] = True
+        if isinstance(row.get('canonical_tool'), str):
+            item['canonical_tool'] = row['canonical_tool']
+        item['source'] = ('瞄一眼' if str(row.get('autonomy_run_id') or '').startswith('glance:') else
+                          '自主活动' if row.get('autonomy_run_id') else
+                          '委派任务' if row.get('category') == 'delegate' else
+                          '长期任务' if row['tool'].startswith('long_task_') else '聊天')
+        item['category'] = ('glance' if str(row.get('autonomy_run_id') or '').startswith('glance:') else
+                            'memory' if row['tool'] in memory_names else
+                            'long_task' if row['tool'].startswith('long_task_') else 'tool')
+        if row.get('autonomy_run_id'):
+            item['autonomy_run_id'] = row['autonomy_run_id']
+        lifecycle = row.get('screen_pop_event')
+        if (row.get('tool') == 'screen_pop' and
+                lifecycle in ('shown', 'dismissed', 'finished')):
+            item['screen_pop_style'] = row.get('screen_pop_style')
+            item['screen_pop_total'] = row.get('screen_pop_total', 1)
+            item.setdefault('screen_pop_events', []).append({
+                'event': lifecycle, 'time': row.get('time'),
+                'item': row.get('screen_pop_item'),
+            })
+        if row.get('state') != '进行中':
+            item['finished_at'] = row.get('time')
+    for item in projected.values():
+        if item.get('tool') != 'screen_pop' or not item.get('screen_pop_events'):
+            continue
+        total = item.get('screen_pop_total', 1)
+        event_name = 'dismissed' if item.get('screen_pop_style') == 'popup' else 'finished'
+        completed = {entry.get('item') for entry in item['screen_pop_events']
+                     if entry.get('event') == event_name and isinstance(entry.get('item'), int)}
+        item['screen_pop_state'] = ('还开着' if item.get('screen_pop_style') == 'popup' else '弹幕播放中')
+        if len(completed) >= total:
+            item['screen_pop_state'] = ('已关闭' if item.get('screen_pop_style') == 'popup' else '弹幕结束')
+        item['detail'] = '\n'.join(
+            f"{event['event']} at {event['time']}" +
+            (f" (item {event['item']})" if isinstance(event.get('item'), int) else '')
+            for event in item['screen_pop_events'] if event.get('time'))
+    result = list(projected.values())[-limit:]
+    if key is not None:
+        hub._tool_activity_cache = (key, result)
+    return result
+
+def live_context(hub, tools, limit=10):
+    """The newest context-log rows with their tool calls."""
+    chat = hub.chat
+    if chat is None:
+        return {'turns': [], 'notes': None}
+    name = f'{chat.cfg.id}/context-log.jsonl'
+    try:
+        stat = (chat.store.root / name).stat()
+        key = (chat.cfg.id, stat.st_size, stat.st_mtime_ns, limit)
+    except OSError:
+        key = None
+    cached = getattr(hub, '_context_log_cache', None)
+    if key is not None and cached and cached[0] == key:
+        rows = cached[1]
+    else:
+        try:
+            rows = chat.store.read_tail(name, limit) if key is not None else []
+        except (OSError, UserError, ValueError):
+            rows = []
+        if key is not None:
+            hub._context_log_cache = (key, rows)
+    diagnostics = _recall_details(chat) if rows else {}
+    by_request = {}
+    for item in tools or []:
+        if item.get('request_id'):
+            by_request.setdefault(item['request_id'], []).append(
+                {'tool': item.get('tool'), 'state': item.get('state')})
+    turns = []
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        background = row.get('background') if isinstance(row.get('background'), dict) else {}
+        turns.append({
+            'time': row.get('time'), 'kind': row.get('kind'),
+            'history_rounds': row.get('history_rounds'),
+            'history_total_rounds': row.get('history_total_rounds'),
+            'history_dropped_rounds': row.get('history_dropped_rounds') or 0,
+            'history_dropped_since': row.get('history_dropped_since') or '',
+            'trim_note': row.get('trim_note') or '',
+            'memory_count': len(row.get('memory_ids') or []),
+            'background_count': len(background.get('paragraphs') or []) + len(background.get('core') or []),
+            'estimated_input_tokens': row.get('estimated_input_tokens'),
+            'actual_input_tokens': row.get('actual_input_tokens'),
+            'completion_tokens': row.get('completion_tokens'),
+            'latency_seconds': row.get('latency_seconds'),
+            'usage_status': row.get('usage_status'),
+            'sent': row.get('sent'),
+            'tools': by_request.get(row.get('request_id'), []),
+            'recall': diagnostics.get(row.get('request_id')),
+        })
+    voice_style = getattr(chat, 'voice_style', None)
+    checkpoint = getattr(chat, 'investigation', None)
+    try:
+        checkpoint_view = checkpoint.work_view() if checkpoint is not None else None
+    except UserError:
+        checkpoint_view = None
+    return {'turns': turns, 'tool_inventory': tool_inventory(hub, key),
+            'voice_style': voice_style.status(with_text=True) if voice_style is not None else None,
+            'work_checkpoint': checkpoint_view}
+
+
+def tool_inventory(hub, key):
+    """Every tool definition with its size, where it sits, and how often it was used lately.
+
+    The list itself is built by the chat on its own thread (Chat.refresh_tool_inventory, once per
+    request). This runs on the polling thread, so it only reads that finished list and the tool log:
+    building it here would wait on the model-settings lock and could start MCP workers."""
+    chat = hub.chat
+    listed = getattr(chat, 'tool_inventory_snapshot', None)
+    if not isinstance(listed, dict):
+        return None
+    cached = getattr(hub, '_tool_inventory_cache', None)
+    if key is not None and cached and cached[0] == (key, id(listed)):
+        return cached[1]
+    result = {**listed, 'rows': [dict(row) for row in listed.get('rows', [])]}
+    counts, seen = {}, 0
+    try:
+        for row in chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 6000):
+            if isinstance(row, dict) and isinstance(row.get('tool'), str) and row.get('state') != '进行中':
+                counts[row['tool']] = counts.get(row['tool'], 0) + 1
+                seen += 1
+    except (OSError, UserError, ValueError):
+        counts, seen = {}, 0
+    for row in result['rows']:
+        row['recent_calls'] = counts.get(row['name'], 0) + (
+            counts.get(row['tool'], 0) if row['tool'] != row['name'] else 0)
+    result['recent_call_total'] = seen
+    if key is not None:
+        hub._tool_inventory_cache = ((key, id(listed)), result)
+    return result
+
+
+
+def _recall_details(chat):
+    diagnostics = {}
+    try:
+        for item in chat.store.read_tail(f'{chat.cfg.id}/recall-diagnostics.jsonl', 40):
+            if isinstance(item, dict) and item.get('request_id'):
+                diagnostics[item['request_id']] = {
+                    'ombre': list(item.get('ombre') or []),
+                    'hidden': list(item.get('hidden') or []),
+                    'vector': list(item.get('vector') or []),
+                    'judge': item.get('judge') if isinstance(item.get('judge'), dict) else {},
+                    'dropped': list(item.get('dropped') or []),
+                    'injected': list(item.get('injected') or []),
+                    'opening': list(item.get('opening') or []),
+                    'budget_dropped': list(item.get('budget_dropped') or []),
+                    'budget': item.get('budget') if isinstance(item.get('budget'), dict) else {},
+                    'items': list(item.get('items') or []),
+                    'reused': list(item.get('reused') or []),
+                    # Review: a follow-up carry is pasted this turn; only a block dropped because
+                    # the history already had it is "reused".
+                    'carried': list(item.get('carried') or []),
+
+                    # model/dimension mismatch, judge reason/detail/timings). Kept as plain
+                    # dicts so the API stays additive for older desktop builds.
+                    'retrieval': item.get('retrieval')
+                    if isinstance(item.get('retrieval'), dict) else {},
+                    'degraded': item.get('degraded')
+                    if isinstance(item.get('degraded'), dict) else {},
+
+                    'relationship_base': item.get('relationship_base')
+                    if isinstance(item.get('relationship_base'), dict) else {},
+                    'relevant_recall': list(item.get('relevant_recall') or []),
+                    'association': item.get('association')
+                    if isinstance(item.get('association'), dict) else {},
+                    'final_trim': item.get('final_trim') or '',
+                    'failure': item.get('failure') or '',
+                }
+    except (OSError, UserError, ValueError):
+        diagnostics = {}
+    return diagnostics

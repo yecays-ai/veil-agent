@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = ['workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
+const source = ['chat-inspection.js', 'workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
   .map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
 
 class Element {
@@ -51,18 +51,6 @@ function renderHealth(report) {
   };
   return window.veilBrain.renderPage('brain-health', host, request).then(() => texts(host).join('\n'));
 }
-
-test('ticket 461 health page separates whole-database health from a date-range slice', async () => {
-  const js = source;
-  assert.match(js, /指定期间变化与异常（与全库当前分开）/);
-  assert.match(js, /全库当前 \+ 指定期间/);
-  assert.match(js, /period\.historical_state/);
-  assert.match(js, /function describeHealthPeriod/);
-  assert.match(js, /没有巡检历史快照/);
-  assert.match(js, /index_anomalies/);
-  assert.match(js, /数据范围：/);
-  assert.match(js, /periodCard \? \[periodCard\]/);
-});
 
 test('incomplete period card is inserted and does not show unchecked zeros', async () => {
   const text = await renderHealth({

@@ -244,6 +244,10 @@ class Subagents:
             paths = list(dict.fromkeys([*(self._path(sid) for sid in self.active), *paths[:24]]))
             return [row for path in paths if (row := self._record(path.stem)) is not None]
 
+    def active_count(self):
+        with self.lock:
+            return len(self.active)
+
     def active_context(self):
         with self.lock:
             items = []
@@ -528,10 +532,8 @@ class Subagents:
                 if tools is None:
                     result, state, summary = 'Tools are unavailable.', '被拒绝', name
                 else:
-                    import inspect
-                    params = inspect.signature(tools.invoke).parameters
-                    kwargs = {'should_stop': stopped} if 'should_stop' in params else {}
-                    if getattr(tools, 'host_execution_enabled', False) is True and 'owner_host_turn' in params:
+                    kwargs = {'should_stop': stopped}
+                    if getattr(tools, 'host_execution_enabled', False) is True:
                         kwargs['owner_host_turn'] = host_access
                     result, state, summary = tools.invoke(name, args, _refuse_approval, **kwargs)
         except Exception as exc:

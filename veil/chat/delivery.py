@@ -1,6 +1,7 @@
 """Publish messages and cards, and own the tools that defer or skip a reply."""
 from veil.core.character_config import identity_fields, semantic_role, user_name
 from contextlib import contextmanager, nullcontext
+from decimal import Decimal
 from datetime import datetime, timedelta
 import json
 import re
@@ -9,7 +10,7 @@ from threading import current_thread, main_thread
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now
+from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now
 
 
 def read_receipts(chat):
@@ -912,3 +913,283 @@ class MessageDelivery:
             self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
         lines = [f"- due {row.get('due')}: {row.get('note')}" for row in pending]
         return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines)
+
+
+PROCESSING_LOG = 'message-processing.jsonl'
+
+
+def _chat_processing(chat):
+    """Project ordinary batches onto surviving user messages in the current conversation."""
+    users = {row['message_id']: row.get('request_id') for row in chat.history_events
+             if row.get('role') == 'user' and not row.get('recalled')}
+    latest = {}
+    for row in chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}'):
+        batch = row.get('batch_id')
+        if batch and not batch.startswith('reply_later:'):
+            previous = latest.get(batch, {})
+            latest[batch] = {**previous, **row}
+    for batch, row in reversed(latest.items()):
+        msg_id = next((key for key in (row.get('message_ids') or [batch]) if key in users), None)
+        request_id = row.get('request_id')
+        if msg_id or (request_id and request_id in users.values()):
+            yield {**row, 'request_id': users.get(msg_id) or request_id or batch}
+
+
+def latest_user_request(chat):
+    return next((row.get('request_id') for row in reversed(chat.history_events)
+                 if row.get('role') == 'user' and not row.get('recalled')), None)
+
+
+def latest_reply_message_id(chat):
+    return next((row.get('message_id') for row in reversed(chat.history_events)
+                 if row.get('role') == 'assistant' and row.get('origin') == 'reply' and not row.get('recalled')), None)
+
+
+def failed_chat_batch(chat, request_id):
+    return next((row for row in _chat_processing(chat)
+                 if request_id and row['request_id'] == request_id and row['state'] in ('failed', 'pending')), None)
+
+
+def settle_chat_reply(chat, batch):
+    if batch:
+        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}',
+                          {'batch_id': batch['batch_id'], 'state': 'replied', 'at': now()})
+        chat.paused_tasks.cancel_paused_task('reply_delivered', request_id=batch['request_id'])
+
+
+def reply_delivered_since(chat, task):
+    created = datetime.fromisoformat(task['created_at'])
+    return any(row['request_id'] == task.get('request_id') and row['state'] == 'replied'
+               and datetime.fromisoformat(row['at']) >= created for row in _chat_processing(chat))
+
+
+def resume_input_is_current(chat, task):
+    request_id = task.get('request_id')
+    if not request_id:
+        return True
+    history = chat._chat_rows()
+    rows = {row['message_id']: row for row in history[chat.session_start:]
+            if row.get('role') == 'user' and row.get('request_id') == request_id}
+    if any(row.get('recalled') for row in rows.values()):
+        return False
+    processing = chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}')
+    batch = next((row.get('batch_id') for row in reversed(processing)
+                  if row.get('request_id') == request_id and row.get('state') == 'failed'), None)
+    if not batch:
+        return bool(rows) or not any(row.get('request_id') == request_id and row.get('role') == 'user'
+                                     for row in history[:chat.session_start])
+    original_ids = next((row['message_ids'] for row in processing
+                         if row.get('batch_id') == batch and row.get('message_ids')), ())
+    return bool(rows) and {key for key in original_ids if key} <= rows.keys()
+
+
+def _announce_paused_task_terminal(chat, tasks, task_id, output):
+    """Tell the user once when automatic resume ended without delivering the reply."""
+    try:
+        current = tasks.paused_task(task_id)
+    except UserError:
+        return
+    if not isinstance(current, dict) or current.get('status') not in ('exhausted', 'cancelled'):
+        return
+    if current['status'] == 'cancelled' and (current.get('cancel_reason') == 'user_stop' or chat.user_stop.is_set()):
+        return
+    prefix = '自动续跑失败' if current['status'] == 'exhausted' else '自动续跑已停止'
+    reason = str(current.get('failure_reason') or current.get('cancel_reason') or '').strip()
+    output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''),
+                      request_id=current.get('request_id') or None, is_error=True))
+
+def paused_task_due(chat, task, output, *, runner=None):
+    """Resume a paused task after cooldown recovery without replaying completed/unknown tools."""
+    tasks = getattr(chat, 'paused_tasks', None)
+    if tasks is None or not isinstance(task, dict):
+        return
+    task_id = task.get('id')
+    if chat.user_stop.is_set() or tasks.is_paused_task_cancelled(task_id):
+        tasks.cancel_paused_task('user_stop', task_id=task_id)
+        return
+    if not task.get('autonomy') and reply_delivered_since(chat, task):
+        tasks.cancel_paused_task('reply_delivered', task_id=task_id)
+        return
+    if not task.get('autonomy') and not resume_input_is_current(chat, task):
+        tasks.cancel_paused_task('input_removed', task_id=task_id)
+        return
+    extra = tasks.resume_context(task)
+    run_id = task.get('autonomy_run_id')
+    try:
+        if task.get('autonomy'):
+            if not run_id:
+                raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
+            with chat.background_turn(
+                    run_id, on_message=output, hub=runner.hub if runner else None,
+                    should_yield=runner.should_yield if runner else None):
+                pending = getattr(chat, 'pending_approvals', None)
+                grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
+                old_cap = getattr(chat, 'autonomy_run_budget', None)
+                base_cap = task.get('autonomy_base_budget')
+                try:
+                    with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
+                        chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
+                        chat.send(
+                            task.get('input_text') or task.get('goal') or 'continue',
+                            autonomy=True, persist_user=False,
+                            retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                            extra_context=extra,
+                        )
+                finally:
+                    chat.autonomy_run_budget = old_cap
+                attempts = [row for row in chat.last_tool_summaries
+                            if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
+                if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
+                    raise UserError('续跑尝试发送消息，但都没有送达。')
+        else:
+            reply = chat.send(
+                task.get('input_text') or task.get('goal') or 'continue',
+                persist_user=False, force_reply=True,
+                retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
+                extra_context=extra,
+            )
+    except (TooLong, RequestFailed, UserError) as exc:
+        # Keep the reason with the task, not in the conversation.
+        tasks.release_resuming_paused_task(task_id, failure=exc)
+        _announce_paused_task_terminal(chat, tasks, task_id, output)
+    except BaseException:
+        tasks.release_resuming_paused_task(task_id)
+        raise
+    else:
+        tasks.complete_paused_task(task_id)
+        if not task.get('autonomy'):
+            settle_chat_reply(chat, failed_chat_batch(chat, task.get('request_id')))
+            chat.emit_reply_bubbles(output, reply)
+
+
+def interrupted_wake(chat, reply, output, text, event_id):
+    if not (chat.user_stop.is_set() and not str(reply or '').strip() and not chat.reply_row_saved):
+        return False
+    entry = chat.user_notices.record_timeline(text, kind='interrupted_wake', event_id=event_id)
+    if entry:
+        publish = getattr(chat, 'publish_timeline', None)
+        if callable(publish):
+            publish(entry)
+        else:
+            output(ChatOutput(entry['content']))
+        chat.history, chat.rounds = chat.recent()
+    return True
+
+
+def claim_due_reply_later(chat):
+    saved = read_reply_later(chat)
+    current = datetime.now().astimezone()
+    wakes = []
+    for stamp in saved.get('wake_log', []):
+        try:
+            if isinstance(stamp, str) and datetime.fromisoformat(stamp).astimezone().date() == current.date():
+                wakes.append(stamp)
+        except ValueError:
+            continue
+    daily = int((chat.cfg.tools or {}).get('reply_later_daily_wakes', 20))
+    for row in saved.get('pending', []):
+        if not isinstance(row, dict) or row.get('state') != 'pending':
+            continue
+        try:
+            due = datetime.fromisoformat(row['due']).astimezone()
+        except (ValueError, TypeError, KeyError):
+            continue
+        controller = chat.autonomy_controller
+        bounds = controller._quiet_bounds(due) if controller and controller.quiet_enabled() else None
+        if bounds:
+            due = bounds[1]
+            row['due'] = due.isoformat()
+        if due > current:
+            continue
+        if len(wakes) >= daily:
+            return {'daily_cap': current.date().isoformat()}
+        row['state'] = 'claimed'
+        wakes.append(current.isoformat())
+        saved['wake_log'] = wakes[-100:]
+        chat.store.replace(f'{chat.cfg.id}/reply-later.json', saved)
+        _record_reply_later_processing(chat, row, 'pending')
+        return row
+    return None
+
+
+def _record_reply_later_processing(chat, due, state, reason=''):
+    batch_id = f'reply_later:{due.get("id")}'
+    record = {'batch_id': batch_id, 'request_id': batch_id, 'state': state, 'at': now()}
+    if reason:
+        record['reason'] = str(reason)[:500]
+    chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', record)
+    return batch_id
+
+
+def _finish_reply_later(chat, due, state, reason=''):
+    # On restart, a claimed row is reconciled from this terminal processing record.
+    batch_id = _record_reply_later_processing(chat, due, state, reason)
+    path = f'{chat.cfg.id}/reply-later.json'
+    try:
+        saved = read_reply_later(chat)
+    except UserError:
+        return batch_id
+    for row in saved.get('pending', []):
+        if isinstance(row, dict) and row.get('id') == due.get('id'):
+            row['state'] = state
+            row['finished_at'] = now()
+            if reason:
+                row['reason'] = str(reason)[:500]
+            chat.store.replace(path, saved)
+            break
+    return batch_id
+
+
+def request_reply(chat, queued, output):
+    """Handle this press once, unless the in-flight turn already delivered."""
+    if 'last_reply' in queued and latest_reply_message_id(chat) != queued['last_reply']:
+        return
+    try:
+        pending_later = chat.pending_reply_later_context(cancel=True)
+        current_request = latest_user_request(chat)
+        failed_batch = failed_chat_batch(chat, current_request)
+        checkpoint = chat.investigation.read()
+        resume = bool(current_request and checkpoint and checkpoint.get('request_id') == current_request
+                      and checkpoint.get('status') in ('active', 'interrupted'))
+        reply = chat.send(
+            identity_text('{user_name} pressed Request Reply.', chat.cfg),
+            persist_user=False, force_reply=True, allow_auto_resume=False,
+            retry_of_request_id=failed_batch.get('request_id') if failed_batch else current_request if resume else None,
+            extra_context='\n\n'.join(x for x in (
+                identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
+        chat.emit_reply_bubbles(output, reply)
+        settle_chat_reply(chat, failed_batch)
+    except (TooLong, RequestFailed, UserError) as exc:
+        output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
+
+
+def reply_later_due(chat, due, output):
+    batch_id = due.get('batch_id')
+    try:
+        later = chat.pending_reply_later_context()
+        reply = chat.send(
+            'A reply_later reminder became due.', persist_user=False, reply_later_batch=batch_id,
+            extra_context=f"Your reply_later reminder is due now. Your note: {due.get('note')}\n" + (later or ''))
+    except (TooLong, RequestFailed, UserError) as exc:
+        reply = None
+        failure = exc
+    else:
+        failure = None
+    if interrupted_wake(chat, reply, output, '系统通知：定时回复唤醒被用户打断，未发出回复。',
+                    f'interrupted:reply:{batch_id}' if batch_id else None):
+        _finish_reply_later(chat, due, 'failed', reason='用户叫停')
+        return
+    if failure:
+        request_id = _finish_reply_later(chat, due, 'failed', reason=str(failure))
+        output(ChatOutput(str(failure), request_id=request_id, is_error=True))
+    else:
+        delivered = bool(str(reply or '').strip() or chat.sent_messages)
+        silent = not delivered and getattr(chat, 'silent_chosen', False)
+        deferred = not delivered and getattr(chat, 'reply_later_called', False)
+        state = 'replied' if delivered else 'reply_later' if deferred else 'silent' if silent else 'failed'
+        reason = '定时回复没有生成消息。' if state == 'failed' else ''
+        request_id = _finish_reply_later(chat, due, state, reason)
+        if reason:
+            output(ChatOutput(reason, request_id=request_id, is_error=True))
+        elif delivered:
+            chat.emit_reply_bubbles(output, reply)

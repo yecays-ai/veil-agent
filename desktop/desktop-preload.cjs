@@ -23,7 +23,6 @@ contextBridge.exposeInMainWorld('veilDesktop', {
   resetCustomCss: () => ipcRenderer.invoke('chat:reset-custom-css'),
   openCustomCss: () => ipcRenderer.invoke('chat:open-custom-css'),
   onCustomCssChanged: callback => ipcRenderer.on('custom-css:changed', (_event, cssText) => callback(cssText)),
-  chooseFolder: () => ipcRenderer.invoke('chat:choose-folder'),
   chooseBackground: () => ipcRenderer.invoke('chat:choose-background'),
   saveBackground: dataUrl => ipcRenderer.invoke('chat:save-background', dataUrl),
   getBackground: () => ipcRenderer.invoke('chat:get-background'),

@@ -714,3 +714,39 @@ class PausedTasks:
             'prior_tools': done_text,
             'previous_failure': task.get('failure_reason') or '',
         }, ensure_ascii=False, separators=(',', ':'))
+
+
+def turn_spend_marker(chat):
+    try:
+        day, _, pending = chat.budget.totals()
+        return day + pending
+    except UserError:
+        return None
+
+def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_request_id=None, spend_before=None):
+    """Persist an interrupted task when all authorized model candidates are unavailable."""
+    tasks = getattr(chat, 'paused_tasks', None)
+    if tasks is None or not getattr(exc, 'all_candidates_unavailable', False) or chat.user_stop.is_set():
+        return None
+    # A glance is about the current moment. A delayed replay is a different action.
+    if chat.glance_mode:
+        return None
+    role = 'autonomy' if autonomy else 'peter'
+    task = chat.long_tasks.read() if autonomy else None
+    task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
+    origin_request = retry_of_request_id or request_id
+    goal = str(text or '')[:500]
+    try:
+        day, _, pending = chat.budget.totals()
+        cost = max(Decimal(0), (day + pending) - spend_before) if spend_before is not None else Decimal(0)
+    except UserError:
+        cost = Decimal(0)
+    record = tasks.save_paused_task(
+        chat, role=role, autonomy=autonomy, request_id=origin_request, goal=goal,
+        input_text=text, completed_results=list(getattr(chat, 'last_tool_summaries', None) or ()),
+        failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
+        cost_cny=format_cny(cost), task_id=task_id,
+    )
+    if not autonomy:
+        chat._capture_work_checkpoint(False)
+    return record

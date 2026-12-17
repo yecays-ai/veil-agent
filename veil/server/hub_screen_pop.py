@@ -1,7 +1,4 @@
-"""Screen-pop request and event bookkeeping shared by the Hub.
-
-Moved out of web_agent.py unchanged (ticket 181); the state it uses is created in Hub.__init__.
-"""
+"""Screen-pop request and event bookkeeping shared by the Hub."""
 import re
 import secrets
 import time
@@ -81,11 +78,8 @@ class ScreenPopMixin:
             pending = [entry for entry in self.screen_pop_requests.values()
                        if not entry['shown'] and not entry['cancelled'] and not entry['failure']]
             if pending:
-                try:
-                    from veil.windows.screen_pop import screen_state
-                    safe, _, reason = screen_state()
-                except Exception:
-                    safe, reason = False, 'locked'
+                from veil.windows.screen_pop import screen_state
+                safe, _, reason = screen_state()
                 if reason == 'locked' or not safe:
                     for entry in pending:
                         entry['failure'] = 'locked'
@@ -100,11 +94,8 @@ class ScreenPopMixin:
             if (not entry or entry['shown'] or entry['cancelled'] or entry['failure'] or
                     time.monotonic() - entry['created'] > 8.0 or self.stopping or self.stopped):
                 return None
-            try:
-                from veil.windows.screen_pop import screen_state
-                safe, fullscreen, reason = screen_state()
-            except Exception:
-                safe, fullscreen, reason = False, False, 'locked'
+            from veil.windows.screen_pop import screen_state
+            safe, fullscreen, reason = screen_state()
             if reason == 'locked' or not safe:
                 entry['failure'] = 'locked'
                 self.screen_pop_cond.notify_all()
@@ -191,6 +182,6 @@ class ScreenPopMixin:
             self.screen_pop_cond.notify_all()
         if event == 'shown':
             receipt = visible_tool_timeline([row], '')[0]
-            self.push('system', receipt['content'], time=receipt['time'], message_id=receipt['message_id'])
-            phone_push.notify(cfg, row['screen_pop_style'], store=store)
+            event_id = self.push('system', receipt['content'], time=receipt['time'], message_id=receipt['message_id'])
+            phone_push.notify(cfg, row['screen_pop_style'], store=store, view=(self, event_id))
         return True

@@ -19,10 +19,7 @@ KINDS = {'chat': ('聊天消息', '给你发了一条新消息'), 'danmaku': ('�
          'popup': ('弹窗', '给你发了一个弹窗'), 'approval': ('授权申请', '有个申请待你确认'),
          'interaction': ('互动提醒', '和你有一条新的消息互动')}
 TITLE_ONLY_KINDS = {'chat', 'danmaku'}
-FAILURES = {'http_error': 'Bark 返回 HTTP {}，未确认送达。',
-            'rejected': 'Bark 拒收，返回代码 {}。',
-            'unconfirmed': '连接中断或返回无效，无法确认 Bark 是否收到。',
-            'setup': '未发出：读取网页推送配置或启动发送失败。',
+FAILURES = {'setup': '未发出：读取网页推送配置或启动发送失败。',
             'web_rejected': '网页推送失败，未确认手机收到。'}
 
 
@@ -34,7 +31,7 @@ def _record_failure(store, character_id, kind, reason, status=None):
                 'time': now(), 'kind': kind, 'reason': reason, 'status': status,
             })
         except (OSError, UserError):
-            logging.warning('Could not record Bark notification failure')
+            logging.warning('Could not record web push notification failure')
 
 
 def failure_issues(rows, cutoff, parse_time, issue):
@@ -44,9 +41,8 @@ def failure_issues(rows, cutoff, parse_time, issue):
         if when is None or when < cutoff or not isinstance(reason, str) or reason not in FAILURES:
             continue
         label = KINDS.get(kind, ('通知', ''))[0] if isinstance(kind, str) else '通知'
-        channel = '网页' if reason in {'web_rejected', 'setup'} else 'Bark'
-        yield issue(when, 'notification', 'web_push_failed' if channel == '网页' else 'bark_push_failed',
-                    'error', f'{channel} {label}推送异常',
+        yield issue(when, 'notification', 'web_push_failed',
+                    'error', f'网页 {label}推送异常',
                     detail=FAILURES[reason].format(status if type(status) is int else '未知'),
                     extra={'module_label': '手机通知'})
 
@@ -106,10 +102,14 @@ def _binding(subscription):
 
 def record_phone_view(hub, value, after):
     binding, separator, view = value.partition(':')
+    view, _, ids = view.partition(':')
     if not separator or view not in {'chat', 'other'} or not re.fullmatch('[0-9a-f]{64}', binding):
         return
     with hub.cond:
-        hub.phone_view = (binding, view == 'chat', min(after, hub.last_event_id), time.monotonic())
+        limit = min(after, hub.last_event_id)
+        rendered = {int(item) for item in ids.split(',')[:32]
+                    if re.fullmatch('[0-9]{1,16}', item) and int(item) <= limit}
+        hub.phone_view = (binding, view == 'chat', rendered, time.monotonic())
         hub.cond.notify_all()
 
 
@@ -117,11 +117,11 @@ def _phone_saw_message(hub, event_id, binding):
     # The app may still be opening or catching up. Only a fresh receipt for this event
     # can suppress its push; a foreground flag on its own never does.
     def decision():
-        seen, visible, after, stamp = getattr(hub, 'phone_view', (None, False, 0, 0))
+        seen, visible, rendered, stamp = getattr(hub, 'phone_view', (None, False, 0, 0))
         if seen == binding and time.monotonic() - stamp < 2:
             if not visible:
                 return False
-            if after >= event_id:
+            if event_id in rendered:
                 return True
         return None
 
@@ -135,16 +135,6 @@ def web_push_settings(root, character, body=None):
 
     path = _web_state_path(root, character)
     with exclusive_file_lock(path.with_suffix('.lock')):
-        if body == {'test': True}:
-            state = _web_state(path)
-            if not state or not state.get('subscription'):
-                return 409, {'error': '请先开启网页通知。'}
-            status = _send_checked(path, state, 'test', '测试通知')
-            if status in (404, 410):
-                return 410, {'error': '通知订阅已失效，请重新开启。'}
-            if not 200 <= status < 300:
-                return 502, {'error': '苹果未接受这条测试通知。'}
-            return 200, {'ok': True}
         if body is not None and (not isinstance(body, dict) or set(body) != {'subscription'}):
             raise ValueError
         subscription = None
@@ -176,7 +166,7 @@ def _send_web(state, kind, title, approval=None, body=None):
         with NoRedirect() as session:
             response = webpush(subscription_info=subscription, vapid_private_key=vapid,
                 vapid_claims={'sub': 'https://github.com/yecays-ai/veil-agent'},
-                data=json.dumps({'kind': kind, 'title': title, 'body': '网页通知测试到了。' if kind == 'test' else (
+                data=json.dumps({'kind': kind, 'title': title, 'body': (
                                      str(body)[:160] if isinstance(body, str) and body.strip() else
                                      '' if kind in TITLE_ONLY_KINDS else KINDS[kind][1]),
                                  **({'approval': approval} if approval else {})}, ensure_ascii=False),

@@ -13,12 +13,7 @@
   let memoryAddonMounted = false;
   let lastReq = (url, opt) => fetch(url, opt);
 
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
+  const el = veilElement;
 
   function pill(text, tone = '') {
     return el('span', tone ? `veil-pill ${tone}` : 'veil-pill', text);
@@ -148,37 +143,16 @@
     return wrap;
   }
 
+  function downloadMarkdown(text, filename) {
+    const link = el('a');
+    link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   function openBrainModal(title, subtitle, buildContent) {
-    const existing = document.getElementById('veil-brain-modal');
-    if (existing) existing.remove();
-
-    const backdrop = el('div', 'veil-modal-backdrop');
-    backdrop.id = 'veil-brain-modal';
-    const card = el('div', 'veil-modal-card wide');
-    card.setAttribute('role', 'dialog');
-    card.setAttribute('aria-modal', 'true');
-
-    const head = el('div', 'veil-modal-head');
-    const titleBox = el('div');
-    titleBox.append(el('h3', '', title));
-    if (subtitle) titleBox.append(el('small', 'muted', subtitle));
-    const closeBtn = btn('关闭', 'sm');
-    const closeModal = () => {
-      backdrop.remove();
-      document.removeEventListener('keydown', onKey);
-    };
-    const onKey = e => { if (e.key === 'Escape') closeModal(); };
-    closeBtn.addEventListener('click', closeModal);
-    backdrop.addEventListener('click', e => { if (e.target === backdrop) closeModal(); });
-    document.addEventListener('keydown', onKey);
-
-    head.append(titleBox, closeBtn);
-    const body = el('div', 'stack-sm');
-    buildContent(body, closeModal);
-    card.append(head, body);
-    backdrop.append(card);
-    document.body.append(backdrop);
-    return closeModal;
+    return openWorkspaceModal(title, buildContent, subtitle);
   }
 
   function renderEmptyState(title, subtitle) {
@@ -190,154 +164,7 @@
   // =========================================================================
   // 1. P4 Memory Overview (brain-home)
   // =========================================================================
-  async function renderBrainHome(host, req) {
-    host.replaceChildren(el('p', '', '正在汇总 VEIL Brain 记忆监控数据…'));
-    const [{ ok, data }, { ok: gOk, data: gData }] = await Promise.all([
-      reqJson(req, '/api/brain/overview'),
-      reqJson(req, '/api/brain/growth?range=7d'),
-    ]);
-    if (!ok || !data || !data.counts) {
-      host.replaceChildren(renderEmptyState('暂时无法读取记忆监控数据', '请确认当前角色目录与后端服务正常。'));
-      return;
-    }
-
-    const c = data.counts;
-    const hSum = data.health_summary;
-    healthWarnFlag = Boolean(hSum && (hSum.warn_count || hSum.error_count));
-
-    const lastGrowthUpdate = gData?.summary?.last_updated_at;
-    // 1. Top KPI row
-    const kpiGrid = el('div', 'kpi-grid');
-    const kpiDefs = [
-      { label: '活跃记忆', val: c.active ?? 0, sub: `置顶 ${c.pinned ?? 0} · 归档 ${c.archived ?? 0}`, page: 'memory' },
-      { label: '共同经历', val: c.events_total ?? 0, sub: `待重整 ${c.events_pending_story ?? 0} · 待复核 ${c.events_pending_review ?? 0}`, page: 'memory' },
-      { label: '本周新增', val: `+${c.week_added ?? 0}`, sub: `待补向量 ${c.pending_vector ?? 0} · 墓碑 ${c.tombstones ?? 0}` },
-      { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !gOk ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
-    ];
-    for (const k of kpiDefs) {
-      const card = el('article', 'veil-card kpi-card');
-      const top = el('div', 'kpi-top');
-      top.append(el('span', '', k.label), k.page ? el('span', 'kpi-arrow', '→') : el('span', '', ''));
-      card.append(top, el('div', 'kpi-val', k.val), el('div', 'kpi-sub', k.sub));
-      if (k.page) card.addEventListener('click', () => window.veilWorkspace?.go(k.page));
-      kpiGrid.append(card);
-    }
-
-    // 2. Memory layers and live controls
-    const layerCard = el('article', 'veil-card');
-    const layerHead = el('div', 'veil-card-head');
-    layerHead.append(el('h3', '', '六层记忆系统'), el('span', 'muted', '运行状态与控制'));
-    const layerGrid = el('div', 'six-layer-grid');
-    for (const layer of data.layers || []) {
-      const item = el('div', 'layer-item');
-      const top = el('div', 'layer-item-top');
-      const explainsLayer = layer.id === 'core' || layer.id === 'vector';
-      top.append(window.veilSettingTitle(layer.name, layer.id === 'vector' && layer.protected_reason));
-      if (layer.toggle_key && !layer.protected) {
-        const sw = el('button', 'workspace-switch');
-        sw.type = 'button';
-        sw.setAttribute('role', 'switch');
-        sw.setAttribute('aria-checked', String(Boolean(layer.enabled)));
-        sw.setAttribute('aria-label', `${layer.name}开关`);
-        sw.title = layer.enabled ? '点击关闭' : '点击启用';
-        sw.addEventListener('click', async () => {
-          const nextVal = !Boolean(layer.enabled);
-          sw.disabled = true;
-          const res = await reqJson(req, '/api/brain/layer-toggle', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ layer_id: layer.id, enabled: nextVal }),
-          });
-          sw.disabled = false;
-          if (!res.ok || !res.data?.ok) {
-            alert(res.data?.error || '切换失败，已恢复原状态');
-            return;
-          }
-          layer.enabled = Boolean(res.data.enabled);
-          sw.setAttribute('aria-checked', String(layer.enabled));
-          renderBrainHome(host, req);
-        });
-        top.append(sw);
-      } else {
-        top.append(pill(layer.status_text || '受保护', layer.tone || 'good'));
-      }
-      item.append(top);
-      if (layer.toggle_key && !layer.protected && layer.status_text) {
-        item.append(pill(layer.status_text, layer.tone || ''));
-      }
-      if (!explainsLayer && layer.detail) item.append(el('small', '', layer.detail));
-      if (layer.id === 'cognition' && typeof layer.budget_max === 'number') {
-        const meter = el('div', 'budget-meter');
-        const fill = el('div');
-        const pct = Math.min(100, Math.round(((layer.budget_used || 0) / Math.max(1, layer.budget_max)) * 100));
-        fill.style.width = `${pct}%`;
-        fill.style.background = pct > 90 ? 'var(--bad, #c0392b)' : 'var(--veil-accent)';
-        meter.append(fill);
-        item.append(meter);
-      }
-      layerGrid.append(item);
-    }
-    layerCard.append(layerHead, layerGrid);
-
-    // 2b. Candidate expansion control (the recall judge still makes the semantic choice).
-    if (data.recall_association && Array.isArray(data.recall_association.controls) && data.recall_association.controls.length) {
-      const assoc = data.recall_association;
-      const assocSub = el('div', 'veil-subpanel');
-      assocSub.style.marginTop = '10px';
-      const assocHead = el('div', 'veil-card-head');
-      const modeTone = assoc.effective_mode === 'disabled' ? '' : 'good';
-      const assocHeadBadges = el('div', 'inline-pills');
-      assocHeadBadges.append(pill(assoc.status_text || assoc.effective_mode, modeTone));
-      assocHead.append(
-        el('strong', '', '联想候选'),
-        assocHeadBadges,
-      );
-      const assocGrid = el('div', 'six-layer-grid');
-      assocGrid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
-      for (const ctrl of assoc.controls) {
-        const item = el('div', 'layer-item');
-        const top = el('div', 'layer-item-top');
-        top.append(window.veilSettingTitle(ctrl.name, ctrl.detail));
-        const sw = el('button', 'workspace-switch');
-        sw.type = 'button';
-        sw.setAttribute('role', 'switch');
-        sw.setAttribute('aria-checked', String(Boolean(ctrl.enabled)));
-        sw.setAttribute('aria-label', `${ctrl.name}开关`);
-        sw.title = ctrl.enabled ? '点击关闭' : '点击启用';
-        sw.addEventListener('click', async () => {
-          const nextVal = !Boolean(ctrl.enabled);
-          sw.disabled = true;
-          const res = await reqJson(req, '/api/brain/layer-toggle', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ layer_id: ctrl.id, enabled: nextVal }),
-          });
-          sw.disabled = false;
-          if (!res.ok || !res.data?.ok) {
-            alert(res.data?.error || '切换失败，已恢复原状态');
-            return;
-          }
-          ctrl.enabled = Boolean(res.data.enabled);
-          sw.setAttribute('aria-checked', String(ctrl.enabled));
-          renderBrainHome(host, req);
-        });
-        top.append(sw);
-        item.append(top);
-        if (ctrl.status_text) {
-          item.append(pill(ctrl.status_text, ctrl.tone || ''));
-        }
-        assocGrid.append(item);
-      }
-      assocSub.append(assocHead, assocGrid);
-      layerCard.append(assocSub);
-    }
-
-    if (data.consolidation?.available) {
-      layerCard.append(buildConsolidationPanel(req, data.consolidation, () => renderBrainHome(host, req)));
-    } else if (data.consolidation?.error) {
-      layerCard.append(el('small', 'muted', data.consolidation.error));
-    }
-
+  function growthPanel(req, initial) {
     // 3. Memory Growth Analysis & One-Click Report
     const chartCard = el('article', 'veil-card');
     const chartHead = el('div', 'veil-card-head');
@@ -350,7 +177,7 @@
       { key: 'custom', label: '自定义' },
     ];
     let currentView = 'added_updated';
-    let currentGrowth = gOk ? gData : null;
+    let currentGrowth = initial;
     let selectedChartDate = '';
 
     const customWrap = el('div', 'inline-controls');
@@ -726,11 +553,7 @@
       lastReportMarkdown = res.data.markdown;
       previewReportBtn.hidden = false;
       if (download) {
-        const blob = new Blob([res.data.markdown], { type: 'text/markdown;charset=utf-8' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = `veil-brain-growth-${s.from_date || 'report'}.md`;
-        a.click();
+        downloadMarkdown(res.data.markdown, 'veil-brain-growth-' + (s.from_date || 'report') + '.md');
         reportStatus.textContent = '已导出报告';
       } else {
         const copied = await copyText(res.data.markdown);
@@ -760,6 +583,11 @@
     drawGrowthChart();
     chartCard.append(chartHead, customWrap, viewSeg, legendBox, chartFrame, dayDrillBox, reportBar);
 
+    return chartCard;
+  }
+
+  function healthAndActivity(req, data) {
+    const hSum = data.health_summary;
     // 4. Health Check Summary + On-Demand Modal Inspector (keeps overview compact)
     const healthCard = el('article', 'veil-card');
     const healthHead = el('div', 'veil-card-head');
@@ -845,6 +673,144 @@
       actCard.append(list);
     }
 
+    return [healthCard, actCard];
+  }
+
+  function memoryLayers(data, req, reload) {
+    function layerSwitch(layer) {
+      const sw = el('button', 'workspace-switch');
+      sw.type = 'button';
+      sw.setAttribute('role', 'switch');
+      sw.setAttribute('aria-checked', String(Boolean(layer.enabled)));
+      sw.setAttribute('aria-label', `${layer.name}开关`);
+      sw.title = layer.enabled ? '点击关闭' : '点击启用';
+      sw.addEventListener('click', async () => {
+        const nextVal = !Boolean(layer.enabled);
+        sw.disabled = true;
+        const res = await reqJson(req, '/api/brain/layer-toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ layer_id: layer.id, enabled: nextVal }),
+        });
+        sw.disabled = false;
+        if (!res.ok || !res.data?.ok) {
+          window.notify(res.data?.error || '切换失败', 'error');
+          return;
+        }
+        layer.enabled = Boolean(res.data.enabled);
+        sw.setAttribute('aria-checked', String(layer.enabled));
+        reload();
+      });
+      return sw;
+    }
+    // 2. Memory layers and live controls
+    const layerCard = el('article', 'veil-card');
+    const layerHead = el('div', 'veil-card-head');
+    layerHead.append(el('h3', '', '六层记忆系统'), el('span', 'muted', '运行状态与控制'));
+    const layerGrid = el('div', 'six-layer-grid');
+    for (const layer of data.layers || []) {
+      const item = el('div', 'layer-item');
+      const top = el('div', 'layer-item-top');
+      const explainsLayer = layer.id === 'core' || layer.id === 'vector';
+      top.append(window.veilSettingTitle(layer.name, layer.id === 'vector' && layer.protected_reason));
+      if (layer.toggle_key && !layer.protected) {
+        top.append(layerSwitch(layer));
+      } else {
+        top.append(pill(layer.status_text || '受保护', layer.tone || 'good'));
+      }
+      item.append(top);
+      if (layer.toggle_key && !layer.protected && layer.status_text) {
+        item.append(pill(layer.status_text, layer.tone || ''));
+      }
+      if (!explainsLayer && layer.detail) item.append(el('small', '', layer.detail));
+      if (layer.id === 'cognition' && typeof layer.budget_max === 'number') {
+        const meter = el('div', 'budget-meter');
+        const fill = el('div');
+        const pct = Math.min(100, Math.round(((layer.budget_used || 0) / Math.max(1, layer.budget_max)) * 100));
+        fill.style.width = `${pct}%`;
+        fill.style.background = pct > 90 ? 'var(--bad, #c0392b)' : 'var(--veil-accent)';
+        meter.append(fill);
+        item.append(meter);
+      }
+      layerGrid.append(item);
+    }
+    layerCard.append(layerHead, layerGrid);
+
+    // 2b. Candidate expansion control (the recall judge still makes the semantic choice).
+    if (data.recall_association && Array.isArray(data.recall_association.controls) && data.recall_association.controls.length) {
+      const assoc = data.recall_association;
+      const assocSub = el('div', 'veil-subpanel');
+      assocSub.style.marginTop = '10px';
+      const assocHead = el('div', 'veil-card-head');
+      const modeTone = assoc.effective_mode === 'disabled' ? '' : 'good';
+      const assocHeadBadges = el('div', 'inline-pills');
+      assocHeadBadges.append(pill(assoc.status_text || assoc.effective_mode, modeTone));
+      assocHead.append(
+        el('strong', '', '联想候选'),
+        assocHeadBadges,
+      );
+      const assocGrid = el('div', 'six-layer-grid');
+      assocGrid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(240px, 1fr))';
+      for (const ctrl of assoc.controls) {
+        const item = el('div', 'layer-item');
+        const top = el('div', 'layer-item-top');
+        top.append(window.veilSettingTitle(ctrl.name, ctrl.detail));
+        top.append(layerSwitch(ctrl));
+        item.append(top);
+        if (ctrl.status_text) {
+          item.append(pill(ctrl.status_text, ctrl.tone || ''));
+        }
+        assocGrid.append(item);
+      }
+      assocSub.append(assocHead, assocGrid);
+      layerCard.append(assocSub);
+    }
+
+    if (data.consolidation?.available) {
+      layerCard.append(buildConsolidationPanel(req, data.consolidation, reload));
+    } else if (data.consolidation?.error) {
+      layerCard.append(el('small', 'muted', data.consolidation.error));
+    }
+
+    return layerCard;
+  }
+
+  async function renderBrainHome(host, req) {
+    host.replaceChildren(el('p', '', '正在汇总 VEIL Brain 记忆监控数据…'));
+    const [{ ok, data }, { ok: gOk, data: gData }] = await Promise.all([
+      reqJson(req, '/api/brain/overview'),
+      reqJson(req, '/api/brain/growth?range=7d'),
+    ]);
+    if (!ok || !data || !data.counts) {
+      host.replaceChildren(renderEmptyState('暂时无法读取记忆监控数据', '请确认当前角色目录与后端服务正常。'));
+      return;
+    }
+
+    const c = data.counts;
+    const hSum = data.health_summary;
+    healthWarnFlag = Boolean(hSum && (hSum.warn_count || hSum.error_count));
+
+    const lastGrowthUpdate = gData?.summary?.last_updated_at;
+    // 1. Top KPI row
+    const kpiGrid = el('div', 'kpi-grid');
+    const kpiDefs = [
+      { label: '活跃记忆', val: c.active ?? 0, sub: `置顶 ${c.pinned ?? 0} · 归档 ${c.archived ?? 0}`, page: 'memory' },
+      { label: '共同经历', val: c.events_total ?? 0, sub: `待重整 ${c.events_pending_story ?? 0} · 待复核 ${c.events_pending_review ?? 0}`, page: 'memory' },
+      { label: '本周新增', val: `+${c.week_added ?? 0}`, sub: `待补向量 ${c.pending_vector ?? 0} · 墓碑 ${c.tombstones ?? 0}` },
+      { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !gOk ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
+    ];
+    for (const k of kpiDefs) {
+      const card = el('article', 'veil-card kpi-card');
+      const top = el('div', 'kpi-top');
+      top.append(el('span', '', k.label), k.page ? el('span', 'kpi-arrow', '→') : el('span', '', ''));
+      card.append(top, el('div', 'kpi-val', k.val), el('div', 'kpi-sub', k.sub));
+      if (k.page) card.addEventListener('click', () => window.veilWorkspace?.go(k.page));
+      kpiGrid.append(card);
+    }
+
+    const layerCard = memoryLayers(data, req, () => renderBrainHome(host, req));
+    const chartCard = growthPanel(req, gOk ? gData : null);
+    const [healthCard, actCard] = healthAndActivity(req, data);
     const bentoSplit = el('div', 'brain-home-bento');
     const bentoSide = el('div', 'brain-home-bento-side');
     bentoSide.append(healthCard, actCard);
@@ -858,7 +824,267 @@
   // =========================================================================
   // 2. P4 Memory Library Add-on inside #memory-view (full search, diff, lock)
   // =========================================================================
-  function mountMemoryLibraryAddon(req) {
+  function renderMemoryDetail(item, {readerPane, state, drafts, loadLibrary, refreshMemory, openDetail}) {
+    const badgeRow = el('div', 'index-tags');
+    badgeRow.append(pill(labelMemoryType(item.kind), 'rose'), pill(item.bucket === 'archive' ? '已归档' : (item.bucket === 'core' ? '核心' : '动态')));
+    if (item.pinned) badgeRow.append(pill('置顶', 'gold'));
+    if (item.locked) badgeRow.append(pill('锁定', 'warn'));
+    if (item.archived) badgeRow.append(pill('已归档'));
+    if (item.vector_state && item.vector_state !== 'ready') badgeRow.append(pill('待补索引', 'warn'));
+
+    const title = el('h3', 'reader-title', item.title);
+    const meta = el('div', 'reader-meta-grid');
+    meta.append(
+      el('span', '', `编号: ${item.memory_id}`),
+      el('span', '', `重要度: ${item.importance ?? '—'} / 10`),
+      el('span', '', `更新: ${formatTime(item.updated_at)}`),
+      el('span', '', `召回: ${item.recalled ?? 0} 次`),
+      el('span', '', `版本: ${item.version_count ?? 0}`),
+      el('span', '', `校验: ${shortSha(item.sha256)}`),
+    );
+
+    readerPane.append(badgeRow, title, meta);
+    if (item.why) readerPane.append(el('div', 'reader-why', `为什么记住：${item.why}`));
+
+    // Keep the server text and the unsaved draft separate: after a 409 the user must be able
+    // to compare them and decide, never have the draft silently replaced or auto-retried.
+    const serverBody = item.body_exact ?? item.body ?? '';
+    if (item.delete_pending || (!item.archived && !['dynamic', 'permanent'].includes(item.bucket))) {
+      readerPane.append(el('p', 'muted', item.delete_pending ? '等待删除审批，暂不可编辑。' : '这条记忆仅供查看。'),
+                        el('div', 'reader-prose', serverBody));
+      return;
+    }
+    const draft = drafts.get(item.memory_id);
+    const bodyEditor = document.createElement('textarea');
+    bodyEditor.rows = 8;
+    bodyEditor.style.width = '100%';
+    const titleEditor = el('input', 'veil-input');
+    const whyEditor = el('textarea', 'veil-input');
+    titleEditor.value = item.title ?? '';
+    whyEditor.value = item.why ?? '';
+    bodyEditor.value = serverBody;
+    titleEditor.setAttribute('aria-label', '记忆标题');
+    whyEditor.setAttribute('aria-label', '为什么记住');
+    bodyEditor.setAttribute('aria-label', '记忆正文');
+    const fields = { title: titleEditor, why_remembered: whyEditor, content: bodyEditor };
+    const original = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value]));
+    for (const [key, field] of Object.entries(fields)) {
+      field.value = draft?.[key] ?? original[key];
+      field.addEventListener('input', () => {
+        const edited = { ...drafts.get(item.memory_id) };
+        if (field.value === original[key]) delete edited[key];
+        else edited[key] = field.value;
+        if (Object.keys(edited).length) drafts.set(item.memory_id, edited);
+        else drafts.delete(item.memory_id);
+      });
+    }
+
+    const actionStatus = el('p', '', '');
+    const draftArea = el('div', '');
+    if (draft !== undefined) {
+      const box = el('div', 'veil-subpanel');
+      box.append(el('p', '', '你有未保存的草稿（基于旧版本）。服务器上的最新版本如下，核对后再决定保存或丢弃。'));
+      box.append(el('pre', 'diff-box', serverBody || '（服务器版本为空）'));
+      const discard = btn('丢弃我的草稿，改用服务器版本', 'sm');
+      discard.addEventListener('click', () => {
+        drafts.delete(item.memory_id);
+        openDetail(item);
+      });
+      box.append(discard);
+      draftArea.append(box);
+    }
+    const actions = el('div', 'workspace-links');
+    const saveBtn = btn('保存修改', 'sm primary');
+    const verBtn = btn('查看历史版本', 'sm');
+    const archBtn = btn(item.archived ? '恢复到活跃记忆' : '移入归档', 'sm');
+    const delBtn = btn('删除', 'sm danger');
+
+    const extraArea = el('div', '');
+
+    saveBtn.addEventListener('click', async () => {
+      const submittedDraft = drafts.get(item.memory_id);
+      const changes = Object.fromEntries(Object.entries(submittedDraft || {})
+        .filter(([key, value]) => value !== original[key]));
+      if (!Object.keys(changes).length) {
+        actionStatus.textContent = '没有需要保存的修改。';
+        return;
+      }
+      saveBtn.disabled = true;
+      actionStatus.textContent = '正在校验 SHA-256 并保存…';
+      try {
+        const res = await reqJson(lastReq, '/api/memory/edit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: item.memory_id,
+            changes,
+            expected_sha256: item.edit_revision || item.sha256 || '',
+          }),
+        });
+        if (res.status === 409) {
+          actionStatus.textContent = '并发冲突 (409)：后台已更新过此记忆。你的草稿仍保留，点击“刷新全库”可对照服务器最新版本后再决定。';
+          return;
+        }
+        if (!res.ok) {
+          actionStatus.textContent = res.data?.error || '保存失败。';
+          return;
+        }
+        // If the user kept typing while the request was in flight, that newer draft is theirs.
+        if (drafts.get(item.memory_id) === submittedDraft) drafts.delete(item.memory_id);
+        actionStatus.textContent = '保存成功！';
+        await loadLibrary(undefined, state.selectedId === item.memory_id);
+      } catch (err) {
+        actionStatus.textContent = err?.message || '保存失败，草稿仍保留。';
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    verBtn.addEventListener('click', async () => {
+      verBtn.disabled = true;
+      try {
+        const res = await reqJson(lastReq, '/api/memory/versions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.memory_id }),
+        });
+        extraArea.replaceChildren();
+        if (!res.ok) {
+          extraArea.append(el('p', '', res.data?.error || '版本读取失败。'));
+          return;
+        }
+        const versions = res.data?.versions || [];
+        if (!versions.length) {
+          extraArea.append(el('p', '', '暂无历史版本快照。'));
+          return;
+        }
+        for (const v of versions) {
+          const entry = el('div', 'flat-entry');
+          entry.append(el('strong', '', `${formatTime(v.time)} · ${v.reason || '编辑'}`));
+          if (v.diff) entry.append(buildReadableDiffNode(v.diff, v.body, serverBody));
+          const restore = btn('恢复成这个版本', 'sm');
+          restore.addEventListener('click', async () => {
+            restore.disabled = true;
+            const result = await reqJson(lastReq, '/api/memory/restore-version', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: item.memory_id, index: v.index,
+                                     expected_sha256: item.edit_revision || item.sha256 || '' }),
+            });
+            restore.disabled = false;
+            if (result.ok) await refreshMemory(item.memory_id);
+            else actionStatus.textContent = result.data?.error || '恢复失败，请稍后重试。';
+          });
+          entry.append(restore);
+          entry.append(el('div', 'reader-prose', v.body || ''));
+          extraArea.append(entry);
+        }
+      } catch (err) {
+        extraArea.replaceChildren(el('p', '', err?.message || '版本读取失败。'));
+      } finally {
+        verBtn.disabled = false;
+      }
+    });
+
+    archBtn.addEventListener('click', async () => {
+      archBtn.disabled = true;
+      try {
+        const res = await reqJson(lastReq, item.archived ? '/api/memory/unarchive' : '/api/memory/archive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.memory_id }),
+        });
+        if (!res.ok) {
+          actionStatus.textContent = res.data?.error || '归档状态切换失败。';
+          return;
+        }
+        actionStatus.textContent = res.data?.message || '';
+        await loadLibrary(undefined, state.selectedId === item.memory_id);
+      } catch (err) {
+        actionStatus.textContent = err?.message || '归档状态切换失败。';
+      } finally {
+        archBtn.disabled = false;
+      }
+    });
+
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`确定要删除记忆「${item.title}」吗？（删除前会自动保留版本备份）`)) return;
+      const res = await reqJson(lastReq, '/api/memory/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.memory_id }),
+      });
+      if (res.ok) {
+        if (state.selectedId === item.memory_id) {
+          state.detailSeq += 1;
+          state.explicit = false;
+          state.selectedId = null;
+          readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已删除。'));
+        }
+        await loadLibrary();
+      } else {
+        actionStatus.textContent = res.data?.error || '删除失败或已被保护。';
+      }
+    });
+
+    actions.append(saveBtn, verBtn, archBtn, delBtn);
+    const lockBtn = btn(item.locked ? '解锁' : '锁定（他不能改）', 'sm');
+    lockBtn.addEventListener('click', async () => {
+      lockBtn.disabled = true;
+      const result = await reqJson(lastReq, '/api/memory/lock', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.memory_id, locked: !item.locked }),
+      });
+      lockBtn.disabled = false;
+      if (result.ok) await refreshMemory(item.memory_id);
+      else actionStatus.textContent = result.data?.error || '锁定状态未保存，请重试。';
+    });
+    actions.append(lockBtn);
+    if (item.peter_after_lan) {
+      const seenBtn = btn('他又改了你改过的内容 · 知道了', 'sm');
+      seenBtn.addEventListener('click', async () => {
+        const result = await reqJson(lastReq, '/api/memory/seen', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: item.memory_id }),
+        });
+        if (result.ok) await refreshMemory(item.memory_id);
+        else actionStatus.textContent = result.data?.error || '确认未保存，请重试。';
+      });
+      actions.append(seenBtn);
+    }
+
+
+    if (item.event?.event_id) {
+      const evJump = btn(`关联事件：${item.event.title}`, 'sm');
+      evJump.addEventListener('click', () => window.veilWorkspace?.openEvent(item.event.event_id));
+      actions.append(evJump);
+    }
+
+    const raw = el('details', 'tech-evidence');
+    const rawText = el('pre', 'reader-prose');
+    rawText.style.whiteSpace = 'pre-wrap';
+    rawText.style.overflowWrap = 'anywhere';
+    raw.append(el('summary', '', '原始文件'), rawText);
+    raw.addEventListener('toggle', async () => {
+      if (!raw.open || rawText.dataset.loaded) return;
+      rawText.textContent = '正在读取…';
+      try {
+        rawText.textContent = await window.veilReadMemory(item.memory_id);
+        rawText.dataset.loaded = 'true';
+      } catch (error) {
+        rawText.textContent = error.message || '读取失败，请重试。';
+      }
+    });
+    const editFields = el('div', 'stack-sm');
+    for (const [label, input] of [['标题', titleEditor], ['为什么记住', whyEditor], ['正文', bodyEditor]]) {
+      const field = el('label', 'stack-sm');
+      input.style.width = '100%';
+      field.append(el('span', 'muted', label), input);
+      editFields.append(field);
+    }
+    readerPane.append(editFields, draftArea, actions, actionStatus, extraArea, raw);
+  }
+
+  function mountMemoryLibraryAddon(req, load = true) {
     lastReq = req || lastReq;
     const view = document.getElementById('memory-view');
     if (!view || memoryAddonMounted) return;
@@ -921,263 +1147,7 @@
       }
       readerPane.replaceChildren();
 
-      const badgeRow = el('div', 'index-tags');
-      badgeRow.append(pill(labelMemoryType(item.kind), 'rose'), pill(item.bucket === 'archive' ? '已归档' : (item.bucket === 'core' ? '核心' : '动态')));
-      if (item.pinned) badgeRow.append(pill('置顶', 'gold'));
-      if (item.locked) badgeRow.append(pill('锁定', 'warn'));
-      if (item.archived) badgeRow.append(pill('已归档'));
-      if (item.vector_state && item.vector_state !== 'ready') badgeRow.append(pill('待补索引', 'warn'));
-
-      const title = el('h3', 'reader-title', item.title);
-      const meta = el('div', 'reader-meta-grid');
-      meta.append(
-        el('span', '', `编号: ${item.memory_id}`),
-        el('span', '', `重要度: ${item.importance ?? '—'} / 10`),
-        el('span', '', `更新: ${formatTime(item.updated_at)}`),
-        el('span', '', `召回: ${item.recalled ?? 0} 次`),
-        el('span', '', `版本: ${item.version_count ?? 0}`),
-        el('span', '', `校验: ${shortSha(item.sha256)}`),
-      );
-
-      readerPane.append(badgeRow, title, meta);
-      if (item.why) readerPane.append(el('div', 'reader-why', `为什么记住：${item.why}`));
-
-      // Keep the server text and the unsaved draft separate: after a 409 the user must be able
-      // to compare them and decide, never have the draft silently replaced or auto-retried.
-      const serverBody = item.body_exact ?? item.body ?? '';
-      if (item.delete_pending || (!item.archived && !['dynamic', 'permanent'].includes(item.bucket))) {
-        readerPane.append(el('p', 'muted', item.delete_pending ? '等待删除审批，暂不可编辑。' : '这条记忆仅供查看。'),
-                          el('div', 'reader-prose', serverBody));
-        return;
-      }
-      const draft = drafts.get(item.memory_id);
-      const bodyEditor = document.createElement('textarea');
-      bodyEditor.rows = 8;
-      bodyEditor.style.width = '100%';
-      const titleEditor = el('input', 'veil-input');
-      const whyEditor = el('textarea', 'veil-input');
-      titleEditor.value = item.title ?? '';
-      whyEditor.value = item.why ?? '';
-      bodyEditor.value = serverBody;
-      titleEditor.setAttribute('aria-label', '记忆标题');
-      whyEditor.setAttribute('aria-label', '为什么记住');
-      bodyEditor.setAttribute('aria-label', '记忆正文');
-      const fields = { title: titleEditor, why_remembered: whyEditor, content: bodyEditor };
-      const original = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.value]));
-      for (const [key, field] of Object.entries(fields)) {
-        field.value = draft?.[key] ?? original[key];
-        field.addEventListener('input', () => {
-          const edited = { ...drafts.get(item.memory_id) };
-          if (field.value === original[key]) delete edited[key];
-          else edited[key] = field.value;
-          if (Object.keys(edited).length) drafts.set(item.memory_id, edited);
-          else drafts.delete(item.memory_id);
-        });
-      }
-
-      const actionStatus = el('p', '', '');
-      const draftArea = el('div', '');
-      if (draft !== undefined) {
-        const box = el('div', 'veil-subpanel');
-        box.append(el('p', '', '你有未保存的草稿（基于旧版本）。服务器上的最新版本如下，核对后再决定保存或丢弃。'));
-        box.append(el('pre', 'diff-box', serverBody || '（服务器版本为空）'));
-        const discard = btn('丢弃我的草稿，改用服务器版本', 'sm');
-        discard.addEventListener('click', () => {
-          drafts.delete(item.memory_id);
-          openDetail(item);
-        });
-        box.append(discard);
-        draftArea.append(box);
-      }
-      const actions = el('div', 'workspace-links');
-      const saveBtn = btn('保存修改', 'sm primary');
-      const verBtn = btn('查看历史版本', 'sm');
-      const archBtn = btn(item.archived ? '恢复到活跃记忆' : '移入归档', 'sm');
-      const delBtn = btn('删除', 'sm danger');
-
-      const extraArea = el('div', '');
-
-      saveBtn.addEventListener('click', async () => {
-        const submittedDraft = drafts.get(item.memory_id);
-        const changes = Object.fromEntries(Object.entries(submittedDraft || {})
-          .filter(([key, value]) => value !== original[key]));
-        if (!Object.keys(changes).length) {
-          actionStatus.textContent = '没有需要保存的修改。';
-          return;
-        }
-        saveBtn.disabled = true;
-        actionStatus.textContent = '正在校验 SHA-256 并保存…';
-        try {
-          const res = await reqJson(lastReq, '/api/memory/edit', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: item.memory_id,
-              changes,
-              expected_sha256: item.edit_revision || item.sha256 || '',
-            }),
-          });
-          if (res.status === 409) {
-            actionStatus.textContent = '并发冲突 (409)：后台已更新过此记忆。你的草稿仍保留，点击“刷新全库”可对照服务器最新版本后再决定。';
-            return;
-          }
-          if (!res.ok) {
-            actionStatus.textContent = res.data?.error || '保存失败。';
-            return;
-          }
-          // If the user kept typing while the request was in flight, that newer draft is theirs.
-          if (drafts.get(item.memory_id) === submittedDraft) drafts.delete(item.memory_id);
-          actionStatus.textContent = '保存成功！';
-          await loadLibrary(undefined, state.selectedId === item.memory_id);
-        } catch (err) {
-          actionStatus.textContent = err?.message || '保存失败，草稿仍保留。';
-        } finally {
-          saveBtn.disabled = false;
-        }
-      });
-
-      verBtn.addEventListener('click', async () => {
-        verBtn.disabled = true;
-        try {
-          const res = await reqJson(lastReq, '/api/memory/versions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: item.memory_id }),
-          });
-          extraArea.replaceChildren();
-          if (!res.ok) {
-            extraArea.append(el('p', '', res.data?.error || '版本读取失败。'));
-            return;
-          }
-          const versions = res.data?.versions || [];
-          if (!versions.length) {
-            extraArea.append(el('p', '', '暂无历史版本快照。'));
-            return;
-          }
-          for (const v of versions) {
-            const entry = el('div', 'flat-entry');
-            entry.append(el('strong', '', `${formatTime(v.time)} · ${v.reason || '编辑'}`));
-            if (v.diff) entry.append(buildReadableDiffNode(v.diff, v.body, serverBody));
-            const restore = btn('恢复成这个版本', 'sm');
-            restore.addEventListener('click', async () => {
-              restore.disabled = true;
-              const result = await reqJson(lastReq, '/api/memory/restore-version', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: item.memory_id, index: v.index,
-                                       expected_sha256: item.edit_revision || item.sha256 || '' }),
-              });
-              restore.disabled = false;
-              if (result.ok) await refreshMemory(item.memory_id);
-              else actionStatus.textContent = result.data?.error || '恢复失败，请稍后重试。';
-            });
-            entry.append(restore);
-            entry.append(el('div', 'reader-prose', v.body || ''));
-            extraArea.append(entry);
-          }
-        } catch (err) {
-          extraArea.replaceChildren(el('p', '', err?.message || '版本读取失败。'));
-        } finally {
-          verBtn.disabled = false;
-        }
-      });
-
-      archBtn.addEventListener('click', async () => {
-        archBtn.disabled = true;
-        try {
-          const res = await reqJson(lastReq, item.archived ? '/api/memory/unarchive' : '/api/memory/archive', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: item.memory_id }),
-          });
-          if (!res.ok) {
-            actionStatus.textContent = res.data?.error || '归档状态切换失败。';
-            return;
-          }
-          actionStatus.textContent = res.data?.message || '';
-          await loadLibrary(undefined, state.selectedId === item.memory_id);
-        } catch (err) {
-          actionStatus.textContent = err?.message || '归档状态切换失败。';
-        } finally {
-          archBtn.disabled = false;
-        }
-      });
-
-      delBtn.addEventListener('click', async () => {
-        if (!window.confirm(`确定要删除记忆「${item.title}」吗？（删除前会自动保留版本备份）`)) return;
-        const res = await reqJson(lastReq, '/api/memory/delete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.memory_id }),
-        });
-        if (res.ok) {
-          if (state.selectedId === item.memory_id) {
-            state.detailSeq += 1;
-            state.explicit = false;
-            state.selectedId = null;
-            readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已删除。'));
-          }
-          await loadLibrary();
-        } else {
-          actionStatus.textContent = res.data?.error || '删除失败或已被保护。';
-        }
-      });
-
-      actions.append(saveBtn, verBtn, archBtn, delBtn);
-      const lockBtn = btn(item.locked ? '解锁' : '锁定（他不能改）', 'sm');
-      lockBtn.addEventListener('click', async () => {
-        lockBtn.disabled = true;
-        const result = await reqJson(lastReq, '/api/memory/lock', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.memory_id, locked: !item.locked }),
-        });
-        lockBtn.disabled = false;
-        if (result.ok) await refreshMemory(item.memory_id);
-        else actionStatus.textContent = result.data?.error || '锁定状态未保存，请重试。';
-      });
-      actions.append(lockBtn);
-      if (item.peter_after_lan) {
-        const seenBtn = btn('他又改了你改过的内容 · 知道了', 'sm');
-        seenBtn.addEventListener('click', async () => {
-          const result = await reqJson(lastReq, '/api/memory/seen', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: item.memory_id }),
-          });
-          if (result.ok) await refreshMemory(item.memory_id);
-          else actionStatus.textContent = result.data?.error || '确认未保存，请重试。';
-        });
-        actions.append(seenBtn);
-      }
-
-
-      if (item.event?.event_id) {
-        const evJump = btn(`关联事件：${item.event.title}`, 'sm');
-        evJump.addEventListener('click', () => window.veilWorkspace?.openEvent(item.event.event_id));
-        actions.append(evJump);
-      }
-
-      const raw = el('details', 'tech-evidence');
-      const rawText = el('pre', 'reader-prose');
-      rawText.style.whiteSpace = 'pre-wrap';
-      rawText.style.overflowWrap = 'anywhere';
-      raw.append(el('summary', '', '原始文件'), rawText);
-      raw.addEventListener('toggle', async () => {
-        if (!raw.open || rawText.dataset.loaded) return;
-        rawText.textContent = '正在读取…';
-        try {
-          rawText.textContent = await window.veilReadMemory(item.memory_id);
-          rawText.dataset.loaded = 'true';
-        } catch (error) {
-          rawText.textContent = error.message || '读取失败，请重试。';
-        }
-      });
-      const editFields = el('div', 'stack-sm');
-      for (const [label, input] of [['标题', titleEditor], ['为什么记住', whyEditor], ['正文', bodyEditor]]) {
-        const field = el('label', 'stack-sm');
-        input.style.width = '100%';
-        field.append(el('span', 'muted', label), input);
-        editFields.append(field);
-      }
-      readerPane.append(editFields, draftArea, actions, actionStatus, extraArea, raw);
+      renderMemoryDetail(item, {readerPane, state, drafts, loadLibrary, refreshMemory, openDetail});
     }
 
     async function refreshMemory(id) {
@@ -1281,7 +1251,7 @@
 
     addon._loadLibrary = loadLibrary;
     addon._openMemoryById = openMemoryById;
-    loadLibrary();
+    if (load) loadLibrary();
   }
 
 
@@ -1292,7 +1262,7 @@
     el, pill, btn, formatTime, renderEmptyState, reqJson, buildLineDiffNode,
   });
   const {renderRecallWorkspace, renderHealthWorkspace} = window.createVeilBrainDiagnostics({
-    el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, openBrainModal,
+    el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, openBrainModal, downloadMarkdown,
     setHealthWarning: value => { healthWarnFlag = value; },
   });
 
@@ -1301,7 +1271,7 @@
     hasHealthWarnings: () => healthWarnFlag,
     mountMemoryLibraryAddon,
     openMemory(memId) {
-      mountMemoryLibraryAddon(lastReq);
+      mountMemoryLibraryAddon(window.workspaceRequest, false);
       const addon = document.getElementById('brain-library-addon');
       addon?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       addon?._openMemoryById?.(memId);

@@ -111,7 +111,7 @@ def _boot(root: Path, *, acceptance_limits=None, bind_budget=True):
     chat = Chat(cfg, store, budget, model)
     chat.consolidation = CognitiveConsolidator(cfg, store, budget, model)
     activity = ActivityState(store.root / cfg.id / 'resident-state.json')
-    hub = Hub(cfg.name, activity, None, store.root / cfg.id / 'media',
+    hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
               data_root=store.root, config_root=root)
     hub.acceptance_limits = acceptance_limits
     hub.chat = chat

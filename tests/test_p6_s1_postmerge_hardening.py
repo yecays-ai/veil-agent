@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from veil.chat.chat_search import live_context
 from veil.brain.storage import brain_writer
 from veil.system import diagnostics
 from veil.brain.storage.brain_read import BrainRead
@@ -207,7 +208,7 @@ class ApiPassThroughTests(MemoryFixture):
         hub.chat = chat
         hub._context_log_cache = None
         hub.tool_inventory = lambda _key: []
-        view = hub.live_context([], limit=5)
+        view = live_context(hub, [], limit=5)
         self.assertEqual(view['turns'][0]['recall']['retrieval']['embedding'], 'shared')
         self.assertEqual(view['turns'][0]['recall']['degraded']['stage'], 'judge')
 

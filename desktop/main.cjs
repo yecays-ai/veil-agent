@@ -171,9 +171,7 @@ async function toggleChat() {
   if (connecting) return; connecting = true;
   try {
     let root = agentRoot();
-    const adjacent = app.isPackaged
-      ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
-      : path.resolve(__dirname, '..', 'veil-agent');
+    const adjacent = adjacentAgentRoot();
     if (!root && await validRoot(adjacent)) { root = adjacent; settings.root = root; await save().catch(() => {}); }
     if (!root) root = await selectRoot(); if (!root) return;
     agentEndpoint = await connect(root); if (quitting) return;
@@ -435,13 +433,15 @@ ipcMain.on('screen-pop:finished', event => {
       found.record.finished.has(found.item.index)) return;
   recordScreenPopFinished(found.record, found.item);
 });
+function adjacentAgentRoot() {
+  return app.isPackaged
+    ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
+    : path.resolve(__dirname, '..', 'veil-agent');
+}
 async function discoverRunningAgentForScreenPop(replace = false) {
   const previous = agentEndpoint;
   if (quitting || (previous && !replace)) return false;
-  const adjacent = app.isPackaged
-    ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
-    : path.resolve(__dirname, '..', 'veil-agent');
-  const root = agentRoot() || adjacent;
+  const root = agentRoot() || adjacentAgentRoot();
   if (!await validRoot(root)) return false;
   const endpoint = await readEndpoint(root, { requireReady: false });
   if (!endpoint || quitting || previous !== agentEndpoint || endpoint.url === previous?.url) return false;
@@ -454,7 +454,11 @@ async function pollScreenPop() {
   if (screenPopPolling || quitting) return;
   screenPopPolling = true;
   try {
-    if (!agentEndpoint) await discoverRunningAgentForScreenPop();
+    if (!agentEndpoint) {
+      if (Date.now() - lastEndpointRetry < 3000) return;
+      lastEndpointRetry = Date.now();
+      await discoverRunningAgentForScreenPop();
+    }
     if (!agentEndpoint) return;
     const result = await endpointRequest('/api/screen-pop/next');
     for (const command of Array.isArray(result.commands) ? result.commands : []) {
@@ -501,7 +505,7 @@ function allowedChatRequest(pathname, method) {
     let url;
     try { url = new URL(pathname, 'http://127.0.0.1'); } catch { return false; }
     const keys = [...url.searchParams.keys()];
-    if (url.pathname === '/api/events') return keys.length === 1 && keys[0] === 'after' && /^\d+$/.test(url.searchParams.get('after'));
+    if (url.pathname === '/api/events') return (keys.join(',') === 'after' || (keys.join(',') === 'after,compact' && url.searchParams.get('compact') === '1')) && /^\d+$/.test(url.searchParams.get('after'));
     if (url.pathname === '/api/life' || url.pathname === '/api/stickers' || url.pathname === '/api/windows-apps' || url.pathname === '/api/peter-page' || url.pathname === '/api/pending-approvals') return keys.length === 0;
     if (url.pathname === '/api/chat/together') return keys.length === 0;
     if (url.pathname === '/api/chat/search') {
@@ -596,7 +600,7 @@ function allowedChatRequest(pathname, method) {
   return method === 'POST' && ['/api/send', '/api/media', '/api/voice', '/api/voice/retry',
     '/api/approve', '/api/activity', '/api/glance', '/api/quiet-hours', '/api/exit',
     '/api/message/action', '/api/chat/translate', '/api/chat/together', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
-    '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
+    '/api/composing', '/api/request-reply', '/api/mcp', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
     '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
     '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
     '/api/voice-style', '/api/peter-page', '/api/pending-approvals', '/api/instructions'].includes(pathname);
@@ -608,8 +612,8 @@ ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
     (detachedView === 'diagnostics' && body && DIAGNOSTICS_POSTS.includes(pathname)) ||
     (detachedView === 'context' && !body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/request-snapshot'))) ||
     (detachedView === 'mcp' && ((!body && pathname?.startsWith('/api/events?')) || pathname === '/api/mcp' || (!body && pathname === '/api/mcp?retry=1'))) ||
-    (detachedView === 'memory' && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/memory/') || pathname === '/api/brain/overview' || pathname?.startsWith('/api/brain/memory-'))) ||
-      (body && (MEMORY_POSTS.includes(pathname) || pathname?.startsWith('/api/brain/memory-'))))) ||
+    (detachedView === 'memory' && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/memory/') || pathname === '/api/brain/overview')) ||
+      (body && (MEMORY_POSTS.includes(pathname))))) ||
     (detachedView === 'life' && ((!body && (pathname?.startsWith('/api/events?') || pathname === '/api/life')) || (body && pathname === '/api/life'))) ||
     (detachedView === 'more' && ((!body && (pathname?.startsWith('/api/events?') || ['/api/config/overview', '/api/budget/summary', '/api/windows-apps'].includes(pathname))) || (body && ['/api/exit', '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/windows-apps', '/api/brain/consolidation/settings'].includes(pathname)))) ||
     (detachedView === 'peter' && (pathname === '/api/peter-page' || pathname === '/api/peter-page/versions' || (!body && pathname?.startsWith('/api/events?')))) ||
@@ -751,11 +755,6 @@ ipcMain.handle('chat:save-background', async (event, dataUrl) => {
     await fs.rm(temporary, { force: true }).catch(() => {});
   }
   settings.backgroundExt = '.jpg'; await save();
-});
-ipcMain.handle('chat:choose-folder', async event => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) return null;
-  const choice = await dialog.showOpenDialog(chat, { title: ('选择 '+characterName()+' 可以改的项目文件夹'), properties: ['openDirectory'] });
-  return choice.canceled || !choice.filePaths[0] ? null : choice.filePaths[0];
 });
 ipcMain.handle('chat:get-background', async event => {
   if (!fromChatPage(event)) return null;
@@ -984,7 +983,7 @@ ipcMain.handle('view:set-pinned', (event, view, pinned) => {
   win.webContents.send('view:pinned-state', val);
   return val;
 });
-// Ticket 385: a notice about a calendar record opens it in whichever window shows the life page.
+// a notice about a calendar record opens it in whichever window shows the life page.
 ipcMain.handle('life:open-record', (event, id) => {
   if (!fromChatPage(event) || typeof id !== 'string' || !/^[\w:.-]{1,120}$/.test(id)) return false;
   const life = detachedWindows.get('life');
@@ -1028,7 +1027,6 @@ ipcMain.on('desktop:expand', event => {
   }
   settings.chatBounds = chat.getBounds(); saveSoon();
 });
-ipcMain.on('desktop:show-activity', () => { showActivity(); });
 ipcMain.on('pet:toggle', event => { if (fromPet(event)) toggleChat(); });
 ipcMain.on('pet:menu', event => { if (fromPet(event)) showMenu(); });
 ipcMain.on('pet:drag-start', event => { if (fromPet(event)) drag = { cursor: screen.getCursorScreenPoint(), bounds: pet.getBounds() }; });
@@ -1062,7 +1060,6 @@ ipcMain.on('menu:action', async (event, action, value) => {
   hideMenu();
   if (action === 'chat') toggleChat();
   else if (action === 'appearance') showAppearance();
-  else if (action === 'size' && Number.isFinite(value)) { createPet(Math.max(160, Math.min(720, Math.round(value)))); save().catch(() => {}); }
   else if (action === 'activity') showActivity();
   else if (action === 'quit-agent') {
     if (quitting) return;
@@ -1070,9 +1067,7 @@ ipcMain.on('menu:action', async (event, action, value) => {
     try {
       await flushScreenPopWindows();
       if (!agentEndpoint) {
-        const root = agentRoot() || (app.isPackaged
-          ? path.resolve(path.dirname(process.execPath), '..', '..', '..')
-          : path.resolve(__dirname, '..'));
+        const root = agentRoot() || adjacentAgentRoot();
         agentEndpoint = await readEndpoint(root);
       }
       if (agentEndpoint) await endpointRequest('/api/exit', 'POST', {});

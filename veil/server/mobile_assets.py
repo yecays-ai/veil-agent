@@ -1,6 +1,5 @@
 """The phone uses the desktop page, plus phone-only wallpaper storage."""
 import base64
-import json
 import os
 import threading
 from tempfile import NamedTemporaryFile
@@ -30,17 +29,6 @@ class MobileAssets:
                                 f'rel="apple-touch-icon" href="{icon}"')
             self._send(200, page.encode('utf-8'), 'text/html; charset=utf-8')
             return
-        if url.path == '/mobile/ui-styles.json':
-            if not self._header_guard():
-                return
-            versions = {}
-            for path in (ROOT / 'desktop').glob('*.css'):
-                try:
-                    versions[path.name] = str(path.stat().st_mtime_ns)
-                except FileNotFoundError:
-                    pass  # editor replacing a file: retry on the next check
-            self._send(200, versions)
-            return
         name = url.path.removeprefix('/mobile/')
         if name == 'assets/notification-icon':
             icon = self._mobile_icon_path()
@@ -49,7 +37,7 @@ class MobileAssets:
             except FileNotFoundError:
                 self._send(200, (ROOT / 'desktop/assets/pep.png').read_bytes(), 'image/png')
             else:
-                self._send(200, image, 'image/jpeg', {'Cache-Control': 'no-cache'})
+                self._send(200, image, 'image/jpeg')
             return
         allowed = (name == 'assets/pep.png' or
                    ('/' not in name and name.endswith(('.js', '.css'))))
@@ -88,12 +76,7 @@ class MobileAssets:
 
     def _post_mobile_image(self, path, kind, *, allow_clear):
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= 7 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError
+            body = self._read_json_body(7 * 1024 * 1024)
             if allow_clear and body == {'clear': True}:
                 with mobile_image_lock:
                     path.unlink(missing_ok=True)
@@ -150,12 +133,7 @@ class MobileAssets:
         try:
             body = None
             if post:
-                length = int(self.headers.get('Content-Length') or 0)
-                if not 0 < length <= 4096 or self.headers.get('Transfer-Encoding'):
-                    raise ValueError
-                body = json.loads(self.rfile.read(length))
-                if not isinstance(body, dict):
-                    raise ValueError
+                body = self._read_json_body(4096)
             status, result = web_push_settings(self.server.data_dir, self.server.character, body)
         except (ValueError, KeyError, TypeError):
             self._send(400, {'error': '网页通知订阅格式不正确。'})

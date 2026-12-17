@@ -17,13 +17,13 @@ from veil.core.agent_types import RequestNotSent
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat
-from veil.server.settings_notices import deliver, stop_turn
+from veil.server.settings_notices import stop_turn
 from veil.server.web_agent import Hub
 from veil.system.ledger_recovery import Store
 from veil.tools.subagents import Subagents, _build_subagent_tools
 from veil.tools.tool_access import execution_task
 from veil.tools.tools_agent import FilesystemTools
-from veil.tools.user_notices import UserNotices
+from veil.tools.user_notices import UserNotices, deliver
 
 
 def _tool_msg(calls, content=None):

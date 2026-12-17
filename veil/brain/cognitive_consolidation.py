@@ -924,7 +924,7 @@ class CognitiveConsolidator:
         def format_upstream_error(prefix, exc):
             err_type = type(exc).__name__
             try:
-                from veil.system.diagnostics import redact_text
+                from veil.brain.content_safety import redact_text
                 detail = redact_text(str(exc or '')).strip()
             except Exception:
                 detail = ''

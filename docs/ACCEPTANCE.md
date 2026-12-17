@@ -1,5 +1,153 @@
 # 当前待验收清单
 
+## P7-05 · Hub、桌面和手机：Windows 隔离复核
+
+比较基准：原审计快照为 `33967b65`；实际 P7 开工前主线为 #638 `58c5bedc`。两者之间有 #636–638，不能算作 P7 的成绩。本单父提交为已合的 #643 `f8f1fcc2`。没有重启正式服务，也没有动正式数据。这里区分程序行为、替身传输和需要设备所有者检查的项目。
+
+|原项|现在的生产入口及验法|
+|---|---|
+|H HUB-1.1–5 / V15|媒体上传暂存、索引和断电恢复在 `attachment_utils.MediaFiles`；SenseVoice 走 `voice_output.transcribe_voice`；人设文件归 `persona_versions`；工具/上下文查询归 `chat_search`；消息动作归 `chat_timeline`。Hub 继续管上传提交与聊天入队的同步、事件游标和通知，不能把事务中间的媒体算另一次发送。`test_web` 经真 HTTP 发、读、撤回文件，保留失败的语音与已提交记录。CLI 的实际 main 启动临时角色、打开 endpoint 并在退出清除：不是只构造 Hub。|
+|H HUB-2 / X G4|核心不再导入 `server.settings_notices`；定时回复在 chat/delivery，暂停任务状态在 autonomy/long_tasks，通知认领在 tools/user_notices。重复延期、损坏账本、重启认领及失败不重放由 `test_free_reply` / `test_long_tasks` 跑。|
+|H HUB-3 / X D2|本机和手机用同一 composing/消息动作校验；携带 seq 的客户端切换完才撤 typing。JSON 大小边界在读取入口执行；手机仍只暴露有限的 profile 操作，不继承整个本机白名单。CLI 无 HTTP 依赖。|
+|H HUB-4 / LEG-3|清理死参数、输入态快照旧字段及只被旧用例调用的分支。图标恢复与查询在仓内 UI 无消费者，未获仓外退役证据而保留；离线迁移和原数据恢复也不据此删除。设备锁态错误不冒充确认锁屏。|
+|H HUB-5|主聊天不忙也读取真实运行中 job/subagent 事实；界面可点停止，不建进度系统。Edge 中启动实际本地 Python 子进程，等 PID 写入并确认仍存活，点击聊天栏停止，Windows 等待句柄确认已退出、持久状态 stopped。|
+|H FE-1、FE-2.1–9、V07|照片/录音准备、图库和播放分别归现有 chat-photos/chat-voice；工具步骤、生活页、模型选择、活动视图与 MCP 设置回现有专题脚本。复用 DOM 构造、报告导出、图层开关、工作区跳转与模态行为；图片灯箱、日期/表情面板仍负责实质不同的体验。保留既有脚本顺序，不另搭框架，真实页面加载/导航/焦点与滑动覆盖其契约。|
+|H FE-3.1–9 / FE-5|缺麦克风时不触发未声明变量；初始化读取 CSS 的 text；模型标签取配置；人设/背景/用户正文字数跟输入；预算/文件容量取后端状态；Brain 六个页签含事件和健康；退出定位与启动复用同一 agent root；设置摘要随模型变更。诊断保留命令与 not_ready 阶段，不把它们画成成功。|
+|H FE-4 / V16|去死选择器和覆盖，保留手机键盘/安全区、桌面主题、贴纸和左右滑时间；不是统一硬编码颜色。亮暗两组各 15 个真实桌面视图有前后截图，另在原生 Electron 复核 4 个主题。截图能证明可渲染，不证明所有字体/设备完全像素一致。|
+|H MOB-1–4 / C D8|手机复用桌面聊天数据，不再每 5 秒扫描/请求 CSS；保留手机配对、界面白名单、有限的设置、手机头像和 Apple 推送。异常/空 SW 数据不抛；“桌面显示过”不是“手机看过”。只有绑定设备实际看到了同一 event id 才止提示，不抑制另一条；已显示弹窗/弹幕仍经通知发布并带实际 event id。应用端配对、前后台和事件去重有隔离测试；供应商和物理 iPhone 未发推送。|
+|H POLL-1–4 / X B4|后台主窗只拉轻量事件，分离页/手机隐藏暂停不必要请求；恢复按游标追回，分离页不开审批/应用读；静止快照不强制重建。动态 select 反复创建、打开、移除 20 次：共享 menu 始终一个，移除后打开数零。|
+|H LEG-1–3|去旧目录选择 IPC、失效 CSS 和假路由；不靠正则锁死排版，改验产品交互。保留 pet/menu、HTML 游戏预览、订阅管理、权限回执与现有设备差异；角色面板版本恢复走真实的 native panel，不维持假生产入口。|
+|5.3 手机说话样例|390px、430px 触屏 Edge 从聊天设置编辑并保存；视高缩为 480px 后按钮仍可见可点。重开手机，桌面 HTTP 读回，随后的一轮模型请求载荷都包含同一段新文字。不新建文件副本或另一接口；使用假模型，没有付费请求。|
+
+**同一条消息的三端轨迹。** 实际本地 Hub、手机 HTTP gateway、桌面 renderer 到实际 API 的测试 IPC 桥；另以原生 Electron 单验窗口/权限。手动触发相同 `visibilitychange`，每阶段 10 秒，表内为请求数 / 重新编码响应体字节（非 TCP 线速），不含初始加载。
+
+|表面|前台|隐藏|恢复|
+|---|---:|---:|---:|
+|desktop|18 / 8516|2 / 562|19 / 8528|
+|detached|4 / 5720|0 / 0|5 / 5997|
+|phone|18 / 8486|0 / 0|19 / 8634|
+
+各阶段 403=0。隐藏时只注入一条标识消息；三端恢复游标相同，聊天没有重发。单个测试里注入可见性，不等同于 iOS 前后台调度。
+
+### 5.5 原口径复测：不是只数被拆的文件
+
+同一份原审计扫描器对跟踪文件作 Python AST / JS 解析及分类（锁文件、第三方包、生成资源排除）。物理/有效/字节独立统计，独立归位或格式展开不算净删除。基线 byte 按检出文件换行统计，与报告记载的归档字节可略有不同。
+
+|分类|原审计 物理/有效/字节|#638（P7 开工前）|#643|本候选|
+|---|---:|---:|---:|---:|
+|生产|84122/74216/4476729|84008/74102/4471069|82186/72455/4362986|83112/73388/4341870|
+|测试|61458/53991/3388462|61467/53999/3389680|62697/55125/3462737|62168/54660/3429419|
+|工程|6720/6006/303749|6738/6024/304336|6578/5878/298660|6557/5859/297544|
+|部署|558/517/21588|558/517/21588|539/498/20607|539/498/20607|
+|提示词|191/164/28721|191/164/28721|189/162/28352|189/162/28352|
+|配置|459/337/21169|450/328/20868|441/317/19417|442/318/19559|
+
+15 个指定源文件与本单所有有效行增长的接收方。每格为物理/有效/字节；最长独立函数用 AST 范围，不把嵌套块相加。JS 匿名 IIFE 外壳不当业务函数。
+
+|文件|原审计|#638（P7 开工前）|#643|候选|候选具名函数最大跨度|
+|---|---:|---:|---:|---:|---|
+|`veil/core/veil_agent.py`|2526/2205/145055|2524/2203/145051|2437/2121/139353|2388/2081/136570|_execute_tool_call 177|
+|`veil/server/web_agent.py`|2255/2076/116312|2255/2076/116312|2239/2060/115150|1151/1046/56483|main 137|
+|`desktop/chat.js`|2145/2106/151298|2145/2106/151298|2138/2099/150664|1493/1459/80759|showEvent 125|
+|`veil/brain/cognitive_consolidation.py`|1934/1748/94094|1934/1748/94094|1704/1536/81250|1704/1536/81252|run_once 165|
+|`veil/windows/windows_interaction.py`|1871/1683/109172|1871/1683/109172|1856/1671/105535|1856/1671/105535|apply_canvas_action 119|
+|`veil/system/diagnostics.py`|1862/1581/98109|1862/1581/98109|1862/1581/98109|1844/1564/96479|module_states 249|
+|`veil/brain/memory_agent.py`|1644/1369/88543|1644/1369/88543|1509/1254/80907|1509/1254/80907|context 248|
+|`veil/brain/experience_memory.py`|1636/1469/92673|1636/1469/92673|1548/1394/86616|1548/1394/86616|_digest 192|
+|`veil/brain/event_memory.py`|1523/1351/84303|1523/1351/84303|1428/1256/78495|1428/1256/78495|record 257|
+|`veil/autonomy/autonomy.py`|1516/1367/82494|1516/1367/82494|1450/1311/79122|1450/1311/79122|run 111|
+|`desktop/workspace-shell.css`|1487/1363/52918|1487/1363/52918|1487/1363/52918|1416/1295/48953|—|
+|`desktop/workspace-brain.js`|1332/1211/61078|1332/1211/61078|1326/1205/60200|1296/1173/58151|growthPanel 421|
+|`veil/brain/brain_p4_api.py`|1303/1168/62354|1303/1168/62354|898/797/43970|898/797/43970|library 192|
+|`veil/brain/learned_context.py`|1263/1088/64783|1263/1088/64783|1210/1049/61828|1188/1031/60606|save_relationship 96|
+|`veil/brain/brain_health.py`|1237/1076/64500|1237/1076/64500|1133/981/57967|1133/981/57967|_scan_runtime_logs 209|
+|`desktop/chat-life.js`|309/297/46872|309/297/46872|309/297/46838|750/738/48680|renderLife 95|
+|`veil/chat/attachment_utils.py`|283/247/12352|283/247/12352|292/254/12795|748/676/32932|render_garden_thread_png 72|
+|`desktop/chat.css`|490/449/74040|490/449/74040|490/449/74040|789/751/70997|—|
+|`veil/chat/delivery.py`|977/894/58106|977/894/58106|914/832/52466|1195/1076/66105|_deliver_message 127|
+|`veil/chat/chat_search.py`|855/747/42016|855/747/42016|870/759/41952|1082/950/53002|search_chat 108|
+|`desktop/chat-bubbles.js`|327/317/16926|327/317/16926|327/317/16926|509/498/29878|showMessageActions 66|
+|`desktop/chat-inspection.js`|425/420/28229|425/420/28229|431/426/28420|611/599/41452|renderSnapshot 85|
+|`veil/persona/persona_versions.py`|75/60/2907|75/60/2907|75/60/2907|241/218/11530|save_peter_page 82|
+|`veil/tools/user_notices.py`|341/296/15335|341/296/15335|310/267/14347|487/425/22799|deliver 52|
+|`desktop/chat-tool-activity.js`|11/9/925|11/9/925|11/9/925|166/161/13924|updateActivityRow 39|
+|`desktop/workspace-shell.js`|394/357/16810|394/357/16810|394/357/16810|520/489/26208|bindServices 139|
+|`desktop/wallpaper-crop.js`|92/90/4410|92/90/4410|92/90/4410|217/214/12525|bindAppearance 124|
+|`veil/server/chat_timeline.py`|318/273/16154|318/273/16154|318/273/16154|434/393/22180|message_action 107|
+|`desktop/chat-model-controls.js`|117/116/4659|117/116/4659|117/116/4659|238/233/10521|bindSelectControls 120|
+|`desktop/chat-voice.js`|61/59/4712|61/59/4712|80/77/5427|185/181/11991|finishVoice 29|
+|`veil/chat/voice_output.py`|181/158/7761|181/158/7761|187/164/8107|298/263/14153|transcribe_voice 50|
+|`desktop/chat-photos.js`|230/222/10800|230/222/10800|225/217/10700|313/303/15155|refreshPhotoStack 47|
+|`veil/autonomy/long_tasks.py`|662/607/39153|662/607/39153|716/643/41139|752/674/42755|_update 77|
+|`desktop/desktop-visual-system.css`|339/332/44918|339/332/44918|339/332/44918|362/355/44612|—|
+|`desktop/desktop-redesign.css`|175/151/17914|175/151/17914|175/151/17914|194/173/16379|—|
+|`veil/brain/content_safety.py`|87/66/3677|87/66/3677|89/67/3822|113/87/5232|contains_secret 21|
+|`veil/prompts/instructions.py`|116/93/4893|116/93/4893|117/94/4918|134/108/5570|_tool_rows 40|
+|`desktop/mobile-bridge.js`|454/442/23042|454/442/23042|454/442/23042|464/452/23543|openNowhere 56|
+|`desktop/chat-interactions.js`|419/397/17577|419/397/17577|419/397/17577|424/401/17804|renderReactions 59|
+|`desktop/peter-page.js`|585/568/26321|585/568/26321|569/552/25322|573/556/25468|relationshipMeta 81|
+|`desktop/chat-archive.js`|202/190/9191|202/190/9191|202/190/9191|205/193/9313|renderKeepsakes 27|
+|`veil/tools/host_jobs.py`|322/296/15105|322/296/15105|322/296/15105|326/299/15239|_run 55|
+|`desktop/mobile-push-sw.js`|34/31/1653|34/31/1653|34/31/1653|36/33/1771|—|
+|`desktop/mobile.css`|293/285/16962|293/285/16962|293/285/16962|295/287/17139|—|
+|`veil/integrations/web_tools.py`|482/408/24635|482/408/24635|482/408/24631|484/410/24799|__init__ 60|
+|`veil/tools/subagents.py`|677/634/33727|677/634/33698|680/639/34040|682/640/33955|_run_loop 103|
+
+主要接收方：chat-life 展开旧压行，承接日历、经期、日记、便签渲染；attachment_utils 收回同一媒体索引/暂存事务；voice_output 单一转写调用；chat_search 只读工具/上下文投影；persona_versions 管人物文件与版本；delivery 管聊天投递与延后回复；long_tasks 管暂停/恢复事实；user_notices 管通知；聊天主脚本负责输入和调度而非承担磁盘存储。没有为了好看将计数阈值调高。
+
+**依赖复核。** 以下为静态可解析 Python 导入的强连通组件，包含函数体内导入、不等于启动时递归。
+
+- 原审计：content_safety / event_memory / event_story / experience_memory / learned_context / learned_evidence / memory_agent / profile_maintenance / brain_retrieval / recall_judge / recent_experiences / relationship_base / brain_authority / chat_search / delivery / history_compaction / interactions / mcp_turn / request_context / stickers / budget / character_config / browser_tools / github_readonly / mcp_local / mcp_services / web_tools / xiaohongshu_tools / life_records / life_state / virtual_cards / approvals / tool_failures / tools_agent / desktop_icons / windows_interaction；brain_p4_api / cognitive_consolidation / config_registry / diagnostics；autonomy / wake_context。
+
+- #638（P7 开工前）：content_safety / event_memory / event_story / experience_memory / learned_context / learned_evidence / memory_agent / profile_maintenance / brain_retrieval / recall_judge / recent_experiences / relationship_base / brain_authority / chat_search / delivery / history_compaction / interactions / mcp_turn / request_context / stickers / budget / character_config / browser_tools / github_readonly / mcp_local / mcp_services / web_tools / xiaohongshu_tools / life_records / life_state / virtual_cards / approvals / host_execution / host_files / tool_failures / tools_agent / desktop_icons / windows_interaction；brain_p4_api / cognitive_consolidation / config_registry / diagnostics；autonomy / wake_context。
+
+- #643：learned_context / learned_evidence / profile_maintenance / recent_experiences / relationship_base / chat_search / delivery / history_compaction / interactions / request_context / character_config / life_records / life_state / virtual_cards / tools_agent / windows_file_scope；brain_p4_api / cognitive_consolidation / config_registry / diagnostics；event_memory / experience_memory / memory_agent；mcp_local / mcp_services。
+
+- 本候选：learned_context / learned_evidence / profile_maintenance / recent_experiences / relationship_base / chat_search / delivery / history_compaction / interactions / request_context / character_config / life_records / life_state / virtual_cards / tools_agent / windows_file_scope；event_memory / experience_memory / memory_agent；mcp_local / mcp_services。
+
+没有把原有 Brain 事件/记忆、MCP 配置/本地服务及聊天/工具的存量回边冒称消失；server 的入口 wrapper 不是 core 业务导入。原审计的可疑动态探针和广义异常模式是筛查数而非缺陷数：原审计 / #643 / 候选，分别为 1008 / 154, 930 / 139, 924 / 136（探针 / broad-except 首句跳出）。跨业务 private 调用、设备依赖、日志兼容、用户锁与未知副作用不一律删除。
+
+**Q3 反例。** 1,201 行赋值：现有行限拒绝；同样 1,201 个赋值压成一行：门禁通过，但列出 1,201 个语句和最大行长；引入 core→settings_notices：门禁通过、依赖图和人工复查指出；sqlite3 别名 connect：原门禁拒绝；正常挪布置：通过。动态 import、JS/CSS/HTML/模板和真实设备效果没有假装能由此证明。没有新分数、平台、阈值。
+
+**01–04 回查并在 05 收尾。** 01：未派发释放、已派发超时按 attempt 结算；音频翻译按已定独立服务计，换模型改下一请求；保留全局共享总额。02：实际产品工具首屏、后台停止/任务归属、未知副作用确认、备份、真实宿主试题证据沿用原 PR，未复跑收费模型。03：冷恢复不得复活删掉的故事；真实 panel 版本恢复保留，删除只有测试/无消费者的 brain_writer.get_memory、restore_version、brain_events.ledger_count、LearnedContext.rollback_migration；移除 repo_health 两个未读量和对 recent_experiences 的错误“只读”说明。04：显式继续、预算保留、发生在提交前后的重试各有行为测试；移除 3 个会话路径及 1 个子任务路径对自有契约的运行时反射，直接传停止/确认信息。WebTools 接受该契约，并在停止后不发搜索。日历无关键词门槛，有意保留开关、队列、预算和撤销。旧迁移 CLI 无仓外证据不删，生产兼容路径以实际调用而非测试字符串判定。各批独立测试及保留的现场项仍见下方原验收记录。
+
+**尚须现场验收而非程序完工的许诺：** 真机 iPhone 键盘/安全区、锁屏到达与真实订阅投递；真实账号、付费模型账单/推理行为、物理麦克风/桌面接管/打印；不改正式 Peter 或从模拟吞吐推断所有手机性能。P6 的尚未签收项不由这份 05 替签。
+
+本地 Windows 默认 Python 全量：2745 项，成功 2729，跳过 16，耗时 745.966 秒；最后的次级错误写盘再验启动组 4 项。Node 85/85；原生 Electron 在独立桌面通过；增量 Ruff、架构与禁入路径检查通过。本记录不是远端 CI。
+
+### 前四单：逐项回查
+
+这些是已合版本里的具体调用或用例。合并不等于部署，旧单的付费/设备验收不由本表重签。缩写与原六份审计一致，数字为裁决表引用的原文行。
+
+|工单 / 原发现|可复核的实际路径或行为|本候选结论或范围|
+|---|---|---|
+|1.1 M BUD-1 BUD-2 · B A3 · X L3<br>B 103；M 224,231；X 61|`tool_turn.py`、`budget.py`、模型路由按 attempt 区分未发/已发未知，后台与 embedding 使用预算路径。用例 `test_unsent_flat_price_turn_releases_before_callbacks_and_after_tools`、`test_two_timeouts_settle_the_actual_attempt_ids`、`test_bad_usage_settles_only_the_child_reservation`、`test_bad_story_usage_does_not_leave_a_reservation`、`test_embedding_recovery_distinguishes_new_unsent_and_legacy_unknown`、`test_timeout_keeps_search_estimate_and_falls_back_without_leaking_the_key`。|真供应商计费未在本单发送请求；未发／已发未知的反例保留。|
+|1.2 M BUD-3 BUD-4 · V 06③<br>M 241,249|在该阶段基底 `veil` 无 `raise_today`。用例 `test_single_grant_covers_daily_and_monthly_only_during_the_run`、`test_chat_and_glance_grants_survive_requests_that_never_leave`、`test_approved_amount_is_not_duplicated_or_carried_over_to_next_day`、`test_translation_uses_its_own_service_outside_the_chat_budget`。|跨角色仍共享现有总账。真缓存、音频独立供应商未测。|
+|1.3 M CFG-1 CFG-2 CFG-3 · C B2 B3 · H FE-3.5–6<br>C 174,181；M 125,138,149|`chat_search.py` 从 `cfg.tools.max_result_bytes` 读实际值，旧 `RESULT_BYTES = 8000` 不在；`test_background_dispatch_rejects_a_stale_settings_snapshot`、`test_background_route_and_charge_are_frozen_until_the_next_request`、`test_delegate_follows_chat_unless_explicitly_selected`、`test_background_route_cannot_raise_summary_output_limit`。|本单再查后台及 STT env_file；保留配置、协议、预算边界。|
+|1.4 M MDL-1 MDL-2 MDL-3 MDL-4 · C A3 A5.6 C5.2 · V 13<br>V 200；C 130；M 173,185,196,205|`test_switched_route_keeps_tool_receipts_but_not_other_routes_reasoning`、`test_image_fallback_skips_explicit_text_only_without_charging_it`、`test_resetting_to_current_route_preserves_its_continuation_field`；正式 PR 说明暂停归长任务，未另建账本。|保留真实已发请求价格；第三方兼容路由现场未测。|
+|1.5 X W1 U1<br>X 29,43|`tests/test_update_main_cmd.py` 新增 `test_checked_revision_does_not_follow_a_new_push`；历史未知与实失败仍分开，#640 新增 `test_real_process_kill_after_effect_keeps_unknown_receipt_and_never_replays`、HTTP 历史核验。|备份后固定版本未走正式升级；未执行正式桌面写入。|
+|2.1 M TOOL-1 TOOL-2 · X U2 U3 Q1<br>M 264,274；X 108,109,111|#640 保存过隔离两角色的真 Chat.send 请求：Peter 23=10 干活+13 陪伴、Ghost 22=10+12，日常/工作同数；动态首轮 0，按需展开网页。真实 stdio pong、两套写别名；产品测试 `test_configurable_tool_inventory_and_editor_use_rendered_schema`、`test_native_tools_list_write_append_and_read_without_node`。|上述数量来自隔离真 Chat.send，不能代替正式角色已开外部 MCP 的首轮工具数。|
+|2.2 M TOOL-3 · C C1 C3 D7 · X I2<br>C 212,231,275；M 285；X 121|`resume_requested` 原入口在基底已无；`test_readonly_requires_actual_builtin_adapter_not_a_service_hint`、`test_long_task_and_subagent_policy_share_access_metadata`、`test_exact_bytes_do_not_turn_an_unknown_old_append_into_success`、`test_archived_legacy_unknown_append_can_be_verified_by_owner_http_only`、`test_closed_checkpoint_does_not_reinject_interrupted_facts`。|未确认仍由所有者按原操作处理；不自动重做。|
+|2.3 M TOOL-4 · C C5.1 · X P5 G1 G2 G3 T1 I1<br>M 293；X 101,102,118,152,156,158|`test_save_and_read_use_the_current_pair_without_stripping_other_names`、`test_managed_collision_follows_each_role_without_renaming_existing_service`、`test_printer_worker_omits_private_error_text_and_rejects_corrupt_proof`；#640 己写新 `user` 角色，历史 `lan` 不是改库。|保留实际打印协议与功能开关；未接物理打印机。|
+|2.4 X W2 W3 S1 S4 U4 Q2 G5 · V 17<br>V 216；X 98,99,100,110,124,162,222|#640 新增 `test_repair_refuses_to_replace_bytes_that_changed_after_the_scan`、审批写盘和坏通知的独立负向行为；U4 仓外旧布局 CLI 明确保留。|保留仓外使用未知的迁移 CLI。普通文档无需跑服务，提示词 Markdown 和 Windows 分片不因此跳过。|
+|2.5 X §启动与依赖 · P6 #628–636<br>|#641 真 Windows 自主活动 + Docker 成品字节和停止后无迟到产物，`test_real_autonomous_chat_calculates_offline_and_returns_saved_output`、`test_real_container_stop_leaves_no_late_output`；这是恢复受限离线能力，不是复活 OpenCode/旧 Lab 后台执行。|既有付费实测及操作恢复记录见原单；不能代签 P6 F。|
+|3.1 B A1 A2 A4 C1 B4 · X S3<br>B 88,94,110,152,175；X 123|#642 真 SQLite，`test_legacy_shadow_is_not_rebuilt_after_restart_or_new_save`、`test_confirmed_delete_can_retry_on_the_memory_panel`、`test_sidecar_migration_never_rebases_unrelated_tampering`；隔离旧版升级后原文、锁、编辑仍在。|未读取或改写正式记忆库。|
+|3.2 B B1 B2 C2 · X S2<br>B 133,138,180；X 122|`brain_writer.apply_digest` 在当前事务内对 `_TrackedWrite` 只更新受影响表，旧基线校验保留完整扫描；`test_small_write_only_updates_its_table_and_check_keeps_other_baselines`、`test_legacy_digest_must_verify_before_upgrade`、`test_older_cold_restore_keeps_sqlite_hard_delete`。旧热备导出删除，原始 Markdown 仍有字节兼容用途。|空机器不能凭空知道在旧备份以后发生的删除；本地已有删除标记时不复活。|
+|3.3 B A5 B3 B5 B6 · V B2 B3 08 10 C2 C3 05<br>V 68,74,92,104,118,124,158；B 115,143,159,164|`test_approved_edit_cannot_overwrite_a_newer_user_save`、`test_history_trim_does_not_rewrite_the_initial_recall_card`、`test_invalid_stored_dimension_is_reported_in_both_scopes`；档案编辑只规划一次，证据走 SQLite。|保留来源有效性、用户锁与真实资源边界。复查 B A5 的细项见下。|
+|3.4 B C3 D E · V C1 C5 04 06② · H HUB-4 迁移<br>V 112,134,152；B 185,206,238|`git grep` 在基底未找到 `_QueryVectorCapture`、`reflection_operations`、`pending_cognition_updates`、`semantic_queued`、`invalidate_evidence_cache`、`_apply_live_evidence_check`。影子账本有重启行为回归。|本单删四个测试独占／无调用的 Brain 辅助入口和 repo_health 两个未读量；真正面板版本恢复保留。|
+|3.5 B C4 F · V A2 A3 A4 01 02 B1 09 D1 D3<br>V 28,36,42,48,54,62,98,172,184；B 200,254|`test_library_exact_id_ignores_search_page_and_keeps_real_source`、`test_state_transactions_match_growth_and_daily_details`；桌面端 `direct archive jump is not overwritten`、`empty filter removes old edit controls`、`growth switching blocks stale exports`；#642 Edge 单独记忆页和聊天回查。|旧库正式现场与真实 iPhone 未验。|
+|4.1 C A1 A2 A4 A5.1–5 · V A1 C4 C6 03 · H HUB-2<br>V 20,130,140,146；C 114,122,138,146；H 126|#643 `test_desktop_receipt_and_retry`、`test_phone_gateway_receipt_and_retry`、`test_autonomy_holds_text_and_cards_in_one_delivery_order`、`test_context_overflow_keeps_a_ready_bubble_without_starting_adjacent_work`、`test_both_submission_paths_persist_only_one_row_per_id`（隔离浏览器及真实本地 HTTP）。|本单消除 core→settings_notices；存于内存的卡片不承诺崩溃恢复。|
+|4.2 C B1 B4 B5 C2 C4 C5.3–6 · B C3 反射<br>C 166,191,199,221,242,254|`test_summary_follows_background_route_capacity`、`test_oversize_last_row_leaves_the_other_rounds_available_to_summarize`、`test_plain_followup_refits_old_history_before_next_dispatch`、`test_explicit_continue_beyond_ten_messages_until_done`、`test_repeated_read_result_still_reaches_the_model`，移除表面硬停不丢原结果。|本单消除确认、回滚、执行停止和子任务四处自有方法反射。修 WebTools 停止契约；已付费结果不作为未发处理。|
+|4.3 C D1–D6 D9–D11 §4–6 · V D2 11 12 14 06①<br>V 178,190,194,204；C 269,270,271,272,273,274,277,278,279|`test_wake_context_trims_the_optional_section_not_matching_lab_text`、`test_next_wake_rejects_too_soon_without_rewriting_and_rejects_over_seven_days`；原 `ChatInput.force_reply` 死字段和 Chat 现役同名控制不是一回事。|真实设备系统登录、日程与资源差异不在替身验收内。|
+|4.4 X L1 L4 L5 L6 L7 D1 P1 P2 P3 P4 P8<br>X 49,67,79,92,93,94,95,96,97,117,119|`test_life_page_reuses_one_document_for_records_periods_and_old_ticks`、`test_daily_reminder_and_chat_hint_cutoffs_share_the_original_day`、`test_recent_long_tasks_count_distinct_latest_tasks_without_losing_archive`、`test_context_log_sizes_follow_surviving_labels_not_position_or_prose`。|不放开实际自主预算／主权；生活页取一次同份数据。|
+|4.5 X L2 P7<br>X 55,120|`test_real_tail_before_delayed_classification_and_budget_opt_out` 与 `test_auto_save_requires_undo_receipt_and_does_not_undo_a_different_revision`；测试真尾读和预算阻断、模型替身。|语义判定不以关键词先筛句，真实模型自然表现未复测。|
+
+**B A5 细目和保留条件。** 凭据过滤归 content_safety，召回估算直接用 core.facts；搜索内部传结构化行，展示文本仍得解析旧记录；锁住的延迟更新与失败共用 recovery_items；Dream 和档案操作保留各自的审批来源，自动改稿先比对 Lan 的原段落及预算；关系选择不再先匹配一遍之后又覆盖。两种后台整理共用 PeriodicBackgroundTick；历史时段健康仍只显示该窗口内的向量异常，整库检查不冒充这段时间；恢复时仍须共用冷锁和检查真实 WAL，不能对正在使用的库签可覆盖；故事允许已有 datetime，经历恢复只认带时区的串，这是不同输入契约，Python 3.11+ 的 fromisoformat 接受 Z。不能把这十项含义简化成“删一段函数”。
+
+**H 定位与例外。** HUB-4.1 的桌面图标 HTTP 入口无仓内 UI 调用；没有仓外脚本退役证据，应按兼容保留，不能拿历史 tidy 恢复脚本当该 HTTP 入口的调用证明。HUB-4.6 二级脱敏诊断文件写失败时，现有日志只记失败类型，不暴露正文，不遮掉原始错误；回归在 test_web.StartupErrorTests。HUB-4.2 控制面移除 migrate_learned，但保留独立迁移 CLI；.3 清 user_typing、memory_available 与未读参数；.5 与 LEG-1.6 的旧桌面配置/启动兼容按实际入口留，不误删正式配置。.6 不把硬件探测失败当 locked。FE-2.1–4 共享通用焦点、节点构造、Markdown 报告与层开关；.5 保留请求传输/response 和界面 JSON 投影的区别；.6 两个挑选器共用 Unicode 分段与单符号校验，心情自有分类、最近项和手势不删；.7–9 统一当前工作区跳转，减掉重复监听，保留原 script 加载顺序。MOB-4.1 按产品裁决保留手机现有头像，不新开素材 API；.2 底部浮控继承键盘与安全区位置。POLL-2.1–3 分别验审批、应用请求与无 Agent 的本机退避；POLL-3 检查可见视图、内容变化、事件订阅，以及生活记录已知结果与丢失贴纸的重新读取。屏幕和物理设备的未知不改成成功。
+
+**截图人工复看。** Edge 同一 1180×800 视口，亮色/暗色各 15 组前后截图。像素通道变化大于 12 的最大差异是实时上下文的内容区；两种诊断页的命令和就绪标识现已显示，事件与健康有 Brain 子导航。原生 Electron 另走四个主题；未把底色差异、动态时间或缺少真 iOS 输入法当成全屏像素相等。手机 390px / 430px 模拟键盘后的保存按钮实测 55×44px。
+
 - [ ] **P7-04 正式版复验**：隔离 Windows 已过桌面页和手机网关的实发、晚报错和重试（Edge，VEIL_REQUIRE_CHAT_UI=1）；真实本地 HTTP 过撤回、重生成未发不丢附件、停止审批、图片与语音；闹钟、日历、普通聊天与工具用本地替身。正式 iPhone、真实推送、正式数据、付费模型未验证。
 
 | 工单 | 隔离环境证据 |

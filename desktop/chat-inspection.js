@@ -138,14 +138,17 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     box.append(area,error,row2);
     return box;
   }
+  let instructionLoad=0;
   async function loadInstructions(){
+    const seq=++instructionLoad;
     $('instructions-status').textContent='正在读取指令…';
     try{
       const response=await api('/api/instructions');
       const data=await response.json();
       if(!response.ok)throw new Error((data&&data.error)||response.status);
-      renderInstructions(data);
+      if(seq===instructionLoad)renderInstructions(data);
     }catch(error){
+      if(seq!==instructionLoad)return;
       instructionsData=null;
       $('instructions-status').textContent='读取失败';
       $('instructions-list').textContent='读取失败：'+error.message+'。重新打开此页可重试。';
@@ -416,6 +419,7 @@ function characterName(){return identityNames.character_name}
 function userName(){return identityNames.user_name}
 function identityText(text){return String(text).replace(/\{(character_name|user_name)\}/g,(_,key)=>identityNames[key])}
 function applyIdentity(state){
+  if(identityNames.character_name===(state.character_name||state.name)&&identityNames.user_name===state.user_name)return;
   identityNames={character_name:state.character_name||state.name||'角色',user_name:state.user_name||'用户'};
   for(const attr of ['text','title','aria-label','placeholder','alt'])for(const node of document.querySelectorAll('[data-identity-'+attr+']')){
     const value=identityText(node.getAttribute('data-identity-'+attr));
@@ -428,4 +432,180 @@ function semanticRole(value){
   if(value===userName())return 'user';
   if(value===characterName())return 'character';
   return value;
+}
+
+const CONTEXT_KINDS={chat:'聊天',autonomy:'自主活动',glance:'瞄一眼'};
+let liveContextKey='';
+function shortTime(value){const d=value?new Date(value):null;return d&&Number.isFinite(d.getTime())?d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}
+function contextRow(parts){
+  const row=document.createElement('div');row.className='context-row';
+  const head=document.createElement('div');head.className='head';
+  for(const [tag,cls,text] of parts.head){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=text;head.appendChild(el)}
+  row.appendChild(head);
+  for(const [cls,text] of parts.lines){if(!text)continue;const el=document.createElement('div');el.className=cls;el.textContent=text;row.appendChild(el)}
+  return row;
+}
+const TOOL_GROUP_LABELS={web:'上网',github:'GitHub',desktop_control:'动电脑',memory_admin:'整理记忆',build:'干活',garden_forum:'花园论坛',garden_play:'花园游戏',garden_more:'花园其他',nowhere:'乌有乡',xiaohongshu:'小红书',social:'社交',other:'未分组的新工具'};
+function kb(bytes){return (bytes/1024).toFixed(1)+'KB'}
+function toolGroupLabel(group){return group?(TOOL_GROUP_LABELS[group]||group.replace(/^mcp_/,'服务 ')):'一直带着'}
+function renderToolInventory(inv){
+  // every tool, its size, whether each request carries it, and how often it was used lately.
+  const list=$('context-tools'),summary=$('context-tools-summary');if(!list||!summary)return;
+  list.replaceChildren();
+  const rows=inv&&Array.isArray(inv.rows)?inv.rows:[];
+  if(!rows.length){summary.textContent='';const p=document.createElement('p');p.className='muted';p.textContent='还没有记录。';list.appendChild(p);return}
+  const budget=inv.budget||{},over=Array.isArray(inv.over)?inv.over:[];
+  summary.textContent=`一直带着 ${kb(inv.always_on_bytes||0)}`+(budget.always_on?` / 上限 ${kb(budget.always_on)}`:'')+` · 调用次数取最近 ${inv.recent_call_total||0} 次`;
+  for(const item of over){
+    const text=item.kind==='always_on'?`一直带着的工具超出上限：${kb(item.bytes)} / ${kb(item.limit)}`:`「${toolGroupLabel(item.group)}」这一组超出上限：${kb(item.bytes)} / ${kb(item.limit)}`;
+    list.appendChild(contextRow({head:[['span','note-status active','超出预算']],lines:[['meta',text]]}));
+  }
+  const groups=new Map();for(const row of rows){const key=row.group||'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row)}
+  for(const [group,items] of groups){
+    const total=items.reduce((sum,row)=>sum+(row.bytes||0),0);
+    list.appendChild(contextRow({head:[['strong','',toolGroupLabel(group)],['time','',`${items.length} 个 · ${kb(total)}`+(group?' · 要用时展开':'')]],
+      lines:[['meta',items.map(row=>`${row.name} ${kb(row.bytes||0)}`+(row.recent_calls?` ×${row.recent_calls}`:'')).join('、')]]}));
+  }
+}
+function recallDetails(r){
+  const n=v=>Array.isArray(v)?v.length:0;
+  const ids=v=>Array.isArray(v)?v.join(', '):'';
+  const lines=[];
+  if(r.query_chars)lines.push(`这句 ${r.query_chars} 字符（hash ${r.query_hash||'?'}）`);
+  const hasBase=Object.prototype.hasOwnProperty.call(r,'relationship_base');
+  const base=r.relationship_base||{},baseItems=Array.isArray(base.items)?base.items:[];
+  const baseState=!hasBase?'未记录（这条诊断早于关系底色功能）'
+    :`存储 ${base.stored_count??'?'} / 有效 ${base.active_count??'?'} / 初选 ${Array.isArray(base.preselected_items)?n(base.preselected_items):'?'} / 选中 ${Array.isArray(base.selected_items)?n(base.selected_items):'?'} / 注入 ${baseItems.length}`
+      +(baseItems.length?`：${baseItems.join(', ')}（${base.chars||0} 字，${base.tokens||0} tokens）`:'')
+      +(base.reason?`（${base.reason}）`:'');
+  lines.push(`关系底色：${baseState}`);
+  if(n(base.cross_section_conflicts))lines.push(`跨区冲突提示：${ids(base.cross_section_conflicts)}`);
+  if(n(base.dropped))lines.push('关系底色未注入：'+base.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'));
+  if(base.space_tokens!==null&&base.space_tokens!==undefined)lines.push(`本轮必需块之后剩 ${base.space_tokens} tokens 给记忆`);
+  if(n(r.relevant_recall))lines.push('相关召回：'+ids(r.relevant_recall));
+  const a=r.association||{};
+  if(a.candidates!==undefined)lines.push(`扩展候选 ${a.candidates} 条`+(a.reason?`（${a.reason}）`:'')+(n(a.dropped)?'；没选：'+a.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'):''));
+  if(n(r.ombre))lines.push(`记忆返回：${ids(r.ombre)}`);
+  if(n(r.hidden))lines.push('不可见：'+r.hidden.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'));
+  if(n(r.vector))lines.push(`向量候选：${ids(r.vector)}`);
+  const j=r.judge||{};
+  if(j.candidates!==undefined)lines.push(`判官候选 ${j.candidates} 条，选中：${ids(j.picked)||'无'}`);
+  if(n(r.dropped))lines.push('去重/冷却：'+r.dropped.map(x=>`${x.id}（${x.reason||'?'}）`).join('；'));
+  if(n(r.injected))lines.push(`注入：${ids(r.injected)}`);
+  if(n(r.opening))lines.push(`开场：${ids(r.opening)}`);
+  const b=r.budget||{};
+  if(b.space!==undefined)lines.push(`本轮记忆预算：可用 ${b.space} tokens，记忆 ${b.memory_allowance??'?'}，实际 ${b.memory_used??'?'}（${b.reason==='proportional'?'与历史按需分配':'全部放得下'}）；历史保留 ${b.history_allowance??'?'}，最近一轮保护 ${b.protected??'?'}`);
+  if(n(r.items))lines.push('注入明细：'+r.items.map(x=>`${x.id}（${x.source||'?'}${x.tokens?`，${x.tokens} tokens`:''}${x.complete===false?'，只给完整段落':''}${x.event?`，事件 ${x.event}`:''}）`).join('；'));
+  if(n(r.reused))lines.push(`已在历史里、未重复粘贴：${ids(r.reused)}`);
+  if(n(r.budget_dropped))lines.push(`预算舍弃：${ids(r.budget_dropped)}`);
+  if(r.final_trim)lines.push('最终请求又被裁（已预算但仍超长）：'+r.final_trim);
+  if(r.failure)lines.push('检索故障：'+r.failure);
+  return lines.join('\n')||'这轮没有诊断';
+}
+function recallText(r){
+  if(!r)return '';
+  const n=v=>Array.isArray(v)?v.length:0;
+  const parts=[];
+  // a row with "recall = 0" must never again read as "he has no relationship background".
+  const hasBase=Object.prototype.hasOwnProperty.call(r,'relationship_base');
+  const base=r.relationship_base||{},baseItems=Array.isArray(base.items)?base.items:[];
+  parts.push(!hasBase?'关系底色未记录'
+    :baseItems.length?`关系底色 ${baseItems.length} 条${base.degraded?'（没全放下）':''}`
+    :`关系底色 0 条${base.reason?`（${base.reason}）`:''}`);
+  const relevant=n(r.relevant_recall);
+  parts.push(`相关 ${relevant} 条`);
+  if(n(r.opening))parts.push(`开场 ${n(r.opening)} 条`);
+  parts.push(`记忆 ${n(r.ombre)} 条`);
+  if(n(r.hidden)){
+    const reasons=[...new Set((r.hidden||[]).map(x=>x&&x.reason).filter(Boolean))];
+    parts.push(`不可见 ${n(r.hidden)} 条${reasons.length?'（'+reasons.join('/')+'）':''}`);
+  }
+  const j=r.judge||{};
+  if(j.status==='failed')parts.push('判官失败，用普通检索');
+  else if(j.status==='empty')parts.push('判官没找到相关的');
+  else if(j.status==='chosen')parts.push(`判官选 ${n(j.picked)} 条`);
+  else parts.push('没用判官');
+  parts.push(`注入 ${n(r.injected)} 条`);
+  if(n(r.dropped))parts.push(`去重/冷却 ${n(r.dropped)} 条`);
+  if(n(r.budget_dropped))parts.push(`预算舍弃 ${n(r.budget_dropped)} 条`);
+  if(r.final_trim)parts.push('最终请求又裁掉记忆');
+  if(r.failure)parts.push('检索故障：'+r.failure);
+  return '记忆：'+parts.join('；');
+}
+let liveCheckpoint=null;
+function renderLiveContext(live){
+  live=live||{};
+  const key=JSON.stringify(live);
+  if(key===liveContextKey)return;
+  liveContextKey=key;
+  liveCheckpoint=live.work_checkpoint||null;
+  renderWorkCheckpoint(liveCheckpoint);
+  const turns=Array.isArray(live.turns)?live.turns:[],turnList=$('context-turns');turnList.replaceChildren();
+  if(!turns.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有记录';turnList.appendChild(p)}
+  for(const turn of turns){
+    const tools=Array.isArray(turn.tools)?turn.tools:[];
+    const counts={};for(const item of tools){const name=item.tool||'?';counts[name]=(counts[name]||0)+1}
+    const toolText=Object.entries(counts).map(([name,count])=>count>1?`${name} ×${count}`:name).join('、');
+    const row = contextRow({head:[['time','',shortTime(turn.time)],['strong','',CONTEXT_KINDS[turn.kind]||turn.kind||'请求']],
+      lines:[[ 'meta',(turn.history_dropped_rounds>0?`原文 ${turn.history_rounds??0} 轮（共 ${turn.history_total_rounds??'?'} 轮，未带 ${turn.history_dropped_rounds} 轮${turn.history_dropped_since?'，最早 '+shortTime(turn.history_dropped_since):''}）`:`原文 ${turn.history_rounds??0} 轮`)+` · 背景 ${turn.background_count||0} 段 · 长期记忆 ${turn.memory_count||0} 条`+(turn.estimated_input_tokens?` · 约 ${turn.estimated_input_tokens} tokens`:'')],
+        ['meta',turn.trim_note||''],
+        ['meta',recallText(turn.recall)],
+        ['meta',toolText?'工具：'+toolText:'']]});
+    if(turn.recall){
+      const details=document.createElement('details');
+      const summary=document.createElement('summary');summary.className='meta';summary.textContent='候选明细';
+      const body=document.createElement('div');body.className='meta';body.style.whiteSpace='pre-wrap';body.textContent=recallDetails(turn.recall);
+      details.append(summary,body);row.appendChild(details);
+    }
+    turnList.appendChild(row);
+  }
+  renderToolInventory(live.tool_inventory);
+  renderVoiceStyle(live.voice_style);
+}
+
+
+function renderDashboard(s){
+    window.diagnosticsRenderStatus?.(s);
+    activityEnabled=s.activity_enabled===true;
+    const nextDate=s.next_wake_at?new Date(s.next_wake_at):null;
+    const next=nextDate&&Number.isFinite(nextDate.getTime())?nextDate.toLocaleString():'';
+    $('next-wake').textContent=next||s.next_wake_reason||'没有确定的唤醒时间';
+    $('next-wake-reason').textContent=next?'下次自主活动时间':'';
+    const state=!activityEnabled?'已暂停':(s.autonomy_busy?'正在活动':'已开启');
+    $('header-autonomy-status').textContent=state;
+    $('autonomy-indicator').className='status-dot '+(!activityEnabled?'is-offline':s.autonomy_busy?'is-busy':'is-online');
+    $('header-next-wake').textContent=nextDate&&Number.isFinite(nextDate.getTime())
+      ?nextDate.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'未确定';
+    $('header-next-wake').parentElement.title=next||s.next_wake_reason||'没有确定的唤醒时间';
+    $('activity-state').textContent=state;
+    $('activity-status').textContent=state;
+    renderActivity(s.last_activity,s.activity_history||[],s.tool_activity||[],s.glance_activity||[]);
+
+    renderLiveContext(s.live_context);
+    renderModels(s.models);
+    $('activity-toggle').checked=activityEnabled;
+    $('activity-toggle').disabled=stopping||stopped||exiting;
+    $('wakes-today').textContent=Number.isInteger(s.wakes_today)&&Number.isInteger(s.daily_max_runs)?s.wakes_today+' / '+s.daily_max_runs+' 次':'未提供';
+    $('quiet-status').textContent=s.quiet_hours||'未配置';
+    $('quiet-toggle').checked=s.quiet_enabled===true;
+    $('quiet-toggle').disabled=!s.quiet_hours||stopping||stopped||exiting;
+    const glanceEnabled=s.glance_enabled===true;
+    $('glance-status').textContent=!glanceEnabled?'已暂停':s.autonomy_busy?'正在瞄一眼':'已开启（15–40 分钟）';
+    const glanceNext=s.glance_next_at?new Date(s.glance_next_at):null;
+    $('glance-next').textContent=glanceNext&&Number.isFinite(glanceNext.getTime())?glanceNext.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):(!glanceEnabled?'未排定':'等待电脑前活动');
+    $('glance-toggle').checked=glanceEnabled;
+    $('glance-toggle').disabled=stopping||stopped||exiting;
+    $('exit-service').disabled=stopping||stopped||exiting;
+    applyIdentity(s);document.title=characterName();$('title').textContent=characterName();$('header-model-name').textContent=s.models?.use?.peter||'';
+    const capabilityText=s.capability_record||'No capability updates recorded yet.';
+    if($('capability-record-text').textContent!==capabilityText)$('capability-record-text').textContent=capabilityText;
+    const currentCapabilities=s.current_capabilities||'Current capabilities are not available.';
+    if($('current-capabilities-text').textContent!==currentCapabilities)$('current-capabilities-text').textContent=currentCapabilities;
+}
+
+function veilElement(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = String(text);
+  return node;
 }
