@@ -364,9 +364,6 @@ class LifeRecords:
         return {**event,**{k:row.get(k) for k in ('title','date','time','created_by','remind_before')},
                 'revision':row.get('updated_at')}
 
-    def reminder_still_current(self, event):
-        return self.current_due_reminder(event) is not None
-
     def complete_due_reminder(self, event):
         if not isinstance(event,dict): return
         self.reminders_path.parent.mkdir(parents=True,exist_ok=True)
@@ -376,75 +373,46 @@ class LifeRecords:
             handle.flush(); os.fsync(handle.fileno())
 
     def claim_daily_reminder(self, at=None):
-        current=at or datetime.fromisoformat(now())
-        day=(current.date()-timedelta(days=1) if current.hour<6 else current.date())
-        start=datetime.combine(day,datetime.min.time(),tzinfo=current.tzinfo)+timedelta(hours=23,minutes=30)
-        if current<start or current>=start+timedelta(hours=6,minutes=30): return None
-        key=day.isoformat()
-        with self.store.mutex:
-            if self.daily_reminder_path.exists():
-                for line in self.daily_reminder_path.read_bytes().splitlines():
-                    try: entry=json.loads(line)
-                    except (ValueError,UnicodeError): continue
-                    if isinstance(entry,dict) and entry.get('day')==key: return None
-            checks=self.daily_checks()['days'].get(key,{})
-            pending=[r for r in self.read() if r.get('kind')=='note' and r.get('repeat')=='daily'
-                     and r.get('created_at','')[:10]<=key
-                     and checks.get(r['id'],{}).get('state')!='completed']
-            if not pending: return None
-            event={'day':key,'pending':[r['title'] for r in pending],
-                   'ids':[r['id'] for r in pending],'at':current.isoformat()}
-            self.daily_reminder_path.parent.mkdir(parents=True,exist_ok=True)
-            with self.daily_reminder_path.open('a',encoding='utf-8') as handle:
-                handle.write(json.dumps(event,ensure_ascii=False)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
-            return event
+        return self._claim_daily(self.daily_reminder_path, at or datetime.fromisoformat(now()), 30)
 
     def claim_daily_hint(self):
-        current=datetime.fromisoformat(now())
-        if not (current.hour==23 and current.minute>=50 or current.hour<6): return None
-        day=(current.date()-timedelta(days=1) if current.hour<6 else current.date()).isoformat()
-        path=self.path.with_name('calendar-daily-hints.jsonl')
+        event=self._claim_daily(self.path.with_name('calendar-daily-hints.jsonl'), datetime.fromisoformat(now()), 50)
+        if event:
+            return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。如果自然，就在本轮回复末尾轻轻提一句；不要单独发消息。'
+
+    def _claim_daily(self, path, current, start_minute):
+        if not (current.hour<6 or current.hour==23 and current.minute>=start_minute): return None
+        day=(current.date()-timedelta(days=current.hour<6)).isoformat()
         with self.store.mutex:
-            if path.exists():
-                for line in path.read_bytes().splitlines():
-                    try: entry=json.loads(line)
-                    except (ValueError,UnicodeError): continue
-                    if isinstance(entry,dict) and entry.get('day')==day: return None
-            if self.daily_reminder_path.exists() and self._daily_reminder_claimed(day): return None
+            if any(self._daily_claims(self.daily_reminder_path, day)): return None
+            if path!=self.daily_reminder_path and any(self._daily_claims(path,day)): return None
             checks=self.daily_checks()['days'].get(day,{})
             pending=[r for r in self.read() if r.get('kind')=='note' and r.get('repeat')=='daily'
                      and r.get('created_at','')[:10]<=day and checks.get(r['id'],{}).get('state')!='completed']
             if not pending: return None
+            event={'day':day,'pending':[r['title'] for r in pending],
+                   'ids':[r['id'] for r in pending],'at':current.isoformat()}
             path.parent.mkdir(parents=True,exist_ok=True)
             with path.open('a',encoding='utf-8') as handle:
-                handle.write(json.dumps({'day':day,'ids':[r['id'] for r in pending],'at':now()},ensure_ascii=False)+'\n')
+                row=event if path==self.daily_reminder_path else {k:event[k] for k in ('day','ids','at')}
+                handle.write(json.dumps(row,ensure_ascii=False)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
-            return f'{day} 的每日待办还有 '+', '.join(r['title'] for r in pending)+'。如果自然，就在本轮回复末尾轻轻提一句；不要单独发消息。'
+            return event
 
-    def _daily_reminder_claimed(self, day):
-        for line in self.daily_reminder_path.read_bytes().splitlines():
-            try: entry=json.loads(line)
-            except (ValueError,UnicodeError): continue
-            if isinstance(entry,dict) and entry.get('day')==day: return True
-        return False
-
-    def _daily_reminder_contains(self, day, key):
-        if not self.daily_reminder_path.exists(): return False
-        for line in self.daily_reminder_path.read_bytes().splitlines():
-            try: row=json.loads(line)
-            except (ValueError,UnicodeError): continue
-            if isinstance(row,dict) and row.get('day')==day and key in row.get('ids',[]): return True
-        return False
-
-    def _daily_hint_contains(self, day, key):
-        path=self.path.with_name('calendar-daily-hints.jsonl')
-        if not path.exists(): return False
+    @staticmethod
+    def _daily_claims(path, day):
+        if not path.exists(): return
         for line in path.read_bytes().splitlines():
             try: row=json.loads(line)
             except (ValueError,UnicodeError): continue
-            if isinstance(row,dict) and row.get('day')==day and key in row.get('ids',[]): return True
-        return False
+            if isinstance(row,dict) and row.get('day')==day: yield row
+
+    def _daily_reminder_contains(self, day, key):
+        return any(key in row.get('ids',[]) for row in self._daily_claims(self.daily_reminder_path,day))
+
+    def _daily_hint_contains(self, day, key):
+        path=self.path.with_name('calendar-daily-hints.jsonl')
+        return any(key in row.get('ids',[]) for row in self._daily_claims(path,day))
 
     def undo_auto(self, undo_id):
         if not isinstance(undo_id,str) or not re.fullmatch(r'[0-9a-f]{24}',undo_id):
