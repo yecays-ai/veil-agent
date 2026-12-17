@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Chat, Budget, Store, UserError, load_character, send_message_schema
 from veil.life.virtual_cards import VirtualCardError, normalize_amount, normalize_gift, normalize_icon, normalize_note
@@ -93,8 +93,11 @@ output_cny_per_million = "8"
         self.assertIn(f'[VEIL虚拟转账 {row["message_id"]}]', row['content'])
         self.assertIn('Lan', row['content'])
         self.assertIn('Test', row['content'])
+        with self.assertRaises(VirtualCardError):
+            self.chat.create_virtual_card(
+                'user', 'transfer', {'amount': '99', 'note': 'other'}, client_action_id='clientid1')
         again, created_again = self.chat.create_virtual_card(
-            'user', 'transfer', {'amount': '99', 'note': 'other'}, client_action_id='clientid1')
+            'user', 'transfer', {'amount': '12.50', 'note': 'tea'}, client_action_id='clientid1')
         self.assertFalse(created_again)
         self.assertEqual(again['message_id'], row['message_id'])
         self.assertEqual(len(self.rows()), 1)
@@ -107,6 +110,12 @@ output_cny_per_million = "8"
             self.chat.act_on_virtual_card('user', row['message_id'], 'receive')
         with self.assertRaises(VirtualCardError):
             self.chat.act_on_virtual_card('assistant', row['message_id'], 'return')
+        self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
+
+        with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('commit interrupted')):
+            with self.assertRaises(OSError):
+                self.chat.act_on_virtual_card('assistant', row['message_id'], 'receive')
+        self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
 
         updated, event, content = self.chat.act_on_virtual_card('assistant', row['message_id'], 'receive')

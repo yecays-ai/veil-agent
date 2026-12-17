@@ -532,16 +532,19 @@ class MessageDelivery:
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
-        from veil.life.virtual_cards import build_card, card_text, client_action_id as normalize_client
+        from veil.life.virtual_cards import VirtualCardError, build_card, card_text, client_action_id as normalize_client
 
+        card = build_card(kind, fields, sender)
         client_action_id = normalize_client(client_action_id)
         if client_action_id:
             existing = next((row for row in reversed(self.store.read(self.path))
                              if row.get('client_action_id') == client_action_id
                              and isinstance(row.get('virtual_card'), dict)), None)
             if existing:
+                prior = identity_fields(existing['virtual_card'])
+                if any(prior.get(key) != value for key, value in card.items() if key != 'status'):
+                    raise VirtualCardError('这次重试的卡片内容变了，请重新发送。', 'This retry has different card content.')
                 return existing, False
-        card = build_card(kind, fields, sender)
         message_id = uuid.uuid4().hex
         content = card_text(card, message_id, user_name(self.cfg), self.cfg.name)
         row = {'role': 'assistant' if semantic_role(sender) == 'character' else 'user', 'content': content,
@@ -574,14 +577,13 @@ class MessageDelivery:
             raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
         updated = {**identity_fields(card), 'status': next_status(card, action)}
         content = card_text(updated, message_id, user_name(self.cfg), self.cfg.name)
-        self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content})
         event_id = uuid.uuid4().hex
         payload = event_payload(updated, message_id, action, actor)
         event = {'role': 'assistant' if semantic_role(actor) == 'character' else 'user',
                  'content': event_text(updated, message_id, action, actor, user_name(self.cfg), self.cfg.name),
                  'message_id': event_id, 'origin': 'reply' if semantic_role(actor) == 'character' else 'card',
                  'virtual_card_event': payload}
-        self.store.append(self.path, event)
+        self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content}, append=event)
         try:
             self.history, self.rounds = self.recent()
         except UserError:

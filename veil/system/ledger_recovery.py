@@ -234,8 +234,8 @@ class Store:
         return removed
 
     @synchronized
-    def update_record(self, name, index, event):
-        """Atomically replace one JSONL row and retain all unrelated rows byte for byte."""
+    def update_record(self, name, index, event, *, append=None):
+        """Replace a JSONL row, optionally committing a receipt in the same write."""
         path = self.root / name
         if not path.exists():
             raise UserError('聊天记录已变化，请重新打开菜单后再试。')
@@ -243,6 +243,8 @@ class Store:
         record_lines = [line_index for line_index, line in enumerate(lines) if line.strip()]
         if index < 0 or index >= len(record_lines):
             raise UserError('找不到这条消息，请重新打开菜单后再试。')
+        if append is not None and lines and not lines[-1].endswith(b'\n'):
+            raise UserError('账本末行不完整，已停止；' + self._repair_hint(path))
         target_line = record_lines[index]
         try:
             previous = json.loads(lines[target_line])
@@ -256,6 +258,10 @@ class Store:
                     data = updated if row_index == target_line else line
                     if handle.write(data) != len(data):
                         raise OSError('short chat rewrite')
+                if append is not None:
+                    data = (json.dumps({'time': now(), **append}, ensure_ascii=False) + '\n').encode('utf-8')
+                    if handle.write(data) != len(data):
+                        raise OSError('short chat receipt')
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(replacement, path)
