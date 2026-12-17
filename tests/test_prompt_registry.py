@@ -386,34 +386,62 @@ class InlineProseTests(unittest.TestCase):
 
 
 class ToolRowTests(unittest.TestCase):
-    class FakeChat:
-        def __init__(self, description):
-            self.description = description
+    def make_chat(self, tmp, description, aliases=None):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tests.test_subagents import _make_role
+        from veil.core.veil_agent import Budget, Chat
 
-        def tool_schemas(self, full=False):
-            return [{'type': 'function', 'function': {'name': 'windows_list', 'description': self.description}}]
-
-        def canonical_tool_name(self, name):
-            return name
+        cfg, store = _make_role(Path(tmp), web_enabled=False)
+        cfg = replace(cfg, tool_aliases=aliases or {})
+        tools = SimpleNamespace(tools=[SimpleNamespace(
+            name='windows_list', description=description, inputSchema={'type': 'object'})])
+        chat = Chat(cfg, store, Budget(store), Mock(), tools=tools, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        return chat
 
     def test_tool_rows_come_from_the_tool_list_and_are_editable(self):
-        from veil.prompts import instructions
+        import json
+        from urllib.request import Request, urlopen
+        from veil.core.budget import ActivityState
         from veil.prompts.tools import ToolText
+        from veil.server.web_agent import Hub, start_server
+
         with tempfile.TemporaryDirectory() as tmp:
             old = prompts._tools
+            prompts._tools = ToolText(tmp)
             try:
-                prompts._tools = ToolText(tmp)
-                rows = instructions._tool_rows(self.FakeChat('Original tool text.'))
-                self.assertEqual(len(rows), 1)
-                row = rows[0]
-                self.assertEqual(row['id'], 'tool.windows_list')
-                self.assertEqual(row['kind_label'], '工具说明')
-                self.assertTrue(row['editable'])
-                self.assertFalse(row['overridden'])
-                prompts.save_tool('windows_list', 'Edited tool text.')
-                rows = instructions._tool_rows(self.FakeChat('Original tool text.'))
-                self.assertEqual(rows[0]['text'], 'Edited tool text.')
-                self.assertTrue(rows[0]['overridden'])
+                root = Path(tmp)
+                hub = Hub('Test', ActivityState(root / 'state.json'),
+                          data_root=root / 'data', config_root=root)
+                hub.chat = self.make_chat(tmp, 'Original tool text.')
+                server = start_server(hub, 'fixture-token', 0)
+                try:
+                    url = f'http://127.0.0.1:{server.server_address[1]}/api/instructions'
+                    def call(body=None):
+                        request = Request(url, data=None if body is None else json.dumps(body).encode(),
+                                          headers={'X-Token': 'fixture-token',
+                                                   'Content-Type': 'application/json'})
+                        with urlopen(request, timeout=4) as response:
+                            self.assertEqual(response.status, 200)
+                            return json.load(response)
+                    def tool_row(page):
+                        return next(row for group in page['categories'] for row in group['entries']
+                                    if row['id'] == 'tool.windows_list')
+
+                    row = tool_row(call())
+                    self.assertEqual(row['text'], 'Original tool text.')
+                    self.assertEqual(row['kind_label'], '工具说明')
+                    self.assertTrue(row['editable'])
+                    self.assertFalse(row['overridden'])
+                    refreshed = tool_row(call({'id': row['id'], 'text': 'Edited tool text.'})['page'])
+                    self.assertEqual(refreshed['text'], 'Edited tool text.')
+                    self.assertTrue(refreshed['overridden'])
+                    self.assertEqual(tool_row(call())['text'], 'Edited tool text.')
+                finally:
+                    server.shutdown()
+                    server.server_close()
             finally:
                 prompts._tools = old
 
@@ -431,23 +459,24 @@ class ToolRowTests(unittest.TestCase):
         from veil.prompts import instructions
         from veil.prompts.tools import ToolText
 
-        class AliasChat(self.FakeChat):
-            def tool_schemas(self, full=False):
-                return [{'type': 'function', 'function': {'name': 'lookup', 'description': 'Search text.'}}]
-
-            def canonical_tool_name(self, name):
-                return 'mcp__service__search'
+        from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
             old = prompts._tools
             try:
                 prompts._tools = ToolText(tmp)
-                rows = instructions._tool_rows(AliasChat('Search text.'))
-                self.assertEqual(rows[0]['id'], 'tool.lookup')
-                prompts.save_tool('lookup', 'Edited by Lan.')
-                rows = instructions._tool_rows(AliasChat('Search text.'))
-                self.assertEqual(rows[0]['text'], 'Edited by Lan.')
-                self.assertTrue(rows[0]['overridden'])
+                chat = self.make_chat(tmp, 'List windows.', {'search': 'lookup'})
+                service_schema = {'type': 'function', 'function': {
+                    'name': 'mcp__service__search', 'description': 'Search text.',
+                    'parameters': {'type': 'object'},
+                }}
+                with patch.object(chat.mcp_services, 'schemas', return_value=[service_schema]):
+                    rows = [row for row in instructions._tool_rows(chat) if row['id'] == 'tool.lookup']
+                    self.assertEqual(rows[0]['text'], 'Search text.')
+                    self.assertIsNone(instructions.save('tool.lookup', 'Edited by Lan.'))
+                    rows = [row for row in instructions._tool_rows(chat) if row['id'] == 'tool.lookup']
+                    self.assertEqual(rows[0]['text'], 'Edited by Lan.')
+                    self.assertTrue(rows[0]['overridden'])
             finally:
                 prompts._tools = old
 

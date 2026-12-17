@@ -12,10 +12,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.agent_types import ModelStopped
+from veil.core.agent_types import ModelStopped, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
 from veil.server.web_agent import Hub
 from veil.server import settings_notices
+from veil.tools.approvals import read_items, write_items
 from veil.tools.approval_requests import read_activity
 from veil.tools.user_notices import UserNotices
 
@@ -61,13 +62,13 @@ class NoticeFixture(unittest.TestCase):
         self.controller = AutonomyController(self.chat, self.hub)
 
     def backdate(self, seconds=90):
-        items = self.chat.user_notices._read()['items']
+        items = read_items(self.chat.user_notices.path)['items']
         for item in items:
             if item.get('state') == 'pending':
                 item['at'] = (datetime.now().astimezone() - timedelta(seconds=seconds)).isoformat(
                     timespec='seconds')
                 item['wake_attempted'] = False
-        self.chat.user_notices._write({'version': 1, 'items': items})
+        write_items(self.chat.user_notices.path, {'version': 1, 'items': items})
 
     def add_notice(self, text='用户刚刚关闭了「瞄一眼」。'):
         item = self.chat.user_notices.add(text)
@@ -146,7 +147,7 @@ class UserNoticeTests(NoticeFixture):
         with patch('veil.tools.user_notices._now', return_value=notice_time):
             self.wake_once()
         messages = self.model.call_args.args[0]
-        entry = self.chat.user_notices._read()['items'][-1]['timeline']
+        entry = read_items(self.chat.user_notices.path)['items'][-1]['timeline']
         prefix = f'[{local_time_label(entry["time"])}]'
         content = messages[-1]['content']
         self.assertTrue(content.startswith('— about 30 minutes later'))
@@ -223,7 +224,7 @@ class UserNoticeTests(NoticeFixture):
     def test_upgrade_hides_old_maintenance_without_removing_actionable_state(self):
         notices = self.chat.user_notices
         notices.maintenance_transition('experience_review', [8, 7], '有记忆需要检查')
-        data = notices._read()
+        data = read_items(notices.path)
         item = data['maintenance']['experience_review']
         data['items'].append({
             'id': item['id'], 'kind': 'maintenance', 'state': 'pending', 'wake_attempted': True,
@@ -231,7 +232,7 @@ class UserNoticeTests(NoticeFixture):
                 'role': 'system', 'time': item['at'], 'content': item['text'],
             },
         })
-        notices._write(data)
+        write_items(notices.path, data)
         restored = UserNotices(self.store.root, self.cfg.id)
         self.assertEqual(restored.with_history([]), [])
         self.assertEqual(restored.chat_context(), '')
@@ -240,11 +241,20 @@ class UserNoticeTests(NoticeFixture):
         restored.take_maintenance(item['id'])
         self.assertEqual(restored.maintenance_attention(), 0)
 
+    def test_bad_notice_file_is_not_overwritten_by_a_new_notice(self):
+        notices = UserNotices(self.store.root, self.cfg.id)
+        notices.path.parent.mkdir(parents=True, exist_ok=True)
+        original = b'{"items":'
+        notices.path.write_bytes(original)
+        with self.assertRaises(UserError):
+            notices.add('A new notice')
+        self.assertEqual(notices.path.read_bytes(), original)
+
     def test_corrupt_maintenance_does_not_break_chat_status(self):
         notices = self.chat.user_notices
         for state in ('old list', [1], {'health': 'bad row'}):
             with self.subTest(state=state):
-                notices._write({'version': 1, 'items': [], 'maintenance': state})
+                write_items(notices.path, {'version': 1, 'items': [], 'maintenance': state})
                 self.assertEqual(self.hub.snapshot(0)['maintenance_attention'], 0)
                 self.assertEqual(notices.with_history([]), [])
 
@@ -573,7 +583,8 @@ class UserNoticeTests(NoticeFixture):
         with patch.object(self.chat, 'send', return_value='') as retry, patch.object(self.chat, 'emit_reply_bubbles'):
             run_chat(self.chat, lambda _: next(commands), Mock(), activity=self.activity, start_notes=False)
         self.assertEqual(retry.call_args.kwargs['retry_of_request_id'], 'r1')
-        self.assertTrue(retry.call_args.kwargs['owner_resume'])
+        self.assertFalse(retry.call_args.kwargs['persist_user'])
+        self.assertNotIn('owner_resume', retry.call_args.kwargs)
 
     def test_receipt_survives_noisy_tools_and_orders_by_instant(self):
         self.store.append(self.chat.path, dict(role='user', content='before', message_id='u1',

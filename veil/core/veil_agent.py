@@ -360,7 +360,7 @@ class Chat(MessageDelivery):
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.expanded_groups = {}
         # Ticket 355: Lan's rules and sample exchanges for how he talks, the same for every model.
-        self.voice_style = (VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name)
+        self.voice_style = (VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name)
                             if getattr(cfg, 'voice_style', None) else None)
         self.profile = None
         if getattr(cfg, 'profile', None):
@@ -467,10 +467,12 @@ class Chat(MessageDelivery):
 
     def tool_schemas(self, inventory=False, full=False):
         from veil.tools.tools_agent import permitted_tools
-        owner = bool(inventory or self.host_turn.host_access())
+        configurable = inventory or full
+        host_enabled = (self.cfg.tools or {}).get('host_execution') is True
+        owner = host_enabled if configurable else self.host_turn.host_access()
         task_tools = [{'type': 'function', 'function': {
             'name': tool.name, 'description': tool.description, 'parameters': tool.inputSchema}}
-            for tool in self.long_tasks.offered_tools(owner=inventory or self.host_turn.owner_job_controls())] if self.task_tools_enabled else []
+            for tool in self.long_tasks.offered_tools(owner=(host_enabled if configurable else self.host_turn.owner_job_controls()))] if self.task_tools_enabled else []
         existing_tools = permitted_tools(self.tools.tools if self.tools else [], host_execution=owner)
         messaging = [send_message_schema(self.voice is not None,
                                          files=callable(self.attachment_reader)
@@ -503,48 +505,45 @@ class Chat(MessageDelivery):
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
         thought = [THOUGHT_TOOL] if history else []
-        mcp_tools = connection_schemas(self, inventory)
+        mcp_tools = connection_schemas(self, configurable and host_enabled)
         schemas = [*existing_tools, *task_tools, *messaging, *history, *wake_tools, *approval_tools, *profile, *thought, *([{'type': 'function', 'function': {'name': LIFE_TOOL.name, 'description': LIFE_TOOL.description, 'parameters': LIFE_TOOL.inputSchema}}] if self.cfg.id == 'peter' and self.task_tools_enabled and (self.cfg.tools or {}).get('enabled', True) else []),
                    *mcp_tools]
         if (self.tool_mode and not self.autonomy_mode and not self.glance_mode
                 and getattr(self.user_notices, 'subagents', None) is not None
-                and (inventory or (owner and (self.cfg.tools or {}).get('enabled')))):
+                and (owner and (self.cfg.tools or {}).get('enabled', True))):
             schemas.append({'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])})
         if self.tool_mode and not self.glance_mode and getattr(self.cfg, 'models', None) is not None and (self.tool_groups or self.cfg.models.data.get('authorized_models') or inventory or full):
             schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
         for schema in schemas:
             function = schema['function']
-            if function['name'] in ('long_task_update', 'letter_write'):
+            if function['name'] == 'long_task_update':
                 function = dict(function)
                 function['description'] += (
                     f' Up to 1500 new characters per call (output budget '
                     f'{(self.cfg.tools or {}).get("max_output_tokens", self.cfg.max_output_tokens)} tokens); '
                     'write long work in slices, never whole files.')
                 schema['function'] = function
-        if inventory:
-            from veil.tools.tool_groups import inventory as tool_inventory
-            return tool_inventory(schemas, self.tool_groups, self.tool_aliases)
-        if self.tool_groups and not full:
+        if self.tool_groups and not configurable:
             from veil.tools.tool_groups import effective_group, expand_schema
-            pinned = set()
             kept, hidden = [], []
             for schema in schemas:
                 name = schema['function']['name']
                 group = effective_group(name, self.tool_groups, autonomy=self.autonomy_mode)
-                if group is not None and group not in self.expanded_groups and name not in pinned:
+                if group is not None and group not in self.expanded_groups:
                     if group not in hidden:
                         hidden.append(group)
                 else:
                     kept.append(schema)
             schemas = kept + ([expand_schema(hidden)] if hidden else [])
-        from veil.tools.tools_agent import ALLOW, ASK, AUTONOMY_DIRECT, LAB_ONLY, NATIVE, OWN_WORK
-        reserved_names = (ALLOW | ASK | AUTONOMY_DIRECT | LAB_ONLY | OWN_WORK | NATIVE | {
+        from veil.tools.tools_agent import ALLOW, AUTONOMY_DIRECT, LAB_ONLY, NATIVE, OWN_WORK
+        reserved_names = (ALLOW | AUTONOMY_DIRECT | LAB_ONLY | OWN_WORK | NATIVE | {
             'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
             'capability_history', 'autonomy_history', 'search_chat_history', 'profile_manifest', 'profile_edit',
             'thought', 'life_record', 'long_task_status', 'long_task_update', 'set_next_wake', 'set_wake_rhythm',
-            'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent', 'experience_reflect',
+            'request_approval', 'expand_capability', 'stickers', 'mcp_status', 'mcp_local', 'model_routing', 'subagent',
+            'experience_reflect',  # retired callable name must not be repurposed by old alias settings
         })
-        schemas, self.active_tool_aliases = alias_tool_schemas(
+        schemas, active_aliases = alias_tool_schemas(
             schemas, self.tool_aliases, reserved_names)
         # Ticket 402: overrides are keyed by the name the model sees (after aliasing), and are applied
         # to a copy so the module-level default schemas are never rewritten in place.
@@ -557,6 +556,11 @@ class Chat(MessageDelivery):
                         and name in overrides):
                     schemas[index] = {**schema, 'function': {**function, 'description': overrides[name]}}
         schemas[:] = (render_tool_identity(schema, self.cfg) for schema in schemas)
+        if inventory:
+            from veil.tools.tool_groups import inventory as tool_inventory
+            return tool_inventory(schemas, self.tool_groups, active_aliases)
+        if not full:
+            self.active_tool_aliases = active_aliases
         return schemas
 
     def expand_capability(self, arguments):
@@ -572,8 +576,10 @@ class Chat(MessageDelivery):
                     '被拒绝', 'expand_capability')
         for group in opened:
             self.expanded_groups[group] = 1 if self.autonomy_mode else CHAT_WARM_REQUESTS + 1
-        names = [schema['function']['name'] for schema in self.tool_schemas()
-                 if effective_group(self.canonical_tool_name(schema['function']['name']), self.tool_groups) in opened]
+        schemas = self.tool_schemas()
+        names = [schema['function']['name'] for schema in schemas
+                 if effective_group(self._resolve_tool_name(schema['function']['name'], schemas),
+                                    self.tool_groups, autonomy=self.autonomy_mode) in opened]
         return (f'Opened: {", ".join(opened)}. Available from your next step: {", ".join(names) or "none"}.',
                 '成功', 'expand_capability')
 
@@ -643,24 +649,12 @@ class Chat(MessageDelivery):
         if not isinstance(getattr(files, 'tools', None), (list, tuple)):
             files = self.tools
         if not groups:
-            rows = []
-            notice = getattr(files, 'startup_notice', None)
-            if notice or (getattr(files, 'client', None) is None and not getattr(files, 'host_ready', False) and getattr(files, 'enabled', None) is True):
-                rows.append('- File tools: currently unavailable because the filesystem service is not running.')
-            elif self.tools and getattr(files, 'enabled', True) is False:
-                rows.append('- File tools: disabled by this role configuration.')
-            elif isinstance(self.cfg.tools, dict) and self.cfg.tools.get('enabled', True) and self.tools is None:
-                rows.append('- Tools are enabled for this role, but this request has no tool manager or tool '
-                            'definitions; no tools can be called.')
-            else:
-                rows.append('- No callable tools are currently offered to the model.')
-        file_tools = getattr(files, 'tools', [])
-        if not isinstance(file_tools, (list, tuple)):
-            file_tools = []
-        offered_file_tools = {getattr(tool, 'name', None) for tool in file_tools}
-        if not offered_file_tools:
+            rows = ['- No callable tools are currently offered to the model.']
+            if isinstance(self.cfg.tools, dict) and self.cfg.tools.get('enabled', True) and self.tools is None:
+                rows.append('- Tools are enabled for this role, but this request has no tool manager.')
+        if not getattr(files, 'tools', None):
             if getattr(files, 'startup_notice', None):
-                rows.append('- File tools: currently unavailable because the filesystem service is not running.')
+                rows.append('- File tools: currently unavailable for this role or request.')
             elif self.tools and getattr(files, 'enabled', True) is False:
                 rows.append('- File tools: disabled by this role configuration.')
         activity = (True if self.autonomy_mode else
@@ -792,7 +786,7 @@ class Chat(MessageDelivery):
         # life_records directly. Ombre's plan buckets were migrated and their tool is gone.
         try:
             parts.append(state_brief(self.long_tasks.read(),
-                                    self.store.read(f'{self.cfg.id}/long-task-history.jsonl')[-MAX_FINISHED:],
+                                    self.long_tasks.history()[-MAX_FINISHED:],
                                     self.life_records.read(), (), stamp[:10], moods=self.life_records.moods(),
                                     reference=stamp, cfg=self.cfg))
         except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
@@ -1564,8 +1558,8 @@ class Chat(MessageDelivery):
                     reply, tool_summaries = self._tool_chat(
                         context.messages, request_id, len(context.history), len(context.head),
                         snapshot=snapshots.tool_step, autonomy=autonomy,
-                        checkpoint_goal=self.investigation.goal_for(text),
-                        checkpoint_resuming=bool(context.resume_context),
+                        checkpoint_goal=text,
+                        checkpoint_resuming=False,
                         has_transient_glance=bool(context.valid_transient),
                         has_user_uploaded_photo=context.has_user_uploaded_photo,
                         refresh_input=lambda messages, item: context.refresh_input(messages, item, processing_batch),
@@ -1583,7 +1577,8 @@ class Chat(MessageDelivery):
             self.budget.settle_interrupted(request_id)
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else 'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
-                self.investigation.interrupt(reason, request_id, bool(context.resume_context))
+                resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
+                self.investigation.interrupt(reason, request_id, resuming)
             if allow_auto_resume:
                 settings_notices.record_paused_task(
                     self, exc, request_id=request_id, text=text, autonomy=autonomy,
@@ -1665,7 +1660,6 @@ class Chat(MessageDelivery):
                                                else None)
         if not self.regeneration_parent_message_id:
             self.regeneration_replaced_ids = frozenset()
-        self.long_tasks.begin_tool_run()
 
     def _turn_life_facts(self, autonomy, skip_recall, message_id, user_events):
         incoming_times = {}
@@ -1766,7 +1760,6 @@ class Chat(MessageDelivery):
 
     def _execute_tool_call(self, call, request_id, tool_call_id, autonomy,
                            offered=_UNSET_TOOL_SCHEMAS):
-        from veil.tools.host_files import host_file_operation
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from types import SimpleNamespace
         model_name = call.function.name
@@ -1855,7 +1848,8 @@ class Chat(MessageDelivery):
                 send_name = getattr(offered, 'aliases', self.active_tool_aliases).get('send_message', 'send_message')
                 result, state = stickers.run_tool(
                     self.sticker_library, sticker_args, self.attachment_reader,
-                    send_tool=send_name if self._resolve_tool_name(send_name, offered) else None)
+                    send_tool=send_name if self._resolve_tool_name(send_name, offered) else None,
+                    author=self.cfg.id)
                 summary = 'stickers'
             elif call.function.name == 'life_record':
                 result, state, summary = self.life_records.invoke(json.loads(call.function.arguments or '{}'))
@@ -1898,30 +1892,16 @@ class Chat(MessageDelivery):
                 elif self.tools:
                     summary = (self.tools.preview_summary(call.function.name, args)
                                if hasattr(self.tools, 'preview_summary') else call.function.name)
-                    checkpoint = blocked = None
-                    effect, effect_args = host_file_operation(call.function.name, args)
-                    if self.long_tasks.is_side_effect(effect):
-                        checkpoint_target = self.long_tasks.checkpoint_target(effect, effect_args, summary)
-                        blocked, checkpoint_started = self.long_tasks.before_tool(effect, checkpoint_target, autonomy, effect_args)
-                        if checkpoint_started:
-                            checkpoint = checkpoint_target
-                    if blocked:
-                        result, state = blocked, '被拒绝'
+                    should_stop = lambda: (self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
+                    if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page', 'run_lab_python'):
+                        result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
+                        activity_detail = getattr(result, 'activity_detail', None)
                     else:
-                        should_stop = lambda: (self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-                        if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page', 'run_lab_python'):
-                            result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
-                            activity_detail = getattr(result, 'activity_detail', None)
-                        else:
-                            import inspect
-                            kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
-                            if getattr(self.tools, 'host_execution_enabled', False) is True:
-                                kwargs['owner_host_turn'] = (not autonomy and self.host_turn.host_access())
-                            result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
-                        if checkpoint is not None:
-                            self.long_tasks.finish_tool(effect, checkpoint, state, result)
-                    result_target = self.long_tasks.checkpoint_target(effect, effect_args, summary)
-                    self.long_tasks.observe_tool_result(effect, result_target, state, result)
+                        import inspect
+                        kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
+                        if getattr(self.tools, 'host_execution_enabled', False) is True:
+                            kwargs['owner_host_turn'] = (not autonomy and self.host_turn.host_access())
+                        result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                 else:
                     result, state, summary = 'The program rejected this call because the tool is unavailable.', '被拒绝', call.function.name
         except (json.JSONDecodeError, tool_failures.ArgumentError):

@@ -316,7 +316,7 @@ class StickerLibrary:
         with self.lock:
             return {'packs': [{'id': p['id'], 'name': p['name'], 'stickers': [
                 {'id': s['id'], 'name': s['name'], 'file': s['file'], 'mime': MIME_BY_SUFFIX[s['file'].rsplit('.', 1)[1]],
-                 'by': s.get('by', 'lan')} for s in p['stickers']]} for p in self._load()['packs']]}
+                 'by': s.get('by', 'user')} for s in p['stickers']]} for p in self._load()['packs']]}
 
     # packs
     def add_pack(self, name):
@@ -374,7 +374,7 @@ class StickerLibrary:
             number += 1
         return candidate
 
-    def add_bytes(self, pack_ref, name, raw, by='lan', create_pack=False):
+    def add_bytes(self, pack_ref, name, raw, by='user', create_pack=False):
         suffix = sniff(raw) if isinstance(raw, bytes) else None
         if (suffix is None and isinstance(raw, bytes)
                 and (raw.lstrip()[:4].lower() == b'<svg' or raw.lstrip()[:5].lower() == b'<?xml')):
@@ -432,7 +432,7 @@ class StickerLibrary:
                     failed.append({'name': row.get('name'), 'url': row.get('url'), 'reason': reason})
                     continue
                 try:
-                    self.add_bytes(pack_ref, row.get('name') or '表情', raw, by='lan')
+                    self.add_bytes(pack_ref, row.get('name') or '表情', raw, by='user')
                     added += 1
                 except StickerError as exc:
                     failed.append({'name': row.get('name'), 'url': row.get('url'), 'reason': str(exc)})
@@ -580,7 +580,7 @@ def sticker_write_requested(args):
     return isinstance(args, dict) and args.get('add') is not None
 
 
-def run_tool(library, args, lab_reader=None, *, send_tool='send_message'):
+def run_tool(library, args, lab_reader=None, *, send_tool='send_message', author='character'):
     """Returns (result_text_or_StickerImageResult, state). Never raises for bad input."""
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
@@ -608,7 +608,7 @@ def run_tool(library, args, lab_reader=None, *, send_tool='send_message'):
                 raw = snapshot['data']
                 if snapshot.get('suffix') == '.svg':
                     raw = check_svg(raw.decode('utf-8', errors='replace'))
-            sticker = library.add_bytes(pack_ref, args['add'], raw, by='peter', create_pack=True)
+            sticker = library.add_bytes(pack_ref, args['add'], raw, by=author, create_pack=True)
             hint = f' Send it with {send_tool} sticker: "{sticker["pack"]}/{sticker["name"]}".' if send_tool else ''
             return ('Saved.' + hint, '成功')
         if args.get('svg') is not None or args.get('file') is not None:

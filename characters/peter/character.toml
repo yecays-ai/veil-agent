@@ -108,7 +108,7 @@ max_steps = 0 # Auto: finish by progress, budget, or stop.
 # Tickets 216 and 357: these abilities are opened by Peter with expand_capability; tool_groups.py says which tools
 # are always offered. To go back to the grouping before ticket 357, use the next line instead:
 # tool_groups = ["web", "github", "social", "desktop_control"]
-# Keep web tools directly available (1.4 KB) so Peter can search and browse without an extra expand step.
+# Public web tools open together through the web group.
 tool_groups = ["github", "desktop_control", "memory_admin", "lab", "self", "garden_forum", "garden_play", "garden_games", "garden_more", "nowhere", "xiaohongshu", "other"]
 max_result_bytes = 8192
 

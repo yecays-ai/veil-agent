@@ -15,7 +15,7 @@ from veil.core.agent_types import UserError
 
 MAX_CHARS = 8000   # the file is sent on every request; a longer one is refused on save and cut on read
 SWITCH = 'voice-style.json'
-SPEAKERS = ('Lan', 'user', 'assistant')  # plus the role's own name
+SPEAKERS = ('user', 'assistant')
 # Import-time copy for tests only; context() reads the live text so an edit applies to the next request.
 FRAME = prompts.text('voice.frame')
 
@@ -53,9 +53,9 @@ def sample_count(text):
 
 
 class VoiceStyle:
-    def __init__(self, store, role_id, path, name=''):
+    def __init__(self, store, role_id, path, name='', user=''):
         self.store = store
-        self.names = (name,) if name else ()
+        self.names = (name, user)
         self.path = Path(path) if path else None
         self.switch_path = f'{role_id}/{SWITCH}'
 

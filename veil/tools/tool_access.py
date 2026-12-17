@@ -53,12 +53,12 @@ class HostTurn(threading.local):
         self.owner_host_turn = self.host_work_followup = False
 
     @contextmanager
-    def scope(self, chat, text, autonomy, owner_resume, kwargs):
+    def scope(self, chat, text, autonomy, kwargs):
         system_event = kwargs.get('system_event')
         work = current_host_work() if system_event else None
         eligible = not (autonomy or chat.glance_mode or kwargs.get('reaction_notice'))
         self.owner_host_turn = bool(eligible and (
-            (work and work.valid(chat.cfg.id)) if system_event else (owner_resume or kwargs.get('persist_user', True))))
+            (work and work.valid(chat.cfg.id)) if system_event else kwargs.get('persist_user', True)))
         self.host_work_followup = bool(system_event and self.owner_host_turn)
         notices = getattr(chat, 'user_notices', None)
         if self.owner_host_turn and not system_event and (
@@ -124,8 +124,6 @@ TOOL_ACCESS = {
     'directory_tree': 'rd',
     'edit_file': 'w',
     'get_file_info': 'rd',
-    'github_read': 'd',
-    'grant_append': 'w',
     'hold': 'w',
     'lab_file_digest': 'r',
     'list_directory': 'rd',
@@ -142,6 +140,7 @@ TOOL_ACCESS = {
     'mcp__galatea_garden__list_threads': 'rd',
     'mcp__galatea_garden__nostos_status': 'r',
     'mcp__github__github_read': 'rd',
+    'mcp__xiaohongshu__xiaohongshu': 'rd',
     'mcp__nowhere__atlas': 'r',
     'mcp__nowhere__journal': 'r',
     'mcp__nowhere__journeys_list': 'r',
@@ -191,7 +190,6 @@ REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | {
     'browser',
     'desktop_icons_read',
     'expand_capability',
-    'github_read',
     'long_task_status',
     'mcp_status',
     'memory_timeline',

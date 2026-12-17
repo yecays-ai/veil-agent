@@ -12,9 +12,10 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.agent_types import UserError
 from veil.brain.memory_agent import Memory
@@ -119,8 +120,16 @@ class RecallJudgeTests(unittest.TestCase):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
         memory = self.memory(model=FakeJudgeModel(pick=['Kills plants', 'Mint schedule', 'Small earthquake', 'Weather']),
                              recall={'cooldown_turns': 0, 'association_enabled': False, 'dedup': False})
-        refs, _ = self.recall(memory)
-        self.assertEqual(4, len(refs))
+        def completed_submit(fn, *args):
+            # This test checks relevance selection, not how quickly Windows schedules a thread.
+            result = Future()
+            result.set_result(fn(*args))
+            return result
+
+        with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
+            refs, _ = self.recall(memory)
+        self.assertEqual('chosen', memory.judge.last_choice['status'])
+        self.assertCountEqual(['cactus', 'second', 'quake', 'junk'], refs)
 
     def test_none_is_an_answer_nothing_is_filled_back_from_ombre(self):
         memory = self.memory(model=FakeJudgeModel(pick=[]))
@@ -320,8 +329,13 @@ class RecallJudgeTests(unittest.TestCase):
         seen = []
 
         def locked_call(messages, **kwargs):
-            with lock:                       # what make_model's call does: wait for the settings locks
+            # Fail deterministically if the locking wrapper is called while chat owns the lock.
+            if not lock.acquire(blocking=False):
+                raise AssertionError('recall waited for the chat settings lock')
+            try:
                 return fake(messages, **kwargs)
+            finally:
+                lock.release()
 
         def raw(messages, **kwargs):
             seen.append(kwargs.get('_provider'))
@@ -329,9 +343,7 @@ class RecallJudgeTests(unittest.TestCase):
         locked_call.raw = raw
         memory = self.memory(model=locked_call)
         with lock:                           # the chat turn holds them for its whole length
-            started = time.monotonic()
             refs, _ = self.recall(memory)
-            self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual(['cactus'], refs)
         self.assertEqual(1, len(seen))
         self.assertEqual('fake', seen[0]['model'])   # a snapshot of the background provider

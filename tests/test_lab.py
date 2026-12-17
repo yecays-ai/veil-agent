@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tools_agent import ALLOW, ASK, DENY, LAB_ONLY, OWN_WORK, FilesystemTools, _rename_noreplace, permitted_tools
+from veil.tools.tools_agent import ALLOW, LAB_ONLY, OWN_WORK, FilesystemTools, _rename_noreplace, permitted_tools
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
 
 
@@ -41,7 +41,7 @@ persistent_append_file = "growth-journal.md"
         self.store = Store(self.root / 'data')
         self.worker = SimpleNamespace(tools=[SimpleNamespace(
             name=name, description=name, inputSchema={})
-            for name in (ALLOW | ASK | DENY | LAB_ONLY | OWN_WORK | {'execute_script'})
+            for name in (ALLOW | {'move_file'} | LAB_ONLY | OWN_WORK | {'execute_script'})
             if name != 'preview_lab_page'],
             call=Mock(return_value='fictional read result'), close=Mock())
         self.no_approval = Mock(side_effect=AssertionError('lab must not ask'))
@@ -142,13 +142,12 @@ persistent_append_file = "growth-journal.md"
     def test_journal_grant_is_independent_and_outside_permissions_are_unchanged(self):
         journal = self.tools.workspace / 'growth-journal.md'
         journal.write_bytes(b'original journal')
-        self.assertEqual(self.call('grant_append', 'growth-journal.md', approval=lambda _: 'y')[1], '成功')
-        grant = self.tools.grant_path.read_bytes()
+        self.assertEqual(self.call('grant_append', 'growth-journal.md', approval=lambda _: 'y')[1], '被拒绝')
         self.call('write_file', 'lab/notes.md', 'fictional notes')
         self.call('append_file', 'lab/notes.md', 'continued')
-        self.assertEqual(self.tools.grant_path.read_bytes(), grant)
+        self.assertFalse(self.tools.grant_path.exists())
         self.assertEqual(journal.read_bytes(), b'original journal')
-        self.assertEqual(self.call('append_file', 'growth-journal.md', '\nsecond', tools=self.open_tools())[1], '成功')
+        self.assertEqual(self.call('append_file', 'growth-journal.md', '\nsecond', tools=self.open_tools(), approval=lambda _: 'y')[1], '成功')
         # Ticket 247: the rest of the workspace is Peter's too, directly and without asking.
         self.assertEqual(self.call('write_file', 'outside.md', 'new')[1], '成功')
         self.assertEqual(self.call('append_file', 'outside.md', 'more')[1], '成功')
@@ -423,8 +422,7 @@ persistent_append_file = "growth-journal.md"
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
                     approval=self.no_approval, output=lambda text: None)
         self.assertEqual(chat.send('The lab is open; choose what to create.'), 'Saved.')
-        self.assertTrue({'write_file', 'grant_append',
-                         'preview_lab_page'} <= offered[0])
+        self.assertTrue({'write_file', 'preview_lab_page'} <= offered[0])
         self.assertEqual((self.lab / 'research/v1.md').read_bytes(), b'original\naddition')
         self.no_approval.assert_not_called()
         self.worker.call.assert_not_called()

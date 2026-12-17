@@ -84,7 +84,7 @@ max_result_bytes = 500
     def test_printer_proof_stays_private_and_only_submit_gets_a_chat_receipt(self):
         import base64
         from mcp.types import ImageContent
-        from veil.chat.mcp_turn import printer_image_result
+        from veil.chat.attachment_utils import printer_image_result
 
         preview = 'mcp__printer__preview_note'
         submit = 'mcp__printer__submit_print'
@@ -632,7 +632,7 @@ max_result_bytes = 500
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         chat.attachment_saver = hub.save_attachment
         chat.mcp_services = SimpleNamespace(
-            schemas=lambda: [{'type': 'function', 'function': {
+            schemas=lambda **_: [{'type': 'function', 'function': {
                 'name': 'mcp__galatea_garden__get_thread',
                 'description': 'Read thread',
                 'parameters': {'type': 'object', 'properties': {'thread_id': {'type': 'integer'}}},
@@ -705,7 +705,7 @@ max_result_bytes = 500
         chat = Chat(self.cfg, self.store, self.budget, model, tools=Mock(tools=[], capability_event=None), output=lambda _: None)
         chat.attachment_saver = hub.save_attachment
         chat.mcp_services = SimpleNamespace(
-            schemas=lambda: [{'type': 'function', 'function': {'name': 'mcp__galatea_garden__get_thread', 'description': 'r', 'parameters': {'type': 'object', 'properties': {}}}}],
+            schemas=lambda **_: [{'type': 'function', 'function': {'name': 'mcp__galatea_garden__get_thread', 'description': 'r', 'parameters': {'type': 'object', 'properties': {}}}}],
             permission_for=lambda _: 'allow',
             has_stateful_services=lambda **_: False,
             needs_checkpoint=lambda _: False,
@@ -744,7 +744,7 @@ max_result_bytes = 500
         self.assertEqual(len(seen_tools), 3)
         self.assertIsNone(seen_tools[2])
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
-        self.assertIn('step_limit', chat.investigation.resume_context('继续调查'))
+        self.assertEqual(chat.investigation.read()['reason'], 'step_limit')
 
     def test_autonomy_history_and_activities_since_keep_tool_refs_and_handle_legacy_and_unknown(self):
         from dataclasses import replace

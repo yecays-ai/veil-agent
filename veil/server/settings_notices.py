@@ -196,7 +196,7 @@ def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
     from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
-    from veil.chat.chat_search import unresolved_autonomous_actions, verify_saved_lab_writes
+    from veil.chat.chat_search import unresolved_autonomous_actions
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -302,8 +302,6 @@ def publish_maintenance(hub):
         change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
         cached = getattr(hub, '_maintenance_tool_actions', None)
         if not cached or cached[0] != change:
-            hub._maintenance_checked_writes = verify_saved_lab_writes(
-                chat, getattr(hub, '_maintenance_checked_writes', set()))
             cached = change, list(unresolved_autonomous_actions(chat.store, role, active_run))
             hub._maintenance_tool_actions = cached
         pending = cached[1]
@@ -630,13 +628,12 @@ def request_reply(chat, queued, output):
         current_request = chat_timeline.latest_user_request(chat)
         failed_batch = chat_timeline.failed_chat_batch(chat, current_request)
         checkpoint = chat.investigation.read()
-        resume = (chat.investigation.resume_context('continue investigation')
-                  if current_request and checkpoint and checkpoint.get('request_id') == current_request else '')
+        resume = bool(current_request and checkpoint and checkpoint.get('request_id') == current_request
+                      and checkpoint.get('status') in ('active', 'interrupted'))
         reply = chat.send(
-            'continue investigation' if resume else identity_text('{user_name} pressed Request Reply.', chat.cfg),
+            identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True, allow_auto_resume=False,
-            owner_resume=bool(current_request and (resume or failed_batch)),
-            retry_of_request_id=failed_batch.get('request_id') if failed_batch else None,
+            retry_of_request_id=failed_batch.get('request_id') if failed_batch else current_request if resume else None,
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
         chat.emit_reply_bubbles(output, reply)
@@ -818,7 +815,7 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
     task = chat.long_tasks.read() if autonomy else None
     task_id = task['task_id'] if isinstance(task, dict) and task.get('status') == 'active' else ''
     origin_request = retry_of_request_id or request_id
-    goal = chat.investigation.goal_for(text) if not autonomy else str(text or '')[:500]
+    goal = str(text or '')[:500]
     try:
         day, _, pending = chat.budget.totals()
         cost = max(Decimal(0), (day + pending) - spend_before) if spend_before is not None else Decimal(0)

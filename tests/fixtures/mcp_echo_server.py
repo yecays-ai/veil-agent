@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
+from mcp.types import ImageContent, ToolAnnotations
 
 server = FastMCP('veil-test')
 
@@ -20,6 +20,20 @@ async def slow() -> str:
     """Wait long enough to exercise a client timeout."""
     await asyncio.sleep(25)
     return 'done'
+
+
+if '--worker-identity' in sys.argv:
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def worker_identity() -> str:
+        return f"{os.getpid()}:{os.getenv('VEIL_TEST_WORKER', '')}"
+
+
+if '--printer' in sys.argv:
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    def preview_note(fail: bool = False) -> list[ImageContent]:
+        if fail:
+            raise ValueError('PRIVATE_PRINT_SOURCE')
+        return [ImageContent(type='image', data='not-valid-png', mimeType='image/png')]
 
 
 if __name__ == '__main__':

@@ -123,7 +123,7 @@ def _desktop_app_running():
     return "VEIL.exe" in (result.stdout or "")
 
 
-def _utc_stamp():
+def utc_stamp():
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
 
 
@@ -135,7 +135,7 @@ def _inside(path, parent):
         return False
 
 
-def _sha256(path):
+def sha256_file(path):
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -267,7 +267,7 @@ def _acquire_cold_locks(root, *, create_session=False):
 
 
 @contextmanager
-def _cold_lock(root, *, create_session=False):
+def cold_lock(root, *, create_session=False):
     locks = []
     try:
         locks.extend(_acquire_cold_locks(root, create_session=create_session))
@@ -343,9 +343,9 @@ def create_backup(root, destination, desktop_dir=_AUTO):
         raise BackupError("备份位置必须是普通目录。")
 
     stage = destination / f".veil-backup-{uuid.uuid4().hex}.tmp"
-    final = destination / f"VEIL-Agent-Backup-{_utc_stamp()}-{uuid.uuid4().hex[:8]}"
+    final = destination / f"VEIL-Agent-Backup-{utc_stamp()}-{uuid.uuid4().hex[:8]}"
     try:
-        with _cold_lock(root, create_session=True):
+        with cold_lock(root, create_session=True):
             destination.mkdir(parents=True, exist_ok=True)
             files, directories = _payload_entries(root)
             desktop_names = _desktop_files(desktop_dir)
@@ -363,7 +363,7 @@ def create_backup(root, destination, desktop_dir=_AUTO):
                 shutil.copy2(source, target)
                 manifest_files.append({
                     "path": f"payload/{relative}", "size": target.stat().st_size,
-                    "sha256": _sha256(target),
+                    "sha256": sha256_file(target),
                 })
             components = list(PAYLOAD_ROOTS)
             if desktop_names:
@@ -382,7 +382,7 @@ def create_backup(root, destination, desktop_dir=_AUTO):
                             ) from exc
                     manifest_files.append({
                         "path": f"payload/{DESKTOP_COMPONENT}/{name}", "size": target.stat().st_size,
-                        "sha256": _sha256(target),
+                        "sha256": sha256_file(target),
                     })
             manifest = {
                 "application": "veil-agent",
@@ -526,7 +526,7 @@ def verify_backup(backup):
     for entry in manifest["files"]:
         path = backup / Path(*PurePosixPath(entry["path"]).parts)
         if path.stat().st_size != entry["size"] or not hmac.compare_digest(
-            _sha256(path), entry["sha256"]
+            sha256_file(path), entry["sha256"]
         ):
             raise BackupError(f"备份文件完整性校验失败：{PurePosixPath(entry['path']).name}")
     _validate_character_files(payload)
@@ -640,7 +640,7 @@ def _restore_desktop(backup, names, live_dir, side_parent, running, notice):
     elif any((Path(live_dir) / name).exists() or (Path(live_dir) / name).is_symlink() for name in DESKTOP_FILES):
         reason = "当前桌面端已有设置文件"
     use_live = reason is None
-    destination = Path(live_dir) if use_live else side_parent / f"restored-desktop-data-{_utc_stamp()}"
+    destination = Path(live_dir) if use_live else side_parent / f"restored-desktop-data-{utc_stamp()}"
     try:
         destination.mkdir(parents=True, exist_ok=True)
         for name in names:
@@ -662,7 +662,7 @@ def _restore_desktop(backup, names, live_dir, side_parent, running, notice):
 def _verify_restored_files(root, files, failure):
     for entry in files:
         path = root.joinpath(*PurePosixPath(entry["path"]).parts[1:])
-        if path.stat().st_size != entry["size"] or _sha256(path) != entry["sha256"]:
+        if path.stat().st_size != entry["size"] or sha256_file(path) != entry["sha256"]:
             raise BackupError(failure)
 
 
@@ -707,7 +707,7 @@ def _filter_staged_feedback_tombstones(stage, sources, manifest):
             staged_fb.write_text(filtered_text, encoding="utf-8")
             entry = entries.get(f"payload/data/{role.name}/{LEGACY_FEEDBACK_FILE}")
             if entry is not None:
-                entry["sha256"] = _sha256(staged_fb)
+                entry["sha256"] = sha256_file(staged_fb)
                 entry["size"] = staged_fb.stat().st_size
             changed = True
     return changed
@@ -764,7 +764,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
     safety = None
     marker_written = False
     try:
-        with _cold_lock(target, create_session=True) as locks:
+        with cold_lock(target, create_session=True) as locks:
             source_payload = backup / "payload"
             for relative in manifest["directories"]:
                 _safe_manifest_path(relative)
@@ -798,7 +798,7 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
                     )
                     if answer != "RESTORE":
                         raise BackupError("未确认替换，目标目录未改动。")
-                    safety = target.parent / f"{target.name}.before-restore-{_utc_stamp()}-{uuid.uuid4().hex[:8]}"
+                    safety = target.parent / f"{target.name}.before-restore-{utc_stamp()}-{uuid.uuid4().hex[:8]}"
                     safety.mkdir()
                 else:
                     conflicts = _validate_target_paths(target, manifest) if target.exists() else []

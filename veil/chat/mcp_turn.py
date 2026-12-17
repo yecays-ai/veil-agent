@@ -14,17 +14,6 @@ PRIVATE_PRINT_TOOLS = frozenset('mcp__printer__' + name for name in (
 PRINT_PROOF_OMITTED = 'The printer proof image was not delivered. Request a new preview before printing.'
 
 
-def printer_image_result(text, blocks):
-    from veil.chat.attachment_utils import CaptureToolResult, decode_image_data_uri
-
-    for block in blocks:
-        if getattr(block, 'type', None) == 'image' and block.mimeType == 'image/png':
-            uri = 'data:image/png;base64,' + block.data
-            if decode_image_data_uri(uri) is not None:
-                return CaptureToolResult(text, image_data_uris=[uri], image_prompt='Private printer proof.')
-    raise RuntimeError('No usable printer proof image was returned.')
-
-
 def _print_parts(reader, lab, archive, proof, wrap):
     for suffix in ('.txt', '.png'):
         try:
@@ -83,31 +72,18 @@ def preview_args(args, reader):
 def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
     if not (self.cfg.tools or {}).get('enabled', True) or (self.cfg.tools or {}).get('max_steps', 1) == 1:
         return 'MCP tools are unavailable for this role.', '被拒绝', name
-    target = self.long_tasks.checkpoint_target(name, args, name)
-    checkpoint_needed = self.mcp_services.needs_checkpoint(name)
-    blocked, checkpoint_started = (self.long_tasks.before_tool(
-        name, target, autonomy, args) if checkpoint_needed else (None, False))
-    if blocked:
-        result, state, summary = blocked, '被拒绝', name
-    else:
-        should_stop = lambda: (self.user_stop.is_set() or bool(
-            autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-        forward = args
-        if name == 'mcp__printer__preview_image':
-            try:
-                forward = preview_args(args, self.attachment_reader)
-            except ValueError as exc:
-                forward = None
-                result, state, summary = str(exc), '被拒绝', name
-        if forward is not None:
-            result, state, summary = self.mcp_services.invoke(
-                name, forward, self.approval, should_stop=should_stop)
-        if state == '出错' and '执行结果未知' in str(result):
-            state = '结果未知'
-        if checkpoint_started:
-            self.long_tasks.finish_tool(name, target, state, result)
-    if name not in PRIVATE_PRINT_TOOLS:
-        self.long_tasks.observe_tool_result(name, target, state, result)
+    should_stop = lambda: (self.user_stop.is_set() or bool(
+        autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
+    if name == 'mcp__printer__preview_image':
+        try:
+            args = preview_args(args, self.attachment_reader)
+        except ValueError as exc:
+            return str(exc), '被拒绝', name
+    result, state, summary = self.mcp_services.invoke(
+        name, args, self.approval, should_stop=should_stop,
+        host_task=not autonomy and self.host_turn.host_access())
+    if state == '出错' and '执行结果未知' in str(result):
+        state = '结果未知'
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
             notice = self._deliver_message(
@@ -146,7 +122,7 @@ def connection_schemas(chat, inventory):
     if not (chat.cfg.tools or {}).get('enabled', True):
         return []
     services = chat.mcp_services
-    tools = list(services.schemas())
+    tools = list(services.schemas(host_task=inventory or chat.host_turn.host_access()))
     if tools or services.has_stateful_services(include_disabled=True) is True:
         tools.append(STATUS_TOOL_SCHEMA)
     if _can_manage(chat, inventory):
@@ -173,6 +149,7 @@ def connection_tool(chat, function, autonomy):
                 result = f'python={sys.executable}\nrevision={services.revision}\nscript folder={folder}'
         else:
             result = change_local(services, args, chat.user_stop, folder=folder)
+            chat.refresh_tool_inventory()
         return result, '成功', function.name
     except ValueError as exc:
         return str(exc), '被拒绝', function.name

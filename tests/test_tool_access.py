@@ -2,13 +2,14 @@ import unittest
 
 from veil.autonomy import long_tasks
 from veil.tools.subagents import SUBAGENT_READONLY_NAMES
-from veil.tools.tool_access import TOOL_ACCESS, tools_with
+from veil.tools.tool_access import READ_ONLY_TOOLS, TOOL_ACCESS, tools_with
 
 
 class ToolAccessTests(unittest.TestCase):
-    def test_the_three_old_lists_come_from_the_one_table(self):
-        self.assertEqual(long_tasks.READ_ONLY_TOOLS, tools_with('r'))
-        self.assertEqual(long_tasks.SIDE_EFFECT_TOOLS, tools_with('w'))
+    def test_long_task_and_subagent_policy_share_access_metadata(self):
+        self.assertIn('read_text_file', READ_ONLY_TOOLS)
+        self.assertFalse(long_tasks.LongTaskStore.is_side_effect('read_text_file'))
+        self.assertTrue(long_tasks.LongTaskStore.is_side_effect('write_file'))
         self.assertTrue(SUBAGENT_READONLY_NAMES.isdisjoint(tools_with('w')))
 
     def test_no_tool_is_both_read_only_and_a_side_effect(self):

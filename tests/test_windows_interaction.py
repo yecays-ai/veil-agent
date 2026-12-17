@@ -57,9 +57,6 @@ class FakeInputMonitor:
     def changed_since(self, snapshot):
         return self.version != snapshot
 
-    def mark_own_input(self):
-        pass
-
     @contextlib.contextmanager
     def own_input(self):
         yield
@@ -390,6 +387,27 @@ class WindowsInteractionTests(unittest.TestCase):
                 backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
                                           url='https://example.com/')
 
+    def test_launch_interrupted_after_process_start_returns_unknown_without_replay(self):
+        monitor = FakeInputMonitor()
+        tools, backend = self.make_tools(monitor=monitor)
+
+        def windows(_stop):
+            if backend.launches:
+                monitor.version += 1
+                return [{
+                    'id': WINDOW_ID, 'handle': 101, 'title': 'Test app',
+                    'process_path': NOTEPAD_PATH, 'foreground': True,
+                }]
+            return []
+
+        backend.list_windows = windows
+        result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
+
+        self.assertEqual(state, '结果未知')
+        self.assertIn('after the app was started', str(result))
+        self.assertEqual(backend.launches, 1)
+        self.assertFalse(backend.actions)
+
     def test_nonbrowser_allowlisted_apps_cannot_receive_urls(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad', 'url': 'https://example.com/'})
@@ -496,6 +514,22 @@ idle_seconds = 3
         }, approval=broken_approval)
         self.assertEqual(state, '被拒绝')
         self.assertIn('could not collect approval', result)
+        self.assertEqual(backend.actions, [])
+
+    def test_revoked_grant_before_uia_write_is_denied(self):
+        from veil.tools.approvals import ApprovalDenied
+
+        tools, backend = self.make_tools()
+        backend.control.update(name='Save', type='ButtonControl', patterns=['invoke'])
+        with patch('veil.windows.windows_interaction.approvals.consume',
+                   side_effect=ApprovalDenied('revoked', 'revoked before write')):
+            result, state, _ = tools.invoke('windows_control_action', {
+                'app_id': 'notepad', 'window_id': WINDOW_ID,
+                'control_id': CONTROL_ID, 'action': 'invoke',
+            }, approval=lambda _prompt: 'y')
+
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('window was not changed', result)
         self.assertEqual(backend.actions, [])
 
     def test_denial_and_high_risk_control_do_not_call_ui_automation(self):
@@ -796,24 +830,14 @@ idle_seconds = 3
         raise AssertionError('expected an exception')
 
     def test_shared_desktop_lock_prevents_interaction(self):
-        from veil.autonomy.long_tasks import LongTaskStore
-        from veil.core.veil_agent import Store
-
         tools, backend = self.make_tools()
-        with tempfile.TemporaryDirectory() as folder:
-            tasks = LongTaskStore(Store(Path(folder)), 'peter')
-            _, created, _ = tasks.invoke('long_task_update', {
-                'action': 'create', 'title': 'Test activation', 'goal': 'Activate a fixture window.'})
-            self.assertEqual(created, '成功')
-            self.assertEqual(tasks.before_tool('windows_manage', WINDOW_ID, True), (None, True))
-            with desktop_access(timeout=0):
-                result, state, _ = tools.invoke('windows_manage', {
-                    'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
-            self.assertEqual(state, '被拒绝')
-            self.assertIn('No action was performed', result)
-            self.assertEqual(backend.actions, [])
-            tasks.finish_tool('windows_manage', WINDOW_ID, state, result)
-            self.assertIsNone(tasks.read()['pending_action'])
+        with desktop_access(timeout=0):
+            result, state, _ = tools.invoke('windows_manage', {
+                'app_id': 'notepad', 'window_id': WINDOW_ID, 'action': 'activate'})
+
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('No action was performed', result)
+        self.assertEqual(backend.actions, [])
 
     def test_program_policy_marks_interactions_as_controlled(self):
         self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
@@ -1506,8 +1530,6 @@ max_steps = 3
         backend._uia = lambda: fake_uia
 
         class FakeInputMonitor:
-            def mark_own_input(self):
-                pass
             @contextlib.contextmanager
             def own_input(self):
                 yield

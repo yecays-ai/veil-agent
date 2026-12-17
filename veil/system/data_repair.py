@@ -14,7 +14,7 @@ import sys
 import uuid
 
 from veil.system import ledger_recovery as ledger
-from veil.system.backup_restore import BackupError, RECOVERY_MARKER_NAME, _cold_lock, _utc_stamp
+from veil.system.backup_restore import BackupError, RECOVERY_MARKER_NAME, cold_lock, sha256_file, utc_stamp
 
 
 def _is_cost_ledger(root, path):
@@ -52,6 +52,10 @@ def diagnose(root, file, limit=20):
     lines = ledger.read_lines(raw)
     cost = _is_cost_ledger(root, path)
     problems = ledger.find_problems(lines, cost_ledger=cost)
+    return _report(path, raw, lines, problems, cost, limit)
+
+
+def _report(path, raw, lines, problems, cost, limit=20):
     out = [f'文件：{path}', f'大小：{len(raw)} 字节，记录 {len(lines)} 行，其中有问题的 {len(problems)} 行。']
     if not problems:
         out.append('没有发现问题。')
@@ -69,14 +73,6 @@ def diagnose(root, file, limit=20):
     elif problems:
         out.append('只需要在末尾补一个换行，不会改动任何记录。')
     return out
-
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with Path(path).open('rb') as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _write_atomic(path, payload):
@@ -97,7 +93,7 @@ def repair(root, file, *, confirm=input, notice=print):
     cost = _is_cost_ledger(root, path)
     if os.path.lexists(root / RECOVERY_MARKER_NAME):
         raise BackupError('上一次恢复没有完成（存在 .veil-restore-incomplete.json），请先按提示重新运行恢复。')
-    with _cold_lock(root, create_session=True):
+    with cold_lock(root, create_session=True):
         raw = path.read_bytes()
         lines = ledger.read_lines(raw)
         problems = ledger.find_problems(lines, cost_ledger=cost)
@@ -111,22 +107,23 @@ def repair(root, file, *, confirm=input, notice=print):
                 os.fsync(handle.fileno())
             notice('只补上了末尾的换行，没有改动任何记录。')
             return {'quarantined': 0, 'original_copy': None}
-        for line in diagnose(root, path):
+        for line in _report(path, raw, lines, problems, cost):
             notice(line)
         if confirm('确认按上面的方式修复？输入 REPAIR：') != 'REPAIR':
             raise BackupError('未确认，文件没有改动。')
-        stamp = _utc_stamp()
+        stamp = utc_stamp()
         original_copy = path.with_name(f'{path.name}.corrupt-{stamp}')
         shutil.copy2(path, original_copy)
         with original_copy.open('r+b') as handle:  # Windows fsync needs a writable handle
             os.fsync(handle.fileno())
-        if _sha256(original_copy) != _sha256(path):
+        scan_hash = hashlib.sha256(raw).hexdigest()
+        if sha256_file(original_copy) != scan_hash or sha256_file(path) != scan_hash:
             original_copy.unlink(missing_ok=True)
             raise BackupError('原文件备份校验失败，已停止，文件没有改动。')
         bad = {id(line) for line, _ in serious}
         quarantine = path.with_name(f'{path.stem}.quarantine-{stamp}.jsonl')
         _write_atomic(quarantine, b''.join(line.raw for line, _ in serious))
-        repaired = b''.join(ledger._terminated(line.raw) for line in lines if id(line) not in bad)
+        repaired = b''.join(ledger.terminated_line(line.raw) for line in lines if id(line) not in bad)
         if cost:
             ledger.validate_cost_ledger(repaired)
         if cost:
@@ -171,7 +168,7 @@ def ledger_status(root):
 
 def ledger_verify(root, *, confirm=input, notice=print):
     root = Path(root).resolve()
-    with _cold_lock(root):
+    with cold_lock(root):
         marker = ledger.read_marker(root / 'data')
         if marker is None:
             notice('没有待核实的费用记录。')

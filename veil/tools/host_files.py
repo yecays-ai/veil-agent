@@ -102,7 +102,7 @@ HOST_FILE_TOOLS = (
         name='write_file',
         description=('Change a file or folder at any host path. write (default) and append take content; '
                      'edit takes exact replacements, with dryRun to preview. delete removes one file, '
-                     'not a folder; mkdir creates a folder. For a journal, use its existing append permission.'),
+                     'not a folder; mkdir creates a folder. Journal appends outside owner host tasks require approval.'),
         inputSchema={
             'type': 'object',
             'properties': {
@@ -634,7 +634,7 @@ def _handle_append(target, summary, args):
             handle.flush()
             os.fsync(handle.fileno())
         except OSError as exc:
-            raise OSError(f'Append may have written some or all of the text; read it back before retrying: {exc}') from exc
+            return f'Append may have written some or all of the text; read it back before retrying: {exc}', '结果未知', summary
     return f'Appended {len(data)} bytes to {target}.', '成功', summary
 
 

@@ -63,10 +63,6 @@ class IdleClock:
     def note_program_input(self):
         self.own_input_until = self.now_ms()
 
-    def mark_own_input(self):
-        self.note_program_input()
-        program_input_made(self)
-
     def idle_seconds(self):
         last = self.last_input_ms()
         if last > self.own_input_until + OWN_INPUT_MARGIN_MS:

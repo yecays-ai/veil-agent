@@ -543,6 +543,57 @@ output_cny_per_million = "8"
                  start_notes=False, drop=lambda: 0)
         self.hub.busy = False  # serve_chat's loop normally owns this flag
 
+    def test_host_ready_bootstrap_delivers_html_to_the_mobile_preview(self):
+        from tests.test_free_reply import _text_message, _tool_message
+        from tests.test_mobile_lan import KEY, serve
+        from veil.autonomy.autonomy import AutonomyController
+        from veil.server.mobile_gateway import create_server
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 8},
+                      provider={**self.cfg.provider, 'max_input_tokens': 32000})
+        root = self.store.root.parent
+        files = FilesystemTools(root, cfg, self.store)
+        self.addCleanup(files.__exit__)
+        self.assertTrue(files.host_ready)
+        raw = b'<html><body>A real fixture page</body></html>'
+        (files.lab / 'proof.html').write_bytes(raw)
+        offered = []
+
+        def model(_messages, **kwargs):
+            if len(offered) == 2:
+                return _text_message('Decision: act\nReason: the page was sent.\nFocus: fixture\nNext step: wait.'), 100, 20, 0
+            schema = next(t['function'] for t in kwargs['tools'] if t['function']['name'] == 'send_message')
+            offered.append(schema['parameters']['properties'])
+            self.assertTrue({'file', 'capture_ref'} <= offered[-1].keys())
+            return _tool_message(('file', 'send_message',
+                                  {'text': 'Made you a page', 'file': 'lab/proof.html', 'done': True})), 100, 20, 0
+
+        chat = Chat(cfg, self.store, Budget(self.store), model, tools=files, output=self.hub.output)
+        self.addCleanup(chat.mcp_services.close)
+        with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
+            serve_chat(chat, self.hub)
+        self.assertEqual(self.call('/api/send', {'text': 'Send the page as an attachment'})[0], 200)
+        self._run_one_chat_input(chat)
+
+        self.hub.activity.set(True)
+        wake = AutonomyController(chat, self.hub)
+        wake.run()
+        self.assertEqual(len(offered), 2)
+        timeline = self.call('/api/events?after=0')[1]['events']
+        sent = [event['attachments'][0] for event in timeline if event.get('attachments')]
+        self.assertEqual(len(sent), 2)
+        for attachment in sent:
+            self.assertEqual(attachment['name'], 'proof.html')
+            self.assertEqual(self.hub.read_attachment(attachment['id'])[1], raw)
+
+        (root / 'web_service.json').write_text(json.dumps({'port': self.port, 'token': TOKEN}), encoding='utf-8')
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, KEY, 'fixture')
+        with serve(gateway) as phone_port:
+            url = f'http://127.0.0.1:{phone_port}/mobile-preview/{sent[-1]["filename"]}?t={KEY}'
+            with urllib.request.urlopen(url, timeout=5) as preview:
+                self.assertIn('sandbox allow-scripts', preview.headers['Content-Security-Policy'])
+                self.assertEqual(preview.read(), raw)
+
     def test_quote_file_and_regeneration_round_trip(self):
         from veil.chat.attachment_utils import inspect_attachment
         from tests.test_free_reply import _text_message, _tool_message

@@ -10,7 +10,7 @@ from veil.core.model_settings import request_config, SettingsError
 
 from veil import prompts
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, identity_text, now
-from veil.core.character_config import user_name
+from veil.core.agent_types import user_name
 from veil.life.life_state import local_time_label
 
 CHUNK_LOG = 'chat-chunks.jsonl'

@@ -839,7 +839,7 @@ class ApiRoutes:
                 from veil.chat.chat_search import unresolved_autonomous_actions
                 data['maintenance'] = chat.user_notices.maintenance_items()
                 data['unverified_actions'] = list(unresolved_autonomous_actions(
-                    chat.store, role, getattr(chat, 'autonomy_run_id', None)))[-20:]
+                    chat.store, role, getattr(chat, 'autonomy_run_id', None), recent_limit=20))
             diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
         except Exception:
             logger.exception('diagnostics overview failed')

@@ -84,7 +84,7 @@ class LabPythonTests(unittest.TestCase):
             receipts = '\n'.join(row['content'] for row in messages if row['role'] == 'tool')
             self.assertIn('fixture total 21', receipts)
             self.assertIn('Saved: lab/game/answer.txt', receipts)
-            self.assertIn('</untrusted_lab_python>', receipts)
+            self.assertIn('</untrusted_host_output>', receipts)
             return _text_msg('Calculated 21.'), 10, 2, 0
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)

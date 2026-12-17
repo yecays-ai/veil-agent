@@ -3,7 +3,7 @@
 No arbitrary URL, MCP tool, cookies, credentials or write operation enters the
 model schema. Authentication is performed by the human-only setup command.
 """
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 import hashlib
 import http.client
 import json
@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.integrations.web_tools import _clip_utf8
+from veil.integrations.web_tools import _NoRedirect, _clip_utf8
 
 XHS_TOOL_NAMES = frozenset({'xiaohongshu'})
 UPSTREAM_VERSION = 'v2.5.5'
@@ -271,9 +271,6 @@ class XhsImageResult(str):
         return value
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
 
 
 def _image_mime(raw):

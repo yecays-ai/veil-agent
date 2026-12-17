@@ -18,13 +18,13 @@ class FileTests(unittest.TestCase):
         (root / 'persona').mkdir()
         self.path = voice_path(root / 'persona' / 'fake.md')
         self.store = Store(root / 'data')
-        self.voice = VoiceStyle(self.store, 'fake', self.path, 'Peter')
+        self.voice = VoiceStyle(self.store, 'fake', self.path, 'Peter', 'Lan')
 
     def test_file_sits_next_to_the_persona(self):
         self.assertEqual(self.path.name, 'fake.voice.md')
 
     def test_speaker_labels_are_removed_and_bubbles_stay_one_per_line(self):
-        text = clean(SAMPLE, ('Peter',))
+        text = clean(SAMPLE, ('Peter', 'Lan'))
         self.assertNotIn('Peter', text)
         self.assertNotIn('Lan:', text)
         self.assertIn('> hello\nhi\nwhat now?\n\n> bye\nokay', text)
@@ -32,6 +32,13 @@ class FileTests(unittest.TestCase):
 
     def test_a_sentence_with_a_colon_is_not_mistaken_for_a_label(self):
         self.assertEqual(clean('note: keep this\nhonestly: no'), 'note: keep this\nhonestly: no')
+
+    def test_save_and_read_use_the_current_pair_without_stripping_other_names(self):
+        ghost = VoiceStyle(self.store, 'ghost', self.path, 'Ghost', 'Mira')
+        source = '# Mira: heading\n\n> Mira: hey\nGhost: yep\nLan: historical note\n例子：正文'
+        ghost.save(source)
+        self.assertEqual(ghost.status(with_text=True)['text'],
+                         '# Mira: heading\n\n> hey\nyep\nLan: historical note\n例子：正文')
 
     def test_missing_or_empty_file_adds_nothing(self):
         self.assertIsNone(self.voice.context())
@@ -47,7 +54,7 @@ class FileTests(unittest.TestCase):
         self.assertIn('> hello\nhi', content)
         self.assertFalse(self.voice.set_enabled(False))
         self.assertIsNone(self.voice.context())
-        self.assertFalse(VoiceStyle(self.store, 'fake', self.path, 'Peter').enabled())  # remembered across restarts
+        self.assertFalse(VoiceStyle(self.store, 'fake', self.path, 'Peter', 'Lan').enabled())  # remembered across restarts
         self.assertTrue(self.voice.set_enabled(True))
 
     def test_save_keeps_the_replaced_version_and_refuses_an_oversized_text(self):
@@ -71,6 +78,7 @@ class ChatTests(unittest.TestCase):
         (root / 'persona').mkdir()
         (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
         (root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
+user_name = "Mira"
 provider = "fake"
 persona = "persona/test.md"
 max_output_tokens = 50
@@ -96,12 +104,13 @@ output_cny_per_million = "8"
     def test_reference_follows_the_persona_on_every_request_and_edits_apply_at_once(self):
         self.chat.send('hello')
         self.assertFalse(any(m['content'].startswith(FRAME) for m in self.seen[-1] if m['role'] == 'system'))
-        (self.root / 'persona' / 'test.voice.md').write_text(SAMPLE.replace('Peter', 'Test'), encoding='utf-8')
+        (self.root / 'persona' / 'test.voice.md').write_text(SAMPLE.replace('Peter', 'Test').replace('Lan:', 'Mira:'), encoding='utf-8')
         self.chat.send('hello again')
         first, second = self.seen[-1][0], self.seen[-1][1]
         self.assertEqual(first['content'], 'Fictional test persona')
         self.assertTrue(second['content'].startswith(FRAME))
         self.assertNotIn('Test:', second['content'])
+        self.assertNotIn('Mira:', second['content'])
         self.chat.voice_style.set_enabled(False)
         self.chat.send('and again')
         self.assertFalse(any(m['content'].startswith(FRAME) for m in self.seen[-1] if m['role'] == 'system'))
@@ -115,7 +124,7 @@ output_cny_per_million = "8"
         self.assertIn('rows', self.chat.tool_inventory_snapshot)
 
     def test_context_log_records_only_the_size(self):
-        (self.root / 'persona' / 'test.voice.md').write_text(SAMPLE.replace('Peter', 'Test'), encoding='utf-8')
+        (self.root / 'persona' / 'test.voice.md').write_text(SAMPLE.replace('Peter', 'Test').replace('Lan:', 'Mira:'), encoding='utf-8')
         self.chat.send('hello')
         row = self.chat.store.read('test/context-log.jsonl')[-1]
         self.assertGreater(row['voice_style_chars'], len(FRAME))

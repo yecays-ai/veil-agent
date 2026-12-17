@@ -261,8 +261,11 @@ class RepairTests(unittest.TestCase):
 
     def test_repair_saves_original_quarantines_verbatim_and_deletes_nothing(self):
         before = self.chat.read_bytes()
+        notices = []
         with self.assertRaises(backup_restore.BackupError):
-            data_repair.repair(self.root, self.chat, confirm=lambda _: 'no', notice=lambda _: None)
+            data_repair.repair(self.root, self.chat, confirm=lambda _: 'no', notice=notices.append)
+        self.assertEqual(notices, data_repair.diagnose(self.root, self.chat))
+        self.assertIn('第 16 字节', '\n'.join(notices))
         self.assertEqual(self.chat.read_bytes(), before)
         outcome = data_repair.repair(self.root, self.chat, confirm=lambda _: 'REPAIR', notice=lambda _: None)
         self.assertEqual(Path(outcome['original_copy']).read_bytes(), before)
@@ -270,6 +273,17 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(Store(self.root / 'data').read('fixture/chat.jsonl'), [{'n': 1}, {'n': 2}])
         Store(self.root / 'data').append('fixture/chat.jsonl', {'n': 4})  # appending works again
         self.assertFalse(ledger.is_unverified(self.root / 'data'))  # chat repair does not block payments
+
+    def test_repair_refuses_to_replace_bytes_that_changed_after_the_scan(self):
+        before = self.chat.read_bytes()
+        changed = before + b' changed'
+        def confirm(_):
+            self.chat.write_bytes(changed)
+            return 'REPAIR'
+
+        with self.assertRaises(backup_restore.BackupError):
+            data_repair.repair(self.root, self.chat, confirm=confirm, notice=lambda _: None)
+        self.assertEqual(self.chat.read_bytes(), changed)
 
     def test_complete_last_line_without_newline_only_gets_its_newline(self):
         self.chat.write_bytes(b'{"n":1}\n{"n":2}')

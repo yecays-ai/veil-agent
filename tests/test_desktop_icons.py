@@ -119,6 +119,7 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertIn('自动排列', reason)
 
     def test_take_snapshot_and_list_snapshots(self):
+        self.assertEqual(self.manager.list_snapshots(limit=1), [])
         snap = self.manager.take_snapshot(trigger='test')
         self.assertTrue(snap['snapshot_id'].startswith('snap-'))
         self.assertEqual(snap['icon_count'], 4)
@@ -128,9 +129,13 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertEqual(len(snaps), 1)
         self.assertEqual(snaps[0]['snapshot_id'], snap['snapshot_id'])
 
-        latest = self.manager.get_latest_snapshot()
-        self.assertIsNotNone(latest)
-        self.assertEqual(latest['snapshot_id'], snap['snapshot_id'])
+        second = self.manager.take_snapshot(trigger='second')
+        restarted = DesktopIconsManager(store=Store(self.temp_dir.name), character_id='peter',
+                                        backend=self.backend)
+        latest, = restarted.list_snapshots(limit=1)
+        self.assertEqual(latest['snapshot_id'], second['snapshot_id'])
+        self.assertEqual([item['snapshot_id'] for item in restarted.list_snapshots()],
+                         [second['snapshot_id'], snap['snapshot_id']])
 
     def test_arrange_icons_takes_snapshot_and_updates_coordinates(self):
         moves = [

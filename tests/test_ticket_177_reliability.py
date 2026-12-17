@@ -94,7 +94,7 @@ class SnapshotGuardTests(unittest.TestCase):
             self.assertEqual(manager.list_snapshots(), [])
             # The snapshot of an arrangement is exactly the layout that was validated.
             result = manager.arrange_icons([{'icon_id': 'a_file', 'x': 300, 'y': 300}])
-            saved = manager.get_latest_snapshot()
+            saved, = manager.list_snapshots(limit=1)
             self.assertEqual(saved['snapshot_id'], result['snapshot_id'])
             self.assertEqual((saved['icons'][0]['x'], saved['icons'][0]['y']), (20, 20))
 

@@ -11,7 +11,7 @@ Strict program-enforced security boundaries:
 - Provides Lan with an unconditioned one-click layout restore capability.
 """
 from __future__ import annotations
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
 
 import ctypes
 import hashlib
@@ -676,10 +676,6 @@ class DesktopIconsManager:
             return []
         rows = self.store.read(self.storage_path)
         return list(reversed(rows[-limit:]))
-
-    def get_latest_snapshot(self) -> Optional[Dict[str, Any]]:
-        snaps = self.list_snapshots(limit=1)
-        return snaps[0] if snaps else None
 
     def _obstructions(self) -> List[str]:
         try:

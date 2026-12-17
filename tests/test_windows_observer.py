@@ -10,7 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.windows.desktop_access import IdleClock, desktop_access, program_input_made, register_input_tracker
+from veil.windows.desktop_access import IdleClock, desktop_access, register_input_tracker
+from veil.windows.windows_interaction import DesktopInputMonitor
 from veil.tools.tools_agent import tool_policy
 from veil.chat.request_context import model_tool_result
 from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -758,8 +759,10 @@ class IdleClockTests(unittest.TestCase):
         clock = IdleClock(lambda: last[0], lambda: now[0])
         now[0] = 300_000
         self.assertEqual(clock.idle_seconds(), 200)
-        clock.mark_own_input()           # the program clicked and typed at 300 s
-        last[0] = 300_500
+        register_input_tracker(clock)
+        monitor = DesktopInputMonitor(lambda: last[0], lambda: now[0])
+        with monitor.own_input():
+            last[0] = 300_500
         now[0] = 310_000
         self.assertEqual(clock.idle_seconds(), 210)
         last[0] = 309_000                # a real key press long after the program's input
@@ -771,8 +774,11 @@ class IdleClockTests(unittest.TestCase):
         clock = IdleClock(lambda: last[0], lambda: now[0])
         register_input_tracker(clock)
         now[0] = 300_000
-        program_input_made(object())     # e.g. Peter's keyboard fallback typed into Notepad
-        last[0] = 300_200
+        monitor = DesktopInputMonitor(lambda: last[0], lambda: now[0])
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with monitor.own_input():
+                last[0] = 300_200
+                raise RuntimeError("interrupted")
         now[0] = 301_000
         self.assertEqual(clock.idle_seconds(), 201)
 

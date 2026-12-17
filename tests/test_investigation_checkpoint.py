@@ -30,11 +30,11 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertEqual([item['read_only'] for item in saved['evidence']], [True, False, False])
 
         reopened = InvestigationCheckpoint(self.store, 'test')
-        context = reopened.resume_context('继续刚才的调查')
+        reopened.capture_work()
+        context = reopened.work_context('test-conversation', 0)
         self.assertIn('Find the fictional answer.', context)
-        self.assertIn('Recheck read-only evidence', context)
-        self.assertIn('Never replay a rejected, stopped, or unknown side effect', context)
-        self.assertNotIn('next_step', context)
+        self.assertIn('confirmed fictional fact', context)
+        self.assertIn('unconfirmed outcomes', context)
         self.assertIsNone(checkpoint.resume_guard('read_text_file', {'path': 'notes.txt'}))
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'answer.txt'}))
 
@@ -44,14 +44,9 @@ class InvestigationCheckpointTests(unittest.TestCase):
                           {'path': 'a.txt'}, '出错', 'a.txt', 'fictional error')
         checkpoint.interrupt('context_limit')
 
-        self.assertEqual(checkpoint.resume_context('聊点别的'), '')
+        self.assertIn('Investigate A.', checkpoint.work_context('test-conversation', 0))
         self.assertEqual(checkpoint.read()['goal'], 'Investigate A.')
         self.assertEqual(checkpoint.read()['reason'], 'context_limit')
-
-    def test_plain_continue_resumes_but_continue_on_another_topic_does_not(self):
-        self.assertTrue(InvestigationCheckpoint.resume_requested('继续'))
-        self.assertTrue(InvestigationCheckpoint.resume_requested('继续刚才的调查'))
-        self.assertFalse(InvestigationCheckpoint.resume_requested('继续聊电影'))
 
     def test_resumed_execution_records_unknown_outcome_and_latest_stop_reason(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
@@ -160,6 +155,23 @@ class InvestigationCheckpointTests(unittest.TestCase):
             regeneration_parent_message_id=None, retry_of_request_id=None,
         )
         self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+
+    def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+
+        tasks = LongTaskStore(self.store, 'test')
+        tasks.invoke('long_task_update', {'action': 'create', 'title': 'Test', 'goal': 'Move once'})
+        task = tasks.read()
+        task['pending_action'] = {'tool': 'move_lab_file', 'target': 'lab/old.txt',
+                                  'started_at': task['created_at']}
+        tasks.path.write_text(json.dumps(task), encoding='utf8')
+        checkpoint = InvestigationCheckpoint(self.store, 'test', tasks)
+        guard = checkpoint.tool_replay_guard(autonomy=True, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None)
+        for destination, should_block in [('lab/old.txt', True), ('lab/new.txt', False)]:
+            args = {'source': 'lab/from.txt', 'destination': destination}
+            target = tasks.checkpoint_target('move_lab_file', args, 'move_lab_file')
+            self.assertEqual(bool(guard('move_lab_file', args, 'move_lab_file', True, target)), should_block)
 
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
         from veil.core.facts import tool_arguments_hash

@@ -399,11 +399,12 @@ def load_character(root, character_id):
                     if type(raw_budget) is not int or not 100 <= raw_budget <= 10000:
                         raise ValueError('profile.evidence_budget_ms must be an integer from 100 to 10000')
                     profile['evidence_budget_ms'] = raw_budget
-                legacy = profile.get('legacy_file', 'about-lan.md')
-                if (not isinstance(legacy, str) or Path(legacy).name != legacy
-                        or not legacy.endswith('.md')):
-                    raise ValueError('profile.legacy_file must be a .md filename')
-                profile['legacy_file'] = legacy
+                if 'legacy_file' in raw_profile:
+                    legacy = raw_profile['legacy_file']
+                    if (not isinstance(legacy, str) or Path(legacy).name != legacy
+                            or not legacy.endswith('.md')):
+                        raise ValueError('profile.legacy_file must be a .md filename')
+                    profile['legacy_file'] = legacy
                 nested = raw_profile.get('relationship_base')
                 if isinstance(nested, dict):
                     from veil.brain.relationship_base import settings as relationship_settings

@@ -6,10 +6,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZE_EXEMPT, SOCIAL_PARTS, effective_group,
                          group_of, groups_named, inventory)
+from veil.tools.tool_aliases import alias_tool_schemas
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
 PETER_GROUPS = ('web', 'github', 'desktop_control', 'memory_admin', 'lab', 'self',
@@ -55,9 +56,10 @@ def repository_schemas():
 class RegistryTests(unittest.TestCase):
     def test_every_tool_the_program_defines_is_registered(self):
         from veil.tools import tools_agent
-        known = (tools_agent.ALLOW | tools_agent.ASK | tools_agent.OWN_WORK | tools_agent.LAB_ONLY
+        known = (tools_agent.ALLOW | tools_agent.OWN_WORK | tools_agent.LAB_ONLY
                  | tools_agent.NATIVE | tools_agent.AUTONOMY_DIRECT | set(repository_schemas()))
-        unregistered = sorted(name for name in known if group_of(name) == 'other')
+        adapter_inputs = {'xiaohongshu'}  # Only mcp__xiaohongshu__xiaohongshu reaches the model.
+        unregistered = sorted(name for name in known - adapter_inputs if group_of(name) == 'other')
         self.assertEqual(unregistered, [], 'add these tools to ALWAYS_ON or a group in tool_groups.py')
 
     def test_a_tool_sits_in_one_place_only(self):
@@ -90,7 +92,7 @@ class RegistryTests(unittest.TestCase):
         before = ('web', 'github', 'social', 'desktop_control')
         for name in ('trace', 'brand_new_tool', 'mcp__weather__today'):
             self.assertIsNone(effective_group(name, before), name)
-        for name in ('xiaohongshu', 'mcp__nowhere__walk', 'mcp__galatea_garden__get_thread'):
+        for name in ('mcp__xiaohongshu__xiaohongshu', 'mcp__nowhere__walk', 'mcp__galatea_garden__get_thread'):
             self.assertEqual(effective_group(name, before), 'social')
         self.assertIsNone(effective_group('trace', ()))
         self.assertEqual(effective_group('read_image', before), 'desktop_control')
@@ -117,8 +119,9 @@ class BudgetTests(unittest.TestCase):
 
     def test_inventory_reports_sizes_groups_and_overruns(self):
         big = 'x' * (BUDGET['group'] + 1)
-        report = inventory([schema('hold'), schema('trace'), schema('mcp__weather__today', big)], PETER_GROUPS,
-                           {'hold': 'keep_this'})
+        schemas, aliases = alias_tool_schemas(
+            [schema('hold'), schema('trace'), schema('mcp__weather__today', big)], {'hold': 'keep_this'})
+        report = inventory(schemas, PETER_GROUPS, aliases)
         by_tool = {row['tool']: row for row in report['rows']}
         self.assertEqual(by_tool['hold']['name'], 'keep_this')
         self.assertIsNone(by_tool['hold']['group'])
@@ -182,12 +185,57 @@ tool_groups = [{groups}]
     def names(self):
         return {item['function']['name'] for item in self.chat.tool_schemas()}
 
+    def test_first_autonomous_request_can_search_and_read_public_pages(self):
+        from tests.test_subagents import _call, _text_msg, _tool_msg
+        from veil.integrations.web_tools import WebTools
+        from veil.tools.tools_agent import FilesystemTools
+
+        root, store = Path(self.tmp.name), self.chat.store
+        self.cfg.web = {'enabled': True}
+        self.cfg.tool_aliases = {'web_search': 'rabbit_hole', 'web_fetch': 'skim_page'}
+        self.cfg.provider['max_input_tokens'] = 16000
+        result_url = 'https://example.org/fixture'
+        worker = Mock()
+        worker.call.return_value = 'Fictional public page excerpt.'
+        with patch('veil.integrations.web_tools._fetch_python', return_value='fixture'), \
+             patch('veil.integrations.web_tools.DDGS', new=Mock()):
+            tools = FilesystemTools(root, self.cfg, store, web_factory=lambda r, c: WebTools(
+                r, c, worker_factory=lambda _: worker))
+        self.addCleanup(tools.__exit__)
+        seen = []
+        def model(messages, **kwargs):
+            names = {item['function']['name'] for item in kwargs['tools']}
+            seen.append(names)
+            if len(seen) == 1:
+                self.assertTrue({'rabbit_hole', 'skim_page', 'expand_capability'} <= names)
+                self.assertTrue({'web_research', 'browser', 'run_command'}.isdisjoint(names))
+                reply = _tool_msg([_call('rabbit_hole', {'query': 'fictional example'}, 'search')])
+            elif len(seen) == 2:
+                self.assertTrue(any(result_url in str(row['content']) for row in messages if row['role'] == 'tool'))
+                reply = _tool_msg([_call('skim_page', {'url': result_url}, 'read')])
+            else:
+                self.assertTrue(any('Fictional public page excerpt.' in str(row['content'])
+                                    for row in messages if row['role'] == 'tool'))
+                reply = _text_msg('Read it.')
+            return reply, 10, 2, 0
+
+        chat = Chat(self.cfg, store, Budget(store), model, tools=tools, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        with patch.object(tools.web_tools, '_find_results',
+                          return_value=([('Fictional result', result_url, 'sample')], None)):
+            chat.send('Look up this fictional example.', autonomy=True)
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(worker.call.call_args.args[1]['url'], result_url)
+        chat.autonomy_mode = False
+        self.assertTrue({'rabbit_hole', 'skim_page'}.isdisjoint(
+            {item['function']['name'] for item in chat.tool_schemas()}))
+
     def test_work_entry_points_are_visible_on_the_first_model_request(self):
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'run_command', 'list_directory', 'read_text_file', 'write_file',
-                  'windows_observe', 'web_search', 'web_fetch'}
-        extra = {'browser', 'web_research', 'desktop_icons_read', 'read_image',
+                  'windows_observe'}
+        extra = {'browser', 'web_search', 'web_fetch', 'web_research', 'desktop_icons_read', 'read_image',
                  'preview_lab_page'}
         self.tools.tools = [tool(n) for n in sorted(direct | extra)]
         seen = []
@@ -246,6 +294,27 @@ tool_groups = [{groups}]
         self.assertEqual(tools['mcp__weather__today'], 'mcp_weather')
         self.assertNotIn('expand_capability', tools)
         self.assertGreater(report['always_on_bytes'], 0)
+
+    def test_configurable_tool_inventory_and_editor_use_rendered_schema(self):
+        from veil.prompts.instructions import _tool_rows
+
+        self.cfg.tools['host_execution'] = True
+        self.tools.tools.append(tool('run_command'))
+        self.chat.tool_aliases = {'run_command': 'build_here'}
+        self.chat.active_tool_aliases = {'read_text_file': 'existing_turn'}
+        description = 'A saved host-tool description.'
+        with patch('veil.prompts.tool_overrides', return_value={'build_here': description}):
+            schemas = self.chat.tool_schemas(full=True)
+            inventory_rows = self.chat.tool_schemas(inventory=True)['rows']
+            editor_rows = _tool_rows(self.chat)
+        definition = next(x for x in schemas if x['function']['name'] == 'build_here')
+        self.assertEqual(definition['function']['description'], description)
+        row = next(x for x in inventory_rows if x['tool'] == 'run_command')
+        self.assertEqual(row['name'], 'build_here')
+        self.assertEqual(row['bytes'], len(json.dumps(definition, ensure_ascii=False).encode('utf-8')))
+        editor = next(x for x in editor_rows if x['id'] == 'tool.build_here')
+        self.assertEqual(editor['text'], description)
+        self.assertEqual(self.chat.active_tool_aliases, {'read_text_file': 'existing_turn'})
 
     def test_memory_writes_do_not_advertise_a_1500_character_slice(self):
         # The slice notice is about long file/letter output. hold and trace write one memory, and

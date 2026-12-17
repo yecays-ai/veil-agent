@@ -1108,7 +1108,6 @@ class AutonomyController:
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
             wake_situation = self._wake_situation(wake_reason)
             with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
-                self.chat.long_tasks.begin_tool_run()
                 import inspect
                 send_kwargs = {'autonomy': True, 'memory_query': self._recall_query()}
                 try:

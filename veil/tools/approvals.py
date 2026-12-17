@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import threading
 import uuid
@@ -20,6 +21,35 @@ STATUS_REVOKED = 'revoked'
 
 VALID_KINDS = frozenset({'action', 'budget', 'enable', 'extra_wake', 'permission'})
 DEFAULT_SYNC_TTL_SECONDS = 600
+
+
+def read_items(path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'version': 1, 'items': []}
+    except (OSError, ValueError) as exc:
+        raise UserError(f'{path.name} 读不出来：{exc}') from exc
+    if not isinstance(data, dict) or not isinstance(data.get('items'), list):
+        raise UserError(f'{path.name} 结构不对。')
+    return data
+
+def write_items(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + f'.{uuid.uuid4().hex}.tmp')
+    try:
+        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise UserError(f'写 {path.name} 失败：{exc}') from exc
 
 
 class ApprovalDenied(UserError):

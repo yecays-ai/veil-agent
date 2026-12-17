@@ -406,6 +406,26 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
         self.assertEqual(reopened.investigation.read()['request_id'], 'old-request')
 
+    def test_failed_retry_updates_only_matching_investigation(self):
+        def failing_model(*_args, **_kwargs):
+            raise RuntimeError('fictional provider failure')
+
+        chat, _, _ = self.make_chat(failing_model)
+        checkpoint = chat.investigation
+        checkpoint.record('unfinished fixture', 'original-request', 'read_text_file',
+                          {'path': 'fixture.txt'}, '成功', 'fixture.txt', 'fixture evidence')
+        with self.assertRaises(RequestFailed):
+            chat.send('someone else', persist_user=False, force_reply=True,
+                      retry_of_request_id='different-request')
+        self.assertEqual(checkpoint.read()['status'], 'active')
+        with self.assertRaises(RequestFailed):
+            chat.send('requested continuation', persist_user=False, force_reply=True,
+                      retry_of_request_id='original-request')
+        stored = checkpoint.read()
+        self.assertEqual(stored['request_id'], 'original-request')
+        self.assertEqual(stored['status'], 'interrupted')
+        self.assertEqual(stored['reason'], 'tool_failure')
+
     def test_regeneration_keeps_old_execution_fact_without_repeating_it(self):
         from veil.core.veil_agent import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))

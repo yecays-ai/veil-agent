@@ -126,13 +126,13 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
     if allow_host and has_host_jobs:
         schemas.append(SUBAGENT_JOB_STATUS_SCHEMA)
     if mcp_services is not None:
-        for schema in mcp_services.schemas():
+        for schema in mcp_services.schemas(host_task=allow_host):
             name = schema['function']['name']
             if name in SUBAGENT_EXCLUDED_MCP:
                 continue
-            if mcp_services.permission_for(name) != 'allow':
+            if mcp_services.permission_for(name, host_task=allow_host) != 'allow':
                 continue
-            if mode == 'readonly' and name not in tools_with('r'):
+            if mode == 'readonly' and not mcp_services.subagent_readable(name):
                 continue
             schemas.append(schema)
     return schemas
@@ -522,7 +522,7 @@ class Subagents:
                     result, state, summary = 'MCP service is unavailable.', '被拒绝', name
                 else:
                     result, state, summary = deps['mcp_services'].invoke(
-                        name, args, _refuse_approval, should_stop=stopped)
+                        name, args, _refuse_approval, should_stop=stopped, host_task=host_access)
             else:
                 tools = deps['tools']
                 if tools is None:

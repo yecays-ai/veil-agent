@@ -31,7 +31,7 @@ function lifeCalendar(selected,records){
     const count=records.filter(x=>x.state!=='cancelled'&&((x.kind==='event'||lifeOneOffNote(x))&&x.date===key||x.repeat==='weekly'&&lifeWeeklyDue(x,key))).length,mood=lifeMoodsFor(key),moodText=[mood.user&&(userName()+' ')+mood.user.emoji,mood.character&&(characterName()+' ')+mood.character.emoji].filter(Boolean);
     // Under the number: the two moods in one line (Lan, then Peter), with the dot after them when something is written.
     if(count||moodText.length){cell.classList.add('has-record');const line=document.createElement('span');line.className='calendar-day-line';line.setAttribute('aria-hidden','true');
-      for(const person of ['user','character'])if(mood[person]){const face=document.createElement('span');face.className='calendar-mood '+(person==='user'?'lan':'peter');face.textContent=mood[person].emoji;line.append(face)}
+      for(const person of ['user','character'])if(mood[person]){const face=document.createElement('span');face.className='calendar-mood '+person;face.textContent=mood[person].emoji;line.append(face)}
       if(count){const marker=document.createElement('span');marker.className='calendar-day-marker';line.append(marker)}cell.append(line)}
     if(key===lifeToday())cell.classList.add('today');if(key===lifeDay)cell.classList.add('selected');
     const period=lifePeriodOn(key);if(period)cell.classList.add('calendar-period-day');
@@ -110,7 +110,7 @@ function lifeMoodSection(day,today){
   const section=document.createElement('section');section.className='agenda-group agenda-moods';const title=document.createElement('h3');title.textContent='心情';section.append(title);
   const slots=document.createElement('div');slots.className='mood-slots';const mood=lifeMoodsFor(day),future=day>today;
   for(const person of ['user','character']){
-    const slot=document.createElement('button');slot.type='button';slot.className='mood-slot '+(person==='user'?'lan':'peter');slot.dataset.person=person;
+    const slot=document.createElement('button');slot.type='button';slot.className='mood-slot '+person;slot.dataset.person=person;
     const face=document.createElement('span');face.className='mood-slot-emoji';face.textContent=mood[person]?.emoji||'＋';if(!mood[person])face.classList.add('empty');
     const name=document.createElement('small');name.textContent=person==='user'?'你':(characterName());slot.append(face,name);
     if(future){slot.disabled=true;slot.title='还没到这一天'}
@@ -128,7 +128,7 @@ const lifeSplitEmoji=text=>{try{return [...new Intl.Segmenter('zh',{granularity:
 function lifeRecentEmoji(){try{const list=JSON.parse(localStorage.getItem('veil-life-recent-emoji')||'[]');return Array.isArray(list)?list.filter(x=>typeof x==='string'&&x).slice(0,16):[]}catch(e){return []}}
 function lifeRememberEmoji(emoji){try{localStorage.setItem('veil-life-recent-emoji',JSON.stringify([emoji,...lifeRecentEmoji().filter(x=>x!==emoji)].slice(0,16)))}catch(e){}}
 function closeMoodPicker(){const open=document.querySelector('.mood-picker');if(open)open.remove();document.removeEventListener('pointerdown',moodPickerOutside,true);document.removeEventListener('keydown',moodPickerKey,true);lifePicker=null;if(lifeRenderDeferred){lifeRenderDeferred=false;renderLife()}}
-function moodPickerOutside(event){const picker=document.querySelector('.mood-picker');if(picker&&!picker.contains(event.target)&&!event.target.closest?.('.mood-slot.lan'))closeMoodPicker()}
+function moodPickerOutside(event){const picker=document.querySelector('.mood-picker');if(picker&&!picker.contains(event.target)&&!event.target.closest?.('.mood-slot[data-person="user"]'))closeMoodPicker()}
 function moodPickerKey(event){if(event.key==='Escape'){event.preventDefault();closeMoodPicker()}}
 async function saveMood(day,emoji,picker){
   const status=picker.querySelector('.mood-picker-status');status.textContent='正在保存…';picker.querySelectorAll('button').forEach(b=>b.disabled=true);

@@ -284,8 +284,8 @@ function updateFavoriteBadge(node,favorite){
 }
 function cardRelation(card){
   const name=characterName();
-  if(card.type==='transfer')return ['user','Lan','lan'].includes(card.sender)?`转给 ${name}`:`${name} 转来`;
-  return ['user','Lan','lan'].includes(card.sender)?`送给 ${name}`:`${name} 送来`;
+  if(card.type==='transfer')return semanticRole(card.sender)==='user'?`转给 ${name}`:`${name} 转来`;
+  return semanticRole(card.sender)==='user'?`送给 ${name}`:`${name} 送来`;
 }
 function cardStatusText(card){
   const transfer={pending:'待接收',received:'已接收',declined:'已拒绝',returned:'已退回'};
@@ -293,7 +293,7 @@ function cardStatusText(card){
   return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
 }
 function virtualCardActions(card){
-  if(!['user','Lan','lan'].includes(card.recipient))return [];
+  if(semanticRole(card.recipient)!=='user')return [];
   if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['拒绝','card_decline']];
   if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['婉拒','card_decline']];
   return [];

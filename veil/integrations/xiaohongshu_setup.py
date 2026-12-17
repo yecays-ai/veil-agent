@@ -1,5 +1,6 @@
 """Human-only Windows installation and account binding. Never offered as a tool."""
-from veil.core.character_config import identity_text
+from veil.core.agent_types import identity_text
+import argparse
 import hashlib
 import json
 import os
@@ -46,9 +47,14 @@ def install(root):
 def main():
     if os.name != 'nt':
         raise ValueError('此登录入口仅支持 Windows x64。')
+    from veil.core.character_config import load_character
     from veil.paths import PROJECT_ROOT as root
-    print(identity_text('{character_name} 的小红书专属登录。请先关闭 VEIL，避免同时使用这个账号。', None))
-    print(identity_text('只在新打开的专属窗口中登录 {character_name} 的独立账号，不使用个人账号。', None))
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--character', default='peter')
+    cfg = load_character(root, parser.parse_args().character)
+    print(identity_text('{character_name} 的小红书专属登录。请先关闭 VEIL，避免同时使用这个账号。', cfg))
+    print(identity_text('只在新打开的专属窗口中登录 {character_name} 的独立账号，不使用个人账号。', cfg))
     print('本版仅阅读和本地草稿，发布/评论/私信/关注/点赞均关闭。')
     print('上游使用带指纹一致性功能的 CloakBrowser，并非普通 Chrome 或平台官方 API。')
     print('请先确认当前平台规则允许这种自动化访问；不允许时请退出，不要登录。')
@@ -56,12 +62,12 @@ def main():
     if input('确认访问符合当前平台规则、已关闭 VEIL，且使用独立账号？输入 LOGIN：').strip() != 'LOGIN':
         return
     install(root)
-    folder = private_folder(root, 'peter')
+    folder = private_folder(root, cfg.id)
     with account_lock(folder):
-        login_and_bind(root, folder)
+        login_and_bind(root, folder, cfg)
 
 
-def login_and_bind(root, folder):
+def login_and_bind(root, folder, cfg):
     cookies = folder / 'cookies.json'
     if cookies.exists():
         choice = input('已有专属登录状态。回车继续；需要重新登录时输入 RELOGIN 清除本机专属登录状态：').strip()
@@ -80,7 +86,7 @@ def login_and_bind(root, folder):
             raise subprocess.CalledProcessError(result, command)
     finally:
         stop_process_tree(login)
-    sidecar = Sidecar(root, 'peter')
+    sidecar = Sidecar(root, cfg.id)
     try:
         sidecar.start()
         sidecar.wait_ready(threading.Event())
@@ -105,13 +111,13 @@ def login_and_bind(root, folder):
             old = json.loads(existing.read_text(encoding='utf-8'))
             if old.get('user_id') != status['user_id']:
                 raise ValueError('与已绑定账号不一致，拒绝改绑。请在专属环境恢复原账号。')
-        if input(identity_text('核对这是 {character_name} 的独立账号后，输入上面完整账号 ID 进行绑定：', None)).strip() != status['user_id']:
+        if input(identity_text('核对这是 {character_name} 的独立账号后，输入上面完整账号 ID 进行绑定：', cfg)).strip() != status['user_id']:
             print('未绑定。VEIL 将拒绝读取。')
             return
         temporary = folder / 'account.tmp'
         temporary.write_text(json.dumps({'user_id': status['user_id']}, ensure_ascii=False), encoding='utf-8')
         os.replace(temporary, existing)
-        print(identity_text('专属账号已绑定。现在可以启动 VEIL，让 {character_name} 检查小红书状态、搜索和阅读。', None))
+        print(identity_text('专属账号已绑定。现在可以启动 VEIL，让 {character_name} 检查小红书状态、搜索和阅读。', cfg))
         print('不要在其他网页端同时登录该账号。密码和 Cookie 不需要发到聊天中。')
     finally:
         sidecar.close()

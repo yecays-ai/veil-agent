@@ -6,7 +6,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.system.runtime_monitor import RuntimeMonitor
 from veil.core.veil_agent import ActivityState, Store
@@ -141,6 +141,98 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(set(row), {'time', 'module', 'state', 'classification', 'code', 'action'})
         self.assertNotIn('FICTIONAL_MEMORY_BODY', json.dumps(row))
         self.assertNotIn('FICTIONAL_KEY', json.dumps(row))
+
+    def test_archived_legacy_unknown_append_can_be_verified_by_owner_http_only(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.core.agent_types import UserError
+        from veil.life.life_records import LifeRecords
+        from veil.life.life_state import state_brief
+
+        tasks = LongTaskStore(self.store, 'fixture')
+        tasks.invoke('long_task_update', {'action': 'create', 'title': 'Before', 'goal': 'Append once'})
+        old = tasks.read()
+        target = self.root / 'journal.txt'
+        target.write_text('already present', encoding='utf-8')
+        old['pending_action'] = {'tool': 'append_file', 'target': str(target),
+                                 'started_at': old['created_at'], 'verified_in_step': 0}
+        tasks.path.write_text(json.dumps(old), encoding='utf-8')
+        pending = json.loads(tasks.status_text())['pending_action']
+        claim = {'action': 'update', 'task_id': old['task_id'],
+                 'resolve_pending': True, 'pending_operation_id': pending['operation_id']}
+        self.assertEqual(tasks.invoke('long_task_update', claim)[1], '被拒绝')
+        tasks.invoke('long_task_update', {'action': 'update', 'task_id': old['task_id'], 'status': 'blocked'})
+        next_task = {'action': 'create', 'title': 'After', 'goal': 'A different task'}
+        with patch('veil.autonomy.long_tasks.os.replace', side_effect=OSError('synthetic save failure')):
+            with self.assertRaises(UserError):
+                tasks.invoke('long_task_update', next_task)
+        self.assertEqual(tasks.read()['task_id'], old['task_id'])
+
+        hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store, long_tasks=tasks,
+                                   life_records=LifeRecords(self.store, 'fixture'),
+                                   user_notices=UserNotices(self.store.root, 'fixture'),
+                                   budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor)
+        server = start_server(hub, 'fictional', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_address[1]}'
+        def request(path, body=None, token='fictional'):
+            req = Request(origin + path, data=None if body is None else json.dumps(body).encode(),
+                          headers={'X-Token': token, 'Content-Type': 'application/json'})
+            with urlopen(req, timeout=3) as response:
+                return json.load(response)
+
+        archived_id = 'long-task:' + old['task_id']
+        request('/api/life', {'id': archived_id, 'title': 'Edited before retry', 'content': 'Edited goal'})
+        self.assertEqual(tasks.invoke('long_task_update', next_task)[1], '成功')
+        self.store.append('fixture/long-task-history.jsonl', {
+            'task_id': 'pre-status', 'title': 'Previously done', 'updated_at': old['updated_at'],
+        })
+        life = request('/api/life')['records']
+        archived = [row for row in life if row['id'] == archived_id]
+        completed = next(row for row in life if row['id'] == 'long-task:pre-status')
+        self.assertEqual((completed['state'], completed['completed_at']),
+                         ('completed', old['updated_at']))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual((archived[0]['title'], archived[0]['content'], archived[0]['state']),
+                         ('Edited before retry', 'Edited goal', 'blocked'))
+        self.assertTrue(archived[0]['read_only'])
+        self.assertNotIn('completed_at', archived[0])
+        prompt = state_brief(tasks.read(), tasks.history(), (), (), now()[:10])
+        self.assertIn('Edited before retry', prompt)
+        self.assertIn('blocked', prompt)
+        self.assertNotIn('Before', prompt)
+
+        guard = InvestigationCheckpoint(self.store, 'fixture', tasks).tool_replay_guard(
+            autonomy=False, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None)
+        args = {'operation': 'append', 'path': str(target), 'content': 'fresh authorised content'}
+        self.assertIn('unknown outcome', guard('write_file', args, 'write_file', True, str(target)))
+        for number in range(21):
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': f'wake-{number}', 'call_id': f'call-{number}',
+                'tool': 'append_file', 'state': '结果未知', 'time': now(),
+                'path': 'other.txt', 'side_effect': True, 'autonomy_run_id': f'autonomy-{number}',
+            })
+        receipts = request('/api/diagnostics/overview')['unverified_actions']
+        legacy = [row for row in receipts if row['request_id'].startswith('legacy-long-task:')]
+        self.assertEqual(len(legacy), 1)
+        self.assertEqual([row['call_id'] for row in receipts if row not in legacy],
+                         [f'call-{number}' for number in range(1, 21)])
+        body = {'request_id': legacy[0]['request_id'], 'call_id': legacy[0]['call_id'],
+                'outcome': 'executed', 'evidence': 'I saw the previous append in the fixture.'}
+        with self.assertRaises(HTTPError):
+            request('/api/diagnostics/verify-tool', body, token='invalid')
+        self.assertTrue(request('/api/diagnostics/verify-tool', body)['ok'])
+        remaining = request('/api/diagnostics/overview')['unverified_actions']
+        self.assertEqual(len(remaining), 20)
+        self.assertFalse(any(row['request_id'] == body['request_id'] for row in remaining))
+        self.assertIsNone(guard('write_file', args, 'write_file', True, str(target)))
+        self.assertEqual(target.read_text(encoding='utf-8'), 'already present')
+        self.assertNotEqual(tasks.read()['task_id'], old['task_id'])
+        with self.assertRaises(HTTPError) as error:
+            request('/api/diagnostics/verify-tool', body)
+        self.assertEqual(error.exception.code, 409)
 
     def test_maintenance_http_handoff_and_tool_verification_survive_restart(self):
         def make_hub():
@@ -316,33 +408,18 @@ class RuntimeMonitorTests(unittest.TestCase):
             request(action)
         self.assertEqual(error.exception.code, 409)
 
-    def test_readback_verifies_only_a_matching_completed_lab_write(self):
-        from veil.autonomy.long_tasks import LongTaskStore
-        from veil.chat.chat_search import autonomous_receipt_metadata, verify_saved_lab_writes, unresolved_autonomous_actions
-        from veil.tools.tools_agent import FilesystemTools
+    def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
+        from veil.chat.chat_search import unresolved_autonomous_actions
 
-        cfg = SimpleNamespace(id='fixture')
-        files = FilesystemTools.__new__(FilesystemTools)
-        files.workspace = self.root
-        tools = SimpleNamespace(_checked_own_path=files._checked_own_path,
-                                invoke=lambda _, args: files._lab_file_digest(args))
-        chat = SimpleNamespace(cfg=cfg, tools=tools, store=self.store)
+        target = 'lab/journal.txt'
         (self.root / 'lab').mkdir()
-        for stem, expected, actual in [('same', 'fixture', 'fixture'), ('other', 'fixture', 'changed')]:
-            target = f'lab/{stem}.txt'
-            (self.root / target).write_text(actual, encoding='utf-8')
-            args = {'path': target, 'content': expected}
-            self.store.append('fixture/tools.jsonl', {
-                'request_id': 'r', 'call_id': stem, 'autonomy_run_id': 'past',
-                'state': '结果未知', 'tool': 'write_file', 'path': target, 'side_effect': True,
-                **autonomous_receipt_metadata(LongTaskStore, 'write_file', args, target, True)
-            })
-        checked = verify_saved_lab_writes(chat, set())
-        self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['other'])
-        verify_saved_lab_writes(chat, checked)
-        rows = self.store.read('fixture/tools.jsonl')
-        self.assertEqual([row['verified_by'] for row in rows if row.get('verified_by')], ['readback'])
-        self.assertEqual((self.root / 'lab/other.txt').read_text(), 'changed')
+        (self.root / target).write_text('existing repeated line', encoding='utf-8')
+        self.store.append('fixture/tools.jsonl', {
+            'request_id': 'r', 'call_id': 'old-append', 'autonomy_run_id': 'past',
+            'state': '进行中', 'tool': 'append_file', 'path': target, 'side_effect': True,
+        })
+        self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['old-append'])
+        self.assertEqual((self.root / target).read_text(encoding='utf-8'), 'existing repeated line')
 
     def test_web_snapshot_reuses_local_component_state(self):
         hub = Hub('Fixture', self.activity)
