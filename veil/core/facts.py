@@ -17,6 +17,7 @@ MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
 DEEPSEEK_IMAGE_TOKENS = 1024
 AUTONOMY_HISTORY_LIMIT = 10
+UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
 
 
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
@@ -276,7 +277,7 @@ def _activity_summary(row):
                      '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
     actions_to_show = list(row['tools'][:2])
     actions_to_show.extend([item for item in row['tools'][2:]
-                            if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知')][:6])
+                            if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES][:6])
     for item in actions_to_show:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
                                                  for key in ('tool', 'path', 'state')):

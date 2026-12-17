@@ -21,7 +21,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from veil.autonomy.phone_push import FAILURE_LOG, failure_issues
-
+from veil.core.facts import UNCONFIRMED_STATES
 from veil.brain.content_safety import redact_text
 from veil.system.diagnostic_report import format_report
 
@@ -958,7 +958,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
 
     checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
     for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
-        if not isinstance(item, dict) or item.get('state') not in ('结果未知', '结果未确认'):
+        if not isinstance(item, dict) or item.get('state') not in UNCONFIRMED_STATES:
             continue
         when = _parse_time(item.get('time'))
         if when is None or when < cutoff:
@@ -1148,7 +1148,7 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
 
     checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
     for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
-        if isinstance(item, dict) and item.get('state') in ('结果未知', '结果未确认'):
+        if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES:
             manual_actions.append({
                 'module': '工具副作用',
                 'severity': 'attention',

@@ -668,7 +668,7 @@ daily_budget_cny = "2"
             'decision': 'Inspect the fictional draft.', 'reason': 'A fictional check is due.',
             'tools': [{'tool': 'read_text_file', 'path': 'lab/draft.md', 'state': '出错'}, *[
                 {'tool': 'write_file', 'path': f'lab/check-{i}.md', 'state': state}
-                for i, state in enumerate(('结果未确认', '结果未知', '结果未确认'))
+                for i, state in enumerate(('结果不确定', '结果未知', '结果未确认'))
             ]],
             'lab_files_changed': [], 'result': '失败', 'result_reason': 'Synthetic read failure.',
             'current_focus': 'Fictional draft', 'next_step': 'Verify the current file state.',

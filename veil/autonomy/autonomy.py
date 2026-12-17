@@ -17,7 +17,7 @@ from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
 from veil.paths import atomic_write_bytes
 from veil.core.facts import (
-    activity_view, autonomy_tool_refs,
+    UNCONFIRMED_STATES, activity_view, autonomy_tool_refs,
     short_activity_text as _short_context_value, tool_state,
 )
 
@@ -413,7 +413,7 @@ class AutonomyController:
                 item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
         tools = list(projected_tools.values())
         for item in tools:
-            if item['state'] in ('进行中', '结果不确定'):
+            if item['state'] in ('进行中', *UNCONFIRMED_STATES):
                 item['state'] = '结果未确认'
         files = lab_files_changed(tools, self.chat.canonical_tool_name)
         events = self.chat.store.read('costs.jsonl')
@@ -425,7 +425,7 @@ class AutonomyController:
         self._append({'started_at': active['started_at'], 'finished_at': now(),
                       'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
                       'tools': tools, 'lab_files_changed': files,
-                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
+                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认') for item in tools) else '失败',
                       'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
                       'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
                       'cost_cny': str(sum(settled.values(), Decimal(0)))})
@@ -693,7 +693,7 @@ class AutonomyController:
             previous_text = 'System record | Last autonomous activity | No previous activity record.'
         else:
             tools = previous.get('tools', [])
-            unconfirmed = [item for item in tools if item.get('state') in ('结果未确认', '结果未知')]
+            unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
             prev_payload = {
                 'note_then': previous.get('note') or previous.get('decision') or '',
                 'result': previous.get('result'), 'result_reason': previous.get('result_reason'),

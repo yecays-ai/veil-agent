@@ -6,18 +6,16 @@ from pathlib import Path
 import uuid
 
 from veil.core.agent_types import UserError, now, timeline_time
-from veil.core.facts import stable_hash, tool_arguments_hash
+from veil.core.facts import UNCONFIRMED_STATES, stable_hash, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
 from veil.tools.tool_access import replay_has_side_effect
 
 
-UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
 MAX_EVIDENCE = 16
 WORK_KEEP_FOR = timedelta(hours=48)
 MAX_WORK_CONFIRMED = 6
-MAX_WORK_UNCONFIRMED = 4
 MAX_WORK_FAILED = 3
 MAX_WORK_GOAL_CHARS = 300
 INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'output_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
@@ -377,7 +375,7 @@ class InvestigationCheckpoint:
             if (not created and current.get('goal') == goal and current.get('goal_source') == source
                     and current.get('next_step') == next_step
                     and current.get('confirmed') == confirmed[-MAX_WORK_CONFIRMED:]
-                    and current.get('unconfirmed') == unconfirmed[-MAX_WORK_UNCONFIRMED:]
+                    and current.get('unconfirmed') == unconfirmed
                     and current.get('failed') == failed[-MAX_WORK_FAILED:]
                     and str(current.get('long_task_id') or '') == long_task_id
                     and current.get('status') == ('closed' if completed_signal else 'open')):
@@ -385,7 +383,7 @@ class InvestigationCheckpoint:
             current.update({
                 'goal': goal, 'goal_source': source, 'next_step': next_step,
                 'confirmed': confirmed[-MAX_WORK_CONFIRMED:],
-                'unconfirmed': unconfirmed[-MAX_WORK_UNCONFIRMED:],
+                'unconfirmed': unconfirmed,
                 'failed': failed[-MAX_WORK_FAILED:],
                 'long_task_id': long_task_id, 'updated_at': now(),
             })

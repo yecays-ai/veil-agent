@@ -64,6 +64,20 @@ output_cny_per_million = "8"
         self.chat.send('second')
         self.assertNotIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
 
+    def test_open_checkpoint_keeps_each_unconfirmed_operation(self):
+        checkpoint = self.chat.investigation
+        saved = checkpoint.read()
+        for i in range(6):
+            saved['evidence'].append({'time': now(), 'tool': 'write_file', 'call': f'write:{i}',
+                                      'state': '结果未知', 'read_only': False, 'source': f'lab/fixture-{i}.md',
+                                      'evidence': ''})
+        checkpoint._save(saved)
+        checkpoint.capture_work()
+        self.chat.send('where were we?')
+        context = system_text(self.model.call_args.args[0])
+        for i in range(6):
+            self.assertIn(f'lab/fixture-{i}.md', context)
+
     def test_closed_checkpoint_does_not_reinject_interrupted_facts(self):
         checkpoint = self.chat.investigation
         saved = checkpoint.read()

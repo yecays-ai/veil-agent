@@ -9,7 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
 from veil.core.agent_types import UserError, timeline_time
-from veil.core.facts import autonomy_tool_refs
+from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs
 from veil.brain.content_safety import safe_tool_activity_detail
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
@@ -356,7 +356,7 @@ def _classify_tool_fact_row(row, *, orphaned=False):
         return '[confirmed]', 'partial'
     if state == '已停止':
         return '[confirmed]', 'stopped'
-    if state in ('结果未知', '结果未确认'):
+    if state in UNCONFIRMED_STATES:
         return '[unconfirmed]', 'unconfirmed'
     if state in ('已核实执行', '已核实未执行'):
         return '[confirmed]', 'executed (verified by user)' if state == '已核实执行' else 'not executed (verified by user)'
@@ -396,7 +396,7 @@ def tool_fact_rows(rows):
             entry['terminal'] = row
     for entry in calls.values():
         row = {**(entry['start'] or {}), **(entry['terminal'] or {})}
-        if row['state'] in ('结果不确定', '结果未知'):
+        if row['state'] in UNCONFIRMED_STATES:
             row['state'] = '结果未确认'
         yield row, entry['terminal'] is None
 
@@ -414,7 +414,7 @@ def side_effect_receipts(rows):
     for row, orphaned in tool_fact_rows(rows):
         name = row.get('canonical_name') or row['tool']
         if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
-            if orphaned or row.get('state') in ('结果未知', '结果未确认', '部分完成', '成功', '已核实执行'):
+            if orphaned or row.get('state') in ('结果未确认', '部分完成', '成功', '已核实执行'):
                 yield row, orphaned or row.get('state') not in ('成功', '已核实执行')
 
 

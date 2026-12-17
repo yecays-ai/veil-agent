@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from veil.core.agent_types import UserError
-from veil.core.facts import activity_view, short_activity_text as _short_context_value
+from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 
 
@@ -83,7 +83,7 @@ def thread_lines(rows, *, limit=THREAD_LIMIT):
         line = (f'- {key} - {count} wake{plural} since {since}; '
                 f'last {stamp} {result}')
         unconfirmed = sum(1 for tool in view.get('tools') or []
-                          if isinstance(tool, dict) and tool.get('state') in ('结果未确认', '结果未知'))
+                          if isinstance(tool, dict) and tool.get('state') in UNCONFIRMED_STATES)
         if unconfirmed:
             line += f'; {unconfirmed} action(s) unconfirmed — check them before reusing that work'
         step = _short_context_value(view.get('next_step'), 80)
