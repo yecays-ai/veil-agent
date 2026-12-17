@@ -169,82 +169,29 @@ def _role_dir(root, role):
     return Path(root) / str(role)
 
 
-def chat_path(root, role):
-    return _role_dir(root, role) / 'chat.jsonl'
-
-
-def tools_path(root, role):
-    return _role_dir(root, role) / 'tools.jsonl'
-
-
-def context_path(root, role):
-    return _role_dir(root, role) / 'context-log.jsonl'
+TOOLS_LOG = 'tools.jsonl'
+CONTEXT_LOG = 'context-log.jsonl'
+PROVIDER_LOG = 'provider-errors.jsonl'
+AUTONOMY_LOG = 'autonomy.jsonl'
+MEMORY_DIAGNOSTICS = 'memory/_agent/diagnostics.jsonl'
+EXPERIENCE_LOG = 'experience-memory.jsonl'
+CHECKPOINT = 'investigation-checkpoint.json'
+RUNTIME_STATUS = 'runtime-status.json'
+CONSOLIDATION_STATE = 'cognitive-consolidation-state.json'
 
 
 def provider_path(root, role):
-    return _role_dir(root, role) / 'provider-errors.jsonl'
-
-
-def autonomy_path(root, role):
-    return _role_dir(root, role) / 'autonomy.jsonl'
-
-
-def memory_diag_path(root, role):
-    return _role_dir(root, role) / 'memory' / '_agent' / 'diagnostics.jsonl'
-
-
-def experience_path(root, role):
-    return _role_dir(root, role) / 'experience-memory.jsonl'
-
-
-def experience_failures_path(root, role):
-    return _role_dir(root, role) / 'experience-memory-failures.jsonl'
-
-
-def approvals_path(root, role):
-    return _role_dir(root, role) / 'pending-approvals.json'
-
-
-def checkpoint_path(root, role):
-    return _role_dir(root, role) / 'investigation-checkpoint.json'
-
-
-def runtime_status_path(root, role):
-    return _role_dir(root, role) / 'runtime-status.json'
-
-
-def snapshot_path(root, role):
-    return _role_dir(root, role) / SNAPSHOT_NAME
+    return _role_dir(root, role) / PROVIDER_LOG
 
 
 def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
 
-def service_traceback_path(root):
-    return Path(root) / 'web_service_traceback.txt'
-
-
-def health_scheduler_path(root, role):
-    return _role_dir(root, role) / 'health-reports' / 'scheduler-status.json'
-
-
-def consolidation_state_path(root, role):
-    return _role_dir(root, role) / 'cognitive-consolidation-state.json'
-
-
-def consolidation_settings_path(root, role):
-    return _role_dir(root, role) / 'cognitive-consolidation.json'
-
-
-def mcp_config_path(root, role):
-    return _role_dir(root, role) / 'mcp-services.json'
-
-
 # --------------------------------------------------------------- denials
 
 def _approvals(root, role):
-    data = _json(approvals_path(root, role), {}) or {}
+    data = _json(_role_dir(root, role) / 'pending-approvals.json', {}) or {}
     items = data.get('items') if isinstance(data, dict) else None
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
@@ -519,8 +466,8 @@ def _consolidation_snapshot(root, role, hub=None):
         res = _guard(lambda: consolidation_status(hub, runs_limit=1))
         if isinstance(res, dict) and res.get('available'):
             return res
-    settings = _json(consolidation_settings_path(root, role), None)
-    state = _json(consolidation_state_path(root, role), None)
+    settings = _json(_role_dir(root, role) / 'cognitive-consolidation.json', None)
+    state = _json(_role_dir(root, role) / CONSOLIDATION_STATE, None)
     if not isinstance(settings, dict) and not isinstance(state, dict):
         return None
     settings = settings if isinstance(settings, dict) else {}
@@ -597,10 +544,10 @@ def _live_module_facts(hub):
 
 def _diagnostic_history(root, role, *, modules=False, issues=False):
     # Take one tail of each ledger and preserve the established limits of each consumer.
-    sources = ((tools_path, 1200, TAIL_ROWS), (provider_path, 400, 400),
-               (context_path, 400, 200), (autonomy_path, 100, 200),
-               (memory_diag_path, 200, 300), (experience_path, 80, 80))
-    return {reader: _rows(reader(root, role), cap) for reader, module_cap, issue_cap in sources
+    sources = ((TOOLS_LOG, 1200, TAIL_ROWS), (PROVIDER_LOG, 400, 400),
+               (CONTEXT_LOG, 400, 200), (AUTONOMY_LOG, 100, 200),
+               (MEMORY_DIAGNOSTICS, 200, 300), (EXPERIENCE_LOG, 80, 80))
+    return {source: _rows(_role_dir(root, role) / source, cap) for source, module_cap, issue_cap in sources
             if (cap := max(module_cap if modules else 0, issue_cap if issues else 0))}
 
 
@@ -829,16 +776,16 @@ def module_states(root, role, hub=None, now=None, *, health=None, history=None, 
     now = now or _now()
     history = _diagnostic_history(root, role, modules=True) if history is None else history
     live = _live_module_facts(hub) if live is None else live
-    tools = history[tools_path][-1200:]
+    tools = history[TOOLS_LOG][-1200:]
     return _attach_dependencies([
-        _chat_state(live), _model_module(history[context_path], history[provider_path]),
-        _memory_module(tools, history[memory_diag_path][-200:], live.get('memory')),
-        _experience_module(history[experience_path], live.get('experience')),
+        _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
+        _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
+        _experience_module(history[EXPERIENCE_LOG], live.get('experience')),
         _consolidation_module(_consolidation_snapshot(root, role, hub=hub)),
         _brain_health_module(health or _brain_health_snapshot(root, role), now),
-        _autonomy_module(history[autonomy_path][-100:], live.get('enabled'), live.get('autonomy', {}), now),
+        _autonomy_module(history[AUTONOMY_LOG][-100:], live.get('enabled'), live.get('autonomy', {}), now),
         _glance_module(tools, live.get('glance', {})), _tools_module(tools),
-        _mcp_module(_json(mcp_config_path(root, role), {}) or {}, live.get('mcp'),
+        _mcp_module(_json(_role_dir(root, role) / 'mcp-services.json', {}) or {}, live.get('mcp'),
                     live.get('mcp_errors', {}), live.get('mcp_error_times', {})),
         _long_task_module(_json(_role_dir(root, role) / 'long-task.json', None)),
         _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
@@ -889,7 +836,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
     approvals = _approvals(root, role)
     issues = list(failure_issues(_rows(_role_dir(root, role) / FAILURE_LOG, 200), cutoff, _parse_time, _issue))
 
-    for row in history[provider_path]:
+    for row in history[PROVIDER_LOG]:
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -906,7 +853,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                     'note': '' if (request_id or run_id) else
                                             '旧记录没有关联 id，无法确认属于哪一轮'}))
 
-    for row in history[tools_path]:
+    for row in history[TOOLS_LOG]:
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -928,7 +875,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=row.get('detail'), request_id=request_id,
                                  run_id=run_id, call_id=call_id, extra={'denial': denial}))
 
-    for row in history[autonomy_path]:
+    for row in history[AUTONOMY_LOG]:
         when = _parse_time(row.get('finished_at') or row.get('started_at'))
         if when is None or when < cutoff:
             continue
@@ -941,7 +888,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                              run_id=_text(row.get('started_at')),
                              extra={'tools': (row.get('tools') or [])[:8]}))
 
-    for row in history[memory_diag_path]:
+    for row in history[MEMORY_DIAGNOSTICS]:
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -959,7 +906,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  '模型输入超过上限（记忆侧记录）',
                                  detail=row.get('model'), confirmed=False))
 
-    for row in _rows(experience_failures_path(root, role), 40):
+    for row in _rows(_role_dir(root, role) / 'experience-memory-failures.jsonl', 40):
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -970,7 +917,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
         issues.append(_issue(when, 'memory_tidy', 'experience_failed', 'error',
                              '后台记忆整理失败', detail=safe, confirmed=False))
 
-    for row in history[experience_path]:
+    for row in history[EXPERIENCE_LOG]:
         if row.get('kind') != 'error':
             continue
         when = _parse_time(row.get('time'))
@@ -980,7 +927,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
         issues.append(_issue(when, 'memory_tidy', 'experience_run_error', 'error',
                              '经历整理周期异常', detail=safe, confirmed=False))
 
-    cons_state = _json(consolidation_state_path(root, role), {}) or {}
+    cons_state = _json(_role_dir(root, role) / CONSOLIDATION_STATE, {}) or {}
     if isinstance(cons_state, dict) and (
             cons_state.get('last_status') == 'error' or int(cons_state.get('consecutive_failures') or 0) > 0):
         when = _parse_time(cons_state.get('last_run_at'))
@@ -990,7 +937,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=cons_state.get('last_reason') or cons_state.get('last_status'),
                                  confirmed=False))
 
-    sched = (health[2] if health is not None else _json(health_scheduler_path(root, role), {})) or {}
+    sched = (health[2] if health is not None else _json(_role_dir(root, role) / 'health-reports/scheduler-status.json', {})) or {}
     if isinstance(sched, dict) and sched.get('status') == 'error':
         when = _parse_time(sched.get('time'))
         if when and when >= cutoff:
@@ -999,7 +946,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=f"{sched.get('error_type') or 'Error'}: {_text(sched.get('detail'))}",
                                  confirmed=False))
 
-    status = _json(runtime_status_path(root, role), {}) or {}
+    status = _json(_role_dir(root, role) / RUNTIME_STATUS, {}) or {}
     if isinstance(status, dict) and status.get('state') in ('attention', 'paused'):
         when = _parse_time(status.get('time'))
         if when and when >= cutoff:
@@ -1009,7 +956,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=status.get('action'), confirmed=False,
                                  extra={'classification': status.get('classification')}))
 
-    checkpoint = _json(checkpoint_path(root, role), {}) or {}
+    checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
     for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
         if not isinstance(item, dict) or item.get('state') not in ('结果未知', '结果未确认'):
             continue
@@ -1022,7 +969,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                              extra={'note': '需要先核对目标，再决定是否重试'}))
 
     crash = _guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip())
-    tb_tail = _guard(lambda: service_traceback_path(root).read_text(encoding='utf-8').strip())
+    tb_tail = _guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip())
     if crash:
         when = _guard(lambda: datetime.fromtimestamp(
             service_error_path(root).stat().st_mtime).astimezone())
@@ -1084,7 +1031,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     history = _diagnostic_history(root, role, issues=True) if history is None else history
     rows = collect_issues(root, role, hours=hours, mcp_errors=mcp_errors, mcp_error_times=mcp_error_times,
                           limit=limit, history=history, health=health, now=now)
-    contexts = history[context_path][-200:]
+    contexts = history[CONTEXT_LOG][-200:]
     for row in rows:
         row['recovery'] = _recovery(row, contexts)
     return rows
@@ -1143,7 +1090,7 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
                 'page': 'brain-health',
             })
 
-    runtime_row = _json(runtime_status_path(root, role), {}) or {}
+    runtime_row = _json(_role_dir(root, role) / RUNTIME_STATUS, {}) or {}
     if isinstance(runtime_row, dict):
         rstate = runtime_row.get('state')
         if rstate == 'recovered':
@@ -1171,7 +1118,7 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
         and (_parse_time(item.get('expires_at')) is None or _parse_time(item.get('expires_at')) > now)
     ]
     if pending_approvals:
-        denied_tools = history[tools_path][-400:] if history is not None else _rows(tools_path(root, role), 400)
+        denied_tools = history[TOOLS_LOG][-400:] if history is not None else _rows(_role_dir(root, role) / TOOLS_LOG, 400)
         for item in pending_approvals:
             expiry = _parse_time(item.get('expires_at'))
             run_id = _text(item.get('run_id'))
@@ -1199,7 +1146,7 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
                 'page': 'activity',
             })
 
-    checkpoint = _json(checkpoint_path(root, role), {}) or {}
+    checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
     for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
         if isinstance(item, dict) and item.get('state') in ('结果未知', '结果未确认'):
             manual_actions.append({
@@ -1261,11 +1208,11 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     request_id, run_id, call_id = _text(request_id), _text(run_id), _text(call_id)
     if not (request_id or run_id or call_id):
         return None
-    chats = _rows(chat_path(root, role), 2000)
-    tools = _rows(tools_path(root, role), TAIL_ROWS)
-    contexts = _rows(context_path(root, role), 400)
+    chats = _rows(_role_dir(root, role) / 'chat.jsonl', 2000)
+    tools = _rows(_role_dir(root, role) / TOOLS_LOG, TAIL_ROWS)
+    contexts = _rows(_role_dir(root, role) / CONTEXT_LOG, 400)
     recalls = _rows(_role_dir(root, role) / 'recall-diagnostics.jsonl', 400)
-    autonomy = _rows(autonomy_path(root, role), 200)
+    autonomy = _rows(_role_dir(root, role) / AUTONOMY_LOG, 200)
 
     if call_id:
         matched = next((row for row in reversed(tools)
@@ -1517,7 +1464,7 @@ def service_info(root, role, hub=None):
             'cpu_count': os.cpu_count() or 0, 'memory': _memory_bytes(),
             'data_bytes': data_bytes, 'data_bytes_complete': data_complete, 'character': role,
             'error_file': redact_text(_guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip()[:400]) or ''),
-            'traceback': redact_text(_guard(lambda: service_traceback_path(root).read_text(encoding='utf-8').strip()[-600:]) or '')}
+            'traceback': redact_text(_guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip()[-600:]) or '')}
     if hub is not None:
         started = getattr(hub, 'started_at', None)
         news['started_at'] = _time_text(started)
@@ -1608,7 +1555,7 @@ def _offline_report_data(root, role, hours):
     # Fresh local facts cannot establish a current live connection. Only version and
     # configuration details, never a running/connected status, come from an old snapshot.
     data = overview(root, role, hours=hours, issue_limit=ISSUE_LIMIT)
-    snapshot = _json(snapshot_path(root, role), {})
+    snapshot = _json(_role_dir(root, role) / SNAPSHOT_NAME, {})
     if isinstance(snapshot, dict):
         data['snapshot_at'] = snapshot.get('generated_at')
         data['config'] = snapshot.get('config') or []
@@ -1637,7 +1584,7 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
 
 def write_snapshot(root, role, data):
     try:
-        path = snapshot_path(root, role)
+        path = _role_dir(root, role) / SNAPSHOT_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + '.tmp')
         temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -1649,7 +1596,7 @@ def write_snapshot(root, role, data):
 
 def snapshot_if_stale(root, role, data):
     try:
-        path = snapshot_path(root, role)
+        path = _role_dir(root, role) / SNAPSHOT_NAME
         if path.is_file() and time.time() - path.stat().st_mtime < SNAPSHOT_MAX_AGE:
             return False
     except OSError:

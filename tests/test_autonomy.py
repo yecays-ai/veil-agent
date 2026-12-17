@@ -633,19 +633,12 @@ daily_budget_cny = "2"
         self.assertIn('实验室整理', looked_up)
 
     def test_skipped_glance_is_not_a_completed_observation(self):
-        from veil.autonomy.autonomy import activities_since
         from veil.core.facts import activity_view
 
         self.controller.run()
         row = self.store.read('test/autonomy.jsonl')[-1]
         row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
         self.assertEqual(activity_view(row)['result'], '搁置')
-        fake_store = Mock()
-        fake_store.read.return_value = [row]
-        end = datetime.fromisoformat(row['finished_at'])
-        context = activities_since(fake_store, self.cfg, end - timedelta(minutes=5), end)
-        self.assertTrue(context)
-        self.assertNotIn('completed tool actions', context)
 
     def test_failed_chat_request_keeps_recent_autonomy_experience_visible(self):
         self.controller.run()
@@ -1199,7 +1192,7 @@ daily_budget_cny = "2"
         self.assertNotIn('Files you already read', prompt)
 
     def test_unchanged_read_is_listed_only_while_the_file_is_unchanged(self):
-        from veil.autonomy.autonomy import unchanged_read_lines
+        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
         note = workspace / 'lab' / 'notes.html'
@@ -1222,7 +1215,7 @@ daily_budget_cny = "2"
         self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
 
     def test_only_successful_untruncated_file_reads_are_listed(self):
-        from veil.autonomy.autonomy import unchanged_read_lines
+        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
         note = workspace / 'lab' / 'notes.html'
@@ -1243,7 +1236,7 @@ daily_budget_cny = "2"
         self.assertEqual(unchanged_read_lines([row], outside, workspace, canonical), [])
 
     def test_batch_receipt_does_not_guess_unchanged_file_identities(self):
-        from veil.autonomy.autonomy import unchanged_read_lines
+        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
         for name in ('one.py', 'two.py'):

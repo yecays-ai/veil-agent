@@ -384,7 +384,7 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_recall_turns_over_100_direct_report_and_missing_evidence_and_costs_amount(self):
         from veil.brain import brain_p4_api
-        snap_path = diagnostics.snapshot_path(self.data_root, 'peter')
+        snap_path = (Path(self.data_root) / 'peter' / diagnostics.SNAPSHOT_NAME)
         snap_path.write_text(json.dumps({'health': {'status': 'ok'}}, indent=2), encoding='utf-8')
         requests = snap_path.parent / 'request-snapshots'
         requests.mkdir()

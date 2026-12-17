@@ -9,7 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
 from veil.core.agent_types import UserError, timeline_time
-from veil.core.facts import autonomy_tool_refs, short_activity_text
+from veil.core.facts import autonomy_tool_refs
 from veil.brain.content_safety import safe_tool_activity_detail
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
@@ -670,22 +670,6 @@ def autonomy_tool_evidence(item, limit=120):
     value = locators()
     formatted = f'{label} [{value}]'
     return formatted if len(formatted.encode('utf-8')) <= limit else value
-
-
-def completed_autonomy_evidence(completed, lab_files):
-    with_locators, brief = [], []
-    for item in completed:
-        if value := autonomy_tool_evidence(item):
-            with_locators.append(value)
-        else:
-            name, path = item['tool'], item['path']
-            brief.append(name if name.startswith('mcp__') or name == path else f'{name} {path}'.strip())
-    brief.extend('saved ' + path for path in lab_files)
-    evidence = []
-    for value in with_locators + [short_activity_text(value, 35) for value in brief]:
-        if value and len(', '.join([*evidence, value]).encode('utf-8')) <= 120:
-            evidence.append(value)
-    return ', '.join(evidence)
 
 
 def visible_tool_timeline(rows, after):
