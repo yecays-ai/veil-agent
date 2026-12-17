@@ -145,10 +145,12 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         logging.debug('History chunk compaction failed for %s', chunk_id, exc_info=True)
     else:
         text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
-        summary = '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
+        lines = text.splitlines(keepends=True)
+        if finish == 'length' and lines and not lines[-1].endswith(('\n', '\r')):
+            lines.pop()
+        summary = '\n'.join(' '.join(line.split()) for line in lines if line.strip())
         summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary).strip()
-        if not summary or finish == 'length':
-            summary = ''
+        if not summary:
             record['skipped'] = 'unusable-summary'
     # A paid attempt that didn't produce a usable summary is terminal for this source revision.
     record['summary'] = summary

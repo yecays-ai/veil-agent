@@ -55,8 +55,9 @@ class CalendarAgreements:
                       today.isoformat()<=r.get('date','')<=end.isoformat()]
             instruction=prompts.fill(identity_text(prompts.text('life.calendar.agreement'), chat.cfg),{
                 'today':f'{today.isoformat()} ({today.strftime("%A")})',
-                'existing':json.dumps(existing,ensure_ascii=False)[:16000],
-                'recent_chat':json.dumps(context,ensure_ascii=False)[:8000],
+                'existing':json.dumps([{k: r[k] for k in ('id', 'title', 'date', 'time', 'state', 'remind')
+                                        if k in r} for r in existing], ensure_ascii=False),
+                'recent_chat':json.dumps(context, ensure_ascii=False),
                 'current_turn':json.dumps({'user':user,'assistant':reply},ensure_ascii=False)})
             cfg = request_config(chat.cfg, 'peter', 512, ceiling=True)
             output = chat.budget.request_model(

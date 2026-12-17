@@ -303,6 +303,7 @@ def _overview_database(db):
     if db is not None and db.is_file():
         conn = _ro_connect(db)
         try:
+            conn.execute('BEGIN')
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             mem_rows = conn.execute(
                 'SELECT id, title, created, type, bucket, pinned, vector_state, is_tombstone, is_deleted '
@@ -336,24 +337,19 @@ def _overview_database(db):
                     if p.get('pending_review'):
                         counts['events_pending_review'] += 1
 
-            mem_bodies = {}
-            if 'memories' in tables:
-                for br in conn.execute('SELECT id, title, body, why_remembered FROM memories'):
-                    mem_bodies[br['id']] = {
-                        'title': br['title'] or br['id'],
-                        'body': (br['body'] or '').strip(),
-                        'why': (br['why_remembered'] or '').strip(),
-                    }
-
+            journal = conn.execute(
+                'SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT 12'
+            ).fetchall() if 'write_journal' in tables else []
+            ids = tuple(dict.fromkeys(jr['memory_id'] for jr in journal if jr['memory_id']))
+            marks = ','.join('?' for _ in ids)
+            mem_bodies = ({r['id']: dict(r) for r in conn.execute(
+                f'SELECT id, title, body, why_remembered FROM memories WHERE id IN ({marks})', ids
+            )} if ids and 'memories' in tables else {})
             ver_history = {}
-            if 'versions' in tables:
-                for vr in conn.execute(_versions_query(conn, id_alias='vid', order='time ASC')):
-                    ver_history.setdefault(vr['memory_id'], []).append({
-                        'version_id': vr['vid'],
-                        'time': vr['time'] or '',
-                        'reason': vr['operation_reason'] or '',
-                        'content': (vr['content'] or '').strip(),
-                    })
+            if ids and 'versions' in tables:
+                sql = _versions_query(conn, where='memory_id = ?', order='time DESC, rowid DESC') + ' LIMIT 2'
+                ver_history = {mid: [(row['content'] or '').strip() for row in conn.execute(sql, (mid,))]
+                               for mid in ids}
 
             _OP_LABELS = {
                 'add': '新增记忆',
@@ -383,45 +379,44 @@ def _overview_database(db):
                 'event-dream-report': '经历梳理',
             }
 
-            if 'write_journal' in tables:
-                for jr in conn.execute('SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT 12'):
-                    detail = _json_load(jr['detail_json'], {})
-                    op_raw = (jr['operation'] or '').strip()
-                    op_lower = op_raw.lower()
-                    if op_lower in ('noop', 'heartbeat', 'index_sync'):
-                        continue
-                    mid = jr['memory_id'] or ''
-                    m_info = mem_bodies.get(mid, {})
-                    title_text = detail.get('title') or m_info.get('title') or mid or '记忆变更'
-                    op_label = _OP_LABELS.get(op_lower, '记忆变更')
-                    status_label = _STATUS_LABELS.get(str(jr['status'] or '').lower(), '已完成')
-                    source_label = detail.get('source') or ('经历整理' if 'experience' in op_lower else ('档案编辑' if 'panel' in op_lower else '日常对话'))
+            for jr in journal:
+                detail = _json_load(jr['detail_json'], {})
+                op_raw = (jr['operation'] or '').strip()
+                op_lower = op_raw.lower()
+                if op_lower in ('noop', 'heartbeat', 'index_sync'):
+                    continue
+                mid = jr['memory_id'] or ''
+                m_info = mem_bodies.get(mid, {})
+                title_text = detail.get('title') or m_info.get('title') or mid or '记忆变更'
+                op_label = _OP_LABELS.get(op_lower, '记忆变更')
+                status_label = _STATUS_LABELS.get(str(jr['status'] or '').lower(), '已完成')
+                source_label = detail.get('source') or ('经历整理' if 'experience' in op_lower else ('档案编辑' if 'panel' in op_lower else '日常对话'))
 
-                    # Compute version diff if available
-                    diff_lines = []
-                    curr_content = detail.get('content') or m_info.get('body') or ''
-                    vers = ver_history.get(mid, [])
-                    if vers:
-                        prev_text = vers[-1]['content']
-                        if len(vers) >= 2 and prev_text == curr_content:
-                            prev_text = vers[-2]['content']
-                        if prev_text and curr_content and prev_text != curr_content:
-                            diff_lines = compute_line_diff(prev_text, curr_content)
-                    if not diff_lines and op_lower in ('add', 'create', 'insert') and curr_content:
-                        diff_lines = [f'+ {ln}' for ln in curr_content.splitlines()[:8]]
+                # Compute version diff if available
+                diff_lines = []
+                curr_content = detail.get('content') or (m_info.get('body') or '').strip()
+                vers = ver_history.get(mid, [])
+                if vers:
+                    prev_text = vers[0]
+                    if len(vers) >= 2 and prev_text == curr_content:
+                        prev_text = vers[1]
+                    if prev_text and curr_content and prev_text != curr_content:
+                        diff_lines = compute_line_diff(prev_text, curr_content)
+                if not diff_lines and op_lower in ('add', 'create', 'insert') and curr_content:
+                    diff_lines = [f'+ {ln}' for ln in curr_content.splitlines()[:8]]
 
-                    activities.append({
-                        'time': jr['time'] or '',
-                        'kind': op_lower or 'write',
-                        'kind_label': op_label,
-                        'title': f"{op_label} · {title_text}",
-                        'meta': f"{source_label} · {status_label} · {jr['time'] or ''}",
-                        'memory_id': mid,
-                        'source': source_label,
-                        'detail': detail.get('reason') or m_info.get('why') or f'{op_label}已同步写入记忆库',
-                        'content': curr_content,
-                        'diff': diff_lines,
-                    })
+                activities.append({
+                    'time': jr['time'] or '',
+                    'kind': op_lower or 'write',
+                    'kind_label': op_label,
+                    'title': f"{op_label} · {title_text}",
+                    'meta': f"{source_label} · {status_label} · {jr['time'] or ''}",
+                    'memory_id': mid,
+                    'source': source_label,
+                    'detail': detail.get('reason') or (m_info.get('why_remembered') or '').strip() or f'{op_label}已同步写入记忆库',
+                    'content': curr_content,
+                    'diff': diff_lines,
+                })
             if 'event_ledger' in tables:
                 for lr in conn.execute("SELECT at, kind, event_id, payload_json FROM event_ledger WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT 6"):
                     payload = _json_load(lr['payload_json'], {})

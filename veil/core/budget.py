@@ -367,16 +367,28 @@ class Budget:
         character = getattr(self.local, 'autonomy', None)
         return (getattr(self.local, 'category', None) or ('autonomy' if character else 'chat'), character)
 
-    def _enforce_category_budget(self, category, character, amount):
+    def _enforce_category_budget(self, category, character, amount, *, stamp=None, ledger=None):
         if category not in ('autonomy', 'glance'):
-            return
-        cap = (self.glance_daily if category == 'glance' else self.autonomy_daily) + self.current_grant()
-        used, pending = self.category_totals(character, category=category)
+            return ledger
+        stamp = stamp or self.clock()
+        ledger = ledger if ledger is not None else self._read_cost_totals()
+        cap = (self.glance_daily if category == 'glance' else self.autonomy_daily) + self.current_grant(stamp)
+        used, pending = self._category_from_totals(ledger, character, stamp, category)
         if category == 'glance' and pending > 0 and self.settle_stale_glance():
-            used, pending = self.category_totals(character, category=category)
+            ledger = self._read_cost_totals()
+            used, pending = self._category_from_totals(ledger, character, stamp, category)
         if used + pending + amount > cap:
             label = '瞄一眼' if category == 'glance' else '自主活动'
             raise BudgetExceeded(f'{label}已达到 ¥{format_cny(cap)}/日上限，聊天不受影响。')
+        return ledger
+
+    def _enforce_period_budget(self, ledger, stamp, amount):
+        day, month, pending = self._period_totals(ledger, stamp)
+        daily_cap, monthly_cap = self._effective_limits(stamp)
+        if day + pending + amount > daily_cap:
+            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{daily_cap}，未发送。输入 /cost 查看。')
+        if month + pending + amount > monthly_cap:
+            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{monthly_cap}，未发送。输入 /cost 查看。')
 
     STALE_GLANCE_SECONDS = 600
 
@@ -471,17 +483,20 @@ class Budget:
             return ceiling
         return min(ceiling, int((room - input_cost) * MILLION / (price * output_budget_divisor)))
 
+    def _lookup_reservation(self, request_id):
+        ledger = self._read_cost_totals()
+        if (reserve := ledger.reserves.get(request_id)) is None:
+            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
+        return reserve, request_id in ledger.settles
+
     @synchronized
     def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,
                        estimated_input_tokens=None, messages=None, tools=None):
         """Re-check a reservation against the finalized request payload before dispatch."""
         needed = self.estimate_reserve_amount(
             cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
-        rows = self.store.read_incremental('costs.jsonl')
-        reserve = next((row for row in rows if row.get('type') == 'reserve' and row.get('id') == request_id), None)
-        if reserve is None:
-            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
-        if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
+        reserve, already_settled = self._lookup_reservation(request_id)
+        if already_settled:
             return request_id
         current = Decimal(reserve['amount'])
         if needed <= current:
@@ -505,26 +520,22 @@ class Budget:
         amount = self.estimate_reserve_amount(
             cfg, estimated_input_tokens=estimated_input_tokens, messages=messages, tools=tools)
         self._require_verified()
-        day, month, pending = self.totals()
+        stamp = self.clock()
         active_category, character = self._reserve_category()
         module = category or active_category
         category = active_category if active_category in ('autonomy', 'glance') else module
-        self._enforce_category_budget(category, character, amount)
+        ledger = self._enforce_category_budget(category, character, amount, stamp=stamp, ledger=self._read_cost_totals())
         if callable(category_daily):
             category_daily = category_daily()
         if category_daily is not None:
             cap = Decimal(str(category_daily))
-            used, category_pending = self.category_totals(cfg.id, category=module)
+            used, category_pending = self._category_from_totals(ledger, cfg.id, stamp, module)
             if used + category_pending + amount > cap:
                 raise BudgetExceeded(f'{module} 已达到 ¥{cap}/日上限，未发送。')
-        daily_cap, monthly_cap = self._effective_limits()
-        if day + pending + amount > daily_cap:
-            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{daily_cap}，未发送。输入 /cost 查看。')
-        if month + pending + amount > monthly_cap:
-            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{monthly_cap}，未发送。输入 /cost 查看。')
+        self._enforce_period_budget(ledger, stamp, amount)
         request_id = uuid.uuid4().hex
         event = {'type': 'reserve', 'id': request_id,
-                          'period': self.clock(), 'amount': str(amount),
+                          'period': stamp, 'amount': str(amount),
                           'character': cfg.id, 'model': p['model'],
                           'provider_key': token_calibration_key(getattr(cfg, 'provider_name', ''), p),
                           'category': category}
@@ -551,17 +562,13 @@ class Budget:
         if not amount.is_finite() or amount < 0:
             raise UserError('费用预估无效，未发送。')
         self._require_verified()
-        day, month, pending = self.totals()
+        stamp = self.clock()
         category, active_character = self._reserve_category()
-        self._enforce_category_budget(category, active_character, amount)
-        daily_cap, monthly_cap = self._effective_limits()
-        if day + pending + amount > daily_cap:
-            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{daily_cap}，未发送。输入 /cost 查看。')
-        if month + pending + amount > monthly_cap:
-            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{monthly_cap}，未发送。输入 /cost 查看。')
+        ledger = self._enforce_category_budget(category, active_character, amount, stamp=stamp, ledger=self._read_cost_totals())
+        self._enforce_period_budget(ledger, stamp, amount)
         request_id = uuid.uuid4().hex
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': request_id,
-            'period': self.clock(), 'amount': str(amount), 'character': character,
+            'period': stamp, 'amount': str(amount), 'character': character,
             'model': model, 'accounting': accounting, 'category': category,
             'wake_id': getattr(self.local, 'wake_id', None) if category == 'autonomy' else None, **metadata})
         return request_id, amount
@@ -570,13 +577,13 @@ class Budget:
     def settle_estimate(self, reservation, accounting='embedding-estimate', *, settled_amount=None,
                         usage_tokens=None, tolerate_over_bound=False):
         request_id, reserved_amount = reservation
-        rows = self.store.read_incremental('costs.jsonl')
-        reserve = next((row for row in rows if row.get('type') == 'reserve'
-                        and row.get('id') == request_id), None)
-        if reserve is None or Decimal(reserve['amount']) != Decimal(reserved_amount):
+        reserve, already_settled = self._lookup_reservation(request_id)
+        expected = Decimal(reserve['amount'])
+        if reserved_amount is not None and expected != Decimal(reserved_amount):
             raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
-        if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
+        if already_settled:
             return False
+        reserved_amount = expected if reserved_amount is None else reserved_amount
         settled = Decimal(reserved_amount if settled_amount is None else settled_amount)
         if (not settled.is_finite() or settled < 0
                 or (settled > Decimal(reserved_amount) and not tolerate_over_bound)):
@@ -600,13 +607,7 @@ class Budget:
         machine and the provider never reported usage for it, so it keeps its conservative
         charge and the retry must reserve again instead of reusing this budget identity.
         """
-        rows = self.store.read_incremental('costs.jsonl')
-        reserve = next((row for row in rows if row.get('type') == 'reserve'
-                        and row.get('id') == request_id), None)
-        if reserve is None:
-            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
-        return self.settle_estimate((request_id, Decimal(reserve['amount'])),
-                                    accounting=accounting)
+        return self.settle_estimate((request_id, None), accounting)
 
     @synchronized
     def mark_dispatched(self, request_id):
@@ -630,13 +631,8 @@ class Budget:
     @synchronized
     def release_not_sent(self, request_id, accounting='request-not-sent'):
         """Settle a reservation at zero because its request never left this machine."""
-        rows = self.store.read_incremental('costs.jsonl')
-        reserve = next((row for row in rows if row.get('type') == 'reserve' and row.get('id') == request_id), None)
-        if reserve is None:
-            raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
-        if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
+        if not self.settle_estimate((request_id, None), accounting, settled_amount=0):
             return False
-        self.settle_estimate((request_id, Decimal(reserve['amount'])), accounting=accounting, settled_amount=0)
         if grant := getattr(self.local, 'grant', None):
             grant[2].discard(request_id)
         return True

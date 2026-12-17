@@ -100,6 +100,25 @@ class P4P5BrainRoutesTest(TestCase):
         self.req.headers = {'Host': '127.0.0.1:65100', 'X-Token': 'tok-test'}
         self.req._send = Mock()
 
+    def test_overview_uses_previous_version_when_latest_matches_current_text(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            current = conn.execute("SELECT body FROM memories WHERE id = 'm1'").fetchone()[0]
+            conn.execute(
+                "INSERT INTO versions(memory_id, time, operation_reason, old_content, old_sha256)"
+                " VALUES ('m1', '2026-11-25T16:00:00+08:00', 'current snapshot', ?, 'fixture')",
+                (current,),
+            )
+            conn.commit()
+        before = self.db_path.read_bytes()
+        self.req.path = '/api/brain/overview'
+        self.req.do_GET()
+        status, overview = self.req._send.call_args.args
+        self.assertEqual(200, status)
+        activity = next(row for row in overview['activities'] if row['memory_id'] == 'm1')
+        self.assertEqual(activity['content'], current)
+        self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
+        self.assertEqual(self.db_path.read_bytes(), before)
+
     def test_brain_overview_and_library_serve_real_db_without_mutation(self):
         self.req.path = '/api/brain/overview'
         self.req.do_GET()

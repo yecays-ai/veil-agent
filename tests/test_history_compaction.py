@@ -277,6 +277,24 @@ class HistoryCompactionTests(unittest.TestCase):
                 self.assertFalse(compacted_history_context(restarted, schedule=False))
                 self.assertEqual(calls, [True])
 
+    def test_truncated_summary_keeps_completed_lines_without_retry(self):
+        calls = []
+
+        def bg(*_args, **_kwargs):
+            calls.append(True)
+            return '- Kept the agreed date.\n- Unfinished fragment', 100, 280, 0, 'length'
+
+        chat, main_calls = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 24)
+        self.assertEqual(compact_pending_chunks(chat, sync=True)[0]['summary'], '- Kept the agreed date.')
+        restarted, _ = _make_chat(self.root, bg_model=bg)
+        context = '\n'.join(compacted_history_context(restarted, schedule=False))
+        self.assertIn('Kept the agreed date.', context)
+        self.assertNotIn('Unfinished fragment', context)
+        self.assertFalse(compact_pending_chunks(restarted, sync=True))
+        self.assertEqual(calls, [True])
+        self.assertEqual(main_calls, [])
+
     def test_summary_follows_background_route_capacity(self):
         caps = []
 
