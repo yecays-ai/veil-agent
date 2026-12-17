@@ -163,6 +163,26 @@ class FreeReplyTests(unittest.TestCase):
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['note'], 'think again')
 
+    def test_reply_later_reports_the_configured_pending_and_deferral_limits(self):
+        cfg = replace(self.cfg, tools={**self.cfg.tools, 'reply_later_max_pending': 1,
+                                      'reply_later_max_deferrals': 1})
+        chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=[].append)
+        reminder = json.dumps({'minutes': 5, 'note': 'check later'})
+        chat.reply_later_batch = 'original'
+        self.assertEqual(chat.reply_later(reminder)[1], '成功')
+        chat.reply_later_batch = 'another'
+        result, state, _ = chat.reply_later(reminder)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('At most 1', result)
+        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
+        self.assertEqual(len(saved['pending']), 1)
+        saved['pending'][0]['state'] = 'claimed'
+        self.store.replace('test/reply-later.json', saved)
+        chat.reply_later_batch = 'original'
+        result, state, _ = chat.reply_later(reminder)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('at most 1', result)
+
     def test_reply_later_tool_ends_an_ordinary_turn_without_error(self):
         call = SimpleNamespace(id='later', function=SimpleNamespace(
             name='reply_later', arguments=json.dumps({'minutes': 5, 'note': 'think again'})))

@@ -47,10 +47,10 @@ from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, now, timeline_time)
 from veil.chat.chat_search import (
-    interrupted_tool_action_context, nowhere_activity_metadata,
+    interrupted_tool_action_context,
     safe_tool_activity_detail,
 )
-from veil.chat.delivery import MessageDelivery, paused_task_due, saving
+from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError, connection_pool, output_capacity, read_request_key
@@ -66,7 +66,6 @@ from veil.core.character_config import (
 from veil.paths import PROJECT_ROOT as ROOT
 
 logger = logging.getLogger(__name__)
-PHOTO_PLACEHOLDER = identity_text('[{user_name} sent a photo]', None)
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 # Official DeepSeek vision docs cap each image at 1,024 tokens; other models keep a
 # conservative 4,096-token preflight reserve unless explicitly configured on the provider.
@@ -87,23 +86,23 @@ def capability_record(tools):
 
 SEND_MESSAGE = {'type': 'function', 'function': {
     'name': 'send_message',
-    'description': '',  # ticket 400: filled from prompts/defaults/chat.send_message.md
+    'description': '',  # filled from prompts/defaults/chat.send_message.md
     'parameters': {'type': 'object', 'properties': {
         'text': {'type': 'string'},
-        # Ticket 138: some models never end a step with empty text; this lets Peter end his own turn.
+        # some models never end a step with empty text; this lets Peter end his own turn.
         'done': {'type': 'boolean', 'description': 'true if this is your last message for now; nothing more is asked of you this turn.'}},
                    'required': ['text'], 'additionalProperties': False},
 }}
 
 STAY_SILENT = {'type': 'function', 'function': {
     'name': 'stay_silent',
-    'description': '',  # ticket 400: prompts/defaults/chat.stay_silent.md
+    'description': '',  # prompts/defaults/chat.stay_silent.md
     'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
 }}
 
 REPLY_LATER = {'type': 'function', 'function': {
     'name': 'reply_later',
-    'description': '',  # ticket 400: prompts/defaults/chat.reply_later.md
+    'description': '',  # prompts/defaults/chat.reply_later.md
     'parameters': {'type': 'object', 'properties': {
         'minutes': {'type': 'integer', 'minimum': 1},
         'at': {'type': 'string', 'maxLength': 64},
@@ -157,7 +156,7 @@ def send_message_schema(voice=False, files=False, stickers=False, captures=False
 
 RECALL_MESSAGE = {'type': 'function', 'function': {
     'name': 'recall_message',
-    'description': '',  # ticket 400: prompts/defaults/chat.recall_message.md
+    'description': '',  # prompts/defaults/chat.recall_message.md
     'parameters': {'type': 'object', 'properties': {
         'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100}},
         'required': ['message_id'], 'additionalProperties': False},
@@ -201,7 +200,7 @@ def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
                   if voice and capabilities else 'You have no voice. ')
     capability_line = ('Your callable tools are the ones defined for this request; capability_history has the dated '
                        'record of changes. ' if capabilities else '')
-    # Ticket 400: the wording lives in prompts/defaults/system.facts.md; only the values are filled here.
+    # the wording lives in prompts/defaults/system.facts.md; only the values are filled here.
     stable = fill(identity_text(prompts.text('system.facts'), cfg), {
         'name': json.dumps(cfg.name, ensure_ascii=False),
         'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
@@ -287,7 +286,7 @@ def _repair_tool_arguments(raw):
 class Chat(MessageDelivery):
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
                  voice=None, runtime_monitor=None, background_model=None):
-        prompts.validate()  # ticket 400: a missing or duplicate instruction entry must fail loudly here
+        prompts.validate()  # a missing or duplicate instruction entry must fail loudly here
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.budget.cfg = cfg
         self.pending_model, self._model_revision = None, getattr(getattr(cfg, 'models', None), 'revision', None)
@@ -310,7 +309,6 @@ class Chat(MessageDelivery):
         self.trim_note = None
         self.trim_noted = False
         self.memory, self.tools, self.approval, self.output, self.voice = memory, tools, approval, output, voice
-        self._turn_captures = {}
         self.tool_aliases = validate_tool_aliases(getattr(cfg, 'tool_aliases', None))
         self.active_tool_aliases = {}
         from veil.integrations.mcp_services import MCPServices
@@ -331,7 +329,7 @@ class Chat(MessageDelivery):
                                         initial_services=initial_services, managed_env=managed_env, cfg=cfg,
                                         host_execution_allowed=lambda: getattr(filesystem_tools, 'host_execution_enabled', False) is True)
         if (cfg.tools or {}).get('enabled', True):
-            self.mcp_services.start_healing()  # ticket 343: dropped MCP services are retried without anyone clicking
+            self.mcp_services.start_healing()  # dropped MCP services are retried without anyone clicking
         if filesystem_tools:
             if getattr(filesystem_tools, 'github_tools', None):
                 self.mcp_services.register_adapter('github', filesystem_tools.github_tools)
@@ -345,14 +343,14 @@ class Chat(MessageDelivery):
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
         from veil.life.life_records import LifeRecords
         self.life_records = LifeRecords(store, cfg.id, cfg)
-        # Ticket 385: Peter may edit what Lan wrote in the shared calendar; she is told in the chat (a notice line that
+        # Peter may edit what Lan wrote in the shared calendar; she is told in the chat (a notice line that
         # never enters his history), and the record keeps every earlier version.
         self.life_records.on_lan_record_changed = self._notify_lan_record_changed
         try:
             self.life_records.ensure_checks_started()
         except OSError:
             pass
-        # Ticket 152: Peter's own index of thoughts that might carry on (one line each).
+        # Peter's own index of thoughts that might carry on (one line each).
         from veil.autonomy.thoughts import ThoughtIndex
         self.thoughts = ThoughtIndex(store, cfg.id)
         self.autonomy_controller = None
@@ -361,7 +359,7 @@ class Chat(MessageDelivery):
                               or self.task_tools_enabled)
         self.tool_groups = tuple((cfg.tools or {}).get('tool_groups', ()))
         self.expanded_groups = {}
-        # Ticket 355: Lan's rules and sample exchanges for how he talks, the same for every model.
+        # Lan's rules and sample exchanges for how he talks, the same for every model.
         self.voice_style = (VoiceStyle(store, cfg.id, cfg.voice_style, cfg.name, cfg.user_name)
                             if getattr(cfg, 'voice_style', None) else None)
         self.profile = None
@@ -417,14 +415,14 @@ class Chat(MessageDelivery):
         self.autonomy_interrupted = False
         self.turn_done = False
         self.message_turn_done = False
-        # Ticket 138: Lan's stop button ends a chat turn between model steps.
+        # Lan's stop button ends a chat turn between model steps.
         self.user_stop = threading.Event()
         self.runtime_monitor = runtime_monitor
         self.attachment_reader = None
         self.sticker_library = None  # ticket 222
         self.attachment_saver = None
         self.attachment_discarder = None
-        # Ticket 354: the program's fallback memory of what Peter and Lan went through, written by the
+        # the program's fallback memory of what Peter and Lan went through, written by the
         # chat model itself from the visible chat only. Present only when [memory.experience] is configured.
         self.experience = None
         experience_config = (getattr(cfg, 'memory', None) or {}).get('experience')
@@ -458,7 +456,7 @@ class Chat(MessageDelivery):
             self.consolidation.stop()
 
     def refresh_tool_inventory(self):
-        """Ticket 357: keep a finished copy of the tool list for the desktop page. Called on the chat's own
+        """keep a finished copy of the tool list for the desktop page. Called on the chat's own
         thread; the page's polling thread only reads the copy. Never raises."""
         try:
             self.tool_inventory_snapshot = self.tool_schemas(inventory=True)
@@ -536,7 +534,7 @@ class Chat(MessageDelivery):
         })
         schemas, active_aliases = alias_tool_schemas(
             schemas, self.tool_aliases, reserved_names)
-        # Ticket 402: overrides are keyed by the name the model sees (after aliasing), and are applied
+        # overrides are keyed by the name the model sees (after aliasing), and are applied
         # to a copy so the module-level default schemas are never rewritten in place.
         overrides = prompts.tool_overrides()
         if overrides:
@@ -769,11 +767,11 @@ class Chat(MessageDelivery):
 
 
     def life_state_context(self, stamp=None):
-        """Ticket 352/597: the current task/life state for ordinary chat; time lives on the timeline."""
+        """the current task/life state for ordinary chat; time lives on the timeline."""
         from veil.life.life_state import MAX_FINISHED, state_brief
         stamp = stamp or self.budget.clock()
         parts = []
-        # Ticket 427: plans live in the shared calendar now (kind "plan"), so life_state reads them from
+        # plans live in the shared calendar now (kind "plan"), so life_state reads them from
         # life_records directly. Ombre's plan buckets were migrated and their tool is gone.
         try:
             parts.append(state_brief(self.long_tasks.read(),
@@ -785,7 +783,7 @@ class Chat(MessageDelivery):
         return '\n'.join(part for part in parts if part)
 
     def _notify_lan_record_changed(self, before, after):
-        """Ticket 385: one grey line in the chat when Peter changed a calendar record Lan wrote."""
+        """one grey line in the chat when Peter changed a calendar record Lan wrote."""
         def label(row):
             when = ' '.join(part for part in (str(row.get('date') or '')[5:].replace('-', '/'), row.get('time') or '') if part)
             return (when + ' ' if when else '') + str(row.get('title') or '')
@@ -807,7 +805,7 @@ class Chat(MessageDelivery):
         (output or self.output)(LifeNotice(identity_text(f'{{character_name}} 改了你的{kind}：{change}', self.cfg), after.get('id')))
 
     def reload_persona(self):
-        """Ticket 394: pick up persona edits on the next request instead of requiring a restart."""
+        """pick up persona edits on the next request instead of requiring a restart."""
         path = getattr(self.cfg, 'persona_path', None)
         if not path:
             raise UserError('这个角色没有本机人设文件。')
@@ -875,7 +873,7 @@ class Chat(MessageDelivery):
         keep = history_keep(total_groups, self.cfg.history_rounds)
         dropped = groups[:max(0, total_groups - keep)]
         groups = groups[-keep:]
-        # Ticket 390: how much of the conversation this request no longer sends, so it can be shown to Lan and
+        # how much of the conversation this request no longer sends, so it can be shown to Lan and
         # used as the moment to re-offer an unfinished work checkpoint.
         oldest = next((event.get('time') for group in dropped for event in group if event.get('time')), '')
         self.history_window = {'total_rounds': total_groups, 'kept_rounds': keep,
@@ -1184,7 +1182,7 @@ class Chat(MessageDelivery):
     _user_content = user_message_content
 
     def _log_context(self, kind, request_id, context, stable):
-        # Ticket 121: preflight stores only the sources and sizes remaining after fitting.
+        # preflight stores only the sources and sizes remaining after fitting.
         window = self.history_window or {}
         history, tool_schema = context.history, context.tool_schema
         counts = {}
@@ -1275,7 +1273,7 @@ class Chat(MessageDelivery):
     _is_image_input_rejection = staticmethod(is_image_input_rejection)
 
     def switch_model(self, name, provider):
-        """Ticket 134: Lan picked another model for Peter; it answers from his next request on."""
+        """Lan picked another model for Peter; it answers from his next request on."""
         with self.model_lock:
             self.pending_model = (name, dict(provider))
 
@@ -1338,7 +1336,7 @@ class Chat(MessageDelivery):
         return approval_requests.request(self, args)
 
     def send(self, text, *, autonomy=False, **kwargs):
-        # Ticket 379: a turn that delivers nothing gives recall marks back.
+        # a turn that delivers nothing gives recall marks back.
         # The inner path finalizes while it still holds the model lock (P6-S6-2), so a
         # concurrent send cannot clobber this turn. This outer finally only covers a
         # replaced _send_under_model_lock; it does not finalize a second time.
@@ -1390,7 +1388,7 @@ class Chat(MessageDelivery):
 
     def _send_with_stable_model(self, text, *, autonomy=False, _peter_choice=None, **kwargs):
         self._apply_pending_model(fallback=_peter_choice)
-        # Ticket 133: activities following chat may use a larger input window; a separately
+        # activities following chat may use a larger input window; a separately
         # selected provider still caps its own requests at that provider's context limit.
         role = 'glance' if self.glance_mode else 'autonomy' if autonomy else None
         activity_model = self._activity_model(role) if role else None
@@ -1599,7 +1597,7 @@ class Chat(MessageDelivery):
         if not autonomy and (wake_fact := approval_requests.wake_quota_fact(self)):
             changing += '\n' + wake_fact
         if not autonomy and not skip_recall:
-            # Ticket 352: the saved task/life state sits in the per-turn tail; time and silence are on
+            # the saved task/life state sits in the per-turn tail; time and silence are on
             # the timeline now, so no gap narration is recomputed here (ticket 597).
             life_note = self.life_state_context(stamp)
             if life_note:
@@ -1635,7 +1633,7 @@ class Chat(MessageDelivery):
 
     @staticmethod
     def tool_arguments(raw):
-        """Ticket 399/408: JSON, Python-style dicts, a repaired JSON object, or plain text."""
+        """JSON, Python-style dicts, a repaired JSON object, or plain text."""
         raw = raw or '{}'
         try:
             return json.loads(raw)
@@ -1773,7 +1771,7 @@ class Chat(MessageDelivery):
                 args = json.loads(call.function.arguments or '{}')
                 result, state, summary = self._invoke_subagent_tool(args, autonomy)
             else:
-                # Ticket 147: some models send empty or null arguments for tools without parameters.
+                # some models send empty or null arguments for tools without parameters.
                 args = json.loads(call.function.arguments or '{}')
                 if args is None:
                     args = {}
@@ -1804,7 +1802,7 @@ class Chat(MessageDelivery):
             message = 'The program rejected this call because the arguments are not a valid JSON object.'
             received = getattr(call.function, 'arguments', None)
             if isinstance(received, str) and received.strip():
-                # Ticket 415 review: this path used to echo the raw arguments.  It
+                # this path used to echo the raw arguments.  It
                 # goes through the same redaction as every other failure now.
                 message += ' The tool received: ' + tool_failures.redact(received).replace('\n', ' ')[:160]
             result, state, summary = message, '被拒绝', call.function.name
@@ -1813,7 +1811,7 @@ class Chat(MessageDelivery):
             # BudgetExceeded) keep their own wording and their own handling.
             raise
         except Exception as exc:
-            # Ticket 415: this used to be reported as "the arguments are not a valid
+            # this used to be reported as "the arguments are not a valid
             # JSON object" (409's leftover), which disguised program failures as
             # Peter's mistake.  Catching every ordinary exception gives all tools -
             # including ones added later - the same safe backstop instead of letting
@@ -1921,7 +1919,7 @@ class Chat(MessageDelivery):
         )
 
     def _trace(self, text, trace):
-        """Ticket 226: show a tool line or the model's reasoning inside this reply's thinking block."""
+        """show a tool line or the model's reasoning inside this reply's thinking block."""
         from veil.tools.tools_agent import TraceLine
         started = getattr(self, '_trace_started', None)
         self.output(TraceLine(text, trace, getattr(self, '_trace_request_id', None),
@@ -1931,10 +1929,10 @@ class Chat(MessageDelivery):
         from veil.tools.tools_agent import display_call
         name = call.function.name
         canonical_name = self._resolve_tool_name(name)
-        # Ticket 143: a successful message is already its own bubble, and choosing silence or a later reply
+        # a successful message is already its own bubble, and choosing silence or a later reply
         # should leave nothing in Lan's chat; the activity page still records every call.
         if canonical_name not in ('send_message', 'stay_silent', 'reply_later', 'message_interact') or result_state != '成功':
-            # Ticket 415: the failure text can carry program lines; keep the trace
+            # the failure text can carry program lines; keep the trace
             # one line so it stays readable in the chat's thinking block.
             reason = ' '.join(str(display_detail).split()) if result_state != '成功' else None
             self._trace(display_call(self.cfg, name, execution.summary, result_state, reason), 'tool')
@@ -1974,7 +1972,7 @@ class Chat(MessageDelivery):
         ).run()
 
 
-# Ticket 136: relay models (e.g. Gemini through a relay) can take over a minute for one step.
+# relay models (e.g. Gemini through a relay) can take over a minute for one step.
 MODEL_TIMEOUT_SECONDS = 180
 
 
@@ -2095,7 +2093,7 @@ class ModelClients:
 
 
 def background_cfg(cfg):
-    """Ticket 134: the configuration Ombre tagging and short-term notes are priced and called with."""
+    """Resolve the configured background route and its output limit."""
     background = getattr(cfg, 'background_provider', None)
     if not background:
         return cfg
@@ -2182,7 +2180,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 chat_delivery.reply_later_due(chat, raw_text.payload, output)
                 continue
             if action == 'paused_task_resume':
-                paused_task_due(chat, raw_text.payload, output, runner=autonomy)
+                chat.paused_tasks.resume(chat, raw_text.payload, output, autonomy, chat_delivery.resume_problem, chat_delivery.resume_receipt)
                 continue
             if action == 'calendar_reminder_due':
                 user_notices.calendar_due(chat, raw_text.payload, output)
@@ -2305,7 +2303,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     notify_dropped()
                     continue
                 except RequestNotSent as exc:
-                    # Ticket 317: missing model/key is a configuration error Lan can fix in settings;
+                    # missing model/key is a configuration error Lan can fix in settings;
                     # keep the chat loop and desktop service running instead of exiting the process.
                     output(ChatOutput(str(exc), request_id=message_id, is_error=True))
                     notify_dropped()
@@ -2358,7 +2356,7 @@ def main():
                     if use_memory:
                         from veil.brain.memory_agent import Memory
                         with Memory(cfg, store, budget, model) as memory:
-                            # Ticket 382: Peter's background model judges which memories fit what she just said.
+                            # Peter's background model judges which memories fit what she just said.
                             memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
                             from veil.brain.memory_native import NativeMemoryTools, ToolSet
                             tools = ToolSet(tools, NativeMemoryTools(

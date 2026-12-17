@@ -1,7 +1,6 @@
 """Publish messages and cards, and own the tools that defer or skip a reply."""
 from veil.core.character_config import identity_fields, semantic_role, user_name
 from contextlib import contextmanager, nullcontext
-from decimal import Decimal
 from datetime import datetime, timedelta
 import json
 import re
@@ -65,7 +64,7 @@ def saving():
 
 
 def memory_ref_fields(chat):
-    """Ticket 353: the memories a reply was given and how each was chosen, for the recall panel."""
+    """the memories a reply was given and how each was chosen, for the recall panel."""
     refs = list(getattr(chat, 'turn_memory_refs', []) or [])
     kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
     fields = {'memory_refs': refs}
@@ -103,7 +102,7 @@ class MessageDelivery:
                 if match['clear']:
                     self.heart_note = ''
                 elif match['end'] and match['body'].strip():
-                    self.heart_note = match['body'].strip()[:1200]
+                    self.heart_note = match['body'].strip()
                 else:
                     return ''
                 self.heart_note_time = now()
@@ -603,7 +602,7 @@ class MessageDelivery:
             with gate if gate is not None else nullcontext():
                 parts = self._paragraph_bubbles(args)
                 if parts:
-                    # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
+                    # each paragraph is its own message; "done" belongs to the last one.
                     outcome = None
                     for index, part in enumerate(parts):
                         last = index == len(parts) - 1
@@ -630,7 +629,7 @@ class MessageDelivery:
         if 'transfer' in args or 'gift' in args:
             return self._send_virtual_card_message(args, allowed - {'reply_to'}, request_id, tool_call_id)
         if 'sticker' in args and self.sticker_library is not None:
-            # Ticket 222: a sticker is sent as the plain-text marker the chat window draws as a picture.
+            # a sticker is sent as the plain-text marker the chat window draws as a picture.
             if args.get('voice') is True:
                 return 'A sticker cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
             sticker_ref = args['sticker']
@@ -643,7 +642,7 @@ class MessageDelivery:
                         + ' Use the stickers tool to list a pack, and copy "pack/name" exactly.'), '被拒绝', 'send_message'
             from veil.chat import stickers as sticker_module
             if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
-                # Ticket 223: a sticker is always its own bubble. Words or attachments sent with it go next.
+                # a sticker is always its own bubble. Words or attachments sent with it go next.
                 rest = {k: v for k, v in args.items() if k != 'sticker'}
                 rest.setdefault('text', '')
                 if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
@@ -793,7 +792,7 @@ class MessageDelivery:
                 from veil.tools.tool_groups import origin_note
                 note = origin_note(self.last_tool_summaries, self.canonical_tool_name)
                 if note:
-                    event['autonomy_origin'] = note  # ticket 360: shown to the model only
+                    event['autonomy_origin'] = note  # shown to the model only
             output = (self.autonomy_message_output if autonomy else None) or self.output
             if print_receipt:
                 event.update(print_receipt=True, print_proof_id=print_receipt)
@@ -873,12 +872,14 @@ class MessageDelivery:
             return str(exc), '出错', 'reply_later'
         rows = [x for x in saved.get('pending', []) if isinstance(x, dict)]
         pending = [x for x in rows if x.get('state') == 'pending']
-        if len(pending) >= int((self.cfg.tools or {}).get('reply_later_max_pending', 3)):
-            return 'At most 3 reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
+        max_pending = int((self.cfg.tools or {}).get('reply_later_max_pending', 3))
+        if len(pending) >= max_pending:
+            return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
         batch = self.reply_later_batch or uuid.uuid4().hex
         deferrals = sum(1 for x in rows if x.get('batch_id') == batch)
-        if deferrals >= int((self.cfg.tools or {}).get('reply_later_max_deferrals', 2)):
-            return 'The same message batch may be postponed at most 2 times.', '被拒绝', 'reply_later'
+        max_deferrals = int((self.cfg.tools or {}).get('reply_later_max_deferrals', 2))
+        if deferrals >= max_deferrals:
+            return f'The same message batch may be postponed at most {max_deferrals} times.', '被拒绝', 'reply_later'
         rows.append({'id': uuid.uuid4().hex, 'batch_id': batch, 'due': due.isoformat(),
                      'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending'})
         self.store.replace(path, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
@@ -888,7 +889,7 @@ class MessageDelivery:
         return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
 
     def stay_silent(self):
-        # Ticket 142: an explicit way to leave Lan on read; the program ends the turn showing nothing.
+        # an explicit way to leave Lan on read; the program ends the turn showing nothing.
         if self.autonomy_mode:
             if self.reply_later_batch:
                 return 'No reply sent. You can continue your autonomous activity.', '成功', 'stay_silent'
@@ -983,83 +984,23 @@ def resume_input_is_current(chat, task):
     return bool(rows) and {key for key in original_ids if key} <= rows.keys()
 
 
-def _announce_paused_task_terminal(chat, tasks, task_id, output):
-    """Tell the user once when automatic resume ended without delivering the reply."""
-    try:
-        current = tasks.paused_task(task_id)
-    except UserError:
-        return
-    if not isinstance(current, dict) or current.get('status') not in ('exhausted', 'cancelled'):
-        return
-    if current['status'] == 'cancelled' and (current.get('cancel_reason') == 'user_stop' or chat.user_stop.is_set()):
-        return
-    prefix = '自动续跑失败' if current['status'] == 'exhausted' else '自动续跑已停止'
-    reason = str(current.get('failure_reason') or current.get('cancel_reason') or '').strip()
-    output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''),
-                      request_id=current.get('request_id') or None, is_error=True))
+def resume_problem(chat, task):
+    if reply_delivered_since(chat, task):
+        return 'reply_delivered'
+    if not resume_input_is_current(chat, task):
+        return 'input_removed'
+    return None
 
-def paused_task_due(chat, task, output, *, runner=None):
-    """Resume a paused task after cooldown recovery without replaying completed/unknown tools."""
-    tasks = getattr(chat, 'paused_tasks', None)
-    if tasks is None or not isinstance(task, dict):
+
+def resume_receipt(chat, task, output, reply=None, *, terminal=None):
+    if terminal is None:
+        settle_chat_reply(chat, failed_chat_batch(chat, task.get('request_id')))
+        chat.emit_reply_bubbles(output, reply)
         return
-    task_id = task.get('id')
-    if chat.user_stop.is_set() or tasks.is_paused_task_cancelled(task_id):
-        tasks.cancel_paused_task('user_stop', task_id=task_id)
-        return
-    if not task.get('autonomy') and reply_delivered_since(chat, task):
-        tasks.cancel_paused_task('reply_delivered', task_id=task_id)
-        return
-    if not task.get('autonomy') and not resume_input_is_current(chat, task):
-        tasks.cancel_paused_task('input_removed', task_id=task_id)
-        return
-    extra = tasks.resume_context(task)
-    run_id = task.get('autonomy_run_id')
-    try:
-        if task.get('autonomy'):
-            if not run_id:
-                raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
-            with chat.background_turn(
-                    run_id, on_message=output, hub=runner.hub if runner else None,
-                    should_yield=runner.should_yield if runner else None):
-                pending = getattr(chat, 'pending_approvals', None)
-                grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
-                old_cap = getattr(chat, 'autonomy_run_budget', None)
-                base_cap = task.get('autonomy_base_budget')
-                try:
-                    with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
-                        chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
-                        chat.send(
-                            task.get('input_text') or task.get('goal') or 'continue',
-                            autonomy=True, persist_user=False,
-                            retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                            extra_context=extra,
-                        )
-                finally:
-                    chat.autonomy_run_budget = old_cap
-                attempts = [row for row in chat.last_tool_summaries
-                            if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
-                if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
-                    raise UserError('续跑尝试发送消息，但都没有送达。')
-        else:
-            reply = chat.send(
-                task.get('input_text') or task.get('goal') or 'continue',
-                persist_user=False, force_reply=True,
-                retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                extra_context=extra,
-            )
-    except (TooLong, RequestFailed, UserError) as exc:
-        # Keep the reason with the task, not in the conversation.
-        tasks.release_resuming_paused_task(task_id, failure=exc)
-        _announce_paused_task_terminal(chat, tasks, task_id, output)
-    except BaseException:
-        tasks.release_resuming_paused_task(task_id)
-        raise
-    else:
-        tasks.complete_paused_task(task_id)
-        if not task.get('autonomy'):
-            settle_chat_reply(chat, failed_chat_batch(chat, task.get('request_id')))
-            chat.emit_reply_bubbles(output, reply)
+    prefix = '自动续跑失败' if terminal['status'] == 'exhausted' else '自动续跑已停止'
+    reason = str(terminal.get('failure_reason') or terminal.get('cancel_reason') or '').strip()
+    output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''),
+                      request_id=terminal.get('request_id') or None, is_error=True))
 
 
 def interrupted_wake(chat, reply, output, text, event_id):

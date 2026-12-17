@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from veil.chat import stickers
 from veil.chat.stickers import StickerError, StickerLibrary, parse_sticker_text, run_tool
@@ -62,6 +63,15 @@ class StickerTests(unittest.TestCase):
             {'name': '一', 'url': 'https://a.test/1.png'}, {'name': '二', 'url': 'https://a.test/bad.png'}])
         self.assertEqual(added, 1)
         self.assertEqual(failed[0]['reason'], 'HTTP 404')
+
+    def test_large_link_batch_reports_the_limit_without_partial_import(self):
+        self.library.add_pack('bulk')
+        rows = [{'name': str(i), 'url': f'https://a.test/{i}.png'} for i in range(41)]
+        with patch.object(self.library, 'fetch', return_value=PNG) as fetch:
+            with self.assertRaisesRegex(StickerError, '40'):
+                self.library.add_links('bulk', rows)
+            fetch.assert_not_called()
+        self.assertEqual(self.library.snapshot()['packs'][0]['stickers'], [])
 
     def test_non_pictures_and_unsafe_svg_are_rejected(self):
         self.library.add_pack('p')

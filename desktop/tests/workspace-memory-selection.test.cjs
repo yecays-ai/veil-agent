@@ -45,13 +45,15 @@ function workspace() {
     getElementById: id => id === 'memory-view' ? view : view.children[0],
   };
   const window = {};
-  vm.runInNewContext(source, {window, document, URLSearchParams});
+  const copied = [];
+  const navigator = {clipboard: {writeText: async text => copied.push(text)}};
+  vm.runInNewContext(source, {window, document, navigator, URLSearchParams});
   const calls = [];
   const req = url => new Promise(resolve => calls.push({
     url, respond: (data, ok = true) => resolve({ok, status: ok ? 200 : 404, json: async () => data}),
   }));
   window.veilBrain.mountMemoryLibraryAddon(req);
-  return {view, find, calls, req, brain: window.veilBrain};
+  return {view, find, calls, req, copied, brain: window.veilBrain};
 }
 
 for (const order of ['detail first', 'list first']) {
@@ -128,4 +130,36 @@ test('growth switching blocks stale exports and drops late reports', async () =>
   assert.equal(copy.disabled, false);
   copy.listeners.click();
   assert.match(calls[6].url, /from_date=2026-11-30&to_date=2026-11-30/);
+});
+
+test('growth date details and reports keep only the latest user selection', async () => {
+  const {view, calls, req, copied, brain} = workspace();
+  const render = brain.renderPage('brain-home', view, req);
+  calls[1].respond({counts: {}, layers: []});
+  calls[2].respond({summary: {from_date: '2026-11-24', to_date: '2026-11-30'},
+    days: [{date: '2026-11-29'}, {date: '2026-11-30'}]});
+  await render;
+  view.querySelectorAll('.growth-col')[0].listeners.click();
+  view.querySelectorAll('.growth-col')[1].listeners.click();
+  assert.match(calls[3].url, /date=2026-11-29/);
+  assert.match(calls[4].url, /date=2026-11-30/);
+  calls[4].respond({changes: [{title: 'the second selection'}]});
+  await settle();
+  calls[3].respond({changes: [{title: 'stale date detail'}]});
+  await settle();
+  assert.match(view.querySelectorAll('.flat-entry').map(row=>row.children[0].textContent).join(), /the second selection/);
+  assert.doesNotMatch(view.querySelectorAll('.flat-entry').map(row=>row.children[0].textContent).join(), /stale date detail/);
+
+  const reports = view.querySelectorAll('.veil-btn');
+  const summary = reports.find(button => button.textContent === '复制摘要报告');
+  const full = reports.find(button => button.textContent === '复制完整诊断报告');
+  summary.listeners.click();
+  full.listeners.click();
+  assert.match(calls[5].url, /format=summary/);
+  assert.match(calls[6].url, /format=full/);
+  calls[6].respond({markdown: 'new report to copy'});
+  await settle();
+  calls[5].respond({markdown: 'stale report to ignore'});
+  await settle();
+  assert.deepEqual(copied, ['new report to copy']);
 });

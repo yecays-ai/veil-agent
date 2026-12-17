@@ -11,7 +11,6 @@ from pathlib import Path
 from veil.core.agent_types import UserError, identity_text, timeline_time
 from veil.tools import approvals
 
-KEEP_DAYS = 7
 TTL_HOURS = 24
 MAX_PROMPT = 600
 MAX_ITEMS = 200

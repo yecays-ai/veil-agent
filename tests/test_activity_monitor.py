@@ -4,7 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from veil.chat.chat_search import tool_activity
-from veil.core.veil_agent import Store, nowhere_activity_metadata, safe_tool_activity_detail
+from veil.chat.chat_search import nowhere_activity_metadata, safe_tool_activity_detail
+from veil.core.veil_agent import Store
 from veil.server.web_agent import Hub
 
 

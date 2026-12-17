@@ -37,13 +37,13 @@ def _record_failure(store, character_id, kind, reason, status=None):
 def failure_issues(rows, cutoff, parse_time, issue):
     for row in rows:
         when = parse_time(row.get('time'))
-        reason, kind, status = row.get('reason'), row.get('kind'), row.get('status')
+        reason, kind = row.get('reason'), row.get('kind')
         if when is None or when < cutoff or not isinstance(reason, str) or reason not in FAILURES:
             continue
         label = KINDS.get(kind, ('通知', ''))[0] if isinstance(kind, str) else '通知'
         yield issue(when, 'notification', 'web_push_failed',
                     'error', f'网页 {label}推送异常',
-                    detail=FAILURES[reason].format(status if type(status) is int else '未知'),
+                    detail=FAILURES[reason],
                     extra={'module_label': '手机通知'})
 
 

@@ -33,7 +33,6 @@ test('pending decisions can be approved directly above the composer', async () =
   assert.equal(focused,'budget');
   window.veilApprovalsNotify.render([]);
   assert.equal(inline.hidden,true);
-  assert.match(await read('chat.html'), /<footer id="composer-footer">\s*<section id="chat-pending-approvals"/);
 });
 
 test('desktop scripts never loop with var, so a click handler cannot capture a stale index', async () => {

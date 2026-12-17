@@ -195,7 +195,6 @@ body:not(.detached-window) .life-nav{border:0;border-radius:0;background:transpa
 .wall-reply small,.wall-blank{color:var(--veil-soft);font-size:13px;line-height:1.55}
 .wall-reply .wall-text{margin-top:5px}
 .life-calendar-days button .calendar-day-marker{display:block;box-sizing:border-box;width:5px;height:5px;min-height:5px;flex:0 0 5px;padding:0;border-radius:50%;background:var(--veil-accent)}
-.life-calendar-days button.has-record::after{display:none!important;content:none!important}
 .life-agenda{min-width:0;width:100%;max-height:min(68vh,480px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--veil-rule-strong) transparent;scrollbar-gutter:stable;padding:2px 8px 4px 0;border:0;border-radius:0;background:transparent;display:grid;grid-template-columns:minmax(0,1fr);align-content:start;animation:agenda-in .2s ease-out}
 .life-agenda::-webkit-scrollbar{width:6px}.life-agenda::-webkit-scrollbar-thumb{border-radius:9px;background:var(--veil-rule-strong)}.life-agenda::-webkit-scrollbar-track{background:transparent}
 .agenda-date{display:flex;align-items:baseline;gap:9px;padding-bottom:12px;border-bottom:0}
