@@ -3,13 +3,11 @@
 # veil/prompts/defaults (call prompts.text) or in a tool description (managed by prompts/tools.py).
 # Format: <sha1-12> <reason:...> <file>:<line> <preview>
 4127627e9424 feedback:runtime veil/brain/memory_agent.py:604 unavailable content was not treated as memory. See memory/_agent/diagnostics.jso
-45240802e8c9 feedback:runtime veil/brain/memory_agent.py:1630  确认。删除后它不再出现在 /memory 里，也不再被想起，也不能恢复：记忆文件和程序保存的旧版本会从硬盘抹掉。
 1fdb5f8687a8 feedback:runtime veil/brain/memory_native.py:140 This tool is not authorized for the current role. Choose an available tool; perm
 819880ff86d9 feedback:runtime veil/brain/memory_native.py:288 This delete operation or argument combination is not available. Use the supporte
 a6282cef9663 feedback:runtime veil/brain/memory_native.py:306 {user_name} locked this memory on the memory page, so you cannot change or delet
 2887c0f920ed feedback:runtime veil/brain/memory_native.py:343  memories are already pinned. Unpin one first (trace pinned=0 with importance 1-
 99d7b27f3b9a feedback:runtime veil/brain/memory_native.py:383 This memory update is still unconfirmed after its earlier connection failure. It
-ae73c331c20c feedback:runtime veil/brain/memory_native.py:566 The deletion was not confirmed; this memory remains unavailable. Check its state
 5769618de057 feedback:runtime veil/brain/memory_native.py:629  on the memory page, so you cannot change, merge or archive it. Save what is new
 6b2eac58245e feedback:runtime veil/brain/memory_native.py:683 merge_ids must be a list of distinct IDs of memories you were shown. Search agai
 df0562a45219 feedback:runtime veil/brain/memory_native.py:687 Every merge_id must be a memory you were shown (automatic recall or breath_searc

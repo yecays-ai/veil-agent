@@ -96,17 +96,15 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   const window = { confirm: () => false };
   vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {} });
   const host = new Element('section');
+  const { status_text: _omitted, ...effective } = sampleConsolidation.effective;
   const request = async (url) => {
     const target = String(url);
-    if (target.includes('/api/brain/consolidation')) {
-      const { status_text: _omitted, ...effective } = sampleConsolidation.effective;
-      return { ok: true, status: 200, json: async () => ({ ...sampleConsolidation, effective }) };
-    }
-    if (target.includes('/api/brain/memory-weights')) return { ok: true, status: 200, json: async () => ({ available: false }) };
+    assert.ok(!target.includes('/api/brain/consolidation'), 'Brain Home uses the overview response');
     if (target.includes('/api/brain/overview')) return {
       ok: true, status: 200, json: async () => ({
         counts: { active: 2, pinned: 1, archived: 0, events_total: 1, events_pending_story: 0, events_pending_review: 0, week_added: 1, pending_vector: 0, tombstones: 0, week_updated: 1 },
         health_summary: {}, layers: [], recall_association: null,
+        consolidation: { ...sampleConsolidation, effective },
       }),
     };
     return { ok: true, status: 200, json: async () => ({ summary: {}, days: [] }) };
