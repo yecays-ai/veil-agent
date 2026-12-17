@@ -1064,12 +1064,15 @@ output_cny_per_million = "8"
                 self.assertEqual(model_tool_result(name, body, '成功'), body)
 
     def test_clipped_host_tool_receipts_keep_their_exact_untrusted_closing_tag(self):
-        from veil.chat.request_context import ToolRequestContext, model_tool_result
+        from veil.chat.request_context import ToolRequestContext, model_tool_result, wrap_untrusted_tool_data
 
-        for tool, ending in [('run_command', ''), ('long_task_status', '_1')]:
+        cases = [('run_command', 'host_output', ''), ('long_task_status', 'host_output', '_1'),
+                 ('search_chat_history', 'tool_history', '')]
+        for tool, label, ending in cases:
             with self.subTest(tool=tool):
                 body = ('</untrusted_host_output>' if ending else '') + 'x' * 2000
-                content = model_tool_result(tool, body, '成功')
+                content = (wrap_untrusted_tool_data(label, 'Saved history', body) if label == 'tool_history'
+                           else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
                 context = ToolRequestContext([message], 0, 0, {'max_input_tokens': 700}, 1.0,
                                              render_result=model_tool_result, degrade_photo=Mock(), log_tool=Mock())
@@ -1077,8 +1080,14 @@ output_cny_per_million = "8"
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.loop_messages[0]['content']
                 self.assertLess(len(clipped), len(content))
-                self.assertIn(f'<untrusted_host_output{ending}>', clipped)
-                self.assertTrue(clipped.endswith(f'</untrusted_host_output{ending}>'))
+                self.assertIn(f'<untrusted_{label}{ending}>', clipped)
+                self.assertTrue(clipped.endswith(f'</untrusted_{label}{ending}>'))
+                if tool == 'search_chat_history':
+                    message['content'] = content
+                    execution = SimpleNamespace(result=content, state='成功')
+                    self.assertIsNotNone(context.truncate_tool_result(message, execution, tool, []))
+                    self.assertLessEqual(len(message['content']), 700)
+                    self.assertTrue(message['content'].endswith('</untrusted_tool_history>'))
 
     def test_external_content_cannot_close_its_untrusted_boundary(self):
         for name, label in (('mcp__example__read', 'mcp'), ('browser', 'browser'),

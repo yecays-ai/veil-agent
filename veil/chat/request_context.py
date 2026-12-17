@@ -23,6 +23,17 @@ from veil.persona.background import background_context
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
+_UNTRUSTED_END = re.compile(
+    r'</(untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|host_output|web_history|tool_history|subagent)'
+    r'(?:_[1-9][0-9]*)?)>\s*$')
+
+
+def _clip_tool_text(text, end, notice):
+    prefix = text[:end]
+    closing = _UNTRUSTED_END.search(text)
+    if closing and f'<{closing[1]}>' in prefix and end < closing.end():
+        return f'{prefix[:closing.start()]}{notice}\n{closing.group().strip()}'
+    return prefix + notice
 
 
 def with_message_source(content, source):
@@ -315,12 +326,7 @@ class ToolRequestContext:
                     or id(message) in self.masked_tool_messages):
                 continue
             content = message['content']
-            prefix = content[:600]
-            match = re.search(
-                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|host_output|web_history|subagent)'
-                r'(?:_[1-9][0-9]*)?>\s*$', content)
-            closing_tag = match.group().strip() if match and match.group() not in prefix else None
-            shortened = prefix + notice + (f'\n{closing_tag}' if closing_tag else '')
+            shortened = _clip_tool_text(content, 600, notice)
             if len(shortened) >= len(content):
                 continue
             message['content'] = shortened
@@ -359,7 +365,7 @@ class ToolRequestContext:
         while low <= high:
             mid = (low + high) // 2
             candidate = self.render_result(name,
-                                          result_type(raw[:mid] + marker), execution.state)
+                                          result_type(_clip_tool_text(raw, mid, marker)), execution.state)
             message['content'] = candidate
             if self.request_size(offered) <= self.limit:
                 best = mid
@@ -368,10 +374,9 @@ class ToolRequestContext:
                 high = mid - 1
         if best is None:
             return None
-        prefix = raw[:best]
-        message['content'] = self.render_result(name,
-                                               result_type(prefix + marker), execution.state)
-        return prefix + marker
+        clipped = _clip_tool_text(raw, best, marker)
+        message['content'] = self.render_result(name, result_type(clipped), execution.state)
+        return clipped
 
     def append_tool_result(self, call, execution, name, next_offered, *, reply_note=""):
         display_detail = self.render_result(name, execution.result, execution.state)
