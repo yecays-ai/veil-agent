@@ -50,6 +50,16 @@ def tokens_for(text, calibration):
     return estimate_message_tokens([{'role': 'system', 'content': text}], ratio(calibration))
 
 
+def label_context(messages, opening, recall, include_opening, emit_empty):
+    groups = [(opening, 'memory.opening')] if include_opening and (opening or emit_empty) else []
+    if recall or emit_empty:
+        groups.append((recall, 'memory.recalled'))
+    sources = {id(msg): (label, tuple(item['id'] for item in items))
+               for msg, (items, label) in zip(messages, groups)}
+    kinds = {item['id']: item.get('kind', 'search') for item in opening + recall}
+    return sources, list(kinds), kinds, [item['id'] for item in recall]
+
+
 def tokens_for_messages(messages, calibration):
     """Estimated tokens for several messages, matching veil_agent.estimate_message_tokens."""
     return estimate_message_tokens([

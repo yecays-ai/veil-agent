@@ -1268,18 +1268,10 @@ class Memory(RecallDelivery):
         messages = messages_for([item['text'] for item in recall_items],
                                 [item['text'] for item in opening_items])
         pending['selected'] = opening_items + recall_items
-        groups = [(opening_items, 'memory.opening')] if include_opening and (opening_items or emit_empty) else []
-        if recall_items or emit_empty:
-            groups.append((recall_items, 'memory.recalled'))
-        self.last_context_sources = {id(msg): (label, tuple(item['id'] for item in items))
-                                     for msg, (items, label) in zip(messages, groups)}
         memory_used = recall_budget.tokens_for_messages(messages, calibration)
-        refs = ([item['id'] for item in opening_items] + [item['id'] for item in recall_items])
         self._previous_injected_refs = list(self.last_injected_refs)
-        self.last_context_refs = list(dict.fromkeys(refs))
-        self.last_context_kinds = {item['id']: item.get('kind', 'search')
-                                   for item in opening_items + recall_items}
-        self.last_injected_refs = [item['id'] for item in recall_items]
+        (self.last_context_sources, self.last_context_refs, self.last_context_kinds, self.last_injected_refs
+         ) = recall_budget.label_context(messages, opening_items, recall_items, include_opening, emit_empty)
         existing_surfaced = set(getattr(self, 'surfaced_ids', []) or [])
         newly_surfaced = [k for k in self.last_context_refs
                           if isinstance(k, str) and k and k not in existing_surfaced]
