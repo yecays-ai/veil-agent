@@ -195,4 +195,3 @@ class WindowsFileScope:
         except OSError:
             receipt += ' File operation confirmed; ownership record could not be updated. Do not retry the operation.'
         return receipt, '成功', raw
-
