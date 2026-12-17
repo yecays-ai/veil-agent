@@ -144,3 +144,61 @@ class CalendarAgreementsTest(unittest.TestCase):
             current=records.read()[0]
             self.assertEqual(current['time'],'16:00')
             self.assertEqual(current['title'],'Movie')
+
+    def test_real_tail_before_delayed_classification_and_budget_opt_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory))
+            records=LifeRecords(store,'peter')
+            calls=[]; notices=[]
+            first_started=threading.Event(); release=threading.Event()
+            tomorrow=(date.today()+timedelta(days=1)).isoformat()
+            archive=Path(directory)/'chat.jsonl'
+            def replace_history(label):
+                rows=[{'role':'user','content':'outside-six'}]
+                rows.extend({'role':'assistant','content':f'{label}-{i} '+('长'*23000 if i==5 else '')}
+                            for i in range(6))
+                archive.write_text('\n'.join(json.dumps(row,ensure_ascii=False) for row in rows),encoding='utf-8')
+            def model(messages, **kwargs):
+                instruction=messages[0]['content']
+                calls.append(instruction)
+                if len(calls)==1:
+                    first_started.set()
+                    release.wait(3)
+                title=next((name for marker,name in [('Friday packing-5','Pack'),('Saturday shipping-5','Ship')]
+                            if marker in instruction and '就这么定了' in instruction),None)
+                return json.dumps({'action':'create','date':tomorrow,'title':title}
+                                  if title else {'action':'none'}),12,25,0
+            cfg=Config(); cfg.provider['max_input_tokens']=131072
+            chat=SimpleNamespace(cfg=cfg,path=archive.name,store=store,budget=Budget(store),
+                                 model=model,life_records=records)
+            agent=CalendarAgreements(chat,notices.append)
+            replace_history('Friday packing')
+            agent.consider('就这么定了','行')
+            worker=agent.worker
+            try:
+                self.assertTrue(first_started.wait(2))
+                replace_history('Saturday shipping')
+                agent.consider('就这么定了','好呀')
+                replace_history('weather tomorrow at 3 PM')
+                agent.consider('明天三点会下雨吗','有可能下雨')
+                replace_history('unrelated later chat')
+            finally:
+                release.set()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(calls),3)
+            for request,label in zip(calls,('Friday packing','Saturday shipping','weather tomorrow at 3 PM')):
+                for i in range(6):
+                    self.assertIn(f'{label}-{i}',request)
+                self.assertNotIn('outside-six',request)
+                self.assertNotIn('unrelated later chat',request)
+            self.assertEqual({row['title'] for row in records.read()},{'Pack','Ship'})
+            self.assertEqual(len(notices),2)
+            records.set_auto_record_enabled(False)
+            agent.consider('就这么定了','好')
+            self.assertIsNone(agent.worker)
+            records.set_auto_record_enabled(True)
+            chat.budget=Budget(store,0,0)
+            agent._process('就这么定了','好',[{'role':'user','content':'Saturday shipping-5'}])
+            self.assertEqual(len(calls),3)
+            self.assertEqual(len(records.read()),2)
