@@ -1985,8 +1985,6 @@ def serve_chat(chat, hub, acceptance=False):
     hub.chat = chat
     chat.message_receipt_output = hub.output
     hub.activity.bind(chat)
-    if hasattr(chat, 'refresh_tool_inventory'):
-        chat.refresh_tool_inventory()  # before any poll; later refreshed by each request
     chat.sticker_library = hub.sticker_library
     chat.claim_steer = hub.claim_steer
     chat.steer_pending = hub.steer_pending
@@ -2007,11 +2005,13 @@ def serve_chat(chat, hub, acceptance=False):
         from veil.life.lab_games import LabGames
         hub.game_manager = LabGames(files.workspace, hub.game_port, files.lab.name)
         files.attach_game_manager(hub.game_manager)
-    if (getattr(files, 'workspace', None) is not None and getattr(files, 'client', None) is not None and
-            callable(getattr(files, 'read_lab_attachment', None))):
+    if getattr(files, 'host_ready', False) and callable(getattr(files, 'read_lab_attachment', None)):
         chat.attachment_reader = files.read_lab_attachment
         chat.attachment_saver = hub.save_attachment
         chat.attachment_discarder = hub._remove_unreferenced_media
+    if hasattr(chat, 'refresh_tool_inventory'):
+        chat.refresh_tool_inventory()  # advertise tools after the delivery hooks are bound
+
     def publish_recalled(row):
         hub.push('message_recalled', '[Message recalled]', message_id=row['message_id'])
         try:
