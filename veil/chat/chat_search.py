@@ -425,20 +425,27 @@ def autonomous_receipt_metadata(tasks, name, target, autonomy):
     return {'target_hash': stable_hash(tasks._normalized_target(target))}
 
 
-def unresolved_autonomous_actions(store, character, active_run=None):
+def unresolved_autonomous_actions(store, character, active_run=None, *, recent_limit=None):
+    from collections import deque
     from veil.autonomy.long_tasks import LongTaskStore
 
     for row in LongTaskStore(store, character).legacy_unknown_actions():
         yield {**{k: row[k] for k in ('request_id', 'call_id', 'time', 'tool')},
                'target': safe_tool_activity_detail(row['target'], limit=180)}
+    recent = deque(maxlen=recent_limit)
     for row, uncertain in autonomous_action_receipts(store, character):
         if (uncertain and row.get('autonomy_run_id') != active_run
                 and row.get('request_id') and row.get('call_id')):
-            yield {
+            item = {
                 'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
                 'tool': row.get('canonical_name') or row['tool'],
                 'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180),
             }
+            if recent_limit is None:
+                yield item
+            else:
+                recent.append(item)
+    yield from recent
 
 
 def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,

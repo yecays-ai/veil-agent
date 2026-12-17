@@ -45,6 +45,33 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(data['ongoing']['items'], [])
         self.assertTrue((self.root / 'test' / 'learned-context.json').exists())
 
+    def test_startup_migrates_implicit_old_file_or_explicit_role_file(self):
+        from veil.core.veil_agent import Budget, Chat, Store, load_character
+
+        (self.root / 'persona').mkdir()
+        (self.root / 'persona' / 'role.md').write_text('Test persona', encoding='utf-8')
+        store = Store(self.root)
+        for role, setting, expected in (
+            ('test', '', self.legacy),
+            ('ghost', 'legacy_file = "about-user.md"\n', 'Mira likes green.\n'),
+        ):
+            with self.subTest(role=role):
+                role_path = self.root / 'characters' / role
+                role_path.mkdir(parents=True)
+                (self.root / role).mkdir(exist_ok=True)
+                (self.root / role / 'about-user.md').write_text('Mira likes green.\n', encoding='utf-8')
+                (self.root / role / 'about-lan.md').write_text(self.legacy, encoding='utf-8')
+                (role_path / 'character.toml').write_text(
+                    f'name = "{role}"\npersona = "persona/role.md"\n'
+                    '[profile]\nlearned = true\nfile = "learned-context.json"\n' + setting,
+                    encoding='utf-8')
+                def no_model(*args, **kwargs):
+                    self.fail('Profile migration must not call a model.')
+                chat = Chat(load_character(self.root, role), store, Budget(store), no_model)
+                self.addCleanup(chat.mcp_services.close)
+                self.assertEqual(chat.profile.read()['facts']['text'], expected)
+                self.assertTrue((self.root / role / 'learned-context.json').exists())
+
     def test_old_migration_protects_legacy_facts_without_freezing_peters_notes(self):
         # Emulate a profile and history written before migrated facts carried authorship.
         self.ctx.read()

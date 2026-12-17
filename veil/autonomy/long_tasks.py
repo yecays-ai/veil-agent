@@ -289,7 +289,8 @@ class LongTaskStore:
                         f"status: {existing['status']}); it cannot be replaced.", '被拒绝', existing['title'])
             if archived:
                 history = f'{self.character_id}/long-task-history.jsonl'
-                if not any(row.get('task_id') == existing['task_id'] for row in self.store.read(history)):
+                latest = {row['task_id']: row for row in self.history()}
+                if latest.get(existing['task_id']) != existing:
                     self.store.append(history, existing)
             stamp = now()
             task = {'task_id': uuid.uuid4().hex, 'title': title.strip(), 'goal': goal.strip(),
@@ -415,6 +416,10 @@ class LongTaskStore:
             memory_id = args.get('memory_id')
             if isinstance(memory_id, str) and memory_id.strip():
                 return memory_id
+        if name == 'move_lab_file' and isinstance(args, dict):
+            destination = args.get('destination')
+            if isinstance(destination, str) and destination.strip():
+                return destination
         return fallback
 
     @staticmethod
@@ -428,10 +433,20 @@ class LongTaskStore:
                 if isinstance(row, dict) and row.get('verified_by') == 'user'
                 and str(row.get('request_id') or '').startswith('legacy-long-task:')}
 
+    def history(self):
+        """Keep the latest snapshot of each archived task, in archive order."""
+        snapshots = {}
+        for row in self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'):
+            if isinstance(row, dict) and isinstance(task_id := row.get('task_id'), str):
+                snapshots.pop(task_id, None)
+                snapshots[task_id] = row
+        return list(snapshots.values())
+
     def legacy_unknown_actions(self):
         """Project unresolved historical receipts from live and archived tasks."""
         task = self.read()
-        history = self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl')
+        history = [record for record in self.history()
+                   if not task or record['task_id'] != task['task_id']]
         pending_actions = [(record, record['pending_action']) for record in [task, *history]
                            if isinstance(record, dict) and record.get('pending_action')]
         if not pending_actions:

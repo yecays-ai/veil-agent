@@ -81,6 +81,12 @@ class InvestigationCheckpoint:
         except OSError as exc:
             raise UserError('Investigation checkpoint could not be saved safely.') from exc
 
+    def resumes(self, retry_of_request_id):
+        if not retry_of_request_id:
+            return False
+        task = self.read()
+        return bool(task and task['request_id'] == retry_of_request_id and task['status'] != 'completed')
+
     def tool_replay_guard(self, *, autonomy, checkpoint_resuming, history_events,
                           regeneration_parent_message_id, retry_of_request_id, task_id=None,
                           current_rows=(), model_switched=None):
@@ -438,8 +444,11 @@ class InvestigationCheckpoint:
             except UserError:
                 return ''
             value = self._work_live((stored or {}).get('work'))
-            if value is None or value.get('status') == 'closed':
+            if value is None:
                 return self._interrupted_facts(stored)
+            if value.get('status') == 'closed':
+                closed_request = value.get('closed_request_id', stored['request_id'])
+                return '' if closed_request == stored['request_id'] else self._interrupted_facts(stored)
             try:
                 already = int(value.get('injected_dropped') or 0)
             except (TypeError, ValueError):
@@ -495,6 +504,7 @@ class InvestigationCheckpoint:
             if expected_id and value.get('id') != expected_id:
                 raise UserError('This work checkpoint has changed; refresh the page and try again.')
             value['status'], value['closed_at'], value['updated_at'] = 'closed', now(), now()
+            value['closed_request_id'] = stored['request_id']
             stored['work'] = value
             self._save(stored)
             self.pending_work_injection = None

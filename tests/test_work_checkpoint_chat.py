@@ -61,6 +61,20 @@ output_cny_per_million = "8"
         self.chat.send('second')
         self.assertNotIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
 
+    def test_closed_checkpoint_does_not_reinject_interrupted_facts(self):
+        checkpoint = self.chat.investigation
+        saved = checkpoint.read()
+        saved['status'] = 'interrupted'
+        saved['evidence'].append({'time': now(), 'tool': 'read_text_file', 'call': 'read:x', 'state': '成功',
+                                  'source': 'lab/info.txt', 'evidence': 'fixture evidence', 'read_only': True})
+        checkpoint._save(saved)
+        self.chat.send('before closing')
+        self.assertIn('fixture evidence', system_text(self.model.call_args.args[0]))
+        checkpoint.close_work('w1')
+        self.chat.send('normal conversation afterward')
+        self.assertNotIn('fixture evidence', system_text(self.model.call_args.args[0]))
+        self.assertNotIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
+
     def test_a_new_conversation_gets_the_checkpoint_again(self):
         self.chat.send('first')
         self.chat.start_new_conversation()

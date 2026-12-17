@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import threading
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
@@ -581,10 +582,14 @@ class FilesystemTools:
                     candidate = path_for(self.workspace, args['path'])
                 except ValueError:
                     candidate = None
-                if candidate is not None and self._is_journal(candidate) and not (host and name == 'append_file'):
+                if candidate is not None and self._is_journal(candidate):
                     if name == 'create_directory':
                         return 'The growth journal needs a file, not a directory.', '被拒绝', name
-                    return self._invoke_journal_guard(name, args, approval, should_stop=should_stop)
+                    direct_append = host and name == 'append_file'
+                    if direct_append:
+                        args = {**args, 'path': self.cfg.tools['persistent_append_file']}
+                    return self._invoke_journal_guard(
+                        name, args, approval, should_stop=should_stop, direct_append=direct_append)
             lock = getattr(self, 'workspace_operation_lock', None)
             if lock is not None:
                 with lock:
@@ -616,7 +621,7 @@ class FilesystemTools:
             resolve_path=path_for,
         )
 
-    def _invoke_journal_guard(self, name, args, approval, *, should_stop=None):
+    def _invoke_journal_guard(self, name, args, approval, *, should_stop=None, direct_append=False):
         try:
             target = self._checked_own_path(args['path'])
         except ValueError:
@@ -625,7 +630,10 @@ class FilesystemTools:
         if name in ('edit_file', 'delete_file'):
             return 'The growth journal can only be appended to (with its target grant).', '被拒绝', summary
         if name == 'append_file':
-            return self._invoke_append(target, summary, args, approval, should_stop=should_stop)
+            lock = getattr(self, 'workspace_operation_lock', None) if direct_append else None
+            with lock if lock is not None else nullcontext():
+                return self._invoke_append(target, summary, args, approval,
+                                           should_stop=should_stop, direct=direct_append)
         if target.exists():
             return 'The target already exists and overwriting is not allowed. Choose a new filename or use an authorized append operation.', '被拒绝', summary
         denied_msg = '{user_name} did not approve this write, so the file was not changed. Ask for approval if it is still needed.'
@@ -900,17 +908,29 @@ class FilesystemTools:
         except (OSError, RuntimeError):
             return 'The lab file could not be checked safely.', '出错', summary
 
-    def _invoke_append(self, target, summary, args, approval, *, should_stop=None):
-        if not target.is_file():
-            return 'The append target must be an existing regular file.', '被拒绝', summary
-        identity = _file_identity(target.stat())
+    def _invoke_append(self, target, summary, args, approval, *, should_stop=None, direct=False):
+        try:
+            expected = target.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            expected = None
+        if expected is None or not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
+            return 'The append target must be an existing ordinary, unlinked file.', '被拒绝', summary
+        identity = _file_identity(expected)
         content = args.get('content')
         if not isinstance(content, str) or not content:
             return 'Append content must be non-empty text.', '被拒绝', summary
         try:
-            grant = (json.loads(self.grant_path.read_text(encoding='utf-8')) if self.grant_path.exists() else None)
-        except (OSError, ValueError, UnicodeError):
-            return 'The persistent append authorization record could not be read. Check the character data folder.', '被拒绝', summary
+            data = content.encode('utf-8')
+        except UnicodeEncodeError:
+            return 'The text cannot be encoded as UTF-8. No content was written; resend valid text.', '被拒绝', summary
+        try:
+            grant = json.loads(self.grant_path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            grant = None
+        except (OSError, ValueError):
+            if not direct:
+                return 'The persistent append authorization record could not be read. Check the character data folder.', '被拒绝', summary
+            grant = None
         allowed = self.cfg.tools.get('persistent_append_file')
         granted_path = grant.get('path') if isinstance(grant, dict) else None
         granted = (bool(allowed) and isinstance(grant, dict) and grant.get('version') == 1
@@ -920,33 +940,40 @@ class FilesystemTools:
                    and _path_key(target).casefold() == _path_key(checked_path(self.workspace, allowed)).casefold())
         denied_msg = '{user_name} did not approve this append, so no content was added. Ask for approval if it is still needed.'
         append_scope = {'op': 'append_file', 'path': str(target), 'identity': list(identity)}
-        one_off = None if granted else approvals.ask_now(approval, kind='action', summary=summary, scope=append_scope, should_stop=should_stop, prompt=identity_text(f'{{character_name}} 想追加内容到 {summary}。同意这一次吗？y/N ', self.cfg))
+        one_off = None if granted or direct else approvals.ask_now(approval, kind='action', summary=summary, scope=append_scope, should_stop=should_stop, prompt=identity_text(f'{{character_name}} 想追加内容到 {summary}。同意这一次吗？y/N ', self.cfg))
         if one_off is not None and one_off.status != approvals.STATUS_APPROVED:
             return approvals.refusal_text(one_off.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
         try:
             # O_APPEND never seeks into old content; omitting O_CREAT refuses missing files.
-            fd = os.open(target, os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0))
+            flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0)
+            fd = os.open(target, flags | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
             with os.fdopen(fd, 'ab', buffering=0) as handle:
                 opened = os.fstat(handle.fileno())
-                if ((opened.st_dev, opened.st_ino, opened.st_size) != (identity[0], identity[1], identity[3]) or _file_identity(target.stat()) != identity):
+                if (opened.st_nlink != 1 or (opened.st_dev, opened.st_ino, opened.st_size) !=
+                        (identity[0], identity[1], identity[3]) or _file_identity(target.lstat()) != identity):
                     return 'The target file changed after confirmation, so nothing was appended. Re-read it and request approval again.', '被拒绝', summary
                 if one_off is not None:
                     try:
                         approvals.consume(one_off, expected_kind='action', expected_scope=append_scope, should_stop=should_stop)
                     except approvals.ApprovalDenied as exc:
                         return approvals.refusal_text(exc.reason, self.cfg, denied_text=denied_msg), '被拒绝', summary
-                data = content.encode('utf-8')
+                if should_stop and should_stop():
+                    return 'Stopped before the file operation; nothing was changed.', '被拒绝', summary
                 if handle.write(data) != len(data):
                     return 'The append did not complete. Read the file before deciding whether to retry.', '结果未知', summary
                 os.fsync(handle.fileno())
                 latest = _file_identity(target.stat())
                 if latest[:2] != identity[:2] or latest[3] != identity[3] + len(data):
                     return 'The file changed during the append. Read the file before deciding whether to retry.', '结果未知', summary
-            if granted:
-                self._save_append_grant(summary, latest)
-            return 'Content was appended to the end of the file.', '成功', summary
         except OSError:
             return 'The append failed and may have written partial content. Read the file before deciding whether to retry.', '结果未知', summary
+        if granted:
+            try:
+                self._save_append_grant(summary, latest)
+            except OSError:
+                return ('Content was appended, but the standing authorization record could not be updated. '
+                        'Do not repeat this append.', '成功', summary)
+        return 'Content was appended to the end of the file.', '成功', summary
 
     def _save_append_grant(self, summary, identity):
         self.grant_path.parent.mkdir(parents=True, exist_ok=True)

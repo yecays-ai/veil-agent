@@ -423,8 +423,9 @@ function applyIdentity(state){
   }
 }
 function semanticRole(value){
-  if(value==='user'||value==='character')return value;
+  const aliases={user:'user',character:'character',Lan:'user',lan:'user',Peter:'character',peter:'character',assistant:'character'};
+  if(Object.hasOwn(aliases,value))return aliases[value];
   if(value===userName())return 'user';
   if(value===characterName())return 'character';
-  return ({Lan:'user',lan:'user',Peter:'character',peter:'character',assistant:'character'})[value]||value;
+  return value;
 }

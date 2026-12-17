@@ -670,19 +670,20 @@ def desktop_records(chat):
     task = chat.long_tasks.read()
     if task:
         rows.append(_desktop_active_task(task, read_only=True))
-    for old in chat.store.read(f'{chat.cfg.id}/long-task-history.jsonl'):
-        if not isinstance(old, dict) or not isinstance(old.get('task_id'), str):
-            continue
+    for old in chat.long_tasks.history():
         if task and old['task_id'] == task['task_id']:
             continue
-        rows.append({'id': 'long-task:' + old['task_id'], 'kind': 'plan',
-                     'title': old.get('title', ''), 'content': old.get('goal', ''),
-                     'owner': 'character', 'date': old.get('created_at', '')[:10],
-                     'state': 'completed', 'completed_at': old.get('updated_at', ''),
-                     'created_by': 'character', 'created_at': old.get('created_at', ''),
-                     'updated_by': 'character', 'updated_at': old.get('updated_at', ''),
-                     'source': 'long_task_update', 'progress': old.get('progress', []),
-                     'read_only': True})
+        status = old.get('status', 'completed')
+        row = {'id': 'long-task:' + old['task_id'], 'kind': 'plan',
+               'title': old.get('title', ''), 'content': old.get('goal', ''),
+               'owner': 'character', 'date': old.get('created_at', '')[:10],
+               'state': status, 'created_by': 'character', 'created_at': old.get('created_at', ''),
+               'updated_by': semantic_role(old.get('updated_by', 'character')),
+               'updated_at': old.get('updated_at', ''), 'source': 'long_task_update',
+               'progress': old.get('progress', []), 'read_only': True}
+        if status == 'completed':
+            row['completed_at'] = row['updated_at']
+        rows.append(row)
     rows, folded = fold_completed(rows)
     return {'records': rows, 'folded': folded, 'auto_record_enabled': records.auto_record_enabled(),
             'moods': records.moods(), 'daily_checks': records.daily_checks(), 'periods': records.periods()}

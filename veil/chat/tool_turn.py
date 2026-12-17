@@ -41,9 +41,8 @@ class ToolTurn:
         self.request_id = request_id
         self.autonomy = autonomy
         self.checkpoint_goal = checkpoint_goal
-        prior = chat.investigation.read() if retry_of_request_id and not autonomy else None
-        self.checkpoint_resuming = checkpoint_resuming or bool(
-            prior and prior['request_id'] == retry_of_request_id and prior['status'] != 'completed')
+        self.checkpoint_resuming = checkpoint_resuming or (
+            not autonomy and bool(retry_of_request_id) and chat.investigation.resumes(retry_of_request_id))
         self.snapshot = snapshot
         self.has_transient_glance = has_transient_glance
         self.has_user_uploaded_photo = has_user_uploaded_photo

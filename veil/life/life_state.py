@@ -210,7 +210,9 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
     for old in reversed(list(task_history)):
         if isinstance(old, dict) and isinstance(old.get('title'), str) and (
                 not isinstance(task, dict) or old.get('task_id') != task.get('task_id')):
-            finished.append(_item(old['title'], 'completed', old.get('updated_at'), kind='long task'))
+            status = old.get('status', 'completed')
+            group = finished if status == 'completed' else not_in_progress
+            group.append(_item(old['title'], status, old.get('updated_at'), kind='long task'))
     # Ticket 385: the calendar is shared, so Lan's own records count too (who wrote it is only a label).
     rows = [effective(identity_fields(r), today) for r in life_rows
             if isinstance(r, dict) and isinstance(r.get('title'), str)

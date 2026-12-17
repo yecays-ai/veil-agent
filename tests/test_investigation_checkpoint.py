@@ -156,6 +156,23 @@ class InvestigationCheckpointTests(unittest.TestCase):
         )
         self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
 
+    def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+
+        tasks = LongTaskStore(self.store, 'test')
+        tasks.invoke('long_task_update', {'action': 'create', 'title': 'Test', 'goal': 'Move once'})
+        task = tasks.read()
+        task['pending_action'] = {'tool': 'move_lab_file', 'target': 'lab/old.txt',
+                                  'started_at': task['created_at']}
+        tasks.path.write_text(json.dumps(task), encoding='utf8')
+        checkpoint = InvestigationCheckpoint(self.store, 'test', tasks)
+        guard = checkpoint.tool_replay_guard(autonomy=True, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None)
+        for destination, should_block in [('lab/old.txt', True), ('lab/new.txt', False)]:
+            args = {'source': 'lab/from.txt', 'destination': destination}
+            target = tasks.checkpoint_target('move_lab_file', args, 'move_lab_file')
+            self.assertEqual(bool(guard('move_lab_file', args, 'move_lab_file', True, target)), should_block)
+
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
         from veil.core.facts import tool_arguments_hash
         for name in ('windows_foreground', 'windows_list', 'windows_observe', 'write_file'):

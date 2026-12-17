@@ -317,7 +317,7 @@ class ToolRequestContext:
             content = message['content']
             prefix = content[:600]
             match = re.search(
-                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|web_history|subagent)'
+                r'</untrusted_(?:mcp|browser|xiaohongshu|desktop_file|windows_desktop|lab_python|host_output|web_history|subagent)'
                 r'(?:_[1-9][0-9]*)?>\s*$', content)
             closing_tag = match.group().strip() if match and match.group() not in prefix else None
             shortened = prefix + notice + (f'\n{closing_tag}' if closing_tag else '')

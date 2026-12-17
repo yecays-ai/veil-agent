@@ -786,7 +786,7 @@ class Chat(MessageDelivery):
         # life_records directly. Ombre's plan buckets were migrated and their tool is gone.
         try:
             parts.append(state_brief(self.long_tasks.read(),
-                                    self.store.read(f'{self.cfg.id}/long-task-history.jsonl')[-MAX_FINISHED:],
+                                    self.long_tasks.history()[-MAX_FINISHED:],
                                     self.life_records.read(), (), stamp[:10], moods=self.life_records.moods(),
                                     reference=stamp, cfg=self.cfg))
         except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
@@ -1577,7 +1577,8 @@ class Chat(MessageDelivery):
             self.budget.settle_interrupted(request_id)
             if not autonomy:
                 reason = ('user_stop' if self.user_stop.is_set() else 'context_limit' if isinstance(exc, TooLong) else 'model_unavailable' if getattr(exc, 'all_candidates_unavailable', False) else 'tool_failure')
-                self.investigation.interrupt(reason, request_id, False)
+                resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
+                self.investigation.interrupt(reason, request_id, resuming)
             if allow_auto_resume:
                 settings_notices.record_paused_task(
                     self, exc, request_id=request_id, text=text, autonomy=autonomy,

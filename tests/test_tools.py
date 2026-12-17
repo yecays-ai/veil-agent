@@ -198,6 +198,55 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertTrue(target.read_bytes().endswith(b'\n## 2026-10-21\nthird\n'))
         no_prompt.assert_not_called()
 
+    def test_authorized_append_never_creates_or_renews_an_invalid_standing_grant(self):
+        manager = self.journal_manager()
+        manager.host_execution_enabled = True
+        target = self.workspace / 'growth-journal.md'
+        no_prompt = Mock(side_effect=AssertionError('current task already authorizes the append'))
+        for record in ('missing', 'malformed', 'stale'):
+            with self.subTest(record=record):
+                target.write_bytes(b'journal')
+                manager.grant_path.unlink(missing_ok=True)
+                if record == 'malformed':
+                    manager.grant_path.write_bytes(b'{broken')
+                elif record == 'stale':
+                    self.seed_legacy_grant(manager, target)
+                    target.write_bytes(b'journal since grant')
+                before = manager.grant_path.read_bytes() if manager.grant_path.exists() else None
+                args = {'operation': 'append', 'path': target.name, 'content': '!'}
+                self.assertEqual(manager.invoke('write_file', args, no_prompt, owner_host_turn=True)[1], '成功')
+                self.assertTrue(target.read_bytes().endswith(b'!'))
+                after = manager.grant_path.read_bytes() if manager.grant_path.exists() else None
+                self.assertEqual(after, before)
+                self.assertEqual(manager.invoke('write_file', args, lambda _: 'n')[1], '被拒绝')
+                self.assertFalse(target.read_bytes().endswith(b'!!'))
+        no_prompt.assert_not_called()
+
+    def test_confirmed_authorized_append_stays_successful_if_grant_refresh_fails(self):
+        manager = self.journal_manager()
+        manager.host_execution_enabled = True
+        target = self.workspace / 'growth-journal.md'
+        target.write_bytes(b'journal')
+        self.seed_legacy_grant(manager, target)
+        args = {'operation': 'append', 'path': target.name, 'content': '!'}
+        with patch.object(manager, '_save_append_grant', side_effect=OSError('fixture grant persistence failed')):
+            result, state, _ = manager.invoke('write_file', args, owner_host_turn=True)
+        self.assertEqual(state, '成功')
+        self.assertIn('Do not repeat', result)
+        self.assertEqual(target.read_bytes(), b'journal!')
+
+    def test_unconfirmed_authorized_append_does_not_refresh_legacy_grant(self):
+        manager = self.journal_manager()
+        manager.host_execution_enabled = True
+        target = self.workspace / 'growth-journal.md'
+        target.write_bytes(b'journal')
+        self.seed_legacy_grant(manager, target)
+        original_grant = manager.grant_path.read_bytes()
+        args = {'operation': 'append', 'path': target.name, 'content': '!'}
+        with patch('veil.tools.tools_agent.os.fsync', side_effect=OSError('fixture fsync failed')):
+            self.assertEqual(manager.invoke('write_file', args, owner_host_turn=True)[1], '结果未知')
+        self.assertEqual(manager.grant_path.read_bytes(), original_grant)
+
     def test_append_to_other_files_is_direct_and_grant_is_limited_to_the_journal(self):
         manager = self.journal_manager()
         other = self.workspace / 'other.md'
@@ -449,6 +498,39 @@ max_result_bytes = 200
         self.assertEqual(target.read_text(encoding='utf-8'), 'first\n## 2026-10-20\nsecond')
         approval.assert_called_once()
         self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 1)
+
+    def test_host_journal_append_preserves_existing_grant_for_autonomous_append(self):
+        self.cfg.tools.update(host_execution=True, persistent_append_file='growth-journal.md')
+        self.cfg.provider['max_input_tokens'] = 32768
+        tools = FilesystemTools(self.root, self.cfg, self.store)
+        target = tools.workspace / 'growth-journal.md'
+        target.write_bytes(b'original')
+        ToolPolicyTests.seed_legacy_grant(tools, target)
+        approval = Mock(side_effect=AssertionError('neither an authorized task nor a standing grant should prompt'))
+
+        def append_reply(content, call_id):
+            call = self.tool_call('write_file', json.dumps({
+                'operation': 'append',
+                'path': str(target) if call_id == 'host' else target.name,
+                'content': content,
+            }), call_id)
+            return self.message([call]), 100, 20, 0
+
+        model = Mock(side_effect=[
+            append_reply(' owner', 'host'), (self.message(content='Saved owner entry.'), 120, 20, 0),
+            append_reply(' wake', 'wake'), (self.message(content='Saved wake entry.'), 120, 20, 0),
+        ])
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools,
+                    approval=approval, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat.send('I authorize you to append to the local growth journal in this task.')
+        self.assertEqual(target.read_bytes(), b'original owner')
+        grant = json.loads(tools.grant_path.read_text(encoding='utf-8'))
+        self.assertEqual(grant['size'], target.stat().st_size)
+        chat.send('Record an autonomous journal entry.', autonomy=True)
+        self.assertEqual(target.read_bytes(), b'original owner wake')
+        self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 2)
+        approval.assert_not_called()
 
     def test_tool_log_records_argument_and_result_hashes(self):
         first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
