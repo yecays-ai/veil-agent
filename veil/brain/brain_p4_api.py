@@ -5,36 +5,15 @@ All direct database queries open brain.db with ?mode=ro URI.
 """
 from __future__ import annotations
 
-import difflib
 import hashlib
 import json
-from datetime import datetime, timedelta
 from pathlib import Path
 
+from veil.brain.brain_growth import (compute_line_diff, growth_statistics, memory_changes,
+                                    _json_load, _versions_query)
 from veil.brain.brain_health import load_latest_report, load_snapshots
 from veil.brain.storage.brain_writer import memory_edit_revision
-from veil.brain.storage.brain_read import (connect_readonly as _ro_connect, library_events,
-                                           record_wall_time as _parse_dt)
-
-
-def _json_load(text, default):
-    try:
-        val = json.loads(text) if isinstance(text, str) else text
-        return val if val is not None else default
-    except (ValueError, TypeError):
-        return default
-
-
-def _versions_query(conn, *, id_alias='vid', where='', order=''):
-    v_cols = {c[1] for c in conn.execute('PRAGMA table_info(versions)')}
-    id_col = 'version_id' if 'version_id' in v_cols else 'seq'
-    content_col = 'content' if 'content' in v_cols else 'old_content'
-    clauses = [f'SELECT {id_col} AS {id_alias}, memory_id, time, operation_reason, {content_col} AS content FROM versions']
-    if where:
-        clauses.append(f'WHERE {where}')
-    if order:
-        clauses.append(f'ORDER BY {order}')
-    return ' '.join(clauses)
+from veil.brain.storage.brain_read import connect_readonly as _ro_connect, library_events
 
 
 def _as_number(value, default=0.0):
@@ -60,23 +39,7 @@ def _brain_db_path(hub):
 
 
 def _consolidator_for(hub):
-    """The live CognitiveConsolidator, or one built from the role store when absent."""
-    chat = getattr(hub, 'chat', None)
-    live = getattr(chat, 'consolidation', None)
-    if live is not None:
-        return live
-    cfg = getattr(chat, 'cfg', None)
-    store = getattr(chat, 'store', None)
-    if cfg is None or store is None:
-        return None
-    try:
-        from veil.brain.cognitive_consolidation import CognitiveConsolidator
-        return CognitiveConsolidator(
-            cfg, store, getattr(chat, 'budget', None), None,
-            memory=getattr(chat, 'memory', None), profile=getattr(chat, 'profile', None),
-        )
-    except Exception:
-        return None
+    return getattr(getattr(hub, 'chat', None), 'consolidation', None)
 
 
 def consolidation_status(hub, *, runs_limit=12, experience_page=1, experience_limit=100):
@@ -116,12 +79,6 @@ def run_consolidation(hub, *, force=False):
     return {**result, 'consolidation': cons.status()}
 
 
-def compute_line_diff(old_text, new_text):
-    old_lines = (old_text or '').splitlines()
-    new_lines = (new_text or '').splitlines()
-    return list(difflib.unified_diff(old_lines, new_lines, fromfile='旧版本', tofile='当前版本', lineterm='', n=2))
-
-
 def memory_sha256(hub, memory_id, *, full=False):
     db = _brain_db_path(hub)
     if db is None or not db.is_file():
@@ -143,6 +100,7 @@ def memory_sha256(hub, memory_id, *, full=False):
 def library(hub, query_params):
     """Serve full searchable, filterable, sortable, paginated P4 Memory Library from brain.db."""
     db = _brain_db_path(hub)
+    exact_id = query_params.get('id', [''])[0]
     q = (query_params.get('q', [''])[0] or '').strip().casefold()
     status = (query_params.get('status', ['active'])[0] or 'active').strip()
     kind = (query_params.get('kind', ['all'])[0] or 'all').strip()
@@ -175,7 +133,7 @@ def library(hub, query_params):
         conn.execute('BEGIN DEFERRED')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         rows = conn.execute(
-            'SELECT m.id, m.title, m.name, m.created, m.last_active, m.type, m.bucket, '
+            'SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, '
             'm.importance, m.pinned, m.why_remembered, m.body, m.body_sha256, '
             'm.vector_state, m.is_tombstone, m.is_deleted, '
             's.locked, s.links_json, s.sources_json, s.merged_into, s.lan_edited, s.peter_after_lan '
@@ -213,7 +171,7 @@ def library(hub, query_params):
         for r in rows:
             mid = r['id']
             title = r['title'] or r['name'] or mid
-            if title.strip() == '原文来源':
+            if exact_id and mid != exact_id:
                 continue
             archived = r['bucket'] == 'archive'
             locked = bool(r['locked'])
@@ -230,53 +188,55 @@ def library(hub, query_params):
             src_kind = 'chat'
             if r['lan_edited'] and not r['peter_after_lan']:
                 src_kind = 'lan'
-            elif any(isinstance(s, dict) and s.get('kind') == 'experience' for s in sources):
+            elif any(isinstance(s, dict) and s.get('via') in ('experience', 'experience-rewrite') for s in sources):
                 src_kind = 'experience'
 
             vcnt, last_ver_time = ver_meta.get(mid, (0, ''))
             last_src_time = ''
             if sources and isinstance(sources[-1], dict):
                 last_src_time = str(sources[-1].get('time') or '')
-            # P6-S6-1: 'last_active' is now an activity timestamp, not an edit. Keeping it out of
-            # updated_at preserves the existing "recently updated" meaning; activity has its own
-            # field and sort order.
             updated_at = max((t for t in (r['created'] or '', last_ver_time or '', last_src_time or '')
                               if t), default='')
             ev_info = event_by_mem.get(mid)
 
             # Filtering
-            if status == 'active' and archived:
+            if not exact_id and status == 'active' and archived:
                 continue
-            if status == 'archived' and not archived:
+            if not exact_id and status == 'archived' and not archived:
                 continue
-            if status == 'locked' and not locked:
+            if not exact_id and status == 'locked' and not locked:
                 continue
-            if status == 'pending_vector' and vstate == 'ready':
-                continue
-
-            if kind == 'pinned' and not pinned:
-                continue
-            if kind == 'event_link' and not ev_info:
-                continue
-            if kind == 'fragment' and not (len(body) < 40 and not pinned and not why and not ev_info):
+            if not exact_id and status == 'pending_vector' and vstate == 'ready':
                 continue
 
-            if source != 'all' and src_kind != source:
+            if not exact_id and kind == 'pinned' and not pinned:
+                continue
+            if not exact_id and kind == 'event_link' and not ev_info:
+                continue
+            if not exact_id and kind == 'fragment' and not (len(body) < 40 and not pinned and not why and not ev_info):
                 continue
 
-            if q:
+            if not exact_id and source != 'all' and src_kind != source:
+                continue
+
+            if not exact_id and q:
                 hay = f"{title} {why} {body} {mid}".casefold()
                 if q not in hay:
                     continue
 
+            items.append((r, title, raw_body, body, why, sources, src_kind, vcnt, updated_at,
+                          ev_info, archived, locked, vstate, pinned))
+
+        def project(match):
+            r, title, raw_body, body, why, sources, src_kind, vcnt, updated_at, ev_info, archived, locked, vstate, pinned = match
+            mid = r['id']
             # Hash the stored body exactly as the edit endpoint does; a stripped copy would
             # produce a permanent 409 for memories whose stored body ends with whitespace.
             sha = r['body_sha256'] or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
-            items.append({
+            return {
                 'memory_id': mid,
                 'title': title,
                 'created': r['created'] or '',
-                'last_active': '',
                 'updated_at': updated_at,
                 'kind': r['type'] or '',
                 'bucket': r['bucket'] or 'dynamic',
@@ -301,28 +261,27 @@ def library(hub, query_params):
                 'links': [{'memory_id': k, 'title': titles.get(k, k)} for k in parsed_links.get(mid, []) if k in titles],
                 'continued_by': continued_by.get(mid, []),
                 'sources': sources[-5:],
-            })
+            }
 
-        total_live = sum(1 for r in rows if not (r['title'] or '').strip() == '原文来源')
-        if sort == 'importance':
-            items.sort(key=lambda x: (float(x['importance']) if str(x['importance']).replace('.', '', 1).isdigit() else 0.0, x['updated_at']), reverse=True)
-        elif sort == 'activity':
-            items.sort(key=lambda x: ((x.get('activation') or {}).get('score', 0.0) or 0.0,
-                                      x['updated_at']), reverse=True)
-        elif sort == 'recalled':
-            items.sort(key=lambda x: (x['recalled'], x['updated_at']), reverse=True)
-        elif sort == 'created':
-            items.sort(key=lambda x: x['created'], reverse=True)
-        else:
-            items.sort(key=lambda x: x['updated_at'], reverse=True)
 
-        paged = items[offset:offset + limit]
+        def sort_key(match):
+            row, updated = match[0], match[8]
+            if sort == 'importance':
+                return _as_number(row['importance']), updated
+            if sort == 'recalled':
+                return recalled_counts.get(row['id'], 0), updated
+            if sort == 'created':
+                return (row['created'] or '',)
+            return (updated,)
+
+        items.sort(key=sort_key, reverse=True)
+        page = items if exact_id else items[offset:offset + limit]
         return {
-            'items': paged,
-            'total': total_live,
+            'items': [project(match) for match in page],
+            'total': len(rows),
             'filtered': len(items),
-            'offset': offset,
-            'limit': limit,
+            'offset': 0 if exact_id else offset,
+            'limit': 1 if exact_id else limit,
             'source': 'brain.db',
         }
     finally:
@@ -336,8 +295,6 @@ def _overview_database(db):
         'week_added': 0, 'week_updated': 0,
         'by_bucket': {}, 'by_type': {},
     }
-    trend_7d = []
-    trend_30d = []
     activities = []
 
     if db is not None and db.is_file():
@@ -484,7 +441,7 @@ def _overview_database(db):
             activities = activities[:15]
         finally:
             conn.close()
-    return counts, trend_7d, trend_30d, activities
+    return counts, activities
 
 
 def overview(hub):
@@ -494,7 +451,7 @@ def overview(hub):
     store = getattr(chat, 'store', None)
     db = _brain_db_path(hub)
 
-    counts, _t7, _t30, activities = _overview_database(db)
+    counts, activities = _overview_database(db)
     growth = growth_analysis(hub, range_key='30d')
     g_days = growth.get('days') or []
     last7 = g_days[-7:]
@@ -632,19 +589,10 @@ def overview(hub):
         except Exception:
             recall_config = None
 
-    cons_summary = None
-    try:
-        cs = consolidation_status(hub, runs_limit=3)
-        if isinstance(cs, dict) and cs.get('available'):
-            cons_summary = {
-                'available': True,
-                'enabled': bool((cs.get('settings') or {}).get('enabled', False)),
-                'effective': cs.get('effective') or {},
-                'budget': cs.get('budget') or {},
-                'totals': cs.get('totals') or {},
-            }
-    except Exception:
-        cons_summary = None
+    cs = consolidation_status(hub, runs_limit=3, experience_limit=1)
+    cons_summary = {key: cs[key] for key in ('available', 'error', 'settings', 'revision',
+                                             'effective', 'budget', 'totals', 'policy_version')
+                    if key in cs}
 
     return {
         'schema_version': 1,
@@ -824,355 +772,13 @@ def toggle_layer(hub, layer_id, enabled):
         return {'ok': False, 'error': f'切换失败: {exc}', 'status_code': 500}
 
 
-MAX_DATE_RANGE_DAYS = 366
-
-
-def _resolve_date_range(range_key='7d', from_date='', to_date=''):
-    today = datetime.now().date()
-    if range_key == 'today':
-        return today, today
-    if range_key == '30d':
-        return today - timedelta(days=29), today
-    if range_key == 'custom' and from_date and to_date:
-        try:
-            d1 = datetime.strptime(from_date[:10], '%Y-%m-%d').date()
-            d2 = datetime.strptime(to_date[:10], '%Y-%m-%d').date()
-        except ValueError as exc:
-            raise ValueError('日期格式无效，应为 YYYY-MM-DD。') from exc
-        start_d, end_d = (d1, d2) if d1 <= d2 else (d2, d1)
-        if (end_d - start_d).days + 1 > MAX_DATE_RANGE_DAYS:
-            raise ValueError(f'自定义日期范围不能超过 {MAX_DATE_RANGE_DAYS} 天。')
-        return start_d, end_d
-    return today - timedelta(days=6), today
-
-
-_INVALID_TX_STATUSES = {'failed', 'error', 'aborted', 'rolled_back', 'pending', 'rejected'}
-
-
-def _is_valid_journal_status(status):
-    st = str(status or '').strip().lower()
-    if not st:
-        return True
-    return st not in _INVALID_TX_STATUSES
-
-
 def growth_analysis(hub, range_key='7d', from_date='', to_date=''):
-    """Real-ledger memory & event growth analysis over today / 7d / 30d / custom range."""
-    d_from, d_to = _resolve_date_range(range_key, from_date, to_date)
-    db = _brain_db_path(hub)
-    days = []
-    cur = d_from
-    day_map = {}
-    while cur <= d_to:
-        dk = cur.strftime('%Y-%m-%d')
-        row = {
-            'date': dk,
-            'label': '今天' if cur == datetime.now().date() else dk[5:].replace('-', '/'),
-            'added': 0,
-            'updated': 0,
-            'archived': 0,
-            'restored': 0,
-            'deleted': 0,
-            'other_state': 0,
-            'events_created': 0,
-            'events_updated': 0,
-            'net_growth': 0,
-            'cumulative': 0,
-            'cumulative_created': 0,
-            'by_type': {},
-        }
-        days.append(row)
-        day_map[dk] = row
-        cur += timedelta(days=1)
-
-    summary = {
-        'from_date': d_from.strftime('%Y-%m-%d'),
-        'to_date': d_to.strftime('%Y-%m-%d'),
-        'total_created': 0,
-        'total_active': 0,
-        'total_archived': 0,
-        'total_deleted': 0,
-        'total_events': 0,
-        'actual_added': 0,
-        'actual_updated': 0,
-        'actual_archived': 0,
-        'actual_restored': 0,
-        'actual_deleted': 0,
-        'events_created': 0,
-        'events_updated': 0,
-        'net_growth': 0,
-        'history_incomplete': False,
-        'history_incomplete_reason': '',
-        'by_type': {},
-        'by_bucket': {},
-        'last_updated_at': datetime.now().isoformat(timespec='seconds'),
-    }
-
-    if db is None or not db.is_file():
-        return {'summary': summary, 'days': days}
-
-    conn = _ro_connect(db)
-    try:
-        conn.execute('BEGIN DEFERRED')
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        before_created = 0
-        before_active_delta = 0
-        journal_mids_with_state = set()
-
-        if 'write_journal' in tables:
-            for jr in conn.execute('SELECT time, operation, memory_id, status FROM write_journal'):
-                if not _is_valid_journal_status(jr['status']):
-                    continue
-                jdt = _parse_dt(jr['time'])
-                if not jdt:
-                    continue
-                jd = jdt.date()
-                dk = jd.strftime('%Y-%m-%d')
-                op = (jr['operation'] or '').strip().lower()
-                mid = jr['memory_id'] or ''
-                if 'archive' in op and 'unarchive' not in op:
-                    if mid:
-                        journal_mids_with_state.add(mid)
-                    if jd < d_from:
-                        before_active_delta -= 1
-                    elif dk in day_map:
-                        day_map[dk]['archived'] += 1
-                        summary['actual_archived'] += 1
-                elif op in ('restore', 'unarchive'):
-                    if mid:
-                        journal_mids_with_state.add(mid)
-                    if jd < d_from:
-                        before_active_delta += 1
-                    elif dk in day_map:
-                        day_map[dk]['restored'] += 1
-                        summary['actual_restored'] += 1
-                elif op in ('delete', 'hard_delete', 'tombstone'):
-                    if mid:
-                        journal_mids_with_state.add(mid)
-                    if jd < d_from:
-                        before_active_delta -= 1
-                    elif dk in day_map:
-                        day_map[dk]['deleted'] += 1
-                        summary['actual_deleted'] += 1
-                elif op == 'state':
-                    if dk in day_map:
-                        day_map[dk]['other_state'] += 1
-
-        unlogged_inactive = 0
-        if 'memories' in tables:
-            for r in conn.execute('SELECT id, created, type, bucket, is_tombstone, is_deleted FROM memories'):
-                is_del = bool(r['is_tombstone'] or r['is_deleted'])
-                is_arch = (not is_del) and (r['bucket'] == 'archive')
-                summary['total_created'] += 1
-                if is_del:
-                    summary['total_deleted'] += 1
-                    if r['id'] not in journal_mids_with_state:
-                        unlogged_inactive += 1
-                elif is_arch:
-                    summary['total_archived'] += 1
-                    if r['id'] not in journal_mids_with_state:
-                        unlogged_inactive += 1
-                else:
-                    summary['total_active'] += 1
-                    t = r['type'] or 'memory'
-                    b = r['bucket'] or 'dynamic'
-                    summary['by_type'][t] = summary['by_type'].get(t, 0) + 1
-                    summary['by_bucket'][b] = summary['by_bucket'].get(b, 0) + 1
-
-                # Historical creation must not disappear even if later archived or deleted
-                cdt = _parse_dt(r['created'])
-                if cdt:
-                    cd = cdt.date()
-                    dk = cd.strftime('%Y-%m-%d')
-                    t = r['type'] or 'memory'
-                    if cd < d_from:
-                        before_created += 1
-                    elif dk in day_map:
-                        day_map[dk]['added'] += 1
-                        day_map[dk]['by_type'][t] = day_map[dk]['by_type'].get(t, 0) + 1
-                        summary['actual_added'] += 1
-
-        if unlogged_inactive > 0:
-            summary['history_incomplete'] = True
-            summary['history_incomplete_reason'] = (
-                f'有 {unlogged_inactive} 条历史归档或删除记忆缺少写入账本流水，无法精确重建其状态变更时间'
-            )
-
-        if 'versions' in tables:
-            for vr in conn.execute('SELECT time, operation_reason FROM versions'):
-                vdt = _parse_dt(vr['time'])
-                if vdt:
-                    dk = vdt.date().strftime('%Y-%m-%d')
-                    if dk in day_map:
-                        day_map[dk]['updated'] += 1
-                        summary['actual_updated'] += 1
-
-        if 'events' in tables:
-            for er in conn.execute('SELECT event_id, first_at, payload_json FROM events'):
-                summary['total_events'] += 1
-                p = _json_load(er['payload_json'], {})
-                cdt = _parse_dt(
-                    er['first_at'] or p.get('first_saved_at') or p.get('first_at')
-                    or p.get('created_at') or p.get('occurred_at') or ''
-                )
-                if cdt:
-                    dk = cdt.date().strftime('%Y-%m-%d')
-                    if dk in day_map:
-                        day_map[dk]['events_created'] += 1
-                        summary['events_created'] += 1
-
-        if 'event_ledger' in tables:
-            for lr in conn.execute("SELECT at, kind FROM event_ledger WHERE kind IN ('event-op', 'event-update')"):
-                ldt = _parse_dt(lr['at'])
-                if ldt:
-                    dk = ldt.date().strftime('%Y-%m-%d')
-                    if dk in day_map:
-                        day_map[dk]['events_updated'] += 1
-                        summary['events_updated'] += 1
-
-        running_created = before_created
-        # Reconstruct active stock from valid ledger deltas; adjust for pre-window unlogged inactive rows
-        running_active = before_created + before_active_delta - unlogged_inactive
-        for d in days:
-            d['net_growth'] = d['added'] + d['restored'] - d['archived'] - d['deleted']
-            running_created += d['added']
-            running_active += d['net_growth']
-            d['cumulative_created'] = max(0, running_created)
-            d['cumulative'] = max(0, running_active)
-        summary['net_growth'] = (
-            summary['actual_added'] + summary['actual_restored']
-            - summary['actual_archived'] - summary['actual_deleted']
-        )
-    finally:
-        conn.close()
-
-    return {'summary': summary, 'days': days}
+    return growth_statistics(_brain_db_path(hub), range_key, from_date, to_date)
 
 
 def day_changes(hub, date_str):
-    """Return all real memory & event changes for a single date YYYY-MM-DD, separating maintenance logs."""
-    db = _brain_db_path(hub)
     target = (date_str or '')[:10]
-    changes = []
-    maintenance_logs = []
-    if not target or db is None or not db.is_file():
-        return {'date': target, 'changes': changes, 'maintenance_logs': maintenance_logs}
-
-    conn = _ro_connect(db)
-    try:
-        conn.execute('BEGIN DEFERRED')
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        mem_current = {}
-        if 'memories' in tables:
-            m_cols = {c[1] for c in conn.execute('PRAGMA table_info(memories)')}
-            if 'body' in m_cols:
-                m_all_sql = 'SELECT id, title, type, bucket, created, body AS content FROM memories'
-                m_day_sql = 'SELECT id, title, type, bucket, created, body AS content FROM memories WHERE substr(created, 1, 10) = ?'
-            else:
-                m_all_sql = 'SELECT id, title, type, bucket, created, content AS content FROM memories'
-                m_day_sql = 'SELECT id, title, type, bucket, created, content AS content FROM memories WHERE substr(created, 1, 10) = ?'
-
-            for ar in conn.execute(m_all_sql):
-                mem_current[ar['id']] = {
-                    'title': ar['title'] or ar['id'],
-                    'content': ar['content'] or '',
-                }
-            for mr in conn.execute(m_day_sql, (target,)):
-                changes.append({
-                    'kind': 'added',
-                    'kind_label': '新增记忆',
-                    'time': mr['created'] or target,
-                    'memory_id': mr['id'],
-                    'title': mr['title'] or mr['id'],
-                    'type': mr['type'] or 'memory',
-                    'bucket': mr['bucket'] or 'dynamic',
-                    'source': '日常对话',
-                    'summary': (mr['content'] or '')[:160],
-                    'content': mr['content'] or '',
-                })
-        if 'versions' in tables:
-            v_day_sql = _versions_query(conn, id_alias='version_id', where='substr(time, 1, 10) = ?')
-            for vr in conn.execute(v_day_sql, (target,)):
-                mid = vr['memory_id']
-                curr_info = mem_current.get(mid, {})
-                old_txt = vr['content'] or ''
-                new_txt = curr_info.get('content') or ''
-                diff_lines = compute_line_diff(old_txt, new_txt) if (old_txt or new_txt) else []
-                changes.append({
-                    'kind': 'updated',
-                    'kind_label': '修订记忆',
-                    'time': vr['time'] or target,
-                    'memory_id': mid,
-                    'version_id': vr['version_id'],
-                    'title': f"版本修订 · {curr_info.get('title') or mid}",
-                    'source': '版本修订',
-                    'summary': vr['operation_reason'] or '内容修订',
-                    'old_content': old_txt,
-                    'content': new_txt,
-                    'diff': diff_lines,
-                    'reason': vr['operation_reason'] or '',
-                })
-        if 'write_journal' in tables:
-            for jr in conn.execute('SELECT seq, time, operation, memory_id, detail_json, status FROM write_journal WHERE substr(time, 1, 10) = ?', (target,)):
-                op = (jr['operation'] or '').lower()
-                detail = _json_load(jr['detail_json'], {})
-                if op in ('maintenance', 'dream', 'noop', 'heartbeat', 'index_sync') or not _is_valid_journal_status(jr['status']):
-                    maintenance_logs.append({
-                        'time': jr['time'] or target,
-                        'operation': jr['operation'],
-                        'status': jr['status'],
-                        'detail': detail.get('reason') or jr['operation'],
-                    })
-                elif 'archive' in op or op in ('restore', 'unarchive', 'delete', 'hard_delete', 'tombstone'):
-                    k_label = '恢复活跃' if op in ('restore', 'unarchive') else ('归档' if 'archive' in op else '删除')
-                    changes.append({
-                        'kind': op,
-                        'kind_label': k_label,
-                        'time': jr['time'] or target,
-                        'memory_id': jr['memory_id'] or '',
-                        'title': detail.get('title') or jr['memory_id'] or jr['operation'],
-                        'source': detail.get('source') or '写入账本',
-                        'summary': detail.get('reason') or f"状态变更 ({k_label})",
-                        'reason': detail.get('reason') or '',
-                    })
-        if 'events' in tables:
-            for er in conn.execute('SELECT event_id, title, first_at, payload_json FROM events'):
-                p = _json_load(er['payload_json'], {})
-                cat = str(
-                    er['first_at'] or p.get('first_saved_at') or p.get('first_at')
-                    or p.get('created_at') or p.get('occurred_at') or ''
-                )
-                if cat.startswith(target):
-                    changes.append({
-                        'kind': 'event_created',
-                        'kind_label': '新建事件',
-                        'time': cat,
-                        'event_id': er['event_id'],
-                        'title': er['title'] or er['event_id'],
-                        'source': '共同经历',
-                        'summary': p.get('summary') or '新建事件记录',
-                        'content': p.get('story') or p.get('summary') or '',
-                        'reason': '事件创建',
-                    })
-        if 'event_ledger' in tables:
-            for lr in conn.execute("SELECT at, kind, event_id, stage_id, payload_json FROM event_ledger WHERE substr(at, 1, 10) = ? AND kind IN ('event-op', 'event-update')", (target,)):
-                p = _json_load(lr['payload_json'], {})
-                changes.append({
-                    'kind': 'event_updated',
-                    'kind_label': '事件更新',
-                    'time': lr['at'] or target,
-                    'event_id': lr['event_id'] or '',
-                    'stage_id': lr['stage_id'] or '',
-                    'title': p.get('title') or lr['event_id'] or '共同经历更新',
-                    'source': '事件账本',
-                    'summary': p.get('summary') or p.get('note') or '事件阶段或故事更新',
-                    'content': p.get('story') or p.get('summary') or '',
-                    'reason': p.get('action') or lr['kind'],
-                })
-        changes.sort(key=lambda x: x.get('time', ''), reverse=True)
-    finally:
-        conn.close()
-
+    changes, maintenance_logs = memory_changes(_brain_db_path(hub), target, target)
     return {'date': target, 'changes': changes, 'maintenance_logs': maintenance_logs}
 
 
@@ -1208,29 +814,26 @@ def generate_growth_report(hub, from_date='', to_date='', include_content=True, 
                     f"事件新建 {d['events_created']} / 事件更新 {d['events_updated']}（净增长 {d['net_growth']:+d}）"
                 )
         lines.extend(['', '## 3. 记忆与事件变更详情及技术证据'])
-        has_detail = False
-        for d in data['days']:
-            if not (d['added'] or d['updated'] or d['archived'] or d['restored'] or d['deleted'] or d['events_created'] or d['events_updated']):
-                continue
-            dc = day_changes(hub, d['date'])
-            for c in dc['changes']:
-                has_detail = True
-                lines.append(f"### [{c['kind_label']}] {c.get('title') or c.get('memory_id') or c.get('event_id')} ({c.get('time')})")
-                if c.get('memory_id'):
-                    lines.append(f"- 记忆 ID: `{c['memory_id']}`")
-                if c.get('event_id'):
-                    lines.append(f"- 事件 ID: `{c['event_id']}`" + (f" · 阶段 ID: `{c['stage_id']}`" if c.get('stage_id') else ''))
-                lines.append(f"- 来源证据: {c.get('source') or '账本未记录'}")
-                lines.append(f"- 写入/变更原因: {c['reason'] if c.get('reason') else '账本未记录具体原因'}")
-                if c.get('diff'):
-                    lines.append(f"- 版本差异（{len(c['diff'])} 行）:")
-                    if include_content:
-                        lines.append('```diff\n' + '\n'.join(c['diff']) + '\n```')
+        changes, _ = memory_changes(_brain_db_path(hub), s['from_date'], s['to_date'])
+        changes.sort(key=lambda c: c['time'][:10])
+        has_detail = bool(changes)
+        for c in changes:
+            lines.append(f"### [{c['kind_label']}] {c.get('title') or c.get('memory_id') or c.get('event_id')} ({c.get('time')})")
+            if c.get('memory_id'):
+                lines.append(f"- 记忆 ID: `{c['memory_id']}`")
+            if c.get('event_id'):
+                lines.append(f"- 事件 ID: `{c['event_id']}`" + (f" · 阶段 ID: `{c['stage_id']}`" if c.get('stage_id') else ''))
+            lines.append(f"- 来源证据: {c.get('source') or '账本未记录'}")
+            lines.append(f"- 写入/变更原因: {c['reason'] if c.get('reason') else '账本未记录具体原因'}")
+            if c.get('diff'):
+                lines.append(f"- 版本差异（{len(c['diff'])} 行）:")
                 if include_content:
-                    if c.get('old_content'):
-                        lines.append(f"- 修改前内容:\n```text\n{c['old_content']}\n```")
-                    if c.get('content'):
-                        lines.append(f"- 正文内容:\n```text\n{c['content']}\n```")
+                    lines.append('```diff\n' + '\n'.join(c['diff']) + '\n```')
+            if include_content:
+                if c.get('old_content'):
+                    lines.append(f"- 修改前内容:\n```text\n{c['old_content']}\n```")
+                if c.get('content'):
+                    lines.append(f"- 正文内容:\n```text\n{c['content']}\n```")
         if not has_detail:
             lines.append('- 所选时间范围内无具体记忆或事件变更记录。')
 
@@ -1271,7 +874,7 @@ def generate_growth_report(hub, from_date='', to_date='', include_content=True, 
                     lines.append(
                         f"- 指定期间（{latest.get('from_date') or '最早'} 至 {latest.get('to_date') or '最新'}）："
                         f"新增记忆 {growth.get('memories_created', 0)} 条 / 事件 {growth.get('events_created', 0)} 个 / "
-                        f"重复 {period.get('duplicates', {}).get('count', 0)} 组 / 碎片 {period.get('fragments', {}).get('count', 0)} 条 / "
+                        f"重复 {period.get('duplicates', {}).get('count', 0)} 组 / "
                         f"悬空引用 {period.get('dangling', {}).get('count', 0)} 处 / 索引异常 {period.get('index_anomalies', {}).get('count', 0)} 条")
                 hist = period.get('historical_state') or {}
                 if period.get('status') in ('incomplete', 'unavailable'):

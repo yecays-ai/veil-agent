@@ -383,9 +383,10 @@
       layerCard.append(assocSub);
     }
 
-    const consRes = await reqJson(req, '/api/brain/consolidation');
-    if (consRes.ok && consRes.data?.available) {
-      layerCard.append(buildConsolidationPanel(req, host, consRes.data));
+    if (data.consolidation?.available) {
+      layerCard.append(buildConsolidationPanel(req, host, data.consolidation));
+    } else if (data.consolidation?.error) {
+      layerCard.append(el('small', 'muted', data.consolidation.error));
     }
 
     // 3. Memory Growth Analysis & One-Click Report
@@ -437,8 +438,10 @@
       drawGrowthChart();
       dayDrillBox.hidden = false;
       dayDrillBox.replaceChildren(el('p', 'muted', `正在加载 ${dateStr} 的实际记忆变更…`));
+      const periodSeq = growthSeq;
       const res = await reqJson(req, `/api/brain/day-changes?date=${encodeURIComponent(dateStr)}`);
       if (seq !== dayChangeSeq) return;
+      if (periodSeq !== growthSeq || selectedChartDate !== dateStr) return;
       if (!res.ok || !res.data) {
         dayDrillBox.replaceChildren(el('p', 'muted', '无法加载当日变更明细。'));
         return;
@@ -670,8 +673,20 @@
     };
 
     let growthSeq = 0;
+    const clearGrowth = () => {
+      growthSeq += 1;
+      currentGrowth = null;
+      selectedChartDate = '';
+      dayDrillBox.hidden = true;
+      lastReportMarkdown = '';
+      previewReportBtn.hidden = true;
+      reportStatus.textContent = '';
+      for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = true;
+      drawGrowthChart();
+    };
     const reloadGrowth = async (rangeKey, fDate = '', tDate = '') => {
-      const seq = ++growthSeq;
+      clearGrowth();
+      const seq = growthSeq;
       for (const b of rangeSeg.children) {
         b.setAttribute('aria-pressed', String(b.dataset.range === rangeKey));
       }
@@ -682,6 +697,9 @@
       const res = await reqJson(req, `/api/brain/growth?${qs.toString()}`);
       if (seq !== growthSeq) return;
       currentGrowth = res.ok ? res.data : null;
+      if (currentGrowth?.summary) {
+        for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = false;
+      }
       drawGrowthChart();
     };
 
@@ -692,6 +710,7 @@
       b.setAttribute('aria-pressed', String(rb.key === '7d'));
       b.addEventListener('click', () => {
         if (rb.key === 'custom') {
+          clearGrowth();
           customWrap.hidden = false;
           for (const ch of rangeSeg.children) ch.setAttribute('aria-pressed', String(ch.dataset.range === 'custom'));
         } else {
@@ -736,8 +755,11 @@
     const reportStatus = el('span', 'muted');
     let lastReportMarkdown = '';
 
+    for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = !currentGrowth?.summary;
     const fetchAndCopyReport = async (fmt, download = false) => {
-      const s = currentGrowth?.summary || {};
+      const s = currentGrowth?.summary;
+      if (!s?.from_date || !s?.to_date) return;
+      const seq = growthSeq;
       const qs = new URLSearchParams({
         from_date: s.from_date || '',
         to_date: s.to_date || '',
@@ -747,6 +769,7 @@
       });
       reportStatus.textContent = '生成中…';
       const res = await reqJson(req, `/api/brain/growth-report?${qs.toString()}`);
+      if (seq !== growthSeq) return;
       if (!res.ok || !res.data?.markdown) {
         reportStatus.textContent = '生成失败';
         return;
@@ -762,6 +785,7 @@
         reportStatus.textContent = '已导出报告';
       } else {
         const copied = await copyText(res.data.markdown);
+        if (seq !== growthSeq) return;
         reportStatus.textContent = copied
           ? (fmt === 'summary' ? '已复制摘要报告 ✓' : '已复制完整报告 ✓')
           : '已生成（点击预览报告查看）';
@@ -771,13 +795,14 @@
     copyFullBtn.addEventListener('click', () => fetchAndCopyReport('full', false));
     previewReportBtn.addEventListener('click', () => {
       if (!lastReportMarkdown) return;
+      const markdown = lastReportMarkdown;
       openBrainModal('记忆增长与变更诊断报告', '本地确定性统计 · 只读快照', body => {
         const copyInModal = btn('复制全文', 'sm primary');
         copyInModal.addEventListener('click', async () => {
-          await copyText(lastReportMarkdown);
+          await copyText(markdown);
           copyInModal.textContent = '已复制 ✓';
         });
-        body.append(copyInModal, el('pre', 'report-preview-box', lastReportMarkdown));
+        body.append(copyInModal, el('pre', 'report-preview-box', markdown));
       });
     });
     exportBtn.addEventListener('click', () => fetchAndCopyReport('full', true));
@@ -919,7 +944,7 @@
     };
     const statusSel = mkSelect([['active', '状态: 活跃'], ['archived', '状态: 已归档'], ['locked', '状态: 已锁定'], ['pending_vector', '状态: 待补向量'], ['all', '状态: 全部']]);
     const kindSel = mkSelect([['all', '类型: 全部'], ['pinned', '仅置顶'], ['event_link', '关联事件'], ['fragment', '短碎片'], ['proposal', '有待重评建议']]);
-    const sortSel = mkSelect([['updated', '排序: 最近更新'], ['recalled', '排序: 召回频次'], ['importance', '排序: 重要度'], ['activity', '排序: 活跃度'], ['created', '排序: 创建时间']]);
+    const sortSel = mkSelect([['updated', '排序: 最近更新'], ['recalled', '排序: 召回频次'], ['importance', '排序: 重要度'], ['created', '排序: 创建时间']]);
     filterBar.append(qInput, statusSel, kindSel, sortSel);
 
     const split = el('div', 'split-reader');
@@ -1054,7 +1079,7 @@
           // If the user kept typing while the request was in flight, that newer draft is theirs.
           if (drafts.get(item.memory_id) === submittedDraft) drafts.delete(item.memory_id);
           actionStatus.textContent = '保存成功！';
-          await loadLibrary(item.memory_id);
+          await loadLibrary(undefined, state.selectedId === item.memory_id);
         } catch (err) {
           actionStatus.textContent = err?.message || '保存失败，草稿仍保留。';
         } finally {
@@ -1093,7 +1118,7 @@
                                        expected_sha256: item.edit_revision || item.sha256 || '' }),
               });
               restore.disabled = false;
-              if (result.ok) await loadLibrary(item.memory_id);
+              if (result.ok) await refreshMemory(item.memory_id);
               else actionStatus.textContent = result.data?.error || '恢复失败，请稍后重试。';
             });
             entry.append(restore);
@@ -1120,7 +1145,7 @@
             return;
           }
           actionStatus.textContent = res.data?.message || '';
-          await loadLibrary(item.memory_id);
+          await loadLibrary(undefined, state.selectedId === item.memory_id);
         } catch (err) {
           actionStatus.textContent = err?.message || '归档状态切换失败。';
         } finally {
@@ -1138,6 +1163,7 @@
         if (res.ok) {
           if (state.selectedId === item.memory_id) {
             state.detailSeq += 1;
+            state.explicit = false;
             state.selectedId = null;
             readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已删除。'));
           }
@@ -1156,7 +1182,7 @@
           body: JSON.stringify({ id: item.memory_id, locked: !item.locked }),
         });
         lockBtn.disabled = false;
-        if (result.ok) await loadLibrary(item.memory_id);
+        if (result.ok) await refreshMemory(item.memory_id);
         else actionStatus.textContent = result.data?.error || '锁定状态未保存，请重试。';
       });
       actions.append(lockBtn);
@@ -1167,7 +1193,7 @@
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: item.memory_id }),
           });
-          if (result.ok) await loadLibrary(item.memory_id);
+          if (result.ok) await refreshMemory(item.memory_id);
           else actionStatus.textContent = result.data?.error || '确认未保存，请重试。';
         });
         actions.append(seenBtn);
@@ -1205,11 +1231,22 @@
       readerPane.append(editFields, draftArea, actions, actionStatus, extraArea, raw);
     }
 
-    async function loadLibrary(focusId) {
-      if (focusId) state.selectedId = focusId;
+    async function refreshMemory(id) {
+      if (state.selectedId !== id) return;
+      if (state.explicit) await openMemoryById(id);
+      await loadLibrary(id);
+    }
+
+    async function loadLibrary(focusId, resetExplicit = false) {
+      if (resetExplicit) {
+        state.explicit = false;
+        state.detailSeq += 1;
+      }
+      if (focusId && state.selectedId !== focusId) return;
       // Snapshot the query and a sequence number: a slower response for an older query must not
       // overwrite a newer filter's list, page number or error state.
       const seq = ++state.listSeq;
+      const detailAtStart = state.detailSeq;
       const qs = new URLSearchParams({
         q: qInput.value.trim(),
         status: statusSel.value,
@@ -1231,12 +1268,17 @@
       prevBtn.disabled = state.offset <= 0;
       nextBtn.disabled = state.offset + state.limit >= state.filtered;
 
+      const updateReader = detailAtStart === state.detailSeq && !state.explicit;
       listPane.replaceChildren();
       if (!state.items.length) {
+        if (updateReader) {
+          state.selectedId = null;
+          readerPane.replaceChildren(renderEmptyState('无匹配记忆', '旧记忆的操作已收起。'));
+        }
         listPane.append(renderEmptyState('无匹配记忆', '请放宽搜索词或筛选状态。'));
         return;
       }
-      if (!state.selectedId || !state.items.some(it => it.memory_id === state.selectedId)) {
+      if (updateReader && !state.items.some(it => it.memory_id === state.selectedId)) {
         state.selectedId = state.items[0].memory_id;
       }
       for (const item of state.items) {
@@ -1252,9 +1294,9 @@
         if (item.recalled) tags.append(pill(`召回 ${item.recalled}`));
         if (item.event?.title) tags.append(pill('关联事件', 'rose'));
         card.append(top, el('div', 'index-preview', item.body || item.why || ''), tags);
-        card.addEventListener('click', () => { state.detailSeq += 1; openDetail(item); });
+        card.addEventListener('click', () => { state.detailSeq += 1; state.explicit = false; openDetail(item); });
         listPane.append(card);
-        if (state.selectedId === item.memory_id) openDetail(item);
+        if (updateReader && state.selectedId === item.memory_id) openDetail(item);
       }
     }
 
@@ -1262,28 +1304,31 @@
       if (!memId) return;
       // Opening one memory must not invalidate the list load that mounted this add-on.
       const seq = ++state.detailSeq;
-      const qs = new URLSearchParams({ q: String(memId), status: 'all', kind: 'all',
-                                       sort: 'updated', offset: '0', limit: '30' });
+      state.explicit = true;
+      state.selectedId = null;
+      for (const node of listPane.querySelectorAll('.index-item')) node.setAttribute('aria-current', 'false');
+      readerPane.replaceChildren(el('p', 'muted', '正在读取记忆…'));
+      const qs = new URLSearchParams({ id: String(memId) });
       const { ok, data } = await reqJson(lastReq, `/api/memory/library?${qs}`);
-      if (seq !== state.detailSeq || !ok || !data) return;
-      const item = (data.items || []).find(row => row.memory_id === memId);
-      if (!item) return;
-      state.selectedId = memId;
-      for (const node of listPane.querySelectorAll('.index-item')) {
-        node.setAttribute('aria-current', String(node.dataset.memId === memId));
+      if (seq !== state.detailSeq) return;
+      const item = ok && data?.items?.[0];
+      if (!item) {
+        readerPane.replaceChildren(renderEmptyState(
+          data?.error || '暂时无法读取这条记忆', '可以重试或在列表选择另一条。'));
+        return;
       }
       openDetail(item);
     }
 
-    refreshBtn.addEventListener('click', () => loadLibrary());
+    refreshBtn.addEventListener('click', () => loadLibrary(undefined, true));
     for (const ctrl of [statusSel, kindSel, sortSel]) {
-      ctrl.addEventListener('change', () => { state.offset = 0; loadLibrary(); });
+      ctrl.addEventListener('change', () => { state.offset = 0; loadLibrary(undefined, true); });
     }
     qInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') { state.offset = 0; loadLibrary(); }
+      if (e.key === 'Enter') { state.offset = 0; loadLibrary(undefined, true); }
     });
-    prevBtn.addEventListener('click', () => { state.offset = Math.max(0, state.offset - state.limit); loadLibrary(); });
-    nextBtn.addEventListener('click', () => { state.offset += state.limit; loadLibrary(); });
+    prevBtn.addEventListener('click', () => { state.offset = Math.max(0, state.offset - state.limit); loadLibrary(undefined, true); });
+    nextBtn.addEventListener('click', () => { state.offset += state.limit; loadLibrary(undefined, true); });
 
     addon._loadLibrary = loadLibrary;
     addon._openMemoryById = openMemoryById;
