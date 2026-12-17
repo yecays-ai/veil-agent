@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 
 from veil.core.agent_types import RequestFailed, TooLong, UserError
 from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character, run_chat
-from veil.core.facts import conservative_token_ratio, estimate_request_tokens
 from veil.server.web_agent import ChatInput, Hub
 
 
