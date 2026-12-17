@@ -356,7 +356,7 @@ class LongTaskStore:
                     task['completion_evidence'] = progress.strip()
                 else:
                     if len(task['progress']) >= MAX_PROGRESS_ITEMS:
-                        # Ticket 140: keep the newest entries here; older ones move to an archive
+                        # keep the newest entries here; older ones move to an archive
                         # file instead of refusing new progress.
                         overflow = task['progress'][:len(task['progress']) - MAX_PROGRESS_ITEMS + 1]
                         for item in overflow:

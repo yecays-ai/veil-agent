@@ -177,7 +177,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
                 marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
                 content = (content + '\n' + marker) if content.strip() else marker
         if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
-            # Ticket 360/597: one p.s. per wake, carrying the silence facts fixed when it was sent.
+            # one p.s. per wake, carrying the silence facts fixed when it was sent.
             fact = facts.get(message.get('message_id'))
             if fact is not None:
                 last_user, wake_count = fact
@@ -577,12 +577,12 @@ class InitialRequest:
         self.chat = chat
         self.current_text = str(text)
         self.opening_turn = opening_turn
-        # Ticket 194: a glance's request text is a fixed sentence (the screen is in extra_context), so
+        # a glance's request text is a fixed sentence (the screen is in extra_context), so
         # recalling with it returned the same few memories every time. Peter can still search himself.
         self.skip_recall = chat.glance_mode
-        # Ticket 388: autonomous recall uses recent chat, active task and previous wake context.
+        # autonomous recall uses recent chat, active task and previous wake context.
         if chat.memory and chat.regeneration_parent_message_id:
-            # Ticket 379: regenerating redoes a turn; what that turn was given counts as not shown yet.
+            # regenerating redoes a turn; what that turn was given counts as not shown yet.
             chat.memory.release_recall(getattr(chat, 'regeneration_release_refs', []))
         chat.regeneration_release_refs = []
         recall_query = memory_query if autonomy and isinstance(memory_query, str) else text
@@ -609,20 +609,20 @@ class InitialRequest:
         # comes first, then the chat history, then what changes every request (recalled memories,
         # time and ledger) right before the user's message.
         self.head = [{'role': 'system', 'content': chat.cfg.persona}]
-        # Ticket 403: source labels for the request snapshot, kept by object identity so trimming can drop blocks.
+        # source labels for the request snapshot, kept by object identity so trimming can drop blocks.
         self.labels = {}
         self.labels[id(self.head[0])] = 'identity.persona'
-        # Ticket 394: Lan's own persona sits next to Peter's; it is not his notes about her.
+        # Lan's own persona sits next to Peter's; it is not his notes about her.
         user_persona_message = chat.user_persona.context() if getattr(chat, 'user_persona', None) else None
         if user_persona_message:
             self.head.append(user_persona_message)
             self.labels[id(user_persona_message)] = 'identity.user'
-        # Ticket 355: how he talks sits right after the persona; it changes only when Lan edits it.
+        # how he talks sits right after the persona; it changes only when Lan edits it.
         voice_message = chat.voice_style.context() if getattr(chat, 'voice_style', None) else None
         if voice_message:
             self.head.append(voice_message)
             self.labels[id(voice_message)] = 'voice.frame'
-        # Ticket 096: the role's own notes about the user sit right after the persona. They change
+        # the role's own notes about the user sit right after the persona. They change
         # only when edited, so the cached prefix holds between edits.
         profile_projection = (chat.profile.build_prompt()
                               if hasattr(chat.profile, 'build_prompt') else None)
@@ -631,7 +631,7 @@ class InitialRequest:
         if self.profile_context:
             self.head.append({'role': 'system', 'content': self.profile_context})
             self.labels[id(self.head[-1])] = 'memory.learned'
-        # Ticket 422: the small relationship base, from the same Learned Context file. It is its own
+        # the small relationship base, from the same Learned Context file. It is its own
         # request block with its own hard budget, so a turn with no recall at all still knows who the
         # two of them are right now. Empty when nothing is currently confirmed: no cost, no text.
         self.relationship = {}
@@ -750,7 +750,7 @@ class InitialRequest:
             self.runtime_required.append(self.relationship_capture)
             self.labels[id(self.relationship_capture)] = 'memory.relationship.capture'
         mcp_problem = chat.mcp_services.problem_note() if (chat.cfg.tools or {}).get('enabled', True) else None
-        if isinstance(mcp_problem, str) and mcp_problem:  # ticket 343: only while an MCP service is down or just recovered
+        if isinstance(mcp_problem, str) and mcp_problem:  # only while an MCP service is down or just recovered
             self.runtime_required.append({'role': 'system', 'content': mcp_problem})
             self.labels[id(self.runtime_required[-1])] = 'mcp_problem'
         if getattr(chat, 'profile', None) and hasattr(chat.profile, 'dynamic_context'):
@@ -784,7 +784,7 @@ class InitialRequest:
         event_time = event_time or stamp
         model_events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
         previous_time = model_events[-1].get('time') if model_events else None
-        # Ticket 597: the current message and its next history row use one timeline helper, so the
+        # the current message and its next history row use one timeline helper, so the
         # boundary and minute the model reads now are exactly what it re-reads next request.
         user_content = with_timeline(user_content, previous_time, event_time)
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
@@ -956,7 +956,7 @@ class InitialRequest:
                 auxiliary.append(message)
         tail = [*auxiliary, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
-        # Ticket 403: the source label of every block, for the request snapshot.
+        # the source label of every block, for the request snapshot.
 
     def add_quote_targets(self, messages, rows, index=None):
         ids = [row['message_id'] for row in rows if row.get('message_id') and row.get('persisted')]

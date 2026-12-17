@@ -368,17 +368,14 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     return text;
   }
   async function showMessageMemory(node,heart=false){
-    const layer=document.createElement('div');layer.className='chat-confirm-layer';
-    const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Close memory details');
-    const dialog=document.createElement('section');dialog.className='chat-confirm-dialog message-memory-dialog';dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');
-    const title=document.createElement('h2');title.textContent=heart?'偷看心情':'Recall Memory';
-    const explanation=document.createElement('p');explanation.textContent=heart?'当时留下的心情':'这条回复关联的记忆 · 显示当前内容';
-    const content=document.createElement('div');content.className='message-memory-content';
-    const status=document.createElement('p');status.textContent=heart?'读取中…':'读取记忆中…';content.appendChild(status);
-    const buttons=document.createElement('div'),closeButton=document.createElement('button');closeButton.type='button';closeButton.textContent='Close';
-    const close=()=>{layer.remove();node.focus({preventScroll:true})};backdrop.onclick=closeButton.onclick=close;
-    dialog.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();close()}});
-    buttons.append(closeButton);dialog.append(title,explanation,content,buttons);layer.append(backdrop,dialog);document.body.appendChild(layer);closeButton.focus();
+    const explanation=veilElement('p','',heart?'当时留下的心情':'这条回复关联的记忆 · 显示当前内容');
+    const content=veilElement('div','message-memory-content');
+    const status=veilElement('p','',heart?'读取中…':'读取记忆中…');
+    content.append(status);
+    const closeButton=veilElement('button','','Close');
+    openChatDialog({title:heart?'偷看心情':'Recall Memory', content:[explanation,content],
+      dialogClass:'message-memory-dialog', dismissLabel:'Close memory details', buttons:[closeButton],
+      initialFocus:closeButton, cancelButton:closeButton, returnFocus:node});
     try{
       const result=await api('/api/message/action',{action:heart?'heart':'memory',message_id:node.dataset.messageId});
       const data=await result.json();if(!result.ok)throw new Error(data.message||'读不到记忆引用');
@@ -611,4 +608,43 @@ function veilElement(tag, className, text) {
   if (className) node.className = className;
   if (text != null) node.textContent = String(text);
   return node;
+}
+
+function openChatDialog({title, content, buttons, initialFocus, cancelButton, returnFocus=document.activeElement,
+                         role='dialog', dialogClass='', buttonClass='', dismissLabel='Close', onCancel}) {
+  const layer=veilElement('div','chat-confirm-layer');
+  const backdrop=veilElement('button','chat-confirm-backdrop');
+  backdrop.type='button';
+  backdrop.tabIndex=-1;
+  backdrop.setAttribute('aria-label',dismissLabel);
+  const dialog=veilElement('section','chat-confirm-dialog'+(dialogClass?' '+dialogClass:''));
+  dialog.setAttribute('role',role);
+  dialog.setAttribute('aria-modal','true');
+  dialog.setAttribute('aria-label',title);
+  const actions=veilElement('div',buttonClass);
+  for(const button of buttons)button.type='button';
+  actions.append(...buttons);
+  dialog.append(veilElement('h2','',title),...content,actions);
+  layer.append(backdrop,dialog);
+  const close=()=>{
+    if(!layer.isConnected)return;
+    layer.remove();
+    returnFocus?.focus({preventScroll:true});
+  };
+  const cancel=()=>{close();onCancel?.()};
+  backdrop.onclick=cancel;
+  cancelButton.onclick=cancel;
+  dialog.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();cancel();return}
+    if(event.key!=='Tab')return;
+    const targets=[...dialog.querySelectorAll('button:not(:disabled),textarea:not(:disabled)')];
+    const edge=event.shiftKey?targets[0]:targets.at(-1);
+    if(document.activeElement===edge){
+      event.preventDefault();
+      (event.shiftKey?targets.at(-1):targets[0])?.focus();
+    }
+  });
+  document.body.append(layer);
+  initialFocus.focus();
+  return close;
 }

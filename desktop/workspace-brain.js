@@ -151,10 +151,6 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
-  function openBrainModal(title, subtitle, buildContent) {
-    return openWorkspaceModal(title, buildContent, subtitle);
-  }
-
   function renderEmptyState(title, subtitle) {
     const box = el('div', 'empty-pane');
     box.append(el('span', 'empty-pane-mark'), el('strong', '', title), el('small', '', subtitle));
@@ -483,7 +479,7 @@
     previewReportBtn.addEventListener('click', () => {
       if (!lastReportMarkdown) return;
       const markdown = lastReportMarkdown;
-      openBrainModal('记忆增长与变更诊断报告', '本地确定性统计 · 只读快照', body => {
+      openWorkspaceModal('记忆增长与变更诊断报告', '本地确定性统计 · 只读快照', body => {
         const copyInModal = btn('复制全文', 'sm primary');
         copyInModal.addEventListener('click', async () => {
           await copyText(markdown);
@@ -590,7 +586,7 @@
     const healthActions = el('div', 'inline-controls');
     const expandHealthBtn = btn('展开完整巡检', 'sm');
     expandHealthBtn.addEventListener('click', () => {
-      openBrainModal('记忆健康巡检中心', '严格只读核验 · 支持按日期范围检查与报告导出', async body => {
+      openWorkspaceModal('记忆健康巡检中心', '严格只读核验 · 支持按日期范围检查与报告导出', async body => {
         await renderHealthWorkspace(body, req);
       });
     });
@@ -629,7 +625,7 @@
         top.append(el('strong', '', act.title || act.kind_label || '记忆变更'), el('small', '', formatTime(act.time).slice(5, 16)));
         row.append(top, el('small', 'muted', act.meta || act.source || ''));
         row.addEventListener('click', () => {
-          openBrainModal(act.title || '记忆变更详情', `来源：${act.source || '记忆系统'} · 时间：${formatTime(act.time)}`, (body, closeModal) => {
+          openWorkspaceModal(act.title || '记忆变更详情', `来源：${act.source || '记忆系统'} · 时间：${formatTime(act.time)}`, (body, closeModal) => {
             if (act.detail) body.append(el('p', '', act.detail));
             if (act.content) body.append(el('div', 'reader-why', act.content));
             if (Array.isArray(act.diff) && act.diff.length) {
@@ -1257,7 +1253,7 @@
     el, pill, btn, formatTime, renderEmptyState, reqJson, buildLineDiffNode,
   });
   const {renderRecallWorkspace, renderHealthWorkspace} = window.createVeilBrainDiagnostics({
-    el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, openBrainModal, downloadMarkdown,
+    el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, downloadMarkdown,
     setHealthWarning: value => { healthWarnFlag = value; },
   });
 

@@ -433,6 +433,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     await chat.webContents.executeJavaScript('document.querySelector("#mcp-cancel").click()');
   }
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=chat]").click()');
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#composer-footer > #chat-pending-approvals") !== null'), true, 'approval decisions must remain in the composer');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#image-button").disabled'), false);
   assert.equal(await chat.webContents.executeJavaScript('document.body.textContent.includes("Coming Soon")'), false);
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#speech-language")'), null, 'dictation language is detected automatically');
@@ -444,6 +445,11 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript(`Array.from(document.querySelectorAll('.chat-action-item')).find(x=>x.textContent.includes('Memory')).click()`);
   await wait(() => chat.webContents.executeJavaScript('document.querySelector(".message-memory-entry")?.textContent.includes("A fictional shared memory.")'), 'memory card did not load');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector(".message-memory-entry").textContent.includes("fictional-memory")'), false, 'memory ID must not be displayed');
+  assert.equal(await chat.webContents.executeJavaScript(`(() => {
+    const btn = document.querySelector('.message-memory-dialog button');
+    btn.dispatchEvent(new KeyboardEvent('keydown', {key:'Tab', bubbles:true}));
+    return document.activeElement === btn;
+  })()`), true, 'one-action memory dialog must keep keyboard focus until dismissed');
   await chat.webContents.executeJavaScript(`document.querySelector('.message-memory-dialog button').click();document.querySelector('[data-message-id="fictional-history"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));Array.from(document.querySelectorAll('.chat-action-item')).find(x=>x.textContent.includes('Quote')).click()`);
   assert.equal(await chat.webContents.executeJavaScript('!document.querySelector("#quote-bar").hidden && document.querySelector("#quote-text").textContent === "Fictional saved history"'), true, 'quote should show the selected message');
   await chat.webContents.executeJavaScript('document.querySelector("#box").value="fictional quoted draft";document.querySelector("#send").click()');

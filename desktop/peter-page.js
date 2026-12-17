@@ -502,28 +502,13 @@
   window.peterLeaveGuard = function () {
     return new Promise(function (resolve) {
       if (!dirty.size) return resolve('discard');
-      var layer = document.createElement('div');
-      layer.className = 'chat-confirm-layer';
-      var backdrop = document.createElement('button');
-      backdrop.type = 'button';
-      backdrop.className = 'chat-confirm-backdrop';
-      var dialog = document.createElement('section');
-      dialog.className = 'chat-confirm-dialog';
-      dialog.innerHTML = '<h2>还没保存</h2><p>这次改动要保存吗？</p>';
-      var buttons = document.createElement('div');
-      buttons.className = 'tool-row';
-      var cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = '取消';
-      var discard = document.createElement('button'); discard.type = 'button'; discard.textContent = '不保存';
-      var saveBtn = document.createElement('button'); saveBtn.type = 'button'; saveBtn.textContent = '保存';
-      function close(value) { layer.remove(); resolve(value); }
-      cancel.onclick = function () { close('cancel'); };
-      discard.onclick = function () { close('discard'); };
-      saveBtn.onclick = async function () { saveBtn.disabled = true; var ok = await saveAll(); close(ok ? 'discard' : 'cancel'); };
-      buttons.append(cancel, discard, saveBtn);
-      dialog.append(buttons);
-      layer.append(backdrop, dialog);
-      document.body.append(layer);
-      saveBtn.focus();
+      const cancel=veilElement('button','','取消'), discard=veilElement('button','','不保存');
+      const saveBtn=veilElement('button','','保存');
+      const close=openChatDialog({title:'还没保存', content:[veilElement('p','','这次改动要保存吗？')],
+        buttons:[cancel,discard,saveBtn], initialFocus:saveBtn, cancelButton:cancel, buttonClass:'tool-row',
+        dismissLabel:'取消', onCancel:()=>resolve('cancel')});
+      discard.onclick=()=>{close();resolve('discard')};
+      saveBtn.onclick=async()=>{saveBtn.disabled=true;const ok=await saveAll();close();resolve(ok?'discard':'cancel')};
     });
   };
   window.peterLoadPage = load;

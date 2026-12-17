@@ -413,7 +413,9 @@ class StickerLibrary:
 
     def add_links(self, pack_ref, rows):
         """Download each {name, url} into the pack. Returns (added_count, [{name, url, reason}])."""
-        rows = [row for row in rows if isinstance(row, dict)][:40]
+        rows = [row for row in rows if isinstance(row, dict)]
+        if len(rows) > 40:
+            raise StickerError('每次最多下载 40 个表情链接；请分批添加，本次未下载。')
         with self.lock:
             pack = self._pack(self._load(), pack_ref)
         if pack is None:

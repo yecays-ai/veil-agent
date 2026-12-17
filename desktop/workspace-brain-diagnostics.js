@@ -1,7 +1,7 @@
 'use strict';
 // Read-only recall traces and the Brain health workspace.
 window.createVeilBrainDiagnostics = function ({
-  el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, openBrainModal, downloadMarkdown, setHealthWarning,
+  el, pill, btn, formatTime, renderEmptyState, reqJson, copyText, downloadMarkdown, setHealthWarning,
 }) {
   let recallRenderSeq = 0;
 
@@ -158,7 +158,7 @@ window.createVeilBrainDiagnostics = function ({
       });
       previewBtn.addEventListener('click', () => {
         if (!lastTurnReport) return;
-        openBrainModal('单轮召回与注入诊断报告', `${formatTime(item.time)} · ${item.model}`, body => {
+        openWorkspaceModal('单轮召回与注入诊断报告', `${formatTime(item.time)} · ${item.model}`, body => {
           body.append(el('pre', 'report-preview-box', lastTurnReport));
         });
       });
@@ -655,7 +655,7 @@ window.createVeilBrainDiagnostics = function ({
 
       previewHealthBtn.addEventListener('click', () => {
         if (!lastHealthReportText) return;
-        openBrainModal('健康巡检脱敏报告', '严格只读检查摘要', body => {
+        openWorkspaceModal('健康巡检脱敏报告', '严格只读检查摘要', body => {
           body.append(el('pre', 'report-preview-box', lastHealthReportText));
         });
       });

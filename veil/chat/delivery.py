@@ -64,7 +64,7 @@ def saving():
 
 
 def memory_ref_fields(chat):
-    """Ticket 353: the memories a reply was given and how each was chosen, for the recall panel."""
+    """the memories a reply was given and how each was chosen, for the recall panel."""
     refs = list(getattr(chat, 'turn_memory_refs', []) or [])
     kinds = getattr(chat, 'turn_memory_kinds', {}) or {}
     fields = {'memory_refs': refs}
@@ -102,7 +102,7 @@ class MessageDelivery:
                 if match['clear']:
                     self.heart_note = ''
                 elif match['end'] and match['body'].strip():
-                    self.heart_note = match['body'].strip()[:1200]
+                    self.heart_note = match['body'].strip()
                 else:
                     return ''
                 self.heart_note_time = now()
@@ -602,7 +602,7 @@ class MessageDelivery:
             with gate if gate is not None else nullcontext():
                 parts = self._paragraph_bubbles(args)
                 if parts:
-                    # Ticket 355: each paragraph is its own message; "done" belongs to the last one.
+                    # each paragraph is its own message; "done" belongs to the last one.
                     outcome = None
                     for index, part in enumerate(parts):
                         last = index == len(parts) - 1
@@ -629,7 +629,7 @@ class MessageDelivery:
         if 'transfer' in args or 'gift' in args:
             return self._send_virtual_card_message(args, allowed - {'reply_to'}, request_id, tool_call_id)
         if 'sticker' in args and self.sticker_library is not None:
-            # Ticket 222: a sticker is sent as the plain-text marker the chat window draws as a picture.
+            # a sticker is sent as the plain-text marker the chat window draws as a picture.
             if args.get('voice') is True:
                 return 'A sticker cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
             sticker_ref = args['sticker']
@@ -642,7 +642,7 @@ class MessageDelivery:
                         + ' Use the stickers tool to list a pack, and copy "pack/name" exactly.'), '被拒绝', 'send_message'
             from veil.chat import stickers as sticker_module
             if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
-                # Ticket 223: a sticker is always its own bubble. Words or attachments sent with it go next.
+                # a sticker is always its own bubble. Words or attachments sent with it go next.
                 rest = {k: v for k, v in args.items() if k != 'sticker'}
                 rest.setdefault('text', '')
                 if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
@@ -792,7 +792,7 @@ class MessageDelivery:
                 from veil.tools.tool_groups import origin_note
                 note = origin_note(self.last_tool_summaries, self.canonical_tool_name)
                 if note:
-                    event['autonomy_origin'] = note  # ticket 360: shown to the model only
+                    event['autonomy_origin'] = note  # shown to the model only
             output = (self.autonomy_message_output if autonomy else None) or self.output
             if print_receipt:
                 event.update(print_receipt=True, print_proof_id=print_receipt)
@@ -872,12 +872,14 @@ class MessageDelivery:
             return str(exc), '出错', 'reply_later'
         rows = [x for x in saved.get('pending', []) if isinstance(x, dict)]
         pending = [x for x in rows if x.get('state') == 'pending']
-        if len(pending) >= int((self.cfg.tools or {}).get('reply_later_max_pending', 3)):
-            return 'At most 3 reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
+        max_pending = int((self.cfg.tools or {}).get('reply_later_max_pending', 3))
+        if len(pending) >= max_pending:
+            return f'At most {max_pending} reply_later reminders may be pending at once.', '被拒绝', 'reply_later'
         batch = self.reply_later_batch or uuid.uuid4().hex
         deferrals = sum(1 for x in rows if x.get('batch_id') == batch)
-        if deferrals >= int((self.cfg.tools or {}).get('reply_later_max_deferrals', 2)):
-            return 'The same message batch may be postponed at most 2 times.', '被拒绝', 'reply_later'
+        max_deferrals = int((self.cfg.tools or {}).get('reply_later_max_deferrals', 2))
+        if deferrals >= max_deferrals:
+            return f'The same message batch may be postponed at most {max_deferrals} times.', '被拒绝', 'reply_later'
         rows.append({'id': uuid.uuid4().hex, 'batch_id': batch, 'due': due.isoformat(),
                      'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending'})
         self.store.replace(path, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
@@ -887,7 +889,7 @@ class MessageDelivery:
         return f'Reminder saved for {due.isoformat()}.', '成功', 'reply_later'
 
     def stay_silent(self):
-        # Ticket 142: an explicit way to leave Lan on read; the program ends the turn showing nothing.
+        # an explicit way to leave Lan on read; the program ends the turn showing nothing.
         if self.autonomy_mode:
             if self.reply_later_batch:
                 return 'No reply sent. You can continue your autonomous activity.', '成功', 'stay_silent'

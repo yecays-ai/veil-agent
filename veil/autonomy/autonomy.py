@@ -23,7 +23,6 @@ from veil.core.facts import (
 
 
 MAX_CONTEXT_BYTES = 32 * 1024
-MAX_CHAT_CONTEXT_BYTES = 1500
 WAKE_PREVIOUS_TOOL_LIMIT = 10   # last activity's tool list in the next wake prompt; a 60-tool wake must not crowd it out
 MAX_ALARM_DAYS = 7
 MAX_ALARM_REASON_CHARS = 300
@@ -37,7 +36,7 @@ MAX_RHYTHM_MINUTES = 72 * 60
 MIN_CUSTOM_INTERVAL = 30
 MAX_CUSTOM_INTERVAL = 360
 MIN_NATURAL_GAP = 20
-# Ticket 389: a wake spans more than the last one or two records. The block reports program facts only
+# a wake spans more than the last one or two records. The block reports program facts only
 # (saved files, wake results, recorded next steps, unconfirmed actions); it never tells Peter to continue.
 THREAD_WAKES = 6
 THREAD_LIMIT = 3
@@ -45,31 +44,11 @@ READ_WAKES = 4
 READ_LIMIT = 4
 
 
-def recent_activity_context(store, cfg):
-    """Return the compact, program-recorded last completed activity for model context."""
-    rows = store.read(f'{cfg.id}/autonomy.jsonl')
-    if not rows:
-        return None, None
-    summary = _activity_summary(rows[-1])
-    started_at = rows[-1]['started_at']
-    encoded = json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
-    if len(encoded.encode('utf-8')) > MAX_CHAT_CONTEXT_BYTES:
-        # Never fail the chat over a long record: keep the first actions, then drop them.
-        for keep in (2, 0):
-            summary['tool_actions'] = summary['tool_actions'][:keep]
-            encoded = json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
-            if len(encoded.encode('utf-8')) <= MAX_CHAT_CONTEXT_BYTES:
-                break
-    context = prompts.fill(prompts.text('autonomy.previous.card'),
-                           {'started_at': summary['started_at'], 'name': cfg.name, 'record': encoded})
-    return started_at, context
-
-
 LAB_LIST_LIMIT = 12
 LAB_PREVIEW_BYTES = 600
 LAB_PREVIEW_HEAD_BYTES = 300
 EARLIER_ACTIVITY_COUNT = 2
-# Ticket 215: a saved long task nobody has touched for this long is not placed in the wake context
+# a saved long task nobody has touched for this long is not placed in the wake context
 # (it stays saved; long_task_status still shows it).
 STALE_TASK_DAYS = 3
 
@@ -324,7 +303,7 @@ class AutonomyController:
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 raise UserError('自主活动记录不完整，已停止；请保留 data 文件夹。') from exc
 
-    # Ticket 139: Peter's own wake controls. Alarms he sets are exact; his natural rhythm is
+    # Peter's own wake controls. Alarms he sets are exact; his natural rhythm is
     # a hazard that builds after each wake (idea from Kli Space's Wake Veil, written fresh here).
     # Lan's limits (pause, quiet hours, daily runs, budget) stay above both.
 
@@ -831,7 +810,7 @@ class AutonomyController:
             return False
 
     def _lab_context(self):
-        # Ticket 152: a short look at the newest piece plus a list of the rest; Peter reads any
+        # a short look at the newest piece plus a list of the rest; Peter reads any
         # file in full himself when he wants to continue it.
         files = getattr(self.chat.tools, 'files', self.chat.tools)
         lab = getattr(files, 'lab', None)
@@ -965,7 +944,7 @@ class AutonomyController:
         thought_text = thoughts.wake_text() if thoughts is not None else ''
         life_text = ''
         try:
-            # Ticket 352 / phase 2B: same compact life-record lines as ordinary chat.
+            # same compact life-record lines as ordinary chat.
             from veil.life.life_state import state_brief
             life_text = state_brief(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
                                     moods=self.chat.life_records.moods(), reference=stamp.isoformat(), cfg=self.chat.cfg)
@@ -1150,7 +1129,7 @@ class AutonomyController:
                 record['cost_cny'] = str(cost)
                 if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
-                # Ticket 152: which model actually served this wake, for later comparison.
+                # which model actually served this wake, for later comparison.
                 actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
             finally:
