@@ -390,5 +390,3 @@ def memory_changes(db, start, end):
         conn.close()
 
     return (changes, maintenance_logs)
-
-
