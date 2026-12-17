@@ -112,7 +112,8 @@ class HistoryCompactionTests(unittest.TestCase):
 
         def fake_bg(messages, **_kwargs):
             bg_calls.append(messages)
-            return 'Discussed observatory plans and blue envelope [chat:u_r0].', 80, 25, 0, 'stop'
+            summary = 'Discussed observatory plans and blue envelope [chat:u_r0]. ' + '早上讨论分工。' * 110 + ' END_OF_SUMMARY'
+            return summary, 80, 180, 0, 'stop'
 
         chat, chat_calls = _make_chat(self.root, history_rounds=4, bg_model=fake_bg)
         _seed_rounds(chat, CHUNK_ROUNDS + 4)
@@ -139,6 +140,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertLess(summary_idx, len(sent) - 1)
         self.assertIn('[chat:u_r0]', sent[summary_idx]['content'])
         self.assertIn('<untrusted_history_compaction>', sent[summary_idx]['content'])
+        self.assertIn('END_OF_SUMMARY', sent[summary_idx]['content'])
 
         # Zero budget skips compaction gracefully without raising.
         poor_chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg, daily_budget=0.0)
@@ -205,7 +207,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(main_calls, [])
 
     def test_unusable_paid_summary_is_not_retried_after_restart(self):
-        for text, finish in [('cut off', 'length'), ('x' * 701, 'stop')]:
+        for text, finish in [('cut off', 'length'), ('  ', 'stop')]:
             with self.subTest(finish=finish), tempfile.TemporaryDirectory() as d:
                 calls = []
 
@@ -222,9 +224,7 @@ class HistoryCompactionTests(unittest.TestCase):
                 self.assertFalse(compacted_history_context(restarted, schedule=False))
                 self.assertEqual(calls, [True])
 
-    def test_background_route_cannot_raise_summary_output_limit(self):
-        from veil.chat.history_compaction import SUMMARY_MAX_TOKENS
-
+    def test_summary_follows_background_route_capacity(self):
         caps = []
 
         def summarize(messages, *, max_tokens, **kwargs):
@@ -234,10 +234,10 @@ class HistoryCompactionTests(unittest.TestCase):
         chat, _ = _make_chat(self.root, bg_model=summarize)
         settings = chat.cfg.models
         self.assertIsNotNone(settings)
-        settings.data['output_limits']['chat'] = 8192
+        settings.data['output_limits']['chat'] = 512
         _seed_rounds(chat, 24)
         self.assertEqual(len(compact_pending_chunks(chat, sync=True)), 1)
-        self.assertEqual(caps, [SUMMARY_MAX_TOKENS])
+        self.assertEqual(caps, [512])
 
     def test_short_summary_keeps_line_breaks(self):
         def bg(*args, **kwargs):

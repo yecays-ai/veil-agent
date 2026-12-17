@@ -17,8 +17,6 @@ CHUNK_LOG = 'chat-chunks.jsonl'
 CHUNK_ROUNDS = 20
 MAX_ACTIVE_CHUNKS = 5
 MAX_CHUNK_INPUT_CHARS = 12000
-MAX_SUMMARY_CHARS = 700
-SUMMARY_MAX_TOKENS = 280
 RETRY_AFTER_SECONDS = 60
 _CHAT_REF = re.compile(r'\[chat:([^\]\s]+)\]')
 
@@ -130,7 +128,7 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         'created_at': now(),
     }
     try:
-        cfg = request_config(chat.cfg, 'background', SUMMARY_MAX_TOKENS, ceiling=True)
+        cfg = request_config(chat.cfg, 'background', chat.cfg.max_output_tokens)
         reply, _, _, _, finish, *_ = chat.budget.request_model(
             cfg, background, messages, category='history_compaction', accounting='history-compaction',
             role='background', detail=True)
@@ -144,7 +142,7 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
         summary = '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
         summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary).strip()
-        if not summary or len(summary) > MAX_SUMMARY_CHARS or finish == 'length':
+        if not summary or finish == 'length':
             summary = ''
             record['skipped'] = 'unusable-summary'
     # A paid attempt that didn't produce a usable summary is terminal for this source revision.
