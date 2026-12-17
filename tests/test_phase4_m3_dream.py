@@ -732,7 +732,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertFalse(memory.is_archived(mid))
 
             # Ordinary chat automatic recall does NOT surface the finished event.
-            memory.opening = f'[bucket_id:{mid}]\nOn Nov 20 we fixed the old router DNS issue completely.'
+            memory.opening = [{'id': mid, 'title': '', 'body': 'On Nov 20 we fixed the old router DNS issue completely.'}]
             recalled = memory.context('router DNS')
             self.assertFalse(any(mid in blk['content'] for blk in recalled), recalled)
 

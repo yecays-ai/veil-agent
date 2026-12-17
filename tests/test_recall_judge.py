@@ -379,11 +379,11 @@ class RecallJudgeTests(unittest.TestCase):
 
     def test_judged_opening_keeps_pins_without_reintroducing_unrelated_memories(self):
         memory = self.memory(model=FakeJudgeModel(pick=[]))
-        memory.opening = '[bucket_id:junk]\nUnrelated weather talk'
+        memory.opening = [{'id': 'junk', 'title': '', 'body': 'Unrelated weather talk'}]
         memory.context('hi')
         self.assertNotIn('junk', memory.last_context_refs)
         self.assertEqual('empty', memory.last_recall_debug['judge']['status'])
-        memory.opening = '[bucket_id:junk] 核心准则\nA user pin'
+        memory.opening = [{'id': 'junk', 'title': '核心准则', 'body': 'A user pin'}]
         memory.context('hi')
         self.assertIn('junk', memory.last_context_refs)
 

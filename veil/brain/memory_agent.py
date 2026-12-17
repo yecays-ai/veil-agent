@@ -160,7 +160,7 @@ class Memory(RecallDelivery):
         self.native_hidden = self._brain_read(lambda reader: reader.hidden_lifecycle_ids(), default=set())
         self.judge = None   # ticket 382: attached by the running app only (attach_recall_judge)
         try:
-            self.opening = self.call('breath', {})
+            self.opening = self.brain_authority.opening_rows()
         except Exception as exc:
             raise UserError('开场记忆读取失败，请保留记忆库后重开。') from exc
         self._retire_legacy_shadow()
@@ -945,11 +945,7 @@ class Memory(RecallDelivery):
             prefetched = judge.prefetch(query)
             prefetched_timeout = float(judge.settings['timeout_seconds']) + 1.0
         association_enabled = recall_cfg.get('association_enabled') and prefetched is not None
-        try:
-            breath_blocks = list(blocks(self.opening))
-        except Exception as exc:
-            self.retrieval_failure('association_pool', exc)
-            breath_blocks = []
+        breath_blocks = [(row['id'], format_hit(row)) for row in self.opening]
         try:
             candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
             asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
@@ -1312,9 +1308,9 @@ class Memory(RecallDelivery):
 
     def refresh_opening(self):
         """Fetch a fresh opening for a new conversation, without reusing the prior one on failure."""
-        self.opening = ''
+        self.opening = []
         try:
-            self.opening = self.call('breath', {})
+            self.opening = self.brain_authority.opening_rows()
         except Exception as exc:
             self.retrieval_failure('opening', exc)
 

@@ -102,6 +102,32 @@ class BrainOnlyTests(unittest.TestCase):
         self.assertIn('pinned: false', raw)
         self.assertIn('importance: 3', raw)
 
+    def test_structured_opening_preserves_public_bytes_and_pinned_order_without_reparsing(self):
+        from veil.brain.storage import brain_read
+
+        low = self.memory.created_id(self.memory.call('hold', {
+            'title': 'Plain', 'content': 'plain body', 'importance': 2}))
+        pin = self.memory.created_id(self.memory.call('hold', {
+            'title': 'Pinned', 'content': 'full pin [bucket_id:literal] inside the body', 'pinned': True}))
+        hidden = self.memory.created_id(self.memory.call('hold', {
+            'title': 'Pending', 'content': 'private story', 'pinned': True}))
+        NativeMemoryTools(self.memory)._save_delete_request({
+            'request_id': 'fixture-delete', 'memory_id': hidden, 'status': 'pending'})
+        read = brain_read.connect_readonly
+        with patch.object(brain_read, 'connect_readonly', wraps=read) as reads:
+            self.memory.refresh_opening()
+            self.assertEqual(reads.call_count, 1)
+            self.assertEqual([row['id'] for row in self.memory.opening], [pin, low])
+        text = self.memory.call('breath', {})
+        self.assertEqual(text, f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'
+                               f'\n\n[bucket_id:{low}] Plain\nplain body')
+        with patch('veil.brain.memory_agent.blocks', side_effect=AssertionError('unexpected parse')), \
+                patch.object(self.memory, 'search_candidates', return_value=[]):
+            messages = self.memory.context('hello')
+        self.assertIn('full pin [bucket_id:literal] inside the body', str(messages))
+        self.assertNotIn(hidden, str(messages))
+        self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
+
     def test_context_uses_two_brain_snapshots_and_skips_optional_columns(self):
         from veil.brain.storage import brain_read
         first = self.memory.created_id(self.memory.call('hold', {'content': 'lantern trail', 'title': 'Lantern'}))
