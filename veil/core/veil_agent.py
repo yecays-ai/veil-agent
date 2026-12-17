@@ -53,11 +53,11 @@ from veil.chat.chat_search import (
 from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
-from veil.core.model_settings import SettingsError, connection_pool, output_capacity, read_request_key
+from veil.core.model_settings import SettingsError
+from veil.core.model_client import make_model
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.tools.subagents import SUBAGENT_TOOL
 from veil.core.budget import ActivityState, Budget
-from veil.core.facts import parse_cache_usage
 from veil.core.character_config import (
     Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
     toml_provider,
@@ -232,17 +232,6 @@ def history_keep(total, limit):
         return min(total, limit)
     return limit - chunk + 1 + (total - limit - 1) % chunk
 
-
-
-def collapse_latest_photo(messages, cfg=None):
-    """Replace the newest real photo with its durable text placeholder."""
-    for message in reversed(messages):
-        content = message.get('content') if isinstance(message, dict) else None
-        if message.get('role') == 'user' and isinstance(content, list):
-            text = next((part.get('text') for part in content
-                         if isinstance(part, dict) and part.get('type') == 'text'), '')
-            message['content'] = identity_text('[{user_name} sent a photo]', cfg) + (('\n' + text) if text else '')
-            return
 
 
 def _repair_tool_arguments(raw):
@@ -1669,6 +1658,9 @@ class Chat(MessageDelivery):
                 '被拒绝', model_name)
         call = SimpleNamespace(id=getattr(call, 'id', None), function=SimpleNamespace(
             name=canonical_name, arguments=call.function.arguments))
+        def json_arguments():
+            return json.loads(call.function.arguments or '{}')
+
         activity_detail = None
         failure_detail = None
         try:
@@ -1688,7 +1680,7 @@ class Chat(MessageDelivery):
             elif call.function.name == 'message_interact':
                 result, state, summary = execute_message_interact(self, call.function.arguments)
             elif call.function.name == 'recall_message':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 message_id = args.get('message_id') if isinstance(args, dict) else None
                 if not isinstance(message_id, str):
                     result, state = 'This recall request is not available.', '被拒绝'
@@ -1706,12 +1698,12 @@ class Chat(MessageDelivery):
                 result, state, summary = connection_tool(self, call.function, autonomy)
             elif call.function.name == 'model_routing':
                 ctx = getattr(self.model_router.turn, 'tool_request', {})
-                result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'))
+                result, state, summary = self.model_router.invoke_tool(self, json_arguments(), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'))
             elif call.function.name == 'capability_history':
                 result = self.capability_history_record or 'No capability changes are recorded yet.'
                 state, summary = '成功', 'capability_history'
             elif call.function.name == 'screen_pop':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 files = getattr(self.tools, 'files', self.tools) if self.tools else None
                 invoke_screen_pop = getattr(files, 'invoke_screen_pop', None)
                 if not isinstance(args, dict) or not callable(invoke_screen_pop):
@@ -1729,13 +1721,13 @@ class Chat(MessageDelivery):
                 result, state, summary = approval_requests.read_activity(self, self.tool_arguments(call.function.arguments))
             elif call.function.name == 'search_chat_history':
                 from veil.chat.chat_search import execute_chat_search
-                result, state = execute_chat_search(self, json.loads(call.function.arguments or '{}'),
+                result, state = execute_chat_search(self, json_arguments(),
                                                     wrap_untrusted_tool_data)
                 summary = 'search_chat_history'
             elif call.function.name == 'stickers':
                 from veil.chat import stickers
                 try:
-                    sticker_args = json.loads(call.function.arguments or '{}')
+                    sticker_args = json_arguments()
                 except ValueError:
                     sticker_args = None
                 send_name = getattr(offered, 'aliases', self.active_tool_aliases).get('send_message', 'send_message')
@@ -1745,9 +1737,9 @@ class Chat(MessageDelivery):
                     author=self.cfg.id)
                 summary = 'stickers'
             elif call.function.name == 'life_record':
-                result, state, summary = self.life_records.invoke(json.loads(call.function.arguments or '{}'))
+                result, state, summary = self.life_records.invoke(json_arguments())
             elif call.function.name == 'set_next_wake':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 if not isinstance(args, dict):
                     result, state, summary = 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', 'set_next_wake'
                 elif self.autonomy_controller is None:
@@ -1755,22 +1747,22 @@ class Chat(MessageDelivery):
                 else:
                     result, state, summary = self.autonomy_controller.set_next_wake(args)
             elif call.function.name == 'request_approval':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 result, state, summary = self._request_approval(args)
             elif call.function.name == 'thought':
-                result, state, summary = self.thoughts.invoke(json.loads(call.function.arguments or '{}'))
+                result, state, summary = self.thoughts.invoke(json_arguments())
             elif call.function.name == 'set_wake_rhythm':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 if self.autonomy_controller is None:
                     result, state, summary = 'Wake rhythm is unavailable in this session.', '被拒绝', 'set_wake_rhythm'
                 else:
                     result, state, summary = self.autonomy_controller.set_wake_rhythm(args)
             elif call.function.name == 'subagent':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 result, state, summary = self._invoke_subagent_tool(args, autonomy)
             else:
                 # some models send empty or null arguments for tools without parameters.
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 if args is None:
                     args = {}
                 if not isinstance(args, dict):
@@ -1971,125 +1963,6 @@ class Chat(MessageDelivery):
 
 
 # relay models (e.g. Gemini through a relay) can take over a minute for one step.
-MODEL_TIMEOUT_SECONDS = 180
-
-
-def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
-    """Return (clients, call). Without `provider` every call uses cfg.provider as it is at that moment,
-    so a model Lan switches to on the settings page answers from the next request (ticket 134)."""
-    from httpx import ConnectError, ConnectTimeout
-    from openai import APIConnectionError, OpenAI
-    clients = {}
-    lock = threading.Lock()
-
-    def current():
-        return provider if provider is not None else cfg.provider
-
-    def client_for(p):
-        if p.get('missing'):
-            raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
-        key = read_request_key(Path(root), getattr(cfg, 'models', None), p)
-        if not key:
-            raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
-        with lock:
-            cache_key = (p['base_url'], key)
-            if cache_key not in clients:
-                clients[cache_key] = OpenAI(api_key=key, base_url=p['base_url'], max_retries=0,
-                                              timeout=timeout, http_client=connection_pool(timeout))
-            return clients[cache_key]
-
-    def call(messages, **options):
-        models = getattr(cfg, 'models', None)
-        if models is None:
-            return _call(messages, **options)
-        with models.env_lock, models.lock:
-            if models.blocked:
-                raise RequestNotSent('模型设置保存未完成，请重启恢复。')
-            return _call(messages, **options)
-
-    def _call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
-              tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
-        # `_provider` is a snapshot taken before an abandonable request starts, so a model Lan switches
-        # to after pressing stop is never read by the abandoned request.
-        p = dict(_provider if _provider is not None else current())
-        if p.get('missing'):
-            raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
-        client = client_for(p)
-        if request_timeout is not None:
-            client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
-        role = _purpose or purpose or ('background' if provider is not None else 'peter')
-        models = getattr(cfg, 'models', None)
-        options = p.get('_request_options')
-        if options is None:
-            options = models.data['request_options'].get(role, {}) if models is not None else {}
-        extra = {}
-        for field in ('temperature', 'top_p', 'reasoning_effort'):
-            if field in options:
-                extra[field] = options[field]
-        if options.get('extra_body'):
-            extra['extra_body'] = dict(options['extra_body'])
-        if options.get('extra_headers'):
-            extra['extra_headers'] = dict(options['extra_headers'])
-        if (thinking or p.get('thinking')) == 'disabled':
-            extra.pop('reasoning_effort', None)
-            if p.get('thinking') or 'thinking' in extra.get('extra_body', {}):
-                extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
-        if json_output:
-            extra['response_format'] = {'type': 'json_object'}
-        requested_tokens = max_tokens or cfg.max_output_tokens
-        cap, _ = output_capacity(p, {'request_options': {role: options}}, role, tools is not None)
-        requested_tokens = min(requested_tokens, cap) if cap else requested_tokens
-        request = {'model': p['model'], 'messages': messages, 'stream': False, **extra}
-        if 'max_completion_tokens' in request.get('extra_body', {}):
-            request['extra_body']['max_completion_tokens'] = requested_tokens
-        else:
-            request['max_tokens'] = requested_tokens
-        if tools is not None:
-            request['tools'] = tools
-        try:
-            response = client.chat.completions.create(**request)
-        except APIConnectionError as exc:
-            if isinstance(exc.__cause__, (ConnectError, ConnectTimeout)):
-                raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
-            raise
-        usage = response.usage
-        prompt = getattr(usage, 'prompt_tokens', None)
-        completion = getattr(usage, 'completion_tokens', None)
-        # Native Anthropic counters exclude read/write cache tokens from input_tokens.
-        if prompt is None and type(getattr(usage, 'input_tokens', None)) is int:
-            prompt = usage.input_tokens + (getattr(usage, 'cache_read_input_tokens', 0) or 0)
-            prompt += getattr(usage, 'cache_creation_input_tokens', 0) or 0
-            completion = getattr(usage, 'output_tokens', completion)
-        cached = parse_cache_usage(usage, prompt, response)
-        choice = response.choices[0]
-        result = (choice.message if tools is not None or message_output else choice.message.content,
-                  prompt, completion, cached)
-        return result + (choice.finish_reason,) if detail else result
-
-    call.raw, call.provider_client = _call, client_for  # lock-free; the recall warm-up opens the connection with it
-    return ModelClients(clients, lock), call
-
-
-class ModelClients:
-    """Closes every OpenAI client made for the models used during this run."""
-
-    def __init__(self, clients, lock):
-        self.clients, self.lock = clients, lock
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        with self.lock:
-            for client in self.clients.values():
-                client.close()
-            self.clients.clear()
-        return False
-
-    def close(self):
-        self.__exit__(None, None, None)
-
-
 def background_cfg(cfg):
     """Resolve the configured background route and its output limit."""
     background = getattr(cfg, 'background_provider', None)

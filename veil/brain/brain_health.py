@@ -60,7 +60,6 @@ def runtime_identity():
 
 
 # Sanitized report sample limits; totals are always counted separately and never implied by a sample.
-PERIOD_EVIDENCE_LIMIT = 30
 # Ticket 456 review: the daily-night slot follows the same 01:00-06:00 window the repository
 # already uses for autonomy quiet hours, unless the role configures its own.
 DEFAULT_NIGHT_WINDOW = ((1, 0), (6, 0))

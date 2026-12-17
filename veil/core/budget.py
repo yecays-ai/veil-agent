@@ -331,51 +331,30 @@ class Budget:
     @synchronized
     def category_totals(self, character=None, stamp=None, category='autonomy'):
         stamp = stamp or self.clock()
+        run = self._read_cost_totals()
+        return self._category_from_totals(run, character, stamp, category)
+
+    def _read_cost_totals(self):
         try:
             state, extra = self.store.incremental_state('costs.jsonl')
-            self._running.update(state, extra)
-            run = self._running
-            if category in run.bad_ids.values():
-                raise ValueError('invalid autonomy character')
-            date = stamp[:10]
-            day = sum((v for (c, who, d), v in run.cat_day.items()
-                       if c == category and d == date and (character is None or who == character)), Decimal(0))
-            pending = sum((v for (c, who), v in run.cat_pending.items()
-                           if c == category and (character is None or who == character)), Decimal(0))
-            return day, pending
-        except ledger_recovery.UnaggregatedLedger:
-            return self._category_totals_full(character, stamp, category)
+            if extra:
+                run = ledger_recovery.LedgerTotals()
+                run.update({'rows': state['rows'] + extra, 'gen': object()})
+                return run
+            self._running.update(state)
+            return self._running
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
             raise UserError(self._LEDGER_UNREADABLE) from exc
 
-    def _category_totals_full(self, character, stamp, category):
-        reservations, settlements = {}, {}
-        try:
-            for event in self.store.read_incremental('costs.jsonl'):
-                if event['type'] == 'reserve':
-                    reservations[event['id']] = event
-                elif event['type'] == 'settle':
-                    settlements[event['id']] = event
-            day = pending = Decimal(0)
-            for key, event in reservations.items():
-                if category not in (event.get('category'), event.get('module_category')):
-                    continue
-                active_character = event.get('character')
-                if not isinstance(active_character, str) or not active_character:
-                    raise ValueError('invalid autonomy character')
-                if character is not None and active_character != character:
-                    continue
-                settled = settlements.get(key)
-                amount = Decimal((settled or event)['amount'])
-                if not amount.is_finite() or amount < 0:
-                    raise ValueError('invalid amount')
-                if settled is None:
-                    pending += amount
-                elif event['period'][:10] == stamp[:10]:
-                    day += amount
-            return day, pending
-        except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
-            raise UserError(self._LEDGER_UNREADABLE) from exc
+    def _category_from_totals(self, run, character, stamp, category):
+        if category in run.bad_ids.values():
+            raise UserError(self._LEDGER_UNREADABLE)
+        date = stamp[:10]
+        day = sum((v for (c, who, d), v in run.cat_day.items()
+                   if c == category and d == date and (character is None or who == character)), Decimal(0))
+        pending = sum((v for (c, who), v in run.cat_pending.items()
+                       if c == category and (character is None or who == character)), Decimal(0))
+        return day, pending
 
     def _reserve_category(self):
         character = getattr(self.local, 'autonomy', None)
@@ -428,26 +407,14 @@ class Budget:
     @synchronized
     def totals(self, stamp=None):
         stamp = stamp or self.clock()
-        try:
-            state, extra = self.store.incremental_state('costs.jsonl')
-            self._running.update(state, extra)
-            run = self._running
-            return (run.day.get(stamp[:10], Decimal(0)), run.month.get(stamp[:7], Decimal(0)), run.pending)
-        except ledger_recovery.UnaggregatedLedger:
-            return self._totals_full(stamp)
-        except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
-            raise UserError(self._LEDGER_UNREADABLE) from exc
+        return self._period_totals(self._read_cost_totals(), stamp)
+
+    @staticmethod
+    def _period_totals(run, stamp):
+        return run.day.get(stamp[:10], Decimal(0)), run.month.get(stamp[:7], Decimal(0)), run.pending
 
     _LEDGER_UNREADABLE = ('花费账本无法核对，已停止；请保留 data 文件夹，关闭 VEIL 后运行 '
                           '.venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。')
-
-    def _totals_full(self, stamp):
-        try:
-            run = ledger_recovery.LedgerTotals()
-            run.update({'rows': self.store.read_incremental('costs.jsonl'), 'gen': object()}, [])
-            return (run.day.get(stamp[:10], Decimal(0)), run.month.get(stamp[:7], Decimal(0)), run.pending)
-        except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
-            raise UserError(self._LEDGER_UNREADABLE) from exc
 
     def input_tokens(self, cfg, messages, tools=None):
         return estimate_request_tokens(messages, tools=tools,
@@ -905,17 +872,20 @@ class Budget:
             result += f'；另有 {unknown} 次请求未报告缓存用量、无效或无法核实'
         return result + '。不含无缓存计量的向量与语音请求。'
 
+    @synchronized
     def display(self, stamp=None, character=None):
-        day, month, pending = self.totals(stamp)
-        chat, _ = self.category_totals(None, stamp, 'chat')
-        autonomy, _ = self.category_totals(character, stamp)
-        glance, _ = self.category_totals(character, stamp, 'glance')
-        short_term, _ = self.category_totals(character, stamp, 'short_term_notes')
-        delegate, _ = self.category_totals(character, stamp, 'delegate')
-        all_experience, _ = self.category_totals(None, stamp, 'experience_memory')
-        all_judge, _ = self.category_totals(None, stamp, 'recall_judge')
-        all_calendar, _ = self.category_totals(None, stamp, 'calendar_agreements')
-        all_consolidation, _ = self.category_totals(None, stamp, 'cognitive_consolidation')
+        stamp = stamp or self.clock()
+        run = self._read_cost_totals()
+        day, month, pending = self._period_totals(run, stamp)
+        chat, _ = self._category_from_totals(run, None, stamp, 'chat')
+        autonomy, _ = self._category_from_totals(run, character, stamp, 'autonomy')
+        glance, _ = self._category_from_totals(run, character, stamp, 'glance')
+        short_term, _ = self._category_from_totals(run, character, stamp, 'short_term_notes')
+        delegate, _ = self._category_from_totals(run, character, stamp, 'delegate')
+        all_experience, _ = self._category_from_totals(run, None, stamp, 'experience_memory')
+        all_judge, _ = self._category_from_totals(run, None, stamp, 'recall_judge')
+        all_calendar, _ = self._category_from_totals(run, None, stamp, 'calendar_agreements')
+        all_consolidation, _ = self._category_from_totals(run, None, stamp, 'cognitive_consolidation')
         warning = ('【费用账本有待核实的记录，已暂停所有付费请求；见 python -m veil.system.data_repair ledger-status】'
                    if ledger_recovery.is_unverified(self.store.root) else '')
         return (warning + f'今天 ¥{day:.6f} / {self.daily_limit()}；本月 ¥{month:.6f} / {self.monthly_limit()}；'
@@ -956,8 +926,13 @@ class Budget:
             for key, event in reservations.items():
                 if event['period'][:10] != stamp[:10] or key not in settlements:
                     continue
-                amount, count = totals.get(event.get('model', '?'), (Decimal(0), 0))
-                totals[event.get('model', '?')] = (amount + Decimal(settlements[key]['amount']), count + 1)
+                settled = settlements[key]
+                accounting = settled.get('accounting') or event.get('accounting')
+                if accounting in NOT_SENT_ACCOUNTINGS or event.get('accounting') == 'bubble-translation':
+                    continue
+                model = event.get('model', '?')
+                amount, count = totals.get(model, (Decimal(0), 0))
+                totals[model] = amount + Decimal(settled['amount']), count + 1
         except (KeyError, ValueError, TypeError, ArithmeticError) as exc:
             raise UserError('花费账本无法核对，已停止；请保留 data 文件夹，关闭 VEIL 后运行 .venv\\Scripts\\python.exe -m veil.system.data_repair diagnose --file data\\costs.jsonl 查看。') from exc
         if not totals:

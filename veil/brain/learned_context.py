@@ -60,7 +60,6 @@ EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted
 # can read, reopen or delete them, but only active/uncertain reach the model and count toward budget.
 ONGOING_STATUSES = ('active', 'uncertain', 'completed')
 ONGOING_LEGACY = {'archived': 'completed'}
-DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())
 VERSION = 1
 
 # Persisted receipts for one write. Identity is the tool call (or an explicit idempotency_key),

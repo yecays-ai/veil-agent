@@ -1117,7 +1117,7 @@ class CognitiveConsolidator:
                 if section == 'relationship':
                     rel_state = detail.get('item') or {}
                     entry['item_id'] = rel_state.get('id', '')
-                    eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
+                    eff = rel_state.get('status', 'uncertain')
                     if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
                         entry['effective_status'] = 'effective_confirmed'
                     else:

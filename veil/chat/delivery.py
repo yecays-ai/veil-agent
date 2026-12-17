@@ -1,5 +1,5 @@
 """Publish messages and cards, and own the tools that defer or skip a reply."""
-from veil.core.character_config import identity_fields, semantic_role, user_name
+from veil.core.character_config import identity_fields, semantic_role
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import json
@@ -9,7 +9,7 @@ from threading import current_thread, main_thread
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now
+from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now, user_name
 
 
 def read_receipts(chat):
@@ -478,8 +478,8 @@ class MessageDelivery:
             first = self._deliver_message({}, request_id, tool_call_id, None, card=card)
             if first[1] not in ('成功', '已存在', '已暂缓'):
                 return first
-            return self.send_message(rest, request_id,
-                                     f'{tool_call_id}:text' if tool_call_id else tool_call_id)
+            return self._send_plain_bubbles(
+                rest, allowed, None, request_id, f'{tool_call_id}:text' if tool_call_id else tool_call_id)
         if rest:
             if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
                 return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
@@ -596,23 +596,6 @@ class MessageDelivery:
             args = None
         if isinstance(args, dict) and isinstance(args.get('text'), str):
             args['text'] = self.separate_heart(args['text'])
-        if split:
-            # A wake's paragraphs share one composing window, not one per bubble.
-            gate = self.autonomy_message_lock if self.autonomy_mode else None
-            with gate if gate is not None else nullcontext():
-                parts = self._paragraph_bubbles(args)
-                if parts:
-                    # each paragraph is its own message; "done" belongs to the last one.
-                    outcome = None
-                    for index, part in enumerate(parts):
-                        last = index == len(parts) - 1
-                        piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                        outcome = self.send_message(piece, request_id,
-                                                    f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
-                                                    split=False)
-                        if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
-                            break
-                    return outcome
         allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
         allowed.add('reply_to')
         if callable(self.attachment_reader) and callable(self.attachment_saver):
@@ -654,14 +637,41 @@ class MessageDelivery:
                                                        or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
                         or ('done' in rest and type(rest['done']) is not bool)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-                first = self.send_message({'sticker': sticker_ref}, request_id,
-                                          tool_call_id)
+                marker = sticker_module.marker(found['pack'], found['name'])
+                first = self._deliver_message({'text': marker}, request_id, tool_call_id, None)
                 if first[1] not in ('成功', '已存在', '已暂缓'):
                     return first
-                return self.send_message(rest, request_id,
-                                         f'{tool_call_id}:text' if tool_call_id else tool_call_id)
+                if 'reply_to' in rest:
+                    quote = self.quote_target(rest['reply_to'])
+                    if quote is None:
+                        return 'That user message is no longer available to quote; nothing was sent.', '被拒绝', 'send_message'
+                return self._send_plain_bubbles(
+                    rest, allowed, quote, request_id, f'{tool_call_id}:text' if tool_call_id else tool_call_id)
             args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
             del args['sticker']
+        return self._send_plain_bubbles(args, allowed, quote, request_id, tool_call_id, split=split)
+
+    def _send_plain_bubbles(self, args, allowed, quote, request_id, tool_call_id, *, split=True):
+        if split:
+            # A wake's paragraphs share one composing window, not one per bubble.
+            gate = self.autonomy_message_lock if self.autonomy_mode else None
+            with gate if gate is not None else nullcontext():
+                parts = self._paragraph_bubbles(args)
+                if parts:
+                    # each paragraph is its own message; "done" belongs to the last one.
+                    outcome = None
+                    for index, part in enumerate(parts):
+                        last = index == len(parts) - 1
+                        piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
+                        outcome = self._send_plain_message(
+                            piece, allowed, None, request_id,
+                            f'{tool_call_id}:{index}' if tool_call_id else tool_call_id)
+                        if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
+                            break
+                    return outcome
+        return self._send_plain_message(args, allowed, quote, request_id, tool_call_id)
+
+    def _send_plain_message(self, args, allowed, quote, request_id, tool_call_id):
         if not set(args).issubset(allowed):
             unknown = sorted(set(args) - allowed)
             return f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.', '被拒绝', 'send_message'

@@ -732,6 +732,10 @@ class WindowsObservationTools:
         )
 
 
+class InputDesktopLocked(ObservationDegraded):
+    """The input desktop was identified and is not the user desktop."""
+
+
 class WindowsDesktopBackend:
     """Small ctypes/UIA adapter. All methods are called under desktop_access."""
 
@@ -766,7 +770,7 @@ class WindowsDesktopBackend:
         user32.CloseDesktop.restype = ctypes.wintypes.BOOL
         desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
         if not desktop:
-            raise ObservationDegraded('The Windows input desktop is unavailable (locked or secure desktop); observation stopped.')
+            raise ObservationDegraded('The Windows input desktop is unavailable; observation stopped.')
         try:
             size = ctypes.c_uint()
             user32.GetUserObjectInformationW(desktop, 2, None, 0, ctypes.byref(size))  # UOI_NAME
@@ -776,7 +780,7 @@ class WindowsDesktopBackend:
             if not user32.GetUserObjectInformationW(desktop, 2, name, size.value, ctypes.byref(size)):
                 raise ObservationDegraded('The Windows input desktop could not be verified; observation stopped.')
             if name.value.casefold() != 'default':
-                raise ObservationDegraded('The computer is on a locked or secure Windows desktop; observation stopped.')
+                raise InputDesktopLocked('The computer is on a locked or secure Windows desktop; observation stopped.')
         finally:
             user32.CloseDesktop(desktop)
 

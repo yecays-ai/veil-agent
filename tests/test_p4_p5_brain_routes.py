@@ -483,7 +483,8 @@ class P4P5BrainRoutesTest(TestCase):
             ]},
             'relationship': {'items': [{'text': '关系1', 'status': 'confirmed'}, {'text': '旧关系', 'status': 'outdated'}]},
         }
-        b = brain_p4_api._compute_cognition_budget(learned)
+        from veil.brain.profile_maintenance import cognition_budget_for
+        b = cognition_budget_for(learned)
         expected = sum(len(s.encode('utf-8')) for s in ('事实A', '成长B', '进行中', '关系1'))
         self.assertEqual(expected, b['used_bytes'])
         # Strictly read-only DB invariant still holds

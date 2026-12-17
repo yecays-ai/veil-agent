@@ -228,7 +228,7 @@ def _split_raw_frontmatter(raw):
 
 def _with_metadata(raw, values):
     """Keep raw_markdown's front matter in step with title/importance/pinned.
-    Recall and the memory page read these fields; a database-only update would leave them stale.
+    Keep the stored, recoverable Markdown card consistent with its indexed metadata.
     LF, CRLF and a UTF-8 BOM are all accepted; every untouched line and the body stay byte-identical."""
     parts = _split_raw_frontmatter(raw)
     if parts is None:

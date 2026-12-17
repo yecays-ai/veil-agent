@@ -1,5 +1,58 @@
 # 当前待验收清单
 
+## P7 · 双审计复核（#647 之后）
+
+#647 不在原工单，但已随主线部署。以下记录的是新工作树候选；自动检查、正式进程运行、Lan 真机签收是三件事。下方 #644 历史复测表不改写为本轮结果。
+
+按统一范围重算：Git 跟踪的 veil/desktop 下 Python、JS、CSS、HTML，排除目录 tests、vendor、generated；按 Git 对象原始字节和 splitlines 统计。此表不混用原审计的有效行口径。
+
+- #638 开工前：84,310 行 / 4,570,942 字节
+- #647 已部署主线：83,130 行 / 4,419,433 字节
+- 双审计修订：83,133 行 / 4,417,652 字节
+
+|文件|#647 主线（行/字节）|双审计修订（行/字节）|
+|---|---:|---:|
+|veil/core/veil_agent.py|2,384 / 135,786|2,257 / 128,930|
+|veil/server/web_agent.py|1,154 / 56,518|1,155 / 56,552|
+|desktop/chat.js|1,502 / 81,290|1,502 / 81,290|
+|veil/brain/cognitive_consolidation.py|1,704 / 81,246|1,704 / 81,211|
+|veil/windows/windows_interaction.py|1,856 / 105,535|1,259 / 74,020|
+|veil/system/diagnostics.py|1,832 / 94,705|1,677 / 86,761|
+|veil/brain/memory_agent.py|1,456 / 77,510|1,456 / 77,502|
+|veil/brain/experience_memory.py|1,532 / 85,168|1,532 / 85,168|
+|veil/brain/event_memory.py|1,364 / 75,186|1,364 / 75,186|
+|veil/autonomy/autonomy.py|1,429 / 77,975|1,429 / 77,975|
+|desktop/workspace-shell.css|1,416 / 48,953|1,416 / 48,953|
+|desktop/workspace-brain.js|1,287 / 57,715|1,287 / 57,715|
+|veil/brain/brain_p4_api.py|898 / 43,970|853 / 42,085|
+|veil/brain/learned_context.py|1,152 / 59,088|1,151 / 59,038|
+|veil/brain/brain_health.py|1,133 / 57,953|1,132 / 57,926|
+|veil/core/model_client.py|新接收方|126 / 6,134|
+|veil/system/diagnostic_report.py|新接收方|167 / 8,431|
+|veil/windows/windows_input.py|新接收方|614 / 31,609|
+
+|来源 / 裁决|本轮核销|仍未核销或已知保留原因|
+|---|---|---|
+|Neon 1–3 / 1.2、1.4、1.5|费用显示取同一时刻的一次聚合；模型次数排除未发与独立翻译；模型能力识别共用判断；模型连接从主 Agent 抽离，费用及授权不变。|暂停任务运行逻辑已归长任务，但旧状态文件仍和路由共用，未迁移磁盘格式。Windows「结果未知」旧字面参与断点防重复，未仅改源头文案；新旧词须连消费者一起变更并验证历史续跑。|
+|Neon 4–5 / 2.1、2.3|身份读取直连 agent_types；清掉宿主路径预览旧名；Windows 输入后端与授权/回执拆开。|历史首轮 23/22 只看到摘要；原 P7 开工前后的脱敏完整请求与逐名对应表缺失，不能把现在工具列表冒充当时抓包。|
+|Neon 6–8、对账 1.2–3 / 3.2、3.4|删死 links（不动向量与故事归组）、无写入字段读、死词面逻辑和常量；保护词加分词测试；认知预算投影归资料维护。|raw_markdown 是可恢复的卡片原文，BrainRead 有真实消费者；保留原文与索引字段一致性。代理 read/read_tail/append 的仓内迁移见下表；仓外导出消费者没有核销；不依据 grep 删恢复读口。|
+|Neon 9–10 / 4.1、4.3|集中分发器的严格 JSON 解码；卡片、贴纸、分段气泡共用单条消息出口而不递归调用公开工具；删除只有测试使用的照片折叠入口。|闹钟测试包装仍在；已部署兼容的旧闹钟数据不误删。|
+|Neon 11–12、对账 1.1 / 5.1、5.2|HUB-4.6 的平台、探测失败、确认锁定分开；保留电话推送回退；诊断报告格式化从读取与运行采样拆开。|手机网关只接受桌面管理接口的子集，独有权限检查不当作重复删除；共享 DTO 剩余项与前端密行未核完。|
+|对账 1.4–5 / 5.5|区分 #644 历史复测、#647 正式基线与当前候选；新增十五大文件与接收方对照。|六份报告的全量子项回执、旧 SCC 重算尚未全部补齐；不宣称 P7 已逐项签收。|
+
+**P7-03 旧消费者交接（#638 → 当前）。** 对照 #638 的 BrainStore 和调用点；这里记录生产代理入口删除，不等于磁盘上的历史格式没有读者。
+
+|旧分支|当时的调用者|现在的入口与保留|
+|---|---|---|
+|read / read_tail memory-versions.jsonl|MemoryLookup、NativeMemoryTools、经历整理版本计数；旧历史尾读在代理内限定条数|BrainRead 按卡片读取版本与计数；恢复保留 SQLite 版本，不再由工具轮重放 JSONL。|
+|append memory-versions.jsonl|NativeMemoryTools 编辑、撤回和版本留档|brain_writer 的卡片写入与版本同事务；旧代理文件和调用已删除。|
+|read / append memory-sidecar.jsonl|memory_sidecar 的用户锁、合并及关联读取与保存|BrainRead.sidecars / brain_writer.save_sidecar；不复建活动 JSONL。|
+|read / append delete-requests.jsonl|NativeMemoryTools 读取、创建和处理删除申请|BrainRead.pending_delete_requests / brain_writer.save_delete_request；冷恢复仍使用删除证据。|
+|read / append events.jsonl、event-stages.jsonl|EventMemory 读写事件和阶段；Memory 读取事件归属|brain_events 与 BrainRead 直接读写 SQLite；brain_migrate 保留这两类旧文件的迁移读取。|
+|其他 replace/read_state/read_tail|BrainStore 转发给普通文件存储；只有 memory-versions 的 tail 是特别分派|普通 Store；不为了清理代理删真实的历史交互文件。仓外调用未核。|
+
+**条件删除未结。** 旧 CC 模型键与未对账估算、平铺和快捷方式及仓外自动化、事件修订/投影与历史经历恢复读取、旧 QQ 文本前缀与无 ID 回执、图标快照 HTTP/旧启动参数及后端 404 回退，未取得可证明无用户或无历史备份依赖的证据。保留并标为未核；不在正式运行库试写迁移。P6 F、付费线路、物理设备、真实 iPhone 锁屏推送以及正式副本冷恢复依旧单独签收。
+
 ## P7-05 · Hub、桌面和手机：Windows 隔离复核
 
 比较基准：原审计快照为 `33967b65`；实际 P7 开工前主线为 #638 `58c5bedc`。两者之间有 #636–638，不能算作 P7 的成绩。本单父提交为已合的 #643 `f8f1fcc2`。没有重启正式服务，也没有动正式数据。这里区分程序行为、替身传输和需要设备所有者检查的项目。

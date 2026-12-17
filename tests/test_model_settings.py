@@ -849,7 +849,13 @@ model = "sonnet"
         Chat(cfg, store, budget, model).send('虚构消息')
         settles = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
         self.assertEqual([Decimal(row['amount']) for row in settles], [Decimal('0.06')])
-        self.assertIn('[k]fake-sonnet ¥0.0600（1 次）', budget.model_display())
+        stamp = budget.clock()
+        for request_id, accounting in [('not-sent', 'request-not-sent'), ('translation', 'bubble-translation')]:
+            store.append('costs.jsonl', {'type': 'reserve', 'id': request_id, 'period': stamp,
+                                        'model': 'excluded-model', 'accounting': accounting, 'amount': '1'})
+            store.append('costs.jsonl', {'type': 'settle', 'id': request_id,
+                                        'accounting': accounting, 'amount': '0'})
+        self.assertEqual(budget.model_display(stamp), '今天按模型：[k]fake-sonnet ¥0.0600（1 次）')
 
     def test_background_route_and_charge_are_frozen_until_the_next_request(self):
         from veil.core.model_settings import request_config

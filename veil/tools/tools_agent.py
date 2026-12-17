@@ -1057,7 +1057,7 @@ class FilesystemTools:
                 if name == 'read_text_file' and 'paths' in args:
                     paths = [resolve_host_path(self.workspace, value) for value in args.get('paths', ())]
                     return ', '.join(_host_path_summary(self.workspace, p) for p in paths) or name
-                raw_path = args.get('path', '.' if name in ('list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files') else None)
+                raw_path = args.get('path', '.' if name == 'list_directory' else None)
                 if windows_path(raw_path):
                     return raw_path
                 if isinstance(raw_path, str):
@@ -1109,6 +1109,8 @@ class FilesystemTools:
             return identity_text("{user_name}'s screen is locked right now; nothing was shown.", self.cfg), '被拒绝', summary
         if isinstance(response, dict) and response.get('reason') == 'platform':
             return 'VEIL Desktop is not available on this platform; nothing was shown.', '出错', summary
+        if isinstance(response, dict) and response.get('reason') == 'probe_failed':
+            return 'Windows desktop state could not be checked; nothing was shown.', '出错', summary
         if isinstance(response, dict) and response.get('reason') == 'unavailable':
             return 'VEIL Desktop shell is not open; nothing was shown.', '出错', summary
         return ('The display could not be confirmed; the message may not have appeared. '

@@ -7,6 +7,7 @@ import re
 import threading
 import time
 
+from veil.core.facts import is_deepseek_v4
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
@@ -591,8 +592,7 @@ class ModelRouter:
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
                             short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        deepseek_wake = role == 'autonomy' and tool_turn and cfg.provider.get('model') in (
-            'deepseek-flash', 'deepseek-v4-pro')
+        deepseek_wake = role == 'autonomy' and tool_turn and is_deepseek_v4(cfg.provider)
         short_receipt = short_receipt or (deepseek_wake and tools is None)
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)

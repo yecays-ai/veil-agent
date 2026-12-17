@@ -503,7 +503,8 @@ class ReviewFixTests(Base):
         row = [item for item in rows if item['kind'] == 'mcp_error'][0]
         self.assertEqual(row['time'], '')
         self.assertTrue(row['observed_at'])
-        line = diagnostics._issue_line(row)
+        from veil.system.diagnostic_report import _issue_line
+        line = _issue_line(row)
         self.assertIn('时间未知', line)
         self.assertIn('本次运行内', line)
 

@@ -1049,7 +1049,7 @@ class Memory(RecallDelivery):
                 if shared and any((stories.get(owner_id) or {}).get('authoritative')
                                   for owner_id in shared):
                     return 'same_event'
-            if any(same_event(key, other, metas, vectors, threshold, cosine) for other, _ in kept):
+            if any(same_event(key, other, vectors, threshold, cosine) for other, _ in kept):
                 return 'same_event'
             return None
 

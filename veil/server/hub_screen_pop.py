@@ -14,7 +14,7 @@ class ScreenPopMixin:
         result = ({'state': 'failed', 'reason': desktop_unavailable} if desktop_unavailable else
                   self._show_desktop_pop(command, request_id=request_id, call_id=call_id,
                                          autonomy_run_id=autonomy_run_id))
-        if (result.get('reason') not in {'locked', 'unavailable', 'platform'} or not self.chat
+        if (result.get('reason') not in {'locked', 'unavailable', 'platform', 'probe_failed'} or not self.chat
                 or self.stopping or self.stopped):
             return result
         chat = self.chat
@@ -80,9 +80,9 @@ class ScreenPopMixin:
             if pending:
                 from veil.windows.screen_pop import screen_state
                 safe, _, reason = screen_state()
-                if reason == 'locked' or not safe:
+                if not safe:
                     for entry in pending:
-                        entry['failure'] = 'locked'
+                        entry['failure'] = reason
                     self.screen_pop_cond.notify_all()
                     pending = []
             self.screen_pop_cond.notify_all()
@@ -96,8 +96,8 @@ class ScreenPopMixin:
                 return None
             from veil.windows.screen_pop import screen_state
             safe, fullscreen, reason = screen_state()
-            if reason == 'locked' or not safe:
-                entry['failure'] = 'locked'
+            if not safe:
+                entry['failure'] = reason
                 self.screen_pop_cond.notify_all()
                 return None
             if fullscreen and entry['style'] == 'popup':

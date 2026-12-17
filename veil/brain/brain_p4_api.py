@@ -11,6 +11,7 @@ from pathlib import Path
 from veil.brain.brain_growth import (compute_line_diff, growth_statistics, memory_changes,
                                     _json_load, _versions_query)
 from veil.brain.brain_health import load_latest_report, load_snapshots
+from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.storage.brain_writer import memory_edit_revision
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, library_events
 
@@ -479,7 +480,7 @@ def overview(hub):
     judge = getattr(getattr(chat, 'memory', None), 'judge', None)
     judge_status = judge.status() if judge is not None else {'enabled': False, 'available': False}
     learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
-    cognition_budget = _compute_cognition_budget(learned_status)
+    cognition_budget = cognition_budget_for(learned_status)
 
     layers = [
         {
@@ -682,52 +683,6 @@ def learned_versions(hub):
                 row['diff'] = compute_line_diff(before_txt, after_txt)
         enriched.append(row)
     return enriched
-
-
-def _utf8_bytes(text):
-    return len(str(text or '').encode('utf-8'))
-
-
-def _compute_cognition_budget(learned_status):
-    """Use the same stored section usage as admission and the Peter editor."""
-    if not isinstance(learned_status, dict):
-        return {'used_bytes': 0, 'max_bytes': 4000, 'by_section': {}}
-    budget = learned_status.get('budgets') or {}
-    by_section = budget.get('sections')
-    if by_section:
-        return {
-            'used_bytes': sum(row['used_bytes'] for row in by_section.values()),
-            'max_bytes': sum(row['max_bytes'] for row in by_section.values()),
-            'by_section': {key: row['used_bytes'] for key, row in by_section.items()},
-            'sections': by_section,
-        }
-    max_bytes = int(learned_status.get('max_bytes') or 4000)
-    sections = learned_status.get('sections') or {}
-    growth_text = (sections.get('growth') or {}).get('text') or ''
-    facts_text = (sections.get('facts') or {}).get('text') or ''
-    ongoing_items = (learned_status.get('ongoing') or {}).get('items') or []
-    rel_items = (learned_status.get('relationship') or {}).get('items') or []
-
-    growth_b = _utf8_bytes(growth_text)
-    facts_b = _utf8_bytes(facts_text)
-    ongoing_b = sum(
-        _utf8_bytes(it.get('text') or '')
-        for it in ongoing_items
-        if isinstance(it, dict) and (it.get('status') or 'active') not in ('done', 'completed', 'closed', 'archived')
-    )
-    rel_b = sum(_utf8_bytes(it.get('text') or '') for it in rel_items if isinstance(it, dict) and not it.get('stale') and (it.get('status') or 'current') != 'outdated')
-    used = growth_b + facts_b + ongoing_b + rel_b
-    return {
-        'used_bytes': used,
-        'max_bytes': max_bytes,
-        'by_section': {
-            'growth': growth_b,
-            'facts': facts_b,
-            'ongoing': ongoing_b,
-            'relationship': rel_b,
-        },
-    }
-
 
 
 def toggle_layer(hub, layer_id, enabled):

@@ -624,8 +624,8 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         try:
             data = persona_versions.peter_page(self.hub.chat)
             if isinstance(data, dict) and isinstance(data.get('learned'), dict):
-                from veil.brain.brain_p4_api import _compute_cognition_budget
-                data['learned']['budget'] = _compute_cognition_budget(data['learned'])
+                from veil.brain.profile_maintenance import cognition_budget_for
+                data['learned']['budget'] = cognition_budget_for(data['learned'])
             self._send(200, data)
         except UserError as exc:
             self._send(400, {'error': str(exc)})

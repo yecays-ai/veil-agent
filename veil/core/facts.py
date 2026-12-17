@@ -132,8 +132,12 @@ def request_byte_size(messages, tools=None):
     return message_bytes + schema_bytes
 
 
+def is_deepseek_v4(provider):
+    return provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+
+
 def native_token_limits(provider):
-    if (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+    if (is_deepseek_v4(provider)
             and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
         return 393_216, 1_048_576
     return None, None

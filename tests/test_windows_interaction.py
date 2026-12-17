@@ -14,11 +14,11 @@ from unittest.mock import Mock, patch
 from veil.windows.desktop_access import desktop_access
 from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
     HumanTookOver,
     InteractionPaused,
     InteractionUncertain,
-    MAX_KEYBOARD_FALLBACK_CHARS,
     WINDOWS_INTERACTION_TOOL_SCHEMAS,
     WindowsInteractionBackend,
     WindowsInteractionTools,
@@ -358,7 +358,7 @@ class WindowsInteractionTests(unittest.TestCase):
         with patch.object(backend, '_check_default_desktop'), \
                 patch.object(backend, '_cancelled'), \
                 patch('veil.windows.windows_interaction.os.path.isfile', return_value=True), \
-                patch('veil.windows.windows_interaction.subprocess.Popen', return_value=Mock()) as popen:
+                patch('veil.windows.windows_input.subprocess.Popen', return_value=Mock()) as popen:
             backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
                                       url='https://example.com/')
         args = popen.call_args.args[0]
@@ -382,7 +382,7 @@ class WindowsInteractionTests(unittest.TestCase):
         with patch.object(backend, '_check_default_desktop'), \
                 patch.object(backend, '_cancelled'), \
                 patch('veil.windows.windows_interaction.os.path.isfile', return_value=True), \
-                patch('veil.windows.windows_interaction.subprocess.Popen', side_effect=OSError('blocked')):
+                patch('veil.windows.windows_input.subprocess.Popen', side_effect=OSError('blocked')):
             with self.assertRaisesRegex(ObservationError, 'could not start Google Chrome Guest'):
                 backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
                                           url='https://example.com/')

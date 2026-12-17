@@ -36,6 +36,9 @@ class FakeEmbedder:
 
 
 class BrainRetrievalTests(unittest.TestCase):
+    def test_chinese_stopwords_do_not_drop_protected_terms(self):
+        self.assertFalse(brain_retrieval.PROTECTED_TERMS & brain_retrieval.CHINESE_STOPWORDS)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

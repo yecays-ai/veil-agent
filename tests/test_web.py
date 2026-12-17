@@ -20,7 +20,7 @@ from dataclasses import replace
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import (ActivityState, Budget, Chat, Store, UserError, collapse_latest_photo,
+from veil.core.veil_agent import (ActivityState, Budget, Chat, Store, UserError,
                         estimate_request_tokens, load_character, run_chat)
 from veil.server.web_agent import Hub, serve_chat, start_server
 from veil.chat.voice_output import clean_voice_transcript, transcribe_voice, voice_transport_category
@@ -1481,7 +1481,7 @@ output_cny_per_million = "8"
         self.assertNotIn('delivery_error', self.hub.media.info(media['id']))
 
 
-    def test_photo_is_budgeted_as_vision_tokens_and_collapsed_after_first_request(self):
+    def test_photo_is_budgeted_as_vision_tokens(self):
         messages = [{'role': 'user', 'content': [
             {'type': 'text', 'text': 'fictional caption'},
             {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + 'A' * 5_000_000}},
@@ -1490,8 +1490,6 @@ output_cny_per_million = "8"
         self.assertGreaterEqual(estimated, 4096)
         self.assertLess(estimated, 5000)
         self.assertGreaterEqual(estimate_request_tokens(messages, calibration=0.24), 4096)
-        collapse_latest_photo(messages, self.cfg)
-        self.assertEqual(messages[0]['content'], '[Lan sent a photo]\nfictional caption')
 
     def test_panel_shows_current_capabilities_without_adding_them_to_chat(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
@@ -2313,6 +2311,21 @@ output_cny_per_million = "8"
             self.assertTrue(completed.wait(3))
             self.assertEqual(send.call_count, 7)
 
+
+    def test_screen_pop_keeps_probe_failure_distinct_from_locked(self):
+        from veil.windows.screen_pop import screen_state
+        from veil.windows.windows_observer import InputDesktopLocked, WindowsDesktopBackend
+
+        for error, reason in [(RuntimeError('probe failed'), 'probe_failed'),
+                              (InputDesktopLocked('secure desktop'), 'locked')]:
+            with (patch('veil.windows.screen_pop.os.name', 'nt'),
+                  patch.object(WindowsDesktopBackend, '_check_default_desktop', side_effect=error)):
+                self.assertEqual(screen_state(), (False, False, reason))
+                self.hub.screen_pop_requests = {'pending': {
+                    'created': time.monotonic(), 'shown': False, 'cancelled': False, 'failure': None,
+                }}
+                self.assertEqual(self.hub.next_screen_pop(), [])
+                self.assertEqual(self.hub.screen_pop_requests['pending']['failure'], reason)
 
     def test_locked_desktop_screen_pop_can_send_phone_without_claiming_windows_display(self):
         from tests.test_phone_push import subscription

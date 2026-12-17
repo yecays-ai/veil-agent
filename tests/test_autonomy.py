@@ -483,8 +483,6 @@ daily_budget_cny = "2"
         self.assertEqual(restarted.totals(), (amount, amount, Decimal(0)))
         self.assertEqual(restarted.category_totals(self.cfg.id), (amount, Decimal(0)))
         self.assertEqual(restarted.category_totals(self.cfg.id, category=category), (amount, Decimal(0)))
-        self.assertEqual(restarted._category_totals_full(self.cfg.id, restarted.clock(), category),
-                         (amount, Decimal(0)))
 
     def test_invalid_saved_wake_count_uses_character_default(self):
         self.activity.set(True)
