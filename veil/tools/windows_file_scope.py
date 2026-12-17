@@ -132,11 +132,13 @@ class WindowsFileScope:
             ledger = json.loads(self.ledger.read_text(encoding='utf-8'))
         except FileNotFoundError:
             ledger = {}
+        except (OSError, ValueError):
+            ledger = None
         if not isinstance(ledger, dict):
-            raise ValueError('The existing file ownership record is not usable.')
-        key = next((key for key in ledger if key.casefold() == str(target).casefold()), str(target))
+            ledger = None
+        key = next((key for key in ledger or {} if key.casefold() == str(target).casefold()), str(target))
         if expected is not None and (name != 'write_file' or args.get('replace') is True):
-            if not _ours(ledger.get(key), expected) or expected.st_size > self.max_write_bytes:
+            if ledger is None or not _ours(ledger.get(key), expected) or expected.st_size > self.max_write_bytes:
                 return 'Only your own recorded files can be replaced or recovered.', '被拒绝', raw
         elif expected is not None:
             return 'A file already exists there. Choose a new name; nothing was overwritten.', '被拒绝', raw
@@ -179,8 +181,11 @@ class WindowsFileScope:
         else:
             _atomic_write_bytes(target, data, expected=expected)
             info = target.lstat()
-            ledger[key] = {'file': _owner(info), 'initial': _snapshot(info)}
+            if ledger is not None:
+                ledger[key] = {'file': _owner(info), 'initial': _snapshot(info)}
             receipt = f'Left {target.name} in {base.name} ({len(data)} bytes).'
+        if ledger is None:
+            return receipt + ' The unreadable ownership record was left untouched.', '成功', raw
         try:
             try:
                 ledger_expected = self.ledger.lstat()

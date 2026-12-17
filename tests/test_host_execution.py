@@ -854,6 +854,24 @@ enabled = true
         self.assertEqual((desktop / 'packing.txt').read_text(encoding='utf8'), '5 boxes')
         approval.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
+    def test_unreadable_ownership_record_does_not_block_creating_a_new_file(self):
+        desktop = self.root / 'temporary-desktop'
+        desktop.mkdir()
+        original = desktop / 'original.txt'
+        original.write_text('untouched', encoding='utf8')
+        ledger = self.store.root / 'peter' / 'desktop-created.json'
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_bytes(b'invalid prior record')
+        with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
+            create = self.tools.invoke('write_file', {'path': '@desktop/gift.txt', 'content': 'hello'})
+            delete = self.tools.invoke('write_file', {'path': '@desktop/original.txt', 'operation': 'delete'})
+        self.assertEqual(create[1], '成功', create)
+        self.assertEqual(delete[1], '被拒绝', delete)
+        self.assertEqual((desktop / 'gift.txt').read_text(encoding='utf8'), 'hello')
+        self.assertEqual(original.read_text(encoding='utf8'), 'untouched')
+        self.assertEqual(ledger.read_bytes(), b'invalid prior record')
+
     def test_role_with_host_disabled_cannot_deliver_gifts(self):
         self.cfg.tools['host_execution'] = False
         self.cfg.tools['desktop_file_read'] = False
