@@ -1,7 +1,9 @@
 """Read-only checks of Brain records, links, events and retrieval integrity."""
 import hashlib
 import json
+import sqlite3
 import time
+from collections import Counter
 
 from veil.brain.storage.brain_read import record_wall_time as _parse_dt
 
@@ -302,15 +304,147 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
     return ev_link_issues
 
 
-def _check_retrieval_index(checks, active_mems, live_ids, vector_rows, vector_identity,
-                           dim_counts, vector_decode_issues, deadline):
-    configured_model = vector_identity['configured_model']
-    stored_embedding_model = vector_identity['stored_model']
+def _check_distribution(checks, live_mems, stats):
+    # H-1: Memory growth & distribution
+    by_bucket = {}
+    total_chars = 0
+    for r in live_mems:
+        b = r['bucket'] or 'unknown'
+        by_bucket[b] = by_bucket.get(b, 0) + 1
+        total_chars += len(r['body'] or '')
+    checks.append({
+        'id': 'H-1',
+        'title': '记忆增长与各层数据分布',
+        'severity': 'good',
+        'status_label': '分布正常',
+        'impact': f"活跃记忆 {stats['active_memories']} 条（置顶 {stats['pinned_memories']} 条），已归档 {stats['archived_memories']} 条，事件故事 {stats['events_total']} 段，累计正文 {total_chars:,} 字。",
+        'object': 'memories / events / versions / learned-context',
+        'basis': f"分桶分布：{', '.join(f'{k}={v}' for k, v in sorted(by_bucket.items())) or '无'}",
+        'source': 'brain.db (mode=ro)',
+        'confidence': '高可信（精确 SQLite 统计）',
+        'evidences': [],
+    })
+
+
+def _check_integrity(conn, checks, live_mems, empty_versions, deadline):
+    # H-6: Data integrity & versions
+    _guard(deadline)
+    integrity_issues = []
+    try:
+        qc = conn.execute('PRAGMA quick_check').fetchone()
+        if not qc or qc[0] != 'ok':
+            integrity_issues.append({'label': 'SQLite quick_check', 'note': str(qc[0] if qc else 'failed')})
+    except sqlite3.Error as exc:
+        integrity_issues.append({'label': 'SQLite quick_check', 'note': str(exc)})
+
+    crlf_count = 0
+    sha_mismatch = []
+    for i, r in enumerate(live_mems):
+        if i % 500 == 0:
+            _guard(deadline)
+        if isinstance(r['raw_markdown'], str) and '\r\n' in r['raw_markdown']:
+            crlf_count += 1
+        calc = hashlib.sha256((r['body'] or '').encode('utf-8')).hexdigest()
+        if r['body_sha256'] and calc != r['body_sha256']:
+            sha_mismatch.append({'memId': r['id'], 'label': _safe_title(r['title'], r['id']), 'note': 'body_sha256 与正文实际哈希不一致'})
+
+    all_h6 = integrity_issues + sha_mismatch
+    h6_warn = bool(all_h6 or empty_versions > 0)
+    checks.append({
+        'id': 'H-6',
+        'title': '数据库完整性与版本账本校验',
+        'severity': 'warn' if h6_warn else 'good',
+        'status_label': '发现校验异常' if h6_warn else (f"{crlf_count} 条含 CRLF 换行" if crlf_count else '完整性良好'),
+        'impact': (f"PRAGMA quick_check 与版本核验发现 {len(all_h6)} 项异常，{empty_versions} 条空版本；另有 {crlf_count} 条卡片使用 CRLF 换行（已知历史格式特征）。"
+                   if (h6_warn or crlf_count) else 'SQLite quick_check 通过，正文哈希与版本记录全部一致。'),
+        'object': 'PRAGMA quick_check / body_sha256 / versions / raw_markdown',
+        'basis': f"SQLite quick_check + UTF-8 SHA-256 + CRLF 统计 ({crlf_count} 条)",
+        'source': 'brain.db (mode=ro)',
+        'confidence': '高可信（确定性密码学/结构校验）',
+        'evidences': all_h6[:15],
+    })
+
+
+def _vector_dimension(row):
+    try:
+        return int(row['dim'] or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _memory_vector_issues(r, vr, vector_identity):
     dominant_dim = vector_identity['dominant_dim']
+    stored_embedding_model = vector_identity['stored_model']
+    vec_issues = []
+    mid = r['id']
+    vstate = r['vector_state'] or 'ready'
+    if vstate != 'ready':
+        vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                           'note': f"vector_state={vstate}（关键词检索可用）",
+                           'basis': 'memories.vector_state'})
+    elif vr is None:
+        vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                           'note': '状态为 ready 但缺少向量行',
+                           'basis': 'memories vs vectors 外键'})
+    else:
+        dim = _vector_dimension(vr)
+        if dim <= 0:
+            vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                               'note': f"向量记录维度无效：{dim}",
+                               'basis': 'vectors.dim'})
+        elif dominant_dim and dim != dominant_dim:
+            vec_issues.append({
+                'memId': mid, 'label': _safe_title(r['title'], mid),
+                'note': (f"向量维度 {dim} 与库内主导维度 {dominant_dim} 不一致"
+                         f"（可能是换模型后尚未重建，不按固定 1024 维判断）"),
+                'basis': 'vectors.dim vs 库内维度分布',
+            })
+        elif vr['bytes'] is not None and vr['bytes'] != dim * 4:
+            vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
+                               'note': f"向量字节数 {vr['bytes']} 与记录维度 {dim} 不符",
+                               'basis': 'length(vector) vs vectors.dim × 4'})
+        if vr['content_hash'] and r['body_sha256'] and vr['content_hash'] != r['body_sha256']:
+            is_legacy_hash = not stored_embedding_model
+            vec_issues.append({
+                'memId': mid, 'label': _safe_title(r['title'], mid),
+                'note': ('历史迁移向量哈希口径与当前 body_sha256 不同（不代表向量损坏，是否重建需确认）'
+                         if is_legacy_hash else '正文修改后向量 content_hash 未同步'),
+                'basis': 'vectors.content_hash vs memories.body_sha256',
+            })
+    return vec_issues
+
+
+def _check_retrieval_index(conn, tables, checks, active_mems, live_ids, vector_rows,
+                           configured_embedding_model, deadline):
+    # Vector identity: never assume a dimension. `meta.embedding_model` is what the writer
+    # recorded; the configured model comes from the live role settings. Dimensions are
+    # reported as stored, and a dimension only counts as unexpected relative to the rest of
+    # this database (or the configured model identity), not against a constant.
+    stored_embedding_model = ''
+    if 'meta' in tables:
+        try:
+            meta_row = conn.execute(
+                'SELECT value FROM meta WHERE key=?', ('embedding_model',)).fetchone()
+            stored_embedding_model = str((meta_row[0] if meta_row else '') or '').strip()
+        except sqlite3.Error:
+            stored_embedding_model = ''
+    configured_model = str(configured_embedding_model or '').strip()
+    dim_counts = Counter(_vector_dimension(row) for row in vector_rows)
+    dominant_dim = max(dim_counts, key=lambda dim: (dim_counts[dim], dim), default=0)
+    vector_identity = {
+        'configured_model': configured_model,
+        'stored_model': stored_embedding_model,
+        'model_mismatch': bool(configured_model and stored_embedding_model
+                               and configured_model != stored_embedding_model),
+        'model_recorded': bool(stored_embedding_model),
+        'dimensions': {str(dim): count for dim, count in sorted(dim_counts.items())},
+        'dominant_dim': dominant_dim,
+        'mixed_dimensions': sum(dim > 0 for dim in dim_counts) > 1,
+    }
     # H-7: Retrieval index consistency, relative to the stored/configured embedding identity.
     _guard(deadline)
     vec_by_id = {vr['memory_id']: vr for vr in vector_rows}
-    vec_issues = list(vector_decode_issues)
+    vec_issues = []
     if vector_identity['model_mismatch']:
         vec_issues.append({
             'label': 'Embedding 模型身份不一致',
@@ -337,42 +471,7 @@ def _check_retrieval_index(checks, active_mems, live_ids, vector_rows, vector_id
     for i, r in enumerate(active_mems):
         if i % 500 == 0:
             _guard(deadline)
-        mid = r['id']
-        vr = vec_by_id.get(mid)
-        vstate = r['vector_state'] or 'ready'
-        if vstate != 'ready':
-            vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                               'note': f"vector_state={vstate}（关键词检索可用）",
-                               'basis': 'memories.vector_state'})
-        elif vr is None:
-            vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                               'note': '状态为 ready 但缺少向量行',
-                               'basis': 'memories vs vectors 外键'})
-        else:
-            dim = vr['dim']
-            if dim <= 0:
-                vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                                   'note': f"向量记录维度无效：{dim}",
-                                   'basis': 'vectors.dim'})
-            elif dominant_dim and dim != dominant_dim:
-                vec_issues.append({
-                    'memId': mid, 'label': _safe_title(r['title'], mid),
-                    'note': (f"向量维度 {dim} 与库内主导维度 {dominant_dim} 不一致"
-                             f"（可能是换模型后尚未重建，不按固定 1024 维判断）"),
-                    'basis': 'vectors.dim vs 库内维度分布',
-                })
-            elif vr['bytes'] is not None and vr['bytes'] != dim * 4:
-                vec_issues.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                                   'note': f"向量字节数 {vr['bytes']} 与记录维度 {dim} 不符",
-                                   'basis': 'length(vector) vs vectors.dim × 4'})
-            if vr['content_hash'] and r['body_sha256'] and vr['content_hash'] != r['body_sha256']:
-                is_legacy_hash = not stored_embedding_model
-                vec_issues.append({
-                    'memId': mid, 'label': _safe_title(r['title'], mid),
-                    'note': ('历史迁移向量哈希口径与当前 body_sha256 不同（不代表向量损坏，是否重建需确认）'
-                             if is_legacy_hash else '正文修改后向量 content_hash 未同步'),
-                    'basis': 'vectors.content_hash vs memories.body_sha256',
-                })
+        vec_issues.extend(_memory_vector_issues(r, vec_by_id.get(r['id']), vector_identity))
     residual_tomb_vecs = [vr['memory_id'] for vr in vector_rows if vr['memory_id'] not in live_ids]
     for tid in residual_tomb_vecs[:10]:
         vec_issues.append({'label': f"残留向量 {tid}", 'note': '对应记忆已删除或成为墓碑',
@@ -401,4 +500,4 @@ def _check_retrieval_index(checks, active_mems, live_ids, vector_rows, vector_id
         'evidences': vec_issues[:20],
         'vector_identity': vector_identity,
     })
-    return vec_by_id
+    return vec_by_id, vector_identity

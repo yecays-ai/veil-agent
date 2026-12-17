@@ -142,6 +142,29 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         notes = ' '.join(ev['note'] for ev in self.check(report, 'H-7')['evidences'])
         self.assertIn('向量字节数 512 与记录维度 768 不符', notes)
 
+    def test_invalid_stored_dimension_is_reported_in_both_scopes(self):
+        self.add_memory('m1', '2026-11-20T10:00:00+08:00', '维度字段无效。')
+        conn = sqlite3.connect(self.db)
+        conn.execute("INSERT INTO vectors VALUES ('m1', 'broken', NULL, x'00000000')")
+        conn.commit()
+        conn.close()
+        before = self.db.read_bytes()
+        report = self.run_scan(from_date='2026-11-20', to_date='2026-11-20')
+        current = self.check(report, 'H-7')
+        dated = report['period']['index_anomalies']
+        self.assertEqual('warn', current['severity'])
+        self.assertEqual(1, dated['count'])
+        self.assertEqual(current['evidences'], dated['evidences'])
+        self.assertEqual(before, self.db.read_bytes())
+
+    def test_corrupt_database_is_not_created_or_reported_healthy(self):
+        damaged = b'not a database' * 100
+        self.db.write_bytes(damaged)
+        with self.assertRaises(sqlite3.DatabaseError):
+            self.run_scan()
+        self.assertEqual(damaged, self.db.read_bytes())
+        self.assertFalse((self.role / 'health-reports').exists())
+
     def test_period_slice_reports_growth_duplicates_links_and_index(self):
         # In range: duplicate pair, dangling sidecar, pending vector, event with broken link.
         self.add_memory('p_dup1', '2026-11-10T10:00:00+08:00', '同一段重复正文，足够长以避免碎片判断。', vector_state='ready')

@@ -5,7 +5,6 @@ Opens brain.db strictly with ?mode=ro URI and enforces bounded sampling and exec
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -19,7 +18,8 @@ from pathlib import Path
 
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.brain.health_checks import (
-    _ScanTimeout, _check_duplicates, _check_events, _check_memory_links,
+    _ScanTimeout, _check_distribution, _check_duplicates, _check_events,
+    _check_integrity, _check_memory_links, _memory_vector_issues,
     _check_retrieval_index, _deadline_reached, _exact_duplicate_groups, _guard,
     _safe_title,
 )
@@ -59,9 +59,8 @@ _LOADED_CODE_VERSION = _loaded_code_version()
 
 def runtime_identity():
     return {'code_version': _LOADED_CODE_VERSION, 'process_started_at': _PROCESS_STARTED_AT}
-# The health scan must not assume one embedding size: the model identity and the dimensions the
-# database actually stores are the source of truth (same rule as P6-S1 G-A14 in recall).
-VECTOR_MODEL_META = 'embedding_model'
+
+
 # Sanitized report sample limits; totals are always counted separately and never implied by a sample.
 PERIOD_EVIDENCE_LIMIT = 30
 # Ticket 456 review: the daily-night slot follows the same 01:00-06:00 window the repository
@@ -279,7 +278,7 @@ def _save_report(root, role_id, report):
 
 def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, *, mem_rows,
                         event_rows, event_total, events_sampled, stage_total, version_total,
-                        dangling_evidences, ev_link_issues, vec_by_id, dominant_dim):
+                        dangling_evidences, ev_link_issues, vec_by_id, vector_identity):
     # Period slice: only facts that are actually dated by the database are claimed.
     # Whole-database health above stays labelled "current"; this block answers what changed
     # inside [from_date, to_date] without pretending to reconstruct an unrecorded past state.
@@ -302,28 +301,8 @@ def _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline, 
     p_dups = list(_exact_duplicate_groups(period_mems))
     p_dangling = [ev for ev in dangling_evidences if ev.get('memId') in period_ids]
     p_dangling.extend(ev for ev in ev_link_issues if ev.get('eventId') in period_event_ids)
-    p_index = []
-    for r in period_mems:
-        mid = r['id']
-        vr = vec_by_id.get(mid)
-        if (r['vector_state'] or 'ready') != 'ready':
-            p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                            'note': f"vector_state={r['vector_state']}（关键词检索可用）"})
-        elif vr is None:
-            p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                            'note': '状态为 ready 但缺少向量行'})
-        else:
-            dim = vr['dim'] or 0
-            if dim <= 0 or (dominant_dim and dim != dominant_dim):
-                p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                                'note': (f"向量维度 {dim or '未知'} 与库内主导维度 "
-                                         f"{dominant_dim or '未知'} 不一致")})
-            elif vr['bytes'] is not None and vr['bytes'] != dim * 4:
-                p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                                'note': f"向量字节数 {vr['bytes']} 与记录维度 {dim} 不符"})
-            if vr['content_hash'] and r['body_sha256'] and vr['content_hash'] != r['body_sha256']:
-                p_index.append({'memId': mid, 'label': _safe_title(r['title'], mid),
-                                'note': '正文修改后向量 content_hash 未同步'})
+    p_index = [issue for row in period_mems
+               for issue in _memory_vector_issues(row, vec_by_id.get(row['id']), vector_identity)]
 
     missing_mem_created = sum(
         1 for r in mem_rows
@@ -732,8 +711,7 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
 
 
 def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
-                    experience_status=None, judge_status=None,
-                    learned_status=None, timeout_s=5.0,
+                    experience_status=None, judge_status=None, timeout_s=5.0,
                     configured_embedding_model='', persist=True):
     """Execute deterministic, strictly read-only P5 inspection against brain.db and logs."""
     global _ACTIVE_SCAN
@@ -742,9 +720,10 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             raise RuntimeError('health_scan_in_progress')
         _ACTIVE_SCAN = True
 
-    started = time.monotonic()
-    deadline = started + max(1.0, float(timeout_s))
     try:
+        started = time.monotonic()
+        timeout_s = max(1.0, float(timeout_s))
+        deadline = started + timeout_s
         dt_from, dt_to = _range_bounds(from_date, to_date)
         range_requested = bool(dt_from or dt_to)
         scope = {
@@ -760,7 +739,6 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
         # Defined before the guarded block so a timeout before loading can still build a report.
         event_total = 0
         event_rows = []
-        events_sampled = False
         period = {
             'requested': range_requested,
             'from_date': from_date,
@@ -852,49 +830,14 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             _guard(deadline)
             tomb_rows = conn.execute('SELECT memory_id, deleted_at FROM tombstones').fetchall() if 'tombstones' in tables else []
 
-            # Vector identity: never assume a dimension. `meta.embedding_model` is what the writer
-            # recorded; the configured model comes from the live role settings. Dimensions are
-            # reported as stored, and a dimension only counts as unexpected relative to the rest of
-            # this database (or the configured model identity), not against a constant.
-            stored_embedding_model = ''
-            if 'meta' in tables:
-                try:
-                    meta_row = conn.execute(
-                        'SELECT value FROM meta WHERE key=?', (VECTOR_MODEL_META,)).fetchone()
-                    stored_embedding_model = str((meta_row[0] if meta_row else '') or '').strip()
-                except sqlite3.Error:
-                    stored_embedding_model = ''
-            configured_model = str(configured_embedding_model or '').strip()
-            dim_counts = {}
-            for vr in vector_rows:
-                try:
-                    dim = int(vr['dim'] or 0)
-                except (TypeError, ValueError):
-                    dim = 0
-                dim_counts[dim] = dim_counts.get(dim, 0) + 1
-            dominant_dim = (max(dim_counts, key=lambda key: (dim_counts[key], key)) if dim_counts else 0)
-            mixed_dims = len([dim for dim, count in dim_counts.items() if dim > 0 and count > 0]) > 1
-            vector_identity = {
-                'configured_model': configured_model,
-                'stored_model': stored_embedding_model,
-                'model_mismatch': bool(configured_model and stored_embedding_model
-                                       and configured_model != stored_embedding_model),
-                'model_recorded': bool(stored_embedding_model),
-                'dimensions': {str(dim): count for dim, count in sorted(dim_counts.items())},
-                'dominant_dim': dominant_dim,
-                'mixed_dimensions': mixed_dims,
-            }
-            stats['embedding_model'] = stored_embedding_model or configured_model
-            stats['vector_dimensions'] = vector_identity['dimensions']
-
-            active_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and r['bucket'] != 'archive']
-            archived_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted'] and r['bucket'] == 'archive']
-            live_ids = {r['id'] for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']}
+            live_mems = [r for r in mem_rows if not r['is_tombstone'] and not r['is_deleted']]
+            active_mems = [r for r in live_mems if r['bucket'] != 'archive']
+            live_ids = {r['id'] for r in live_mems}
 
             stats.update({
                 'active_memories': len(active_mems),
                 'pinned_memories': sum(1 for r in active_mems if r['pinned']),
-                'archived_memories': len(archived_mems),
+                'archived_memories': len(live_mems) - len(active_mems),
                 'tombstones': len(tomb_rows),
                 'events_total': event_total,
                 'event_stages_total': stage_total,
@@ -902,78 +845,21 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                 'vectors_total': len(vector_rows),
             })
 
-            # H-1: Memory growth & distribution
-            by_bucket = {}
-            total_chars = 0
-            for r in mem_rows:
-                if r['is_tombstone'] or r['is_deleted']:
-                    continue
-                b = r['bucket'] or 'unknown'
-                by_bucket[b] = by_bucket.get(b, 0) + 1
-                total_chars += len(r['body'] or '')
-            checks.append({
-                'id': 'H-1',
-                'title': '记忆增长与各层数据分布',
-                'severity': 'good',
-                'status_label': '分布正常',
-                'impact': f"活跃记忆 {len(active_mems)} 条（置顶 {stats['pinned_memories']} 条），已归档 {len(archived_mems)} 条，事件故事 {event_total} 段，累计正文 {total_chars:,} 字。",
-                'object': 'memories / events / versions / learned-context',
-                'basis': f"分桶分布：{', '.join(f'{k}={v}' for k, v in sorted(by_bucket.items())) or '无'}",
-                'source': 'brain.db (mode=ro)',
-                'confidence': '高可信（精确 SQLite 统计）',
-                'evidences': [],
-            })
-
+            _check_distribution(checks, live_mems, stats)
             _check_duplicates(checks, active_mems)
             dangling_evidences = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
             ev_link_issues = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline)
-            # H-6: Data integrity & versions
-            _guard(deadline)
-            integrity_issues = []
-            try:
-                qc = conn.execute('PRAGMA quick_check').fetchone()
-                if not qc or qc[0] != 'ok':
-                    integrity_issues.append({'label': 'SQLite quick_check', 'note': str(qc[0] if qc else 'failed')})
-            except sqlite3.Error as exc:
-                integrity_issues.append({'label': 'SQLite quick_check', 'note': str(exc)})
-
-            crlf_count = 0
-            sha_mismatch = []
-            for i, r in enumerate(mem_rows):
-                if i % 500 == 0:
-                    _guard(deadline)
-                if r['is_tombstone'] or r['is_deleted']:
-                    continue
-                if isinstance(r['raw_markdown'], str) and '\r\n' in r['raw_markdown']:
-                    crlf_count += 1
-                calc = hashlib.sha256((r['body'] or '').encode('utf-8')).hexdigest()
-                if r['body_sha256'] and calc != r['body_sha256']:
-                    sha_mismatch.append({'memId': r['id'], 'label': _safe_title(r['title'], r['id']), 'note': 'body_sha256 与正文实际哈希不一致'})
-
-            all_h6 = integrity_issues + sha_mismatch
-            h6_warn = bool(all_h6 or empty_versions > 0)
-            checks.append({
-                'id': 'H-6',
-                'title': '数据库完整性与版本账本校验',
-                'severity': 'warn' if h6_warn else 'good',
-                'status_label': '发现校验异常' if all_h6 else (f"{crlf_count} 条含 CRLF 换行" if crlf_count else '完整性良好'),
-                'impact': (f"PRAGMA quick_check 与版本核验发现 {len(all_h6)} 项异常，{empty_versions} 条空版本；另有 {crlf_count} 条卡片使用 CRLF 换行（已知历史格式特征）。"
-                           if (h6_warn or crlf_count) else 'SQLite quick_check 通过，正文哈希与版本记录全部一致。'),
-                'object': 'PRAGMA quick_check / body_sha256 / versions / raw_markdown',
-                'basis': f"SQLite quick_check + UTF-8 SHA-256 + CRLF 统计 ({crlf_count} 条)",
-                'source': 'brain.db (mode=ro)',
-                'confidence': '高可信（确定性密码学/结构校验）',
-                'evidences': all_h6[:15],
-            })
-
-            vec_by_id = _check_retrieval_index(checks, active_mems, live_ids, vector_rows,
-                                                vector_identity, dim_counts, [], deadline)
+            _check_integrity(conn, checks, live_mems, empty_versions, deadline)
+            vec_by_id, vector_identity = _check_retrieval_index(
+                conn, tables, checks, active_mems, live_ids, vector_rows, configured_embedding_model, deadline)
+            stats['embedding_model'] = vector_identity['stored_model'] or vector_identity['configured_model']
+            stats['vector_dimensions'] = vector_identity['dimensions']
             if range_requested:
                 _scan_dated_changes(conn, tables, checks, period, dt_from, dt_to, deadline,
                                     mem_rows=mem_rows, event_rows=event_rows, event_total=event_total,
                                     events_sampled=events_sampled, stage_total=stage_total, version_total=version_total,
                                     dangling_evidences=dangling_evidences,
-                                    ev_link_issues=ev_link_issues, vec_by_id=vec_by_id, dominant_dim=dominant_dim)
+                                    ev_link_issues=ev_link_issues, vec_by_id=vec_by_id, vector_identity=vector_identity)
         except _ScanTimeout:
             timed_out = True
         finally:
@@ -994,70 +880,76 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
         if range_requested:
             _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, timed_out)
 
-        skipped_checks = []
-        if timed_out:
-            done_ids = {c['id'] for c in checks}
-            skipped_checks = [cid for cid in ALL_CHECK_IDS if cid not in done_ids]
-            checks.append({
-                'id': 'H-T',
-                'title': '巡检执行时限与完成度',
-                'severity': 'warn',
-                'status_label': '本轮巡检未完成（超时）',
-                'impact': (f'已达到 {max(1.0, float(timeout_s)):.1f} 秒执行时限，未执行：{"、".join(skipped_checks) or "无"}。'
-                           '未执行的检查不会被标为通过，请稍后重试或缩小检查范围。'),
-                'object': 'scan deadline / per-stage work budget',
-                'basis': f'started={started:.3f}s, deadline={deadline:.3f}s',
-                'source': 'brain_health.run_health_scan',
-                'confidence': '确定（时间预算）',
-                'evidences': [],
-            })
-
-        warn_count = sum(1 for c in checks if c['severity'] == 'warn')
-        error_count = sum(1 for c in checks if c['severity'] == 'error')
-        good_count = sum(1 for c in checks if c['severity'] == 'good')
-        elapsed_ms = round((time.monotonic() - started) * 1000)
-
-        if range_requested and not period.get('growth'):
-            period['status'] = period.get('status') if period.get('status') == 'incomplete' else 'incomplete'
-            period.setdefault('reason', 'scan_timeout_before_period_complete')
-        for check in checks:
-            check.setdefault('scope', 'current')
-        report = {
-            'schema_version': 2,
-            'scanned_at': _now_iso(),
-            'duration_ms': elapsed_ms,
-            'read_only': True,
-            'runtime': runtime_identity(),
-            'from_date': from_date,
-            'to_date': to_date,
-            'scope': scope,
-            'period': period,
-            'stats': stats,
-            'incomplete': timed_out,
-            'sampled_events': ({'checked': len(event_rows), 'total': event_total}
-                               if event_total and events_sampled else None),
-            'timed_out': timed_out,
-            'completed_checks': [c['id'] for c in checks if c['id'] != 'H-T'],
-            'skipped_checks': skipped_checks,
-            'timeout_s': max(1.0, float(timeout_s)),
-            'summary': {
-                'status': 'incomplete' if timed_out else ('error' if error_count else ('warn' if warn_count else 'good')),
-                'status_label': ('本轮巡检未完成（超时），未执行项不等同通过' if timed_out
-                                 else (f'发现 {warn_count + error_count} 项需关注' if (warn_count or error_count) else '系统健康，零异常')),
-                'incomplete': timed_out,
-                'total_checks': len(checks),
-                'good_count': good_count,
-                'warn_count': warn_count,
-                'error_count': error_count,
-            },
-            'checks': checks,
-        }
+        report = _scan_report(checks, stats, scope, period, timed_out, started, timeout_s,
+                              event_total, len(event_rows))
         if persist:
             _save_report(root, role_id, report)
         return report
     finally:
         with _SCAN_LOCK:
             _ACTIVE_SCAN = False
+
+
+def _scan_report(checks, stats, scope, period, timed_out, started, timeout_s,
+                 event_total, checked_events):
+    skipped_checks = []
+    if timed_out:
+        done_ids = {c['id'] for c in checks}
+        skipped_checks = [cid for cid in ALL_CHECK_IDS if cid not in done_ids]
+        checks.append({
+            'id': 'H-T',
+            'title': '巡检执行时限与完成度',
+            'severity': 'warn',
+            'status_label': '本轮巡检未完成（超时）',
+            'impact': (f'已达到 {timeout_s:.1f} 秒执行时限，未执行：{"、".join(skipped_checks) or "无"}。'
+                       '未执行的检查不会被标为通过，请稍后重试或缩小检查范围。'),
+            'object': 'scan deadline / per-stage work budget',
+            'basis': f'started={started:.3f}s, deadline={started + timeout_s:.3f}s',
+            'source': 'brain_health.run_health_scan',
+            'confidence': '确定（时间预算）',
+            'evidences': [],
+        })
+
+    warn_count = sum(1 for c in checks if c['severity'] == 'warn')
+    error_count = sum(1 for c in checks if c['severity'] == 'error')
+    good_count = sum(1 for c in checks if c['severity'] == 'good')
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+
+    if scope['requested_range'] and not period.get('growth'):
+        period['status'] = period.get('status') if period.get('status') == 'incomplete' else 'incomplete'
+        period.setdefault('reason', 'scan_timeout_before_period_complete')
+    for check in checks:
+        check.setdefault('scope', 'current')
+    return {
+        'schema_version': 2,
+        'scanned_at': _now_iso(),
+        'duration_ms': elapsed_ms,
+        'read_only': True,
+        'runtime': runtime_identity(),
+        'from_date': scope['from_date'],
+        'to_date': scope['to_date'],
+        'scope': scope,
+        'period': period,
+        'stats': stats,
+        'incomplete': timed_out,
+        'sampled_events': ({'checked': checked_events, 'total': event_total}
+                           if event_total > checked_events else None),
+        'timed_out': timed_out,
+        'completed_checks': [c['id'] for c in checks if c['id'] != 'H-T'],
+        'skipped_checks': skipped_checks,
+        'timeout_s': timeout_s,
+        'summary': {
+            'status': 'incomplete' if timed_out else ('error' if error_count else ('warn' if warn_count else 'good')),
+            'status_label': ('本轮巡检未完成（超时），未执行项不等同通过' if timed_out
+                             else (f'发现 {warn_count + error_count} 项需关注' if (warn_count or error_count) else '系统健康，零异常')),
+            'incomplete': timed_out,
+            'total_checks': len(checks),
+            'good_count': good_count,
+            'warn_count': warn_count,
+            'error_count': error_count,
+        },
+        'checks': checks,
+    }
 
 
 def export_report(report, fmt='markdown'):
