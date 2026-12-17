@@ -1,8 +1,12 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext
+from veil.chat.profile_tools import _edit
 from tests.test_learned_context import add_note, replace_note
 
 
@@ -37,6 +41,28 @@ class SovereigntyTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 self.assertEqual(replace_note(self.profile, 'relationship', text, replacement)[1], '被拒绝')
         self.assertEqual(self.profile.read()['relationship']['items'][0]['text'], text)
+
+    def test_approved_edit_cannot_overwrite_a_newer_user_save(self):
+        original = 'Close the balcony in the evenings.'
+        updated = 'Close the balcony before dinner.'
+        requested = 'Keep the balcony open at night.'
+        self.profile.save_relationship([{'id': 'r', 'text': original, 'status': 'confirmed'}])
+        manifest = self.profile.profile_manifest({'section': 'relationship'})[0]
+        entry = json.loads(manifest)['sections']['relationship']['entries'][0]
+        args = {'section': 'relationship', 'ops': [{'op': 'replace', 'id': entry['id'], 'text': requested}]}
+        chat = SimpleNamespace(profile=self.profile, approval=object())
+
+        def concurrent_save(_approval, **kwargs):
+            self.assertIn(original, kwargs['prompt'])
+            self.assertIn(requested, kwargs['prompt'])
+            self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
+
+        with patch('veil.chat.profile_tools.approvals.authorize_now', side_effect=concurrent_save) as ask:
+            text, state, _ = _edit(chat, args, False)
+        ask.assert_called_once()
+        self.assertEqual('被拒绝', state)
+        self.assertIn('changed after you read it', text)
+        self.assertEqual(updated, self.profile.read()['relationship']['items'][0]['text'])
 
     def test_lan_facts_edit_remains_authoritative(self):
         old = 'Lan accepts phone calls during long work meetings.'

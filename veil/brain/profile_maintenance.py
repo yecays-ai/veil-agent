@@ -13,6 +13,7 @@ from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _no
 from veil.core.agent_types import UserError, identity_text, now
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
+TIGHT_REMAINING_BYTES = 300
 
 
 def _paragraphs(text):
@@ -328,41 +329,6 @@ class ProfileMaintenance:
 
     # ---------------------------------------------------------------- write
 
-    def profile_edit(self, args, allow_protected=False):
-        preview = self.preview_edit(args)
-        if not preview.get('ok'):
-            return preview.get('message', 'Nothing was changed.'), '被拒绝', 'profile_edit'
-        return self.apply_edit(args, preview['base'], allow_protected=allow_protected)
-
-    def preview_edit(self, args):
-        if not isinstance(args, dict):
-            return {'ok': False, 'message': 'arguments must be an object.'}
-        section = args.get('section')
-        if section not in EDIT_SECTIONS:
-            return {'ok': False, 'message': 'section must be facts, growth or relationship.'}
-        ops = args.get('ops')
-        if not isinstance(ops, list) or not 1 <= len(ops) <= 20:
-            return {'ok': False, 'message': 'ops must be a list of 1 to 20 changes.'}
-        try:
-            data = self._load()
-        except UserError as exc:
-            return {'ok': False, 'message': str(exc)}
-        plan = self._plan_edit(data, args, allow_protected=False)
-        if plan.get('error'):
-            return {'ok': False, 'message': plan['error']}
-        block = data.get(section) or {}
-        return {
-            'ok': True,
-            'base': {'section': section, 'updated_at': block.get('updated_at', ''),
-                     'fingerprint': _fingerprint(data, section)},
-            'needs_approval': plan['needs_approval'],
-            'protected': plan['protected'],
-            'summary': plan['summary'],
-            'diff': plan['diff'],
-            'approval_prompt': plan['approval_prompt'],
-            'approval_message': plan['approval_message'],
-        }
-
     def preview_ongoing(self, args):
         action = args.get('action') if isinstance(args, dict) else None
         item_id = args.get('id') if isinstance(args, dict) else None
@@ -407,38 +373,48 @@ class ProfileMaintenance:
                                  + self._user_name() + '. She has to approve it first.'),
         }
 
-    def apply_edit(self, args, base, allow_protected=False):
-        if not isinstance(args, dict) or not isinstance(base, dict):
+    def profile_edit(self, args, *, approval_preview=False, approved_base=None):
+        if not isinstance(args, dict):
             return 'arguments must be an object.', '被拒绝', 'profile_edit'
         section = args.get('section')
-        if section not in EDIT_SECTIONS or base.get('section') != section:
+        if section not in EDIT_SECTIONS:
             return 'section must be facts, growth or relationship.', '被拒绝', 'profile_edit'
+        ops = args.get('ops')
+        if not isinstance(ops, list) or not 1 <= len(ops) <= 20:
+            return 'ops must be a list of 1 to 20 changes.', '被拒绝', 'profile_edit'
+        allow_protected = approved_base is not None
         with self.lock:
             try:
                 data = self._load()
             except UserError as exc:
                 return str(exc), '被拒绝', 'profile_edit'
-            block = data.get(section) or {}
-            if (block.get('updated_at', '') != base.get('updated_at')
-                    or _fingerprint(data, section) != base.get('fingerprint')):
+            block = data[section]
+            if allow_protected and (section != approved_base.get('section')
+                    or block.get('updated_at', '') != approved_base.get('updated_at')
+                    or _fingerprint(data, section) != approved_base.get('fingerprint')):
                 return ('The section changed after you read it. Nothing was changed; '
                         'read profile_manifest again and retry.'), '被拒绝', 'profile_edit'
             plan = self._plan_edit(data, args, allow_protected=allow_protected)
             if plan.get('error'):
                 return plan['error'], '被拒绝', 'profile_edit'
             if plan['needs_approval']:
+                if approval_preview:
+                    return {
+                        **{key: plan[key] for key in ('summary', 'diff', 'approval_prompt', 'approval_message')},
+                        'base': {'section': section, 'updated_at': block.get('updated_at', ''),
+                                 'fingerprint': _fingerprint(data, section)},
+                    }
                 return plan['approval_message'], '被拒绝', 'profile_edit'
-            before = json.loads(json.dumps(data, ensure_ascii=False))
             result = self._edit_receipt(plan, allow_protected)
             sources = ()
             if section == 'facts':
-                refs = [ref for op in args['ops'] for ref in (op.get('sources') or [])
+                refs = [ref for op in ops for ref in (op.get('sources') or [])
                         if isinstance(ref, str) and ref.startswith('chat:')]
                 if refs:
                     sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
                     if set(refs) - set(sources):
                         return 'Use a chat reference from a real user message. Nothing was changed.', '被拒绝', 'profile_edit'
-            self._commit_with_version('profile_edit', before, plan['data'], sources=sources)
+            self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
             return result
 
     # ---------------------------------------------------------------- planning
@@ -746,7 +722,6 @@ class ProfileMaintenance:
     # ---------------------------------------------------------------- legacy receipt
 
     def _capacity_receipt(self, data, section, result):
-        from veil.brain.learned_context import TIGHT_REMAINING_BYTES
         used, limit = self._section_bytes(data, section), self.section_budgets[section]
         left = max(0, limit - used)
         tool = 'ongoing_update' if section == 'ongoing' else 'profile_manifest'

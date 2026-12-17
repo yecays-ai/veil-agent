@@ -79,13 +79,9 @@ def _order(items):
     return ordered
 
 
-def select(items, *, notes='', conflict_texts=(), max_chars=DEFAULT_MAX_CHARS, max_items=8):
+def select(items, *, notes='', max_chars=DEFAULT_MAX_CHARS, max_items=8):
     """Select whole, current items in priority order and report omissions by reason."""
-    from veil.brain.learned_evidence import _matches_governed_claim
-
     notes_lines = {_note_line(line) for line in str(notes or '').splitlines() if line.strip()}
-    cross_section_conflicts = [line for line in sorted(notes_lines) if any(
-        _matches_governed_claim(line, text) for text in conflict_texts)]
     kept = []
     seen_text = set()
     dropped = []
@@ -155,7 +151,6 @@ def select(items, *, notes='', conflict_texts=(), max_chars=DEFAULT_MAX_CHARS, m
         'active_items': active_ids,
         'selected_count': len(kept),
         'compressed_items': [],
-        'cross_section_conflicts': cross_section_conflicts,
         'chars': used,
         'degraded': bool(budget_reasons),
         'reason': reason,
@@ -173,7 +168,7 @@ def build(profile, profile_cfg=None, *, projection=None):
         conflicts = projection['cross_section_conflicts']
     else:
         items = profile.relationship_items() if hasattr(profile, 'relationship_items') else []
-        notes = profile.notes_text() if hasattr(profile, 'notes_text') else ''
+        notes = ''
         conflicts = []
     chosen = select(items, notes=notes, max_chars=options['max_chars'] if options['enabled'] else 0,
                     max_items=options['max_items'])

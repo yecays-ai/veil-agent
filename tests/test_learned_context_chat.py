@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.learned_tools import ONGOING_TOOL
@@ -117,9 +117,11 @@ class LearnedContextChatTests(unittest.TestCase):
             return response('got it')
 
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)
-        for i, (said, _) in enumerate(dialogue):
-            self.requests.clear()
-            self.assertEqual('got it', chat.send(said, message_id=f'routine-{i}'))
+        with patch.object(chat.profile, '_plan_edit', wraps=chat.profile._plan_edit) as plan:
+            for i, (said, _) in enumerate(dialogue):
+                self.requests.clear()
+                self.assertEqual('got it', chat.send(said, message_id=f'routine-{i}'))
+                self.assertEqual(i + 1, plan.call_count)
         versions = [json.loads(line) for line in chat.profile.versions.read_text(encoding='utf-8').splitlines()]
         self.assertEqual([['chat:routine-0'], ['chat:routine-1']],
                          [row['sources'] for row in versions if row['tool'] == 'profile_edit'])

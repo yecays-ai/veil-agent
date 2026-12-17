@@ -1,5 +1,5 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
-from veil.core.character_config import identity_text, preserve_identity_rows
+from veil.core.character_config import identity_text
 import json
 import re
 import sqlite3
@@ -636,11 +636,6 @@ class LearnedEvidence:
                 item['status'] = 'outdated'
                 item['updated_at'] = now
                 block['updated_at'] = now
-
-    def _identity_storage_projection(self, data):
-        old = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
-        return {**data, 'relationship': {**data['relationship'], 'items': preserve_identity_rows(
-            data['relationship']['items'], old.get('relationship', {}).get('items', []))}}
 
     def _automatic_write_error(self, data, text, *, source='character', previous=None):
         """Single admission check for new/replaced text and retirement."""

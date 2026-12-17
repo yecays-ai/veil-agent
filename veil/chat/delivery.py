@@ -232,8 +232,6 @@ class MessageDelivery:
             raise UserError('重新生成的旧回复记录已变化；新回复已保存，旧回复仍保留。')
         self.store.remove_records(self.path, indexes)
         self.history, self.rounds = self.recent()
-        if callable(getattr(getattr(self, 'profile', None), 'invalidate_evidence_cache', None)):
-            self.profile.invalidate_evidence_cache()
         by_id = {row['message_id']: row for row in rows if row['message_id'] in selected}
         return [by_id[message_id] for message_id in message_ids]
 
