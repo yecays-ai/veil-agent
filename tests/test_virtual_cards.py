@@ -177,6 +177,29 @@ output_cny_per_million = "8"
         with self.assertRaises(UserError):
             self.chat.edit_message(event['message_id'], '改掉结果')
 
+    def test_autonomy_holds_text_and_cards_in_one_delivery_order(self):
+        self.chat.autonomy_mode = True
+        self.chat.autonomy_run_id = 'wake-cards'
+        self.chat.autonomy_composing_active = lambda: True
+
+        def send(payload, call_id):
+            return self.chat.send_message(json.dumps(payload), 'wake', call_id)[1]
+
+        self.assertEqual(send({'text': 'first'}, 'first'), '已暂缓')
+        self.assertEqual(send({'gift': {'content': 'second'}, 'text': 'third'}, 'second'), '已暂缓')
+        self.chat.autonomy_composing_active = lambda: False
+        self.assertEqual(send({'gift': {'content': 'fourth'}}, 'fourth'), '已暂缓')
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.outputs, [])
+        self.chat.flush_autonomy_messages()
+        self.chat.flush_autonomy_messages()
+        rows = self.rows()
+        self.assertEqual([r['virtual_card']['content'] if 'virtual_card' in r else r['content']
+                          for r in rows], ['first', 'second', 'third', 'fourth'])
+        self.assertEqual([output.message_id for output in self.outputs], [r['message_id'] for r in rows])
+        self.assertEqual([o.virtual_card['content'] for o in self.outputs if o.virtual_card], ['second', 'fourth'])
+        self.model.assert_not_called()
+
     def test_card_only_send_can_end_the_turn_and_a_declined_gift_is_final(self):
         result, state, _ = self.chat.send_message(json.dumps({
             'transfer': {'amount': 1, 'note': ''}, 'done': True,

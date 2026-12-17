@@ -252,11 +252,12 @@ class MessageDelivery:
                 self.delivered_heart = event.get('heart_note')
                 self.sent_messages.append(event['content'])
                 self.sent_message_ids.append(event['message_id'])
-            if 'autonomy_run_id' in event:
+            if 'autonomy_run_id' in event or 'virtual_card' in event:
                 self.history, self.rounds = self.recent()
             output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
                               event['message_id'], event['request_id'], event.get('memory_refs'),
-                              event.get('attachments'), reply_to=event.get('reply_to')))
+                              event.get('attachments'), reply_to=event.get('reply_to'),
+                              virtual_card=event.get('virtual_card')))
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
@@ -453,82 +454,15 @@ class MessageDelivery:
                 return (identity_text('You may send at most 10 messages since {user_name} last wrote. A card with words is two '
                         'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
                         '被拒绝', 'send_message')
-            first = self._commit_assistant_card(card, request_id, tool_call_id, done=False)
-            if first[1] not in ('成功', '已存在'):
+            first = self._deliver_message({}, '', request_id, tool_call_id, None, card=card)
+            if first[1] not in ('成功', '已存在', '已暂缓'):
                 return first
             return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
                                      f'{tool_call_id}:text' if tool_call_id else tool_call_id)
         if rest:
             if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
                 return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
-        return self._commit_assistant_card(card, request_id, tool_call_id, done=args.get('done') is True)
-
-    def _commit_assistant_card(self, card, request_id, tool_call_id, done=False):
-        from veil.life.virtual_cards import card_text
-
-        autonomy = self.autonomy_mode
-        if not autonomy:
-            if self.send_message_count >= 10:
-                return (identity_text('You may send at most 10 messages since {user_name} last wrote. This card was not sent; its tool call '
-                        'remains in the conversation context so you can continue in a later turn.', self.cfg),
-                        '被拒绝', 'send_message')
-            self.send_message_count += 1
-        gate = self.autonomy_message_lock if autonomy else None
-        with gate if gate is not None else nullcontext():
-            if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
-                self.autonomy_interrupted = True
-                return 'Autonomous activity yielded before sending this card; nothing was sent.', '被拒绝', 'send_message'
-            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
-                thought = (card.get('note') or card.get('content') or card.get('kind') or 'virtual card').strip()[:300]
-                if thought:
-                    self.autonomy_deferred_thoughts.append(thought)
-                return (identity_text('{user_name} is composing a message right now, so this message was held instead of interrupting her. '
-                        'Your brief thought was kept in your autonomous record for after she finishes.', self.cfg)), '已暂缓', 'send_message'
-            rows = self.store.read(self.path) if autonomy else []
-            run_id = self.autonomy_run_id if autonomy else None
-            if autonomy and (not isinstance(run_id, str) or not run_id or
-                             not isinstance(tool_call_id, str) or not tool_call_id):
-                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
-            if autonomy:
-                existing = next((row for row in rows
-                                 if row.get('autonomy_run_id') == run_id
-                                 and row.get('autonomy_tool_call_id') == tool_call_id), None)
-                if existing:
-                    self.history, self.rounds = self.recent()
-                    return 'This card was already saved and will not be sent again.', '已存在', 'send_message'
-            message_id = uuid.uuid4().hex
-            content = card_text(card, message_id, user_name(self.cfg), self.cfg.name)
-            event = {'role': 'assistant', 'content': content, 'request_id': request_id,
-                     'origin': 'reply', 'message_id': message_id,
-                     **memory_ref_fields(self),
-                     'virtual_card': card}
-            regeneration_parent = getattr(self, 'regeneration_parent_message_id', None)
-            if isinstance(regeneration_parent, str) and regeneration_parent:
-                event['regeneration_parent_message_id'] = regeneration_parent
-            if autonomy:
-                event.update({'autonomy_run_id': run_id, 'autonomy_tool_call_id': tool_call_id})
-            with saving():
-                self.store.append(self.path, event)
-                self.delivered_heart = event.get('heart_note')
-                self.sent_messages.append(content)
-                self.sent_message_ids.append(message_id)
-                self.history, self.rounds = self.recent()
-                output = self.autonomy_message_output if autonomy else None
-                (output or self.output)(ChatOutput(
-                    f'{self.cfg.name}: {content}', message_id=message_id, request_id=request_id,
-                    memory_refs=getattr(self, 'turn_memory_refs', []), virtual_card=card))
-        result = (identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
-                  'It is an in-chat gesture, not real money or property.', self.cfg))
-        if done and not autonomy:
-            self.turn_done = True
-            self.message_turn_done = True
-            result += ' Your turn ends here.'
-        elif not autonomy and self.send_message_count >= 10:
-            self.turn_done = True
-            self.message_turn_done = True
-            result += (identity_text(' That was your 10th message since {user_name} last wrote, so your turn ends here. '
-                       'Anything unsaid can wait for her next message.', self.cfg))
-        return result, '成功', 'send_message'
+        return self._deliver_message(rest, '', request_id, tool_call_id, None, card=card)
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
@@ -743,7 +677,7 @@ class MessageDelivery:
         return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload,
                                      reply_to=quote['message_id'] if quote else None)
 
-    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None):
+    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
         if not autonomy and not print_receipt:
@@ -831,6 +765,9 @@ class MessageDelivery:
             regeneration_parent = getattr(self, 'regeneration_parent_message_id', None)
             if isinstance(regeneration_parent, str) and regeneration_parent:
                 event['regeneration_parent_message_id'] = regeneration_parent
+            if card is not None:
+                from veil.life.virtual_cards import card_text
+                event.update(virtual_card=card, content=card_text(card, message_id, user_name(self.cfg), self.cfg.name))
             if media:
                 event['media'] = media
             if attachment:
@@ -866,6 +803,9 @@ class MessageDelivery:
             return (f'Voice generation failed: {voice_failure} The message was sent as text instead.',
                     '成功', 'send_message（语音失败，已发文字）')
         result = 'Sent as a voice message.' if media else 'Sent.'
+        if card is not None:
+            result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
+                                   'It is an in-chat gesture, not real money or property.', self.cfg)
         if args.get('done') is True and not autonomy:
             self.turn_done = True
             self.message_turn_done = True
