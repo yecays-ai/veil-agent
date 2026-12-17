@@ -810,6 +810,50 @@ enabled = true
                          {'earlier work', 'revised legacy'})
         approval.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt' and os.environ.get('VEIL_LAB_PYTHON_TEST') == '1',
+                         'requires the existing Windows Docker Linux image')
+    def test_autonomous_artifact_flows_from_offline_lab_to_windows_desktop(self):
+        from tests.test_subagents import _call, _text_msg, _tool_msg
+
+        self.cfg.tools['python_sandbox'] = True
+        self.cfg.tool_aliases = {'run_lab_python': 'tinker_in_lab'}
+        files = FilesystemTools(self.root, self.cfg, self.store)
+        self.addCleanup(files.__exit__)
+        desktop = self.root / 'temporary-desktop'
+        desktop.mkdir()
+        actions = [
+            ('write_file', {'path': 'lab/boxes.py', 'content': 'from pathlib import Path\n'
+              'from math import ceil\ncount = ceil(29 / 6)\n'
+              'Path("packing.txt").write_text(f"{count} boxes")\nprint(count)\n'}),
+            ('tinker_in_lab', {'path': 'lab/boxes.py', 'outputs': ['packing.txt']}),
+            ('write_file', {'path': '@desktop/packing.txt', 'source': 'lab/packing.txt'}),
+        ]
+        steps = []
+
+        def model(messages, **kwargs):
+            names = {item['function']['name'] for item in kwargs['tools']}
+            self.assertNotIn(HOST_COMMAND_TOOL_NAME, names)
+            index = len(steps)
+            steps.append(messages[-1]['content'])
+            if index == len(actions):
+                self.assertIn('Left packing.txt', steps[-1])
+                return _text_msg('Left the count on your desktop.'), 10, 2, 0
+            name, args = actions[index]
+            self.assertIn(name, names)
+            if name == 'write_file' and index:
+                self.assertIn('Saved: lab/packing.txt', steps[-1])
+            return _tool_msg([_call(name, args, f'packing-{index}')]), 10, 2, 0
+
+        approval = Mock(side_effect=AssertionError('no approval for working in Lab or delivering a new file'))
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files,
+                    approval=approval, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
+            chat.send('Autonomous wake; you have time to calculate a packing note.', autonomy=True, persist_user=False)
+        self.assertEqual(len(steps), 4)
+        self.assertEqual((desktop / 'packing.txt').read_text(encoding='utf8'), '5 boxes')
+        approval.assert_not_called()
+
     def test_role_with_host_disabled_cannot_deliver_gifts(self):
         self.cfg.tools['host_execution'] = False
         self.cfg.tools['desktop_file_read'] = False
