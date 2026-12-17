@@ -1,4 +1,5 @@
 """Offline account, transport and safety scenarios; no real cookies or paid API."""
+import io
 import json
 import os
 import subprocess
@@ -41,7 +42,8 @@ class XiaohongshuTests(unittest.TestCase):
         with patch('veil.paths.PROJECT_ROOT', self.root), patch('sys.argv', ['setup', '--character', 'ghost']), (
                 patch('veil.core.character_config.load_character', return_value=SimpleNamespace(
                     id='ghost', name='Ghost'))) as load, patch('builtins.input', return_value='LOGIN'), (
-                patch.object(setup, 'install')), patch.object(setup, 'login_and_bind') as bind:
+                patch.object(setup, 'install')), patch('sys.stdout', new_callable=io.StringIO), (
+                patch.object(setup, 'login_and_bind')) as bind:
             if os.name != 'nt':
                 self.skipTest('the setup entry point is Windows-only')
             setup.main()

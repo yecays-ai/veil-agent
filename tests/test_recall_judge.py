@@ -320,8 +320,13 @@ class RecallJudgeTests(unittest.TestCase):
         seen = []
 
         def locked_call(messages, **kwargs):
-            with lock:                       # what make_model's call does: wait for the settings locks
+            # Fail deterministically if the locking wrapper is called while chat owns the lock.
+            if not lock.acquire(blocking=False):
+                raise AssertionError('recall waited for the chat settings lock')
+            try:
                 return fake(messages, **kwargs)
+            finally:
+                lock.release()
 
         def raw(messages, **kwargs):
             seen.append(kwargs.get('_provider'))
@@ -329,9 +334,7 @@ class RecallJudgeTests(unittest.TestCase):
         locked_call.raw = raw
         memory = self.memory(model=locked_call)
         with lock:                           # the chat turn holds them for its whole length
-            started = time.monotonic()
             refs, _ = self.recall(memory)
-            self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual(['cactus'], refs)
         self.assertEqual(1, len(seen))
         self.assertEqual('fake', seen[0]['model'])   # a snapshot of the background provider
