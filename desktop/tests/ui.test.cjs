@@ -710,3 +710,17 @@ test('an acknowledged text with a late HTTP error does not restore the draft or 
   assert.equal(sends[2], sends[1], 'reuse id only when retrying an unconfirmed delivery');
   assert.equal(box.value,'');
 });
+
+
+test('late voice failure must not overwrite the confirmed message with a retry state', async () => {
+  const vm = require('node:vm');
+  const ctx = {
+    api: async () => {throw new Error('offline');},
+    findMessageBubble: id => id === 'voice-send-confirmed' ? {} : null,
+  };
+  vm.runInNewContext(await read('chat-voice.js'), ctx);
+  const confirmed = {id:'confirmed', delivery_error:'stale'};
+  await ctx.sendVoice(confirmed);
+  assert.equal(confirmed.delivery_error, '');
+  await assert.rejects(ctx.sendVoice({id:'not-yet'}), /offline/);
+});

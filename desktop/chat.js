@@ -1268,12 +1268,6 @@ async function finishVoice(){
   }
   finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}
 }
-async function sendVoice(media){
-  const text='[voice message]',requestId='voice-send-'+media.id;
-  const r=await api('/api/send',{text,request_id:requestId,media:{id:media.id}});let result={};try{result=await r.json()}catch(e){}
-  if(!r.ok){if(result.error==='invalid media')Object.assign(media,{recording_missing:true,delivery_error:'录音已不存在，请重新录制',transcription_pending:false});const error=new Error(result.error||'send');error.media=Object.assign(media,result.media);throw error}
-  media.delivery_error='';
-}
 async function retryVoice(media,button,wrap){
   button.disabled=true;button.textContent=media.delivery_error?'正在发送…':'正在识别…';
   try{

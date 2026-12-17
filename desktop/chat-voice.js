@@ -59,3 +59,22 @@ function createVoiceBubble(kind,text,media){
   }else updateVoiceMessage({querySelector:()=>wrap},media);
   return wrap;
 }
+
+async function sendVoice(media){
+  const text='[voice message]',requestId='voice-send-'+media.id;
+  try{
+    const response=await api('/api/send',{text,request_id:requestId,media:{id:media.id}});
+    if(!response.ok){
+      const result=await response.json();
+      if(result.error==='invalid media'&&!findMessageBubble(requestId))
+        Object.assign(media,{recording_missing:true,delivery_error:'录音已不存在，请重新录制',transcription_pending:false});
+      throw Object.assign(new Error(result.error||'send'),{media:result.media||{}});
+    }
+  }catch(error){
+    if(!findMessageBubble(requestId)){
+      Object.assign(media,error.media);
+      throw error;
+    }
+  }
+  media.delivery_error='';
+}
