@@ -168,13 +168,13 @@ class NativeMemoryTools:
         """Earlier versions of one memory, newest first, as plain text Lan can read and restore."""
         if not self._visible_id(memory_id):
             return None
-        rows = [row for row in self.memory.store.read(f'{self.memory.cfg.id}/memory-versions.jsonl')
-                if row.get('memory_id') == memory_id and isinstance(row.get('old_content'), str)]
+        rows = [row for row in reversed(self.memory._brain_read(
+            lambda reader: reader.versions(memory_id), default=[])) if isinstance(row['old_content'], str)]
         out = []
         for index, row in enumerate(rows):
             meta, body = parse_frontmatter(row['old_content'])
             out.append({'index': index, 'time': row.get('time', ''), 'reason': row.get('operation_reason') or '',
-                        'title': meta.get('title') or meta.get('name') or '', 'body': body.strip()})
+                        'title': meta.get('title') or meta.get('name') or '', 'body': body})
         return list(reversed(out))
 
     def panel_restore_version(self, memory_id, index, *, expected_sha256=''):
@@ -349,7 +349,6 @@ class NativeMemoryTools:
             prompt = f"{self.memory.cfg.name} 想删除记忆 #{memory_id}：{summary}\n理由：{str(args.get('delete_reason') or '未提供')[:WHY_LIMIT]}。同意吗？y/N "
             try: approvals.authorize_now(approval, kind='action', summary=summary, scope=delete_scope, prompt=prompt, should_stop=should_stop)
             except approvals.ApprovalDenied: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
-            if not self._save_version(memory_id, args, old): return 'The previous version could not be archived safely, so this change was not made.', '出错', summary
             if callable(should_stop) and should_stop():
                 return 'Stopped before deletion; the memory remains.', '被拒绝', summary
             failure = self._delete(memory_id, summary)
@@ -456,34 +455,27 @@ class NativeMemoryTools:
                                  memory_id, edited=True)
         return reply, '成功', summary
 
-    def _save_version(self, memory_id, args, old, *, operation_reason=None):
-        try:
-            fields = sorted(key for key in args
-                            if key not in {'bucket_id', 'delete_reason', 'edit_reason', 'expected_sha256'})
-            reason = operation_reason
-            if reason is None:
-                reason = args.get('edit_reason') or args.get('delete_reason') or ''
-            self.memory.store.append(f'{self.memory.cfg.id}/memory-versions.jsonl', {
-                'memory_id': memory_id, 'fields': fields,
-                'operation_reason': str(reason)[:WHY_LIMIT],
-                'why_remembered': str(args.get('why_remembered') or '')[:WHY_LIMIT],
-                'old_content': old,
-            })
-            return True
-        except Exception:
-            return False
+    def _save_delete_request(self, row):
+        from contextlib import closing
+        import sqlite3
+
+        from veil.brain.storage.brain_lock import write_lock
+        from veil.brain.storage.brain_writer import save_delete_request
+
+        with write_lock(self.memory.store, self.memory.cfg.id):
+            with closing(sqlite3.connect(self.memory.brain_authority.db_path, timeout=30)) as connection:
+                save_delete_request(connection, row)
 
     def _queue_delete(self, memory_id, summary, reason):
         request_id = uuid.uuid4().hex
-        path = f'{self.memory.cfg.id}/delete-requests.jsonl'
         request = {'request_id': request_id, 'memory_id': memory_id, 'title': summary,
                    'reason': reason.strip(), 'status': 'pending'}
         try:
             # P3-1: the pending marker is the request row itself; Brain no longer has free tags.
-            self.memory.store.append(path, request)
+            self._save_delete_request(request)
         except Exception:
             try:
-                self.memory.store.append(path, {**request, 'status': 'failed'})
+                self._save_delete_request({**request, 'status': 'failed'})
             except Exception:
                 pass
             return 'The pending deletion request could not be saved safely; the memory was not deleted. Retry later.', '出错', summary
@@ -491,29 +483,21 @@ class NativeMemoryTools:
         return identity_text('The memory was placed in pending deletion for {user_name} to review.', self.memory.cfg), '成功', summary
 
     def process_pending_deletions(self, approval, *, should_stop=None):
-        path = f'{self.memory.cfg.id}/delete-requests.jsonl'
-        latest = {}
-        try:
-            rows = self.memory.store.read(path)
-        except Exception:
-            # P2-B failure path: a temporarily unavailable Brain ledger must not stop the chat.
-            return []
-        for row in rows:
-            latest[row.get('request_id')] = row
+        rows = self.memory._brain_read(lambda reader: reader.pending_delete_requests(), default=[])
         notes = []
-        for row in latest.values():
+        for row in rows:
             if callable(should_stop) and should_stop():
                 break
             if row.get('status') != 'pending':
                 continue
             memory_id, title = row.get('memory_id'), row.get('title')
             if not isinstance(memory_id, str):
-                self.memory.store.append(path, {**row, 'status': 'rejected',
+                self._save_delete_request({**row, 'status': 'rejected',
                                                 'decision_reason': '请求记录无效'})
                 continue
             if self.memory.deleted_for(memory_id):
                 note = f'记忆 #{memory_id}「{title}」已在记忆面板处理；没有重复删除。'
-                self.memory.store.append(path, {**row, 'status': 'approved_external'})
+                self._save_delete_request({**row, 'status': 'approved_external'})
                 self.memory.messages.put(note)
                 notes.append(f'Memory {memory_id} ({title}) was already handled in the memory panel; '
                              'no duplicate deletion was performed.')
@@ -522,7 +506,7 @@ class NativeMemoryTools:
                 # Archived/tombstoned targets cannot be approved for deletion. A request's own
                 # pending flag must not count as hidden here, or every autonomous request would
                 # be silently rejected before Lan can approve it.
-                self.memory.store.append(path, {**row, 'status': 'rejected',
+                self._save_delete_request({**row, 'status': 'rejected',
                                                 'decision_reason': '目标记忆已归档'})
                 continue
             prompt = f"{self.memory.cfg.name} 的自主删除申请：记忆 #{memory_id}「{title}」\n理由：{row.get('reason') or '未提供'}。同意删除吗？y/N "
@@ -534,10 +518,6 @@ class NativeMemoryTools:
             if accepted:
                 try: approvals.consume(grant, expected_kind='action', expected_scope=del_scope, should_stop=should_stop)
                 except approvals.ApprovalDenied: continue
-                old = self.memory.raw_content_for(memory_id)
-                if old is None or not self._save_version(memory_id, {'delete': True}, old, operation_reason='自主删除申请：同意'):
-                    self.memory.messages.put(f'删除申请 #{memory_id} 未处理：旧版本无法安全留档。')
-                    continue
                 if callable(should_stop) and should_stop():
                     break
                 failure = self._delete(memory_id, title)
@@ -551,7 +531,8 @@ class NativeMemoryTools:
                 status = 'rejected'
                 note = (f'未同意删除记忆 #{memory_id}「{title}」；申请已关闭。'
                         f' {self.memory.cfg.name} 的理由：{row.get("reason") or "未提供"}')
-            self.memory.store.append(path, {**row, 'status': status})
+            self._save_delete_request({**row, 'status': status,
+                                       **({'reason': '', 'title': ''} if accepted else {})})
             self.memory.messages.put(note)
             outcome = 'was approved and deleted' if accepted else 'was not approved; its pending marker was removed'
             notes.append(f'The pending deletion request for memory {memory_id} ({title}) {outcome}. '
@@ -563,12 +544,9 @@ class NativeMemoryTools:
         entry.update(hidden=True, deleted=True, delete_pending=True)
         self.memory.persist()
         try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'delete': True})
+            self.memory.erase(memory_id)
         except Exception:
             return 'The deletion was not confirmed; this memory remains unavailable. Check its state before retrying with /delete.'
-        entry.pop('delete_pending', None)
-        self.memory.persist()
-        self.memory.erase(memory_id)
         return None
 
     SEARCH_RESULTS_LIMIT = 20

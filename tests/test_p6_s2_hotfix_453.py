@@ -155,7 +155,7 @@ class TestLockedRetryPending(LockRecheckFixture):
             'at_known': True, 'text': 'then we talked about the ferry timetable',
             'entities': [], 'facts': {'dates': [], 'numbers': [], 'files': []}, 'why': '',
         }
-        self.memory.store.append(self.events.stages_path,
+        self.events._save_event_row('event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event})
         return stage
 
@@ -245,7 +245,7 @@ class TestLockedRetryPendingBatch(LockRecheckFixture):
             'at_known': True, 'text': text, 'entities': [],
             'facts': {'dates': [], 'numbers': [], 'files': []}, 'why': '',
         }
-        self.memory.store.append(self.events.stages_path,
+        self.events._save_event_row('event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event_row})
 
     def test_locked_pending_stages_do_not_starve_an_unlocked_one(self):

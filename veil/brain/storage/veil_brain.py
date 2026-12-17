@@ -32,7 +32,7 @@ def _unquote(value):
 
 def parse_frontmatter(raw):
     """Read YAML frontmatter stored in Brain's raw Markdown / version history."""
-    lines = raw.splitlines()
+    lines = raw.splitlines(keepends=True)
     if not lines or lines[0].strip() != '---':
         return {}, raw
     end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == '---'), None)
@@ -58,7 +58,7 @@ def parse_frontmatter(raw):
             meta[name] = [_unquote(item) for item in value[1:-1].split(',') if item.strip()]
         elif isinstance(value, str):
             meta[name] = _unquote(value)
-    return meta, '\n'.join(lines[end + 1:])
+    return meta, ''.join(lines[end + 1:])
 
 
 def sha256_text(text):
@@ -142,7 +142,9 @@ def _json_default(value):
 def check_db(db_path):
     """Open a Brain db anywhere and re-verify internal integrity and the stored digest."""
     db_path = Path(db_path)
-    connection = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    from veil.brain.storage.brain_read import connect_readonly
+
+    connection = connect_readonly(db_path)
     try:
         integrity = connection.execute('PRAGMA integrity_check').fetchone()[0]
         schema = connection.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
@@ -160,7 +162,9 @@ def check_db(db_path):
 
 
 def inspect(db_path, memory_id=None, limit=10):
-    connection = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+    from veil.brain.storage.brain_read import connect_readonly
+
+    connection = connect_readonly(db_path)
     connection.row_factory = sqlite3.Row
     try:
         if memory_id:

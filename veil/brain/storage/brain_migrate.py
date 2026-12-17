@@ -184,6 +184,45 @@ def unhide_legacy_rows(store, role):
             connection.close()
 
 
+def reconcile_sidecar_state(connection):
+    """Repair old unlink and merge rows once before readers stop folding the audit log."""
+    key = 'p7_sidecar_state_v1'
+    if connection.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
+        return
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        relations = {}
+        merges = {}
+        query = """SELECT memory_id,kind,to_id,raw_json FROM sidecar_events
+                   WHERE kind IN ('link','unlink','merged','merged_into','unarchived')
+                   ORDER BY seq"""
+        for memory_id, kind, target, payload in connection.execute(query):
+            try:
+                raw = json.loads(payload or '{}')
+            except ValueError:
+                raw = {}
+            if not isinstance(raw, dict):
+                raw = {}
+            target = target or raw.get('to') or raw.get('merged_into')
+            if kind in ('link', 'unlink') and isinstance(target, str):
+                relations[memory_id, target] = kind
+            elif kind in ('merged', 'merged_into', 'unarchived'):
+                merges[memory_id] = target if kind != 'unarchived' else None
+        for (memory_id, target), kind in relations.items():
+            if kind == 'unlink':
+                brain_writer._set_link(connection, memory_id, target, present=False)
+        for memory_id, target in merges.items():
+            if isinstance(target, str):
+                connection.execute(
+                    "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
+                    "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET "
+                    "merged_into=COALESCE(sidecar_state.merged_into,excluded.merged_into)",
+                    (memory_id, target))
+        connection.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
+        if relations or merges:
+            brain_writer.apply_digest(connection)
+
+
 def migrate_role(store, role, archive_root=None):
     """Migrate this role's remaining event JSONL/state files; safe to call on every start."""
     role_dir = Path(store.root) / role
@@ -195,6 +234,9 @@ def migrate_role(store, role, archive_root=None):
     state_path = role_dir / brain_events.EVENT_STATE_FILE
     event_files = [name for name in ('events.jsonl', 'event-stages.jsonl')
                    if (role_dir / name).is_file()]
+    from contextlib import closing
+    with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
+        reconcile_sidecar_state(db)
     if not files and not event_files and not state_path.is_file():
         return {'migrated_files': 0, 'rows': 0}
     archive = Path(archive_root) if archive_root else _archive_dir(role_dir)

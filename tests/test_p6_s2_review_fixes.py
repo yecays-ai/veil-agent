@@ -35,7 +35,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
 from veil.brain.storage import brain_authority
-from veil.brain.storage import brain_backup
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
@@ -266,7 +265,7 @@ class TestRetryPendingRecovery(unittest.TestCase):
             'entities': [], 'facts': facts('then we talked about the ferry'), 'why': '',
             'source': {'kind': 'chat', 'message_ids': ['msg-1']},
         }
-        self.memory.store.append(self.events.stages_path,
+        self.events._save_event_row('event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event})
         fixed = self.events.retry_pending()
         self.assertEqual(fixed, 1)
@@ -398,167 +397,6 @@ class TestExperienceDeferredStatus(unittest.TestCase):
                          'a locked key must stay unfinished, not be recorded as a conflict')
 
 
-class TestBackupBundleGuards(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.role_dir = self.root / 'role'
-        self.role_dir.mkdir(parents=True)
-        self.db_path = self.role_dir / 'brain.db'
-        connection = _init_db(self.db_path)
-        _seed_memory(connection, 'mem-backup-001', 'Important memory')
-        _seed_event(connection, 'evt-backup-001', 'mem-backup-001', 'Important story')
-        self.conn = connection
-        self.addCleanup(lambda: connection.close())
-
-    def _bundle(self):
-        out = self.root / 'bundle'
-        brain_backup.backup_bundle(self.role_dir, out)
-        return out
-
-    def _rewrite_manifest(self, bundle, mutate):
-        path = bundle / 'bundle-manifest.json'
-        manifest = json.loads(path.read_text(encoding='utf-8'))
-        mutate(manifest)
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-
-    def test_manifest_path_traversal_is_rejected(self):
-        bundle = self._bundle()
-        outside = self.root / 'outside.json'
-        outside.write_text('{"kind": "entry"}', encoding='utf-8')
-        digest = hashlib.sha256(outside.read_bytes()).hexdigest()
-        self._rewrite_manifest(bundle, lambda manifest: manifest['companions'].update(
-            {'../outside.json': {'bytes': outside.stat().st_size, 'sha256': digest}}))
-        with self.assertRaises(ValueError):
-            brain_backup.restore_bundle(bundle, self.root / 'target')
-
-    def test_database_name_outside_the_format_is_rejected(self):
-        bundle = self._bundle()
-        self._rewrite_manifest(bundle, lambda manifest: manifest['db'].update(
-            {'file': '../../elsewhere.db'}))
-        with self.assertRaises(ValueError):
-            brain_backup.restore_bundle(bundle, self.root / 'target')
-
-    def test_a_missing_hash_is_rejected(self):
-        (self.role_dir / 'learned-context.json').write_text('{"facts": []}\n', encoding='utf-8')
-        bundle = self._bundle()
-        self._rewrite_manifest(bundle, lambda manifest: manifest['db'].pop('sha256'))
-        with self.assertRaises(ValueError):
-            brain_backup.restore_bundle(bundle, self.root / 'target')
-        bundle2 = self._bundle2()
-        self._rewrite_manifest(bundle2, lambda manifest: manifest['companions']['learned-context.json']
-                               .pop('sha256'))
-        with self.assertRaises(ValueError):
-            brain_backup.restore_bundle(bundle2, self.root / 'target2')
-
-    def _bundle2(self):
-        out = self.root / 'bundle2'
-        brain_backup.backup_bundle(self.role_dir, out)
-        return out
-
-    def test_current_rotation_state_is_preserved(self):
-        rotation = self.role_dir / 'recall-rotation.json'
-        rotation.write_text('{"cursor": 1}\n', encoding='utf-8')
-        bundle = self._bundle()
-        rotation.write_text('{"cursor": 99}\n', encoding='utf-8')
-        target = self.root / 'target-rotation'
-        import shutil
-        shutil.copytree(self.role_dir, target)
-        result = brain_backup.restore_bundle(bundle, target)
-        self.assertIn('recall-rotation.json', result['preserved_newer'])
-        self.assertEqual(json.loads((target / 'recall-rotation.json').read_text(encoding='utf-8')),
-                         {'cursor': 99})
-
-    def test_reconcile_clears_a_repaired_stale_ref(self):
-        learned = self.role_dir / 'learned-context.json'
-        learned.write_text(json.dumps({
-            'facts': [{'text': 'a kept fact', 'ref': 'memory:mem-backup-001'}],
-        }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        first = brain_backup.reconcile_companion_state(self.role_dir)
-        self.assertEqual(first['stale_learned_context_refs'], 0)
-        learned.write_text(json.dumps({
-            'facts': [{'text': 'a fact', 'ref': 'memory:gone'}],
-        }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        second = brain_backup.reconcile_companion_state(self.role_dir)
-        self.assertEqual(second['stale_learned_context_refs'], 1)
-        entry = json.loads(learned.read_text(encoding='utf-8'))['facts'][0]
-        self.assertTrue(entry['stale_ref'])
-        entry['ref'] = 'memory:mem-backup-001'
-        data = json.loads(learned.read_text(encoding='utf-8'))
-        data['facts'][0] = entry
-        learned.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-        third = brain_backup.reconcile_companion_state(self.role_dir)
-        self.assertEqual(third['stale_learned_context_refs'], 0)
-        repaired = json.loads(learned.read_text(encoding='utf-8'))['facts'][0]
-        self.assertNotIn('stale_ref', repaired)
-        self.assertNotIn('missing_refs', repaired)
-
-    def test_u2028_and_reconcile_markers_survive_the_merge(self):
-        exp = self.role_dir / 'experience-memory.jsonl'
-        record = {'kind': 'entry', 'source_key': 'batch-1', 'entry_index': 0,
-                  'memory_id': 'mem-backup-001', 'text': 'a line\u2028with a separator'}
-        exp.write_text(json.dumps(record, ensure_ascii=False) + '\n', encoding='utf-8')
-        bundle = self._bundle()
-        # After the backup the database moved on: reconcile marks this entry as unlinked.
-        self.conn.execute("DELETE FROM event_stages")
-        self.conn.commit()
-        brain_backup.reconcile_companion_state(self.role_dir)
-        marked = json.loads(exp.read_text(encoding='utf-8').split('\n')[0])
-        self.assertTrue(marked.get('stage_unlinked'))
-        target = self.root / 'target-u2028'
-        import shutil
-        shutil.copytree(self.role_dir, target)
-        brain_backup.restore_bundle(bundle, target)
-        lines = [line for line in (target / 'experience-memory.jsonl')
-                 .read_text(encoding='utf-8').split('\n') if line.strip()]
-        matching = [json.loads(line) for line in lines
-                    if json.loads(line).get('kind') == 'entry']
-        self.assertEqual(len(matching), 1, 'the same record must not be duplicated')
-        self.assertEqual(matching[0]['text'], 'a line\u2028with a separator')
-        self.assertTrue(matching[0].get('stage_unlinked'),
-                        'the current reconcile state must win over the older backup row')
-
-    def test_failed_child_table_copy_rolls_the_merge_back(self):
-        bundle = self._bundle()
-        safety = self.root / 'safety.db'
-        import shutil
-        shutil.copy2(self.db_path, safety)
-        candidate = self.root / 'candidate.db'
-        shutil.copy2(bundle / 'brain.db', candidate)
-        writer = sqlite3.connect(str(safety), timeout=30)
-        _seed_memory(writer, 'mem-extra-quote', 'extra body')
-        writer.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
-                       "VALUES('mem-extra-quote', 0, 'user', 'missing quote')")
-        writer.commit()
-        writer.close()
-        writer = sqlite3.connect(str(candidate), timeout=30)
-        writer.execute("INSERT INTO quotes(memory_id, ord, speaker, text) "
-                       "VALUES('mem-backup-001', 0, 'user', 'a kept quote')")
-        writer.commit()
-        writer.close()
-        self.conn.close()
-        self.conn = sqlite3.connect(str(self.db_path), timeout=30)
-        original_columns = brain_backup._table_columns
-
-        def broken_columns(connection, table):
-            if table == 'quotes':
-                raise sqlite3.OperationalError('disk I/O error')
-            return original_columns(connection, table)
-
-        with patch.object(brain_backup, '_table_columns', broken_columns):
-            with self.assertRaises(sqlite3.OperationalError):
-                brain_backup._backfill_from_backup(safety, candidate)
-        restored = sqlite3.connect(str(candidate))
-        try:
-            rows = restored.execute(
-                "SELECT text FROM quotes WHERE memory_id='mem-backup-001'").fetchall()
-            vectors = restored.execute(
-                "SELECT COUNT(*) FROM vectors WHERE memory_id='mem-backup-001'").fetchone()[0]
-        finally:
-            restored.close()
-        self.assertEqual(len(rows), 1, 'the rollback must keep the original quote rows')
-        self.assertGreaterEqual(vectors, 0)
 
 
 class TestRecoveryIdempotency(unittest.TestCase):
@@ -669,61 +507,8 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
 class P6S2SecondReviewFixesTests(unittest.TestCase):
     """Regression coverage for each finding in the second CodeRabbit review."""
 
-    def test_1_restore_merge_skips_missing_sidecar_events(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            db_backup = root / 'backup.db'
-            db_live = root / 'live.db'
-            c1 = _init_db(db_backup)
-            _seed_memory(c1, 'mem-1', 'old body')
-            c1.close()
-            # Current/safety DB lacks optional sidecar_events table while backup has it
-            c2 = _init_db(db_live)
-            _seed_memory(c2, 'mem-2', 'newer body')
-            c2.execute('DROP TABLE sidecar_events')
-            c2.commit()
-            c2.close()
-            counts = brain_backup._backfill_from_backup(db_backup, db_live)
-            self.assertEqual(counts['memories'], 1)
-            self.assertNotIn('sidecar_events', counts)
 
-    def test_2_ensure_schema_rolls_back_ddl_if_digest_fails(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            db_fail = Path(tmp) / 'rollback.db'
-            c1 = _init_db(db_fail)
-            c1.execute('DROP TABLE experience_recoveries')
-            c1.commit()
-            with patch.object(brain_writer, 'apply_digest', side_effect=RuntimeError('crash')):
-                with self.assertRaises(RuntimeError):
-                    brain_writer.ensure_schema(c1)
-            present = {r[0] for r in c1.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            c1.close()
-            self.assertNotIn('experience_recoveries', present, 'DDL must roll back with failed digest update')
 
-            db_ok = Path(tmp) / 'real.db'
-            c2 = _init_db(db_ok)
-            c2.execute('DROP TABLE experience_recoveries')
-            c2.commit()
-            brain_writer.ensure_schema(c2)
-            c2.close()
-            snap = brain_backup.snapshot(db_ok)
-            self.assertTrue(snap['digest_ok'])
-
-    def test_3_retry_pending_vectors_updates_digest_in_same_tx(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            db = Path(tmp) / 'vec.db'
-            conn = _init_db(db)
-            conn.execute('BEGIN IMMEDIATE')
-            res = brain_writer.apply_create_memory(
-                conn, {'id': 'm-vec', 'body': 'hello vector', 'title': 'Vec'},
-                vector=None, state='pending')
-            brain_writer.apply_digest(conn)
-            conn.commit()
-            out = brain_writer.retry_pending_vectors(conn, lambda _b: [0.25] * 1024)
-            self.assertEqual(out['saved'], 1)
-            conn.close()
-            snap = brain_backup.snapshot(db)
-            self.assertTrue(snap['digest_ok'])
 
     def test_4_and_5_record_baseline_conflict_and_locked_preserves_last_story_at(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -884,52 +669,6 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
             exp.sidecar = SimpleNamespace(locked=lambda m: m == mid, all=lambda: {})
             self.assertEqual(exp._save_update({'id': mid, 'text': 'updated text'}), 'locked')
 
-    def test_backfill_does_not_resurrect_tombstoned_sidecar_journal_or_event_sources(self):
-        from veil.brain.storage.brain_backup import _backfill_from_backup
-        from veil.brain.storage import veil_brain
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            old_db = root / 'old.db'
-            cur_db = root / 'cur.db'
-            for p in (old_db, cur_db):
-                c = sqlite3.connect(str(p))
-                try:
-                    c.executescript(veil_brain.SCHEMA)
-                    brain_writer.ensure_schema(c)
-                finally:
-                    c.close()
-            # Seed old.db with one deleted memory (del-1) and one live memory (keep-1), plus shared event ev-1
-            oc = sqlite3.connect(str(old_db))
-            try:
-                oc.execute("INSERT INTO memories(id, bucket, file_rel, title, name, body, body_sha256, raw_markdown, raw_sha256, frontmatter_raw, frontmatter_json, created, importance, type, is_hidden, is_tombstone, is_deleted, extra_json) VALUES ('del-1','dynamic','dynamic/del-1.md','D','D','secret','h1','r1','rh1','','{}','2026-12-08',5,'dynamic',0,0,0,'{}')")
-                oc.execute("INSERT INTO memories(id, bucket, file_rel, title, name, body, body_sha256, raw_markdown, raw_sha256, frontmatter_raw, frontmatter_json, created, importance, type, is_hidden, is_tombstone, is_deleted, extra_json) VALUES ('keep-1','dynamic','dynamic/keep-1.md','K','K','safe','h2','r2','rh2','','{}','2026-12-08',5,'dynamic',0,0,0,'{}')")
-                oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, time, raw_json) VALUES (1, 'del-1', 'note', 't1', '{}')")
-                oc.execute("INSERT INTO sidecar_events(seq, memory_id, kind, time, raw_json) VALUES (2, 'keep-1', 'note', 't2', '{}')")
-                oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (1, 't1', 'hold', 'del-1', '{}', 'ok')")
-                oc.execute("INSERT INTO write_journal(seq, time, operation, memory_id, detail_json, status) VALUES (2, 't2', 'hold', 'keep-1', '{}', 'ok')")
-                oc.execute("INSERT INTO events(event_id, memory_id, source_count) VALUES ('ev-1', 'keep-1', 2)")
-                oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 0, 'del-1', 'old')")
-                oc.execute("INSERT INTO event_sources(event_id, ord, memory_id, part) VALUES ('ev-1', 1, 'keep-1', 'new')")
-                oc.commit()
-            finally:
-                oc.close()
-
-            cc = sqlite3.connect(str(cur_db))
-            try:
-                cc.execute("INSERT INTO tombstones(memory_id, deleted_at, reason_hash) VALUES ('del-1', '2026-12-08', 'h')")
-                cc.commit()
-            finally:
-                cc.close()
-
-            _backfill_from_backup(old_db, cur_db)
-            rc = sqlite3.connect(str(cur_db))
-            try:
-                self.assertEqual([r[0] for r in rc.execute("SELECT id FROM memories")], ['keep-1'])
-                self.assertEqual([r[0] for r in rc.execute("SELECT memory_id FROM sidecar_events")], ['keep-1'])
-                self.assertEqual([r[0] for r in rc.execute("SELECT memory_id FROM write_journal")], ['keep-1'])
-                self.assertEqual([r[0] for r in rc.execute("SELECT memory_id FROM event_sources")], ['keep-1'])
-            finally:
-                rc.close()
 
 
 if __name__ == '__main__':

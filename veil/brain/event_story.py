@@ -119,7 +119,7 @@ class EventStory:
         rows = [{**row, '_story_topic': event.get('title')} for row in (fresh or stages)]
         historical = {row['stage_id']: [] for row in rows if '_evidence' not in row and row.get('stage_id')}
         if historical:
-            for item in self.store.read(self.evidence_path):
+            for item in self._read_ledger('stage-evidence'):
                 if item.get('stage_id') in historical:
                     historical[item['stage_id']].append(item)
         for row in rows:

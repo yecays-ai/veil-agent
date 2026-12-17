@@ -791,8 +791,7 @@ class ExperienceMemory:
             body = self.memory.content_for(memory_id, refresh=True)
             if not body:
                 return None
-            versions = sum(1 for row in self.store.read(f'{self.cfg.id}/memory-versions.jsonl')
-                           if row.get('memory_id') == memory_id)
+            versions = self.memory._brain_read(lambda reader: reader.version_count(memory_id), default=0)
         except Exception:
             return None
         titled = getattr(self.memory, 'title_for', None)
@@ -1429,7 +1428,7 @@ class ExperienceMemory:
                     self._queue_recovery(review, source_key, span, message_ids, source)
                 if self.events is not None:
                     try:
-                        self.store.append(f'{self.cfg.id}/event-review.jsonl', {
+                        self.events.append_ledger('event-review', {
                             'at': self.budget.clock(),
                             'event_id': '',
                             'reason': f'experience manual-review ({len(pending)} unfixed draft(s), source_key={source_key})',

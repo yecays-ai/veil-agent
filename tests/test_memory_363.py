@@ -106,7 +106,7 @@ class RewriteTests(Fixture):
         result, state, _ = self.hold(target_id=self.a, content=text)
         self.assertEqual(state, '成功', result)
         self.assertEqual(self.memory.content_for(self.a, refresh=True), text)
-        versions = self.memory.store.read('fake/memory-versions.jsonl')
+        versions = self.memory._brain_read(lambda r: r.versions(self.a))
         self.assertIn('i bet her a week', versions[-1]['old_content'])
         self.assertEqual(versions[-1]['operation_reason'], 'hold(target_id) 重写')
 

@@ -78,6 +78,10 @@ class BrainRead:
     def __exit__(self, *_):
         self.close()
 
+    def pending_delete_requests(self):
+        return [_json(row[0], {}) for row in self.connection.execute(
+            "SELECT raw_json FROM delete_requests WHERE status='pending' ORDER BY created_at")]
+
     def is_pending_delete(self, memory_id):
         try:
             return self.connection.execute(
@@ -106,13 +110,26 @@ class BrainRead:
         row = self.memory(memory_id)
         return (row.get('title') or row.get('name')) if row else None
 
+    @staticmethod
+    def _sidecar(row):
+        return {'locked': bool(row and row['locked']),
+                'links': _json(row['links_json'], []) if row else [],
+                'sources': _json(row['sources_json'], []) if row else [],
+                'lan_edited': row['lan_edited'] if row else None,
+                'peter_after_lan': row['peter_after_lan'] if row else None,
+                'merged_into': row['merged_into'] if row else None}
+
+    def sidecars(self):
+        return {row['memory_id']: self._sidecar(row) for row in self.connection.execute(
+            'SELECT * FROM sidecar_state')}
+
     def state(self, memory_id):
-        row = self.connection.execute('SELECT locked, links_json, sources_json, merged_into '
-                                      'FROM sidecar_state WHERE memory_id=?', (memory_id,)).fetchone()
-        if row is None:
-            return {'locked': False, 'links': [], 'sources': [], 'merged_into': None}
-        return {'locked': bool(row['locked']), 'links': _json(row['links_json'], []),
-                'sources': _json(row['sources_json'], []), 'merged_into': row['merged_into']}
+        return self._sidecar(self.connection.execute(
+            'SELECT * FROM sidecar_state WHERE memory_id=?', (memory_id,)).fetchone())
+
+    def version_count(self, memory_id):
+        return self.connection.execute(
+            'SELECT COUNT(*) FROM versions WHERE memory_id=?', (memory_id,)).fetchone()[0]
 
     def versions(self, memory_id):
         return [{'seq': row['seq'], 'time': row['time'], 'operation_reason': row['operation_reason'],

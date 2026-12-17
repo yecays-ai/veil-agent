@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from test_native_memory import fixture_event_append, fixture_event_read
 from veil.core.agent_types import BudgetExceeded, UserError
 from veil.brain.event_memory import EventMemory, entities
 from veil.brain.experience_memory import ExperienceMemory, load_settings
@@ -376,7 +377,7 @@ class ContinuationTests(Fixture):
         self.assertTrue(event.get('story_pending'))
         self.assertEqual(self.rows()[key]['content'], before, 'the reviewed projection was not rewritten')
         self.assertTrue(event.get('pending_review'))
-        self.assertTrue(self.store.read('fake/event-review.jsonl'))
+        self.assertTrue(fixture_event_read(self.memory, 'event-review'))
 
     def test_a_version_written_during_the_story_call_is_not_overwritten(self):
         self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
@@ -392,7 +393,7 @@ class ContinuationTests(Fixture):
                     conflict['write'] = True
                     newer = {**original, 'revision': int(original.get('revision') or 0) + 1,
                              'story': 'A newer story from another save.', 'dirty': False}
-                    outer.store.append('fake/events.jsonl', newer)
+                    fixture_event_append(outer.memory, 'events', newer)
                 return super().__call__(messages, **kwargs)
 
         self.events.model = Racing()
@@ -462,9 +463,9 @@ class ContinuationTests(Fixture):
                 'entities': ['lamp'], 'facts': {'dates': [], 'numbers': [], 'files': []},
                 'event_row': snapshot, 'at': '2026-11-20T10:00:00+08:00', 'occurred_at': None,
                 'at_known': False, 'saved_at': '2026-11-20T10:00:00+08:00'}
-        self.store.append('fake/event-stages.jsonl',
+        fixture_event_append(self.memory, 'event-stages',
                           {**base, 'stage_id': 's-older', 'text': 'The older wording.', 'saved_at': '2026-11-20T10:00:00+08:00'})
-        self.store.append('fake/event-stages.jsonl',
+        fixture_event_append(self.memory, 'event-stages',
                           {**base, 'stage_id': 's-newer', 'text': 'The newer wording.', 'saved_at': '2026-11-20T11:00:00+08:00'})
         self.assertEqual(self.events.retry_pending(), 1)
         stages = self.events.stages('e-20261120-test')
@@ -820,7 +821,7 @@ class BackgroundFlowTests(Fixture):
         self.assertGreater(len(shown['text']), 6000)
         self.assertTrue(shown['text'].endswith('Then it dimmed.'))
         self.assertEqual(self.rows()[shown['id']]['content'], 'I saw a lantern reflection.')
-        revisions = self.store.read('fake/event-revisions.jsonl')
+        revisions = fixture_event_read(self.memory, 'event-revision')
         self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])
         self.assertEqual(len(self.rows()), 3)
         for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
@@ -1030,7 +1031,7 @@ class BackgroundFlowTests(Fixture):
         saved = self.events.record('A fictional closed experience about the lamp.', 'Closed lamp',
                                    at='2026-11-20T09:00:00+08:00')
         event_id, memory_id = saved['event_id'], saved['memory_id']
-        self.store.append('fake/events.jsonl', {**self.events.events()[event_id], 'status': 'closed'})
+        fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'closed'})
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'entry', 'memory_id': memory_id, 'title': 'Closed lamp',
             'text': self.events.events()[event_id].get('story'), 'time': '2026-11-20T09:00:00+08:00'})
@@ -1043,13 +1044,13 @@ class BackgroundFlowTests(Fixture):
                                                   'time': f'2026-11-20T10:{index * 2 + 1:02d}:00+08:00'})
         clock[0] = '2026-11-20T11:00:00+08:00'
         self.assertEqual(feature._offer(memory_id), None)      # closed is never offered
-        self.store.append('fake/events.jsonl', {**self.events.events()[event_id], 'status': 'open'})
+        fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'open'})
         original = feature._offer
 
         def race(mid):
             item = original(mid)
             if mid == memory_id and item is not None:
-                self.store.append('fake/events.jsonl', {**self.events.events()[event_id], 'status': 'closed'})
+                fixture_event_append(self.memory, 'events', {**self.events.events()[event_id], 'status': 'closed'})
             return item
 
         feature._offer = race

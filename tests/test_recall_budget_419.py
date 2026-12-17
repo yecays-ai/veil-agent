@@ -6,6 +6,7 @@ behaviour: several independent memories injected together, the recent conversati
 under pressure, and the final request never carrying half a sentence.
 """
 import json
+from test_native_memory import fixture_event_append, fixture_event_read
 from veil import prompts
 import random
 import re
@@ -163,7 +164,7 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         memory = self.memory(rows)
         story = ('She bought the lamp one winter afternoon.\n\n'
                  'Weeks later the seal on the base finally broke and she found the letter inside.')
-        memory.store.append('fake/events.jsonl', {'event_id': 'frag', 'memory_id': 'frag',
+        fixture_event_append(memory, 'events', {'event_id': 'frag', 'memory_id': 'frag',
                                                 'title': 'The lamp', 'story': story,
                                                 'first_at': '2026-10-01T10:00:00'})
         memory.context('lamp', include_opening=False, defer=True)
@@ -192,7 +193,7 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         story = ('We met the stray cat at the station on a rainy night. I thought she had abandoned it '
                  'because she left early, but she had gone to buy a carrier; we both cried. The cat now '
                  'lives with us and sleeps on the windowsill.')
-        memory.store.append('fake/events.jsonl', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
+        fixture_event_append(memory, 'events', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
                                                 'story': story, 'first_at': '2026-10-01T20:00:00'})
         memory.context('misunderstanding abandoned carrier', include_opening=False, defer=True)
         out = memory.finish_recall()
@@ -447,7 +448,7 @@ class AuthoritativeStoryTests(MemoryLevelBudgetTests):
         rows = {'claude': {'content': 'the old fragment about the ban that was later reversed',
                            'title': 'The Claude account'}}
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.store.append('fake/events.jsonl', {'event_id': 'claude', 'memory_id': 'claude',
+        fixture_event_append(memory, 'events', {'event_id': 'claude', 'memory_id': 'claude',
                                                 'title': 'The Claude account',
                                                 'story': 'The ban was reversed. UNIQUE_NEW_END.',
                                                 'first_at': '2026-10-01T10:00:00'})
@@ -474,12 +475,12 @@ class ReadBackTests(MemoryLevelBudgetTests):
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)
         # The event exists but has no prewritten story: only the stages are available.
-        memory.store.append('fake/events.jsonl', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
+        fixture_event_append(memory, 'events', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
                                                 'story': '', 'status': 'open',
                                                 'first_at': '2026-10-01T20:00:00',
                                                 'last_at': '2026-10-20T20:00:00'})
         for index, key in enumerate(('s1', 's2', 's3', 's4'), 1):
-            memory.store.append('fake/event-stages.jsonl', {
+            fixture_event_append(memory, 'event-stages', {
                 'stage_id': f'st{index}', 'event_id': 'cat', 'at': f'2026-10-0{index}T20:00:00',
                 'text': rows[key]['content'], 'state': 'committed'})
         memory.context('misunderstanding abandoned carrier', include_opening=False)
@@ -669,10 +670,10 @@ class AdjacentStoryOwnershipTests(MemoryLevelBudgetTests):
                   'created': '2026-10-10T20:00:00'},
         }
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False, 'dedup': False})
-        memory.store.append('fake/events.jsonl', {'event_id': 'ea', 'memory_id': 'a', 'title': 'Tea and umbrella',
+        fixture_event_append(memory, 'events', {'event_id': 'ea', 'memory_id': 'a', 'title': 'Tea and umbrella',
                                                 'story': 'We laughed about the broken umbrella. OWN_END_A.',
                                                 'first_at': '2026-10-10T10:00:00'})
-        memory.store.append('fake/events.jsonl', {'event_id': 'eb', 'memory_id': 'b', 'title': 'Tea and leaving',
+        fixture_event_append(memory, 'events', {'event_id': 'eb', 'memory_id': 'b', 'title': 'Tea and leaving',
                                                 'story': 'We argued about the broken umbrella. OWN_END_B.',
                                                 'first_at': '2026-10-10T20:00:00'})
         memory.context('rainy Tuesday tea broken umbrella', include_opening=False, defer=True)

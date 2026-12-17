@@ -76,17 +76,6 @@ def _as_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True) if value is not None else None
 
 
-def ledger_kind(path, role):
-    """Map a legacy event JSONL path to its event_ledger kind, or None."""
-    name = str(path).replace('\\', '/').rsplit('/', 1)[-1]
-    if name not in EVENT_LEDGER_FILES:
-        return None
-    prefix = '%s/' % role
-    if not str(path).replace('\\', '/').startswith(prefix):
-        return None
-    return EVENT_LEDGER_FILES[name]
-
-
 def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=None,
                   ledger_seq=None):
     """Append one lossless row. Legacy migration supplies source_seq so duplicate rows and
@@ -140,13 +129,14 @@ def ledger_count(connection, kind):
     return int(row[0] if row else 0)
 
 
-def write_state(connection, key, value):
+def write_state(connection, key, value, *, commit=True):
     connection.execute(
         'INSERT INTO event_state(key,payload_json,updated_at) VALUES(?,?,?) '
         'ON CONFLICT(key) DO UPDATE SET payload_json=excluded.payload_json, '
         'updated_at=excluded.updated_at',
         (str(key), json.dumps(value, ensure_ascii=False, sort_keys=True), value.get('updated_at') if isinstance(value, dict) else None))
-    connection.commit()
+    if commit:
+        connection.commit()
 
 
 def read_state(connection, key):
@@ -391,11 +381,11 @@ def belief_history(stages):
     return history
 
 
-def has_pending_recovery(pending_stages, events, store, revisions_path, *, check_duplicates=False):
+def has_pending_recovery(pending_stages, events, revisions, *, check_duplicates=False):
     if pending_stages or any(e.get('dirty') for e in events.values()):
         return True
     try:
-        rows = [r for r in store.read(revisions_path) if isinstance(r, dict)]
+        rows = [r for r in revisions() if isinstance(r, dict)]
     except Exception:
         rows = []
     done = {r.get('revision_id') for r in rows if r.get('state') in ('done', 'superseded')}

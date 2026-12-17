@@ -548,7 +548,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             new_mid = native.events.events()[new_eid]['memory_id']
 
             stage, = native.events.stages(new_eid)
-            store.append(native.events.stages_path,
+            native.events._save_event_row('event-stages',
                          {**stage, 'stage_id': 's-recovered-old', 'state': 'superseded'})
 
             # Pre-fill growth with one Lan-authored line + one Peter-authored line.
@@ -762,7 +762,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn('fixed the old router DNS issue', tl_res)
 
             # A pending stage recovered after an interruption is still a new development.
-            memory.store.append(native.events.stages_path, {
+            native.events._save_event_row('event-stages', {
                 'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
                 'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.',
                 'event_row': ev,

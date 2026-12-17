@@ -85,7 +85,7 @@ veil-agent/
 | `veil/server/`（3） | `web_agent`, `web_launcher`, `hub_screen_pop` |
 | `veil/prompts/`（1 + 原 `prompts/`） | `instructions` + 原 `prompts/` 全部文件与 `defaults/` |
 | `veil/persona/`（5） | `persona_versions`, `user_persona`, `voice_style`, `profile_notes`, `background` |
-| `veil/brain/storage/`（12） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_store`, `brain_migrate`, `brain_backup`, `brain_export`, `event_migration` |
+| `veil/brain/storage/`（9） | `veil_brain`, `brain_writer`, `brain_lock`, `brain_authority`, `brain_authority_init`, `brain_events`, `brain_read`, `brain_migrate`, `event_migration` |
 | `veil/brain/recall/`（5） | `brain_retrieval`, `recall_budget`, `recall_judge`, `recall_relevance`, `recall_rotation` |
 | `veil/brain/`（10） | `memory_agent`, `memory_native`, `memory_sidecar`, `event_memory`, `experience_memory`, `learned_context`, `recent_experiences`, `relationship_base`, `brain_health`, `brain_p4_api` |
 

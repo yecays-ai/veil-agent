@@ -181,8 +181,7 @@ class MemoryLookup:
         if not self._public_memory(entry):
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
         summary = entry.get('title') or entry.get('name') or memory_id
-        rows = [row for row in self.memory.store.read(f'{self.memory.cfg.id}/memory-versions.jsonl')
-                if row.get('memory_id') == memory_id]
+        rows = list(reversed(self.memory._brain_read(lambda reader: reader.versions(memory_id), default=[])))
         if not rows:
             return 'This memory has no earlier versions edited by you.', '成功', f'历史：{summary}'
         rendered = '\n\n---\n\n'.join(

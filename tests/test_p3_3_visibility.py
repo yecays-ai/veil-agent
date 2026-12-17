@@ -210,7 +210,7 @@ class UnhideMigrationTests(unittest.TestCase):
                 lambda prompt: prompts.append(prompt) or ('n' if rejected_id in prompt else 'y'))
             self.assertTrue(any(rejected_id in prompt for prompt in prompts), notes)
             self.assertTrue(any(approved_id in prompt for prompt in prompts), notes)
-            rows = {row['request_id']: row for row in memory.store.read('fake/delete-requests.jsonl')}
+            rows = {row['request_id']: row for row in memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])}
             self.assertEqual(rows['r-reject']['status'], 'rejected')
             self.assertEqual(rows['r-approve']['status'], 'approved')
             # Rejected request must leave the memory visible and recall-eligible again.

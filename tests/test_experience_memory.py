@@ -26,6 +26,10 @@ PROVIDER = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million':
 
 
 class FakeOmbre:
+    def _brain_read(self, fn, default=None):
+        from types import SimpleNamespace
+        return fn(SimpleNamespace(version_count=lambda key: self.version_counts.get(key, 0)))
+
     """The slice of memory_agent.Memory this feature uses."""
 
     def __init__(self):
@@ -99,6 +103,7 @@ class Fixture(unittest.TestCase):
         self.budget = Budget(self.store, clock=lambda: self.clock[0])
         self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 1024, dict(PROVIDER), 'fake', user_name='Lan')
         self.ombre = FakeOmbre()
+        self.ombre.version_counts = {}
         self.requests, self.replies, self.kwargs = [], [], []
 
         def model(messages, **kwargs):
@@ -460,7 +465,7 @@ class WritingTests(Fixture):
         self.ombre.title_for = lambda key: self.ombre.items[key]['title']
         self.ombre.experience_stages = lambda key: ['b'] if key == 'a' else []
         self.ombre.items['b'] = {'title': '围巾后来', 'content': '后来织好了。'}
-        self.store.append('fake/memory-versions.jsonl', {'memory_id': 'a', 'old_content': '更早的写法'})
+        self.ombre.version_counts['a'] = 1
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
         self.reply()
@@ -941,7 +946,7 @@ class RealMemoryTests(unittest.TestCase):
         self.assertEqual(feature.run_if_due(), 'written')
         stored = self.memory.content_for('mem001', refresh=True)
         self.assertEqual('后来觉得还不错。', stored)
-        self.assertIn('old memory body', self.memory.store.read('fake/memory-versions.jsonl')[0]['old_content'])
+        self.assertIn('old memory body', self.memory._brain_read(lambda r: r.versions('mem001'))[0]['old_content'])
         receipt = next(r for r in feature._events() if r.get('kind') == 'update')
         self.assertEqual(receipt['source']['message_ids'], ['20-a0'])
         self.assertIn('后来觉得还不错', feature.context()['content'])

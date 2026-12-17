@@ -128,13 +128,11 @@ class Memory(RecallDelivery):
     def __init__(self, cfg, store, budget, model, *, runtime_monitor=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         from veil.brain.storage.brain_authority import attach_authority
-        from veil.brain.storage.brain_store import BrainStore
         from veil.brain.storage.brain_migrate import migrate_role, unhide_legacy_rows
         try:
             self.brain_authority = attach_authority(cfg, store)
         except Exception as exc:
             raise UserError('Brain 记忆启动失败：%s' % exc) from exc
-        self.store = BrainStore(store, cfg.id, self.brain_authority.db_path)
         try:
             migrate_role(store, cfg.id)
         except Exception as exc:
@@ -392,16 +390,9 @@ class Memory(RecallDelivery):
         return self._brain_read(_read, default=False)
 
     def _read_event_rows(self):
-        rows = self.store.read(f'{self.cfg.id}/events.jsonl')
-        if not rows and getattr(self, 'brain_authority', None) is not None and getattr(self.brain_authority, 'db_path', None):
-            import sqlite3
-            from veil.brain.storage.brain_events import read_rows
-            conn = sqlite3.connect(str(self.brain_authority.db_path), timeout=30)
-            try:
-                rows = read_rows(conn, 'events')
-            finally:
-                conn.close()
-        return rows
+        from veil.brain.storage.brain_events import read_rows
+
+        return self._brain_read(lambda reader: read_rows(reader.connection, 'events'), default=[])
 
     def _event_ledger(self):
         """Ticket 407/424: ownership read from the event ledger, rebuilt whenever the file changes.
@@ -1607,12 +1598,9 @@ class Memory(RecallDelivery):
         entry['hidden'] = entry['deleted'] = entry['delete_pending'] = True
         self.persist()  # Fail closed: it is already out of recall even if the delete fails.
         try:
-            self.call('trace', {'bucket_id': key, 'delete': True})
+            self.erase(key)
         except Exception:
             return (f'这次没能确认记忆库的删除；这条已经标记为删除，不会被想起，也不能恢复。'
                     f'可稍后再输入 /delete {key} 重试。')
-        entry.pop('delete_pending', None)
-        self.persist()
-        self.erase(key)
         self.messages.put(f'🗑 {self.cfg.name} 的记忆已删除：{title[:40]}')
         return f'已删除：{title}。不能恢复。{ERASE_NOTE}'

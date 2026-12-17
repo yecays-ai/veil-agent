@@ -15,6 +15,23 @@ from veil.tools.tools_agent import permitted_tools
 from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, build_self_description, memory_mode, pending_deletion_context
 
 
+def fixture_event_append(memory, name, row):
+    from veil.brain.event_memory import EventMemory
+    events = EventMemory(memory)
+    if name in ('events', 'event-stages'):
+        events._save_event_row(name, row)
+    else:
+        events.append_ledger(name, row)
+
+
+def fixture_event_read(memory, name):
+    from veil.brain.event_memory import EventMemory
+    events = EventMemory(memory)
+    if name in ('events', 'event-stages'):
+        return events._read_events(name)
+    return events._read_ledger(name)
+
+
 def _seed_brain_md(memory, key, raw, bucket='dynamic'):
     from veil.brain.storage import brain_events, brain_writer, veil_brain
     from veil.brain.memory_native import parse_frontmatter
@@ -414,14 +431,14 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         before_body = self.memory.content_for('mem001', refresh=True)
         before_raw = self.memory.raw_content_for('mem001')
-        before_versions = self.memory.store.read('fake/memory-versions.jsonl')
+        before_versions = self.memory._brain_read(lambda r: r.versions('mem001'))
         self.assertIn('old memory body', before_versions[0]['old_content'])
         history, history_state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(history_state, '成功')
         self.assertIn('old memory body', history)
         self.assertEqual(self.memory.content_for('mem001', refresh=True), before_body)
         self.assertEqual(self.memory.raw_content_for('mem001'), before_raw)
-        self.assertEqual(self.memory.store.read('fake/memory-versions.jsonl'), before_versions)
+        self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), before_versions)
 
     def test_archived_memory_cannot_be_traced_or_read_from_history(self):
         archived = self.raw.replace('tags: [keep]', 'tags: [keep]\ntype: archived')
@@ -431,11 +448,12 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.assertEqual(self.call('memory_history', {'memory_id': 'mem001'})[1], '被拒绝')
 
     def test_history_rechecks_live_visibility_before_returning_old_text(self):
-        self.memory.store.append('fake/memory-versions.jsonl', {
-            'time': '2026-10-22T00:00:00Z', 'memory_id': 'mem001', 'fields': ['content'],
-            'old_content': 'FICTIONAL_HIDDEN_HISTORY', 'operation_reason': 'fictional edit',
-            'why_remembered': 'fictional reason',
-        })
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            db.execute("INSERT INTO versions(memory_id,old_content) VALUES(?,?)",
+                       ('mem001', 'FICTIONAL_HIDDEN_HISTORY'))
+            db.commit()
         archived = self.raw.replace('tags: [keep]', 'tags: [keep]\ntype: archived')
         _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
 
@@ -497,7 +515,8 @@ class MemoryToolGuardTests(unittest.TestCase):
             self.assertEqual(self.call('trace', {'bucket_id': 'mem001', 'delete': True,
                 'delete_reason': 'synthetic request', 'content': 'unrelated edit'}, approval)[1], '成功')
             approval.assert_called_once()
-            self.assertEqual(calls, [('trace', {'bucket_id': 'mem001', 'delete': True})])
+            self.assertFalse(self.memory.refresh_visibility('mem001'))
+            self.assertEqual(calls, [])
             calls.clear()
             self.assertEqual(self.call('trace', {'bucket_id': 'another', 'delete': True,
                 'delete_reason': 'synthetic request'})[1], '被拒绝')
@@ -508,7 +527,7 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.call('trace', {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'synthetic'})
         self.assertFalse(self.memory.deleted_for('mem001'))
         self.tools.native.process_pending_deletions(lambda _: 'y')
-        self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl')[-1]['status'], 'approved')
+        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'approved')
         self.assertIsNone(self.memory.content_for('mem001', refresh=True))
 
     def test_stop_during_pending_deletion_keeps_request_and_memory(self):
@@ -522,7 +541,7 @@ class MemoryToolGuardTests(unittest.TestCase):
 
         chat = SimpleNamespace(tools=self.tools, approval=approve_then_stop, user_stop=stop)
         self.assertIsNone(pending_deletion_context(chat))
-        self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl')[-1]['status'], 'pending')
+        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'pending')
         self.assertIn('old memory body', self.memory.content_for('mem001', refresh=True))
 
     def test_autonomous_delete_is_queued_and_refusal_closes_request(self):
@@ -530,13 +549,13 @@ class MemoryToolGuardTests(unittest.TestCase):
         result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
                                                'delete_reason': 'duplicate'})
         self.assertEqual(state, '成功')
-        self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl')[-1]['status'], 'pending')
+        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'pending')
         self.tools.set_autonomy(False)
         with patch.object(self.memory, 'raw_content_for', side_effect=AssertionError('denied, no snapshot')):
             notes = self.tools.native.process_pending_deletions(lambda _: 'n')
         self.assertIn('pending marker was removed', notes[0])
-        self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl')[-1]['status'], 'rejected')
-        self.assertEqual(self.memory.store.read('fake/memory-versions.jsonl'), [])
+        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'rejected')
+        self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
         self.assertIn('old memory body', self.memory.content_for('mem001', refresh=True))
         self.assertEqual(self.tools.native.process_pending_deletions(lambda _: self.fail('asked again')), [])
 
@@ -547,7 +566,7 @@ class MemoryToolGuardTests(unittest.TestCase):
         _seed_brain_md(self.memory, 'mem001', deleted)
         prompts = []
         self.tools.native.process_pending_deletions(lambda prompt: prompts.append(prompt) or 'y')
-        rows = self.memory.store.read('fake/delete-requests.jsonl')
+        rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
         self.assertEqual(rows[-1]['status'], 'approved_external')
         self.assertEqual(prompts, [])
 
@@ -569,8 +588,8 @@ class MemoryToolGuardTests(unittest.TestCase):
                     self.assertEqual(state, '被拒绝')
                     approval.assert_not_called()
                     self.assertEqual(self.memory.content_for('mem001', refresh=True).strip(), 'old memory body')
-                    self.assertEqual(self.memory.store.read('fake/memory-versions.jsonl'), [])
-                    self.assertEqual(self.memory.store.read('fake/delete-requests.jsonl'), [])
+                    self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
+                    self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")]), [])
 
     def test_trace_edit_forwards_only_canonical_non_delete_flag(self):
         approval = Mock(side_effect=AssertionError('edits need no deletion approval'))
@@ -689,7 +708,7 @@ class MemoryToolGuardTests(unittest.TestCase):
 
         self.assertEqual(state, '成功')
         self.assertIn('previous version was archived', result)
-        versions = self.memory.store.read('fake/memory-versions.jsonl')
+        versions = self.memory._brain_read(lambda r: r.versions('mem001'))
         self.assertEqual(len(versions), 1)
         self.assertEqual(versions[0]['old_content'], original)
         self.assertEqual(versions[0]['operation_reason'], 'hold(target_id) 重写')
@@ -710,7 +729,7 @@ class MemoryToolGuardTests(unittest.TestCase):
         result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
         self.assertEqual(state, '成功')
         self.assertEqual(self.memory.content_for('mem001', refresh=True), 'added detail')
-        self.assertEqual(len(self.memory.store.read('fake/memory-versions.jsonl')), 1)
+        self.assertEqual(len(self.memory._brain_read(lambda r: r.versions('mem001'))), 1)
 
     def test_hold_target_accepts_a_memory_that_was_just_read(self):
         rejected, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
@@ -755,7 +774,7 @@ class MemoryToolGuardTests(unittest.TestCase):
 
         self.assertEqual(state, '成功')
         self.assertIn('Reason for this operation: corrected the interpretation', result)
-        version = self.memory.store.read('fake/memory-versions.jsonl')[0]
+        version = self.memory._brain_read(lambda r: r.versions('mem001'))[0]
         self.assertEqual(version['operation_reason'], 'corrected the interpretation')
         self.assertEqual(version['why_remembered'], 'why this memory matters')
         self.assertIn('meaning: old meaning metadata', version['old_content'])

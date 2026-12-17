@@ -66,7 +66,7 @@ class MemoryPanelTests(unittest.TestCase):
         ok, message = self.native().panel_edit('mem001', {'content': 'corrected by Lan'})
         self.assertTrue(ok, message)
         self.assertEqual(self.memory.content_for('mem001', refresh=True), 'corrected by Lan')
-        version = self.memory.store.read('fake/memory-versions.jsonl')[-1]
+        version = self.memory._brain_read(lambda r: r.versions('mem001'))[-1]
         self.assertIn('old memory body', version['old_content'])
         self.assertIn('用户 edited', version['operation_reason'])
 

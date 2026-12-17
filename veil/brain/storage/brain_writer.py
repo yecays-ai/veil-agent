@@ -289,9 +289,6 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
                                 'pinned': record.get('pinned'),
                                 'why_remembered': record.get('why_remembered')})
     raw = frontmatter + body
-    frontmatter_json = json.dumps({'id': memory_id, 'title': title,
-                                   'type': record.get('type') or 'dynamic',
-                                   'created': created}, ensure_ascii=False, sort_keys=True)
     connection.execute(
         'INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,raw_markdown,'
         'raw_sha256,frontmatter_raw,frontmatter_json,created,last_active,type,importance,'
@@ -299,7 +296,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
         'pinned,extra_json,vector_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (memory_id, record.get('bucket') or 'dynamic',
          record.get('file_rel') or ('dynamic/%s.md' % memory_id), title, title, body,
-         _sha(body), raw, _sha(raw), frontmatter, frontmatter_json, created, created,
+         _sha(body), raw, _sha(raw), '', '{}', created, created,
          record.get('type') or 'dynamic', record.get('importance') or 5,
          json.dumps(record.get('domain') or [], ensure_ascii=False),
          json.dumps(record.get('tags') or [], ensure_ascii=False),
@@ -504,6 +501,66 @@ def _sidecar(connection, memory_id, kind, raw=None):
     connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)',
                        (memory_id, kind, now(),
                         json.dumps(payload, ensure_ascii=False, sort_keys=True)))
+
+
+def save_sidecar(connection, row):
+    with connection:
+        kind = row.get('kind')
+        memory_id = row.get('memory_id')
+        when = row.get('time') or now()
+        target = row.get('to')
+        if not isinstance(target, str):
+            # Historical merge rows named the target 'merged_into' instead of 'to'.
+            target = row.get('merged_into') if isinstance(row.get('merged_into'), str) else None
+        if kind not in ('link',):
+            connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,to_id,via,raw_json) '
+                               'VALUES(?,?,?,?,?,?)',
+                               (memory_id, kind, when, target, row.get('via'),
+                                json.dumps(row, ensure_ascii=False, sort_keys=True)))
+        # Keep sidecar_state in step with every folded field, so the Brain read paths
+        # (brain_read/p4/health) see the same answer as Sidecar.all().
+        if kind in ('lock', 'locked', 'unlock', 'unlocked'):
+            locked = 1 if kind in ('lock', 'locked') else 0
+            connection.execute(
+                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,?, '[]','[]') "
+                'ON CONFLICT(memory_id) DO UPDATE SET locked=excluded.locked', (memory_id, locked))
+        elif kind in ('link', 'unlink') and isinstance(row.get('to'), str):
+            _set_link(connection, memory_id, row['to'], present=kind == 'link')
+        elif kind == 'lan_edit':
+            connection.execute(
+                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,lan_edited,"
+                "peter_after_lan) VALUES(?,0,'[]','[]',?,NULL) ON CONFLICT(memory_id) DO UPDATE SET "
+                'lan_edited=excluded.lan_edited, peter_after_lan=NULL', (memory_id, when))
+        elif kind in ('peter_after_lan', 'seen'):
+            value = when if kind == 'peter_after_lan' else None
+            connection.execute(
+                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,peter_after_lan) "
+                "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET "
+                'peter_after_lan=excluded.peter_after_lan', (memory_id, value))
+        elif kind == 'source' and isinstance(row.get('via'), str):
+            add_source(connection, memory_id, row['via'], when)
+        elif kind in ('merged', 'merged_into') and target:
+            connection.execute(
+                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
+                "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
+                (memory_id, target))
+        elif kind == 'unarchived':
+            connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
+                               (memory_id,))
+        apply_digest(connection)
+
+
+def save_delete_request(connection, row):
+    request = dict(row)
+    request.setdefault('created_at', now())
+    with connection:
+        connection.execute(
+            'INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,raw_json) '
+            'VALUES(?,?,?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, '
+            'raw_json=excluded.raw_json',
+            (request['request_id'], request.get('memory_id'), request.get('reason'),
+             request['status'], request['created_at'], json.dumps(request, ensure_ascii=False)))
+        apply_digest(connection)
 
 
 def _erase_memory(connection, memory_id, tables):
@@ -761,7 +818,6 @@ def add_source(connection, memory_id, via, when=None):
     The caller commits: this runs inside the same sidecar append as the event itself.
     """
     from veil.brain.memory_sidecar import SOURCES_KEPT
-    ensure_schema(connection)
     row = connection.execute('SELECT sources_json FROM sidecar_state WHERE memory_id=?',
                              (memory_id,)).fetchone()
     sources = []
@@ -777,9 +833,8 @@ def add_source(connection, memory_id, via, when=None):
         (memory_id, json.dumps(sources, ensure_ascii=False)))
 
 
-def link(connection, memory_id, target_id):
+def _set_link(connection, memory_id, target_id, *, present):
     """Record a 'this continues that' link in Brain's sidecar state."""
-    ensure_schema(connection)
     row = connection.execute('SELECT links_json FROM sidecar_state WHERE memory_id=?',
                              (memory_id,)).fetchone()
     links = []
@@ -788,16 +843,22 @@ def link(connection, memory_id, target_id):
             links = json.loads(row[0])
         except ValueError:
             links = []
-    if target_id not in links:
+    if present and target_id not in links:
         links.append(target_id)
+    elif not present:
+        links = [value for value in links if value != target_id]
     connection.execute(
         "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,0,?,'[]') "
         'ON CONFLICT(memory_id) DO UPDATE SET links_json=excluded.links_json',
         (memory_id, json.dumps(links, ensure_ascii=False)))
-    _sidecar(connection, memory_id, 'link', raw={'memory_id': memory_id, 'kind': 'link',
-                                                'to': target_id})
-    connection.commit()
-    refresh_digest(connection)
+    if present:
+        _sidecar(connection, memory_id, 'link', raw={'to': target_id})
+
+
+def link(connection, memory_id, target_id):
+    with connection:
+        _set_link(connection, memory_id, target_id, present=True)
+        apply_digest(connection)
 
 
 def committed_write_claim(db_path, operation_id):

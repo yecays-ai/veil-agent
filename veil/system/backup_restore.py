@@ -708,12 +708,71 @@ def _apply_brain_tombstones(stage, sources, manifest):
     return changed
 
 
+def _read_jsonl_lines(text):
+    """Physical lines of a JSONL document.
+
+    A JSON string may legally contain U+2028; str.splitlines() would split it and corrupt both the
+    merge and the reread of the file (P6-S2 review). Only '\n' separates records.
+    """
+    return [line.rstrip('\r') for line in (text or '').split('\n')]
+
+
+def _parse_jsonl_lines(text):
+    rows = []
+    for line in _read_jsonl_lines(text):
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            item = None
+        rows.append((line, item if isinstance(item, dict) else None))
+    return rows
+
+
+LEGACY_FEEDBACK_FILE = 'experience-feedback.jsonl'
+
+
+def legacy_feedback_purge_tombstones(text, *, role=None):
+    """Extract {removed_event_id: raw_line} from legacy `feedback_purged` tombstone rows."""
+    tombstones = {}
+    for line, item in _parse_jsonl_lines(text):
+        if (isinstance(item, dict) and item.get('event_type') == 'feedback_purged'
+                and isinstance(item.get('removed_event_id'), str) and item['removed_event_id']
+                and (role is None or not item.get('role') or item.get('role') == role)):
+            tombstones.setdefault(item['removed_event_id'], line)
+    return tombstones
+
+
+def filter_purged_feedback_text(text, tombstones):
+    """Drop legacy feedback rows whose event_id was permanently purged, keeping tombstones."""
+    if not tombstones:
+        return text
+    ids = set(tombstones)
+    kept, seen, seen_tombstone_ids = [], set(), set()
+    for line, item in _parse_jsonl_lines(text):
+        if isinstance(item, dict):
+            if item.get('event_type') == 'feedback_purged':
+                removed_id = item.get('removed_event_id')
+                if isinstance(removed_id, str) and removed_id:
+                    if removed_id in seen_tombstone_ids:
+                        continue
+                    seen_tombstone_ids.add(removed_id)
+            elif item.get('event_id') in ids or item.get('removed_event_id') in ids:
+                continue
+        if line not in seen:
+            kept.append(line)
+            seen.add(line)
+    for removed_id, line in tombstones.items():
+        if removed_id not in seen_tombstone_ids and line and line not in seen:
+            kept.append(line)
+            seen.add(line)
+            seen_tombstone_ids.add(removed_id)
+    return '\n'.join(kept) + ('\n' if kept else '')
+
+
 def _filter_staged_feedback_tombstones(stage, sources, manifest):
     """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
-    from veil.brain.storage.brain_backup import (
-        LEGACY_FEEDBACK_FILE, filter_purged_feedback_text, legacy_feedback_purge_tombstones,
-    )
-
     data = stage / "data"
     if not data.is_dir():
         return False
