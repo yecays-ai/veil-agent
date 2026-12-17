@@ -513,15 +513,6 @@ class Chat(MessageDelivery):
             schemas.append({'type': 'function', 'function': dict(SUBAGENT_TOOL['function'])})
         if self.tool_mode and not self.glance_mode and getattr(self.cfg, 'models', None) is not None and (self.tool_groups or self.cfg.models.data.get('authorized_models') or inventory or full):
             schemas.append({'type': 'function', 'function': dict(MODEL_ROUTING_TOOL['function'])})
-        for schema in schemas:
-            function = schema['function']
-            if function['name'] == 'long_task_update':
-                function = dict(function)
-                function['description'] += (
-                    f' Up to 1500 new characters per call (output budget '
-                    f'{(self.cfg.tools or {}).get("max_output_tokens", self.cfg.max_output_tokens)} tokens); '
-                    'write long work in slices, never whole files.')
-                schema['function'] = function
         if self.tool_groups and not configurable:
             from veil.tools.tool_groups import effective_group, expand_schema
             kept, hidden = [], []

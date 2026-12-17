@@ -805,7 +805,7 @@ class MessageDelivery:
         if card is not None:
             result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
                                    'It is an in-chat gesture, not real money or property.', self.cfg)
-        if args.get('done') is True and not autonomy:
+        if args.get('done') is True and (not autonomy or self.glance_mode):
             self.turn_done = True
             self.message_turn_done = True
             result += ' Your turn ends here.'

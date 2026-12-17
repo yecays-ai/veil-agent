@@ -1411,12 +1411,12 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertEqual(chat.send('Pick the backup and carry on'), 'Continued.')
         self.assertEqual([x['model'] for x in harness.calls], ['fake-primary', 'fake-backup', 'fake-primary'])
 
-    def test_glance_finishes_after_confirmed_bubble_and_screen_delivery(self):
-        for explicit_continue, screen_only in ((False, False), (True, False), (False, True)):
-            with self.subTest(explicit_continue=explicit_continue, screen_only=screen_only):
-                self._check_glance_delivery(explicit_continue, screen_only)
+    def test_glance_can_continue_after_delivery_or_explicitly_finish(self):
+        for done, screen_only in ((None, False), (False, False), (True, False), (None, True)):
+            with self.subTest(done=done, screen_only=screen_only):
+                self._check_glance_delivery(done, screen_only)
 
-    def _check_glance_delivery(self, explicit_continue, screen_only):
+    def _check_glance_delivery(self, done, screen_only):
         character = self.root / 'characters' / 'test' / 'character.toml'
         character.write_text(CHARACTER_TOML.replace('supports_tools = true\n', '', 1)
                              + '\n[tool_aliases]\nsend_message = "bubble_up"\nscreen_pop = "ambush_your_screen"\n',
@@ -1436,8 +1436,8 @@ class G202ModelRoutingTests(unittest.TestCase):
             if any(msg.get('role') == 'tool' for msg in req['messages']):
                 return httpx.Response(200, json=_completion_json('fake-primary', 'Glance complete.'))
             args = {'text': 'Back at the desk'}
-            if explicit_continue:
-                args['done'] = False
+            if done is not None:
+                args['done'] = done
             calls = [_tool_call('screen', 'ambush_your_screen', {'text': 'A little wave'})]
             if not screen_only:
                 calls.append(_tool_call('bubble', 'bubble_up', args))
@@ -1448,13 +1448,13 @@ class G202ModelRoutingTests(unittest.TestCase):
         harness = FakeProviderHarness({'fake-primary': primary})
         _, store, budget, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
         chat.glance_mode = True
-        chat.autonomy_run_id = f'glance:test-{explicit_continue}-{screen_only}'
+        chat.autonomy_run_id = f'glance:test-{done}-{screen_only}'
         chat.autonomy_message_output = lambda *_: None
         with patch('openai.OpenAI', side_effect=harness.openai_factory), budget.glancing(chat.cfg.id):
             reply = chat.send('Take a brief look.', autonomy=True)
         self.assertEqual(shown, ['A little wave'])
-        self.assertEqual(len(harness.calls), 2 if explicit_continue else 1)
-        self.assertEqual(reply, 'Glance complete.' if explicit_continue else '这次的弹幕或聊天消息已送达。')
+        self.assertEqual(len(harness.calls), 1 if done is True else 2)
+        self.assertEqual(reply, 'Back at the desk' if done is True else 'Glance complete.')
         self.assertIsNone(chat.paused_tasks.paused_task())
         self.assertEqual(budget.totals()[2], Decimal(0))
         self.assertEqual([row['state'] for row in chat.last_tool_summaries], ['成功'] * (1 if screen_only else 2))
@@ -1464,11 +1464,11 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.glance_mode = False
             with patch('openai.OpenAI', side_effect=harness.openai_factory):
                 self.assertEqual(chat.send('Hello'), 'Hello back.')
-            self.assertEqual(len(harness.calls), 2)
+            self.assertEqual(len(harness.calls), 3)
             self.assertEqual(shown, ['A little wave'])
         else:
-            self.assertEqual(sum(row.get('content') == 'Back at the desk' for row in store.read(chat.path)),
-                             2 if explicit_continue else 1)
+            self.assertEqual(sum(row.get('content') == 'Back at the desk' and row.get('autonomy_run_id') == chat.autonomy_run_id for row in store.read(chat.path)),
+                             1)
 
     def test_new_local_stop_ends_previous_transient_retry(self):
         _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}))
