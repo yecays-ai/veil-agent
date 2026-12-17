@@ -330,14 +330,6 @@
     });
   }
 
-  function handleInteractionNotice(e) {
-    if (e && e.kind === 'interaction_notice' && e.text && typeof notify === 'function') {
-      notify(e.text, 'notice', e.id);
-      return true;
-    }
-    return false;
-  }
-
   function applyMessageUpdate(e, helpers) {
     const node = helpers.findMessageBubble(e.message_id);
     if (!node) return;
@@ -419,6 +411,5 @@
     reportVoiceState,
     markDraftSent,
     trackDraftInput,
-    handleInteractionNotice,
   };
 })();

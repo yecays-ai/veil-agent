@@ -173,8 +173,7 @@ function showEvent(e,motion=false){
     refreshMessageQuotes(e.message_id,null);
     return;
   }
-  if(e.kind==='interaction_notice'){window.veilInteractions?.handleInteractionNotice(e);return}
-  if(e.kind==='interaction_activity'){scrollIfFollowing(()=>col.insertBefore(window.veilInteractions.activityLine(e),timelineEnd()));return}
+  if(e.kind==='interaction_activity'||e.kind==='interaction_notice'){scrollIfFollowing(()=>col.insertBefore(window.veilInteractions.activityLine(e),timelineEnd()));return}
   if(e.kind==='message_updated'){
     window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
     return;

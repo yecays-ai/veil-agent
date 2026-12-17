@@ -144,7 +144,7 @@ output_cny_per_million = "8"
 
     def test_character_interaction_push_binds_to_the_live_phone_event(self):
         from veil.autonomy import phone_push
-        from veil.chat.interactions import execute_message_interact
+        from veil.chat.interactions import execute_message_interact, record_character_chat_review
         from veil.server.chat_timeline import restore_chat_timeline
 
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
@@ -166,13 +166,32 @@ output_cny_per_million = "8"
             interact('older', 'react', emoji='🙂')
             interact('older', 'react', emoji='🙂')
             interact('latest', 'react', emoji='🙂')
+            record_character_chat_review(chat, since='2026-12-01', found=True)
+            record_character_chat_review(chat, since='2026-12-01', found=True)
             self.assertEqual(2, push.call_count)
-        notices = [e for e in self.hub.events if e['kind'] == 'interaction_notice']
-        self.assertEqual(2, len(notices))
-        for call, notice in zip(push.call_args_list, notices):
+        events = self.call('/api/events')[1]['events']
+        self.assertFalse(any(e['kind'] == 'interaction_notice' for e in events))
+        activity = [e for e in events if e['kind'] == 'interaction_activity']
+        self.assertEqual(4, len(activity))  # favorite, old and recent reactions, one review
+        self.assertIn('older fictional note', activity[1]['text'])
+        self.assertIn('latest fictional note', activity[2]['text'])
+        for call, notice in zip(push.call_args_list, activity[:2]):
             self.assertEqual('interaction', call.args[1])
             self.assertEqual((self.hub, notice['id']), call.kwargs['view'])
             self.assertEqual(notice['text'], call.kwargs['body'])
+
+        reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
+        replay = Hub('Test', ActivityState(self.store.root / 'test/replay-state.json'), media_root=self.hub.media.root)
+        with patch.object(phone_push, 'notify') as push:
+            restore_chat_timeline(replay, reopened)
+            push.assert_not_called()
+        replay_events = replay.events
+        self.assertEqual([(e['text'], e['time']) for e in activity],
+                         [(e['text'], e['time']) for e in replay_events if e['kind'] == 'interaction_activity'])
+        self.assertFalse(any(e['kind'] == 'interaction_notice' for e in replay_events))
+        original = next(e for e in replay_events if e['kind'] == 'user' and e.get('message_id') == 'older')
+        self.assertEqual(original.get('reactions'), {'character': '🙂'}, original)
+        self.model.assert_not_called()
 
     def test_lan_read_receipts_cover_only_the_current_unanswered_run(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)

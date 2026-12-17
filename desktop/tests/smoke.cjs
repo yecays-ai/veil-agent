@@ -529,9 +529,26 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#memory-panel") === null'), true, 'Ombre dashboard entry must not exist');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector(".msg-image").complete && document.querySelector(".msg-image").naturalWidth > 0'), 'compressed image did not decode');
   await wait(() => chat.webContents.executeJavaScript('[...document.querySelectorAll(".msg-voice audio")].some(a=>a.readyState>=2)'), 'voice media did not load');
+  const activityState = () => chat.webContents.executeJavaScript(`(() => {
+    const rows = [...document.querySelectorAll('.chat-interaction-activity')]
+      .filter(row => row.textContent.includes('Fictional sticker receipt'));
+    return {count: rows.length, visible: rows.filter(row => getComputedStyle(row).display !== 'none').length,
+      toasted: document.querySelector('#toasts').textContent.includes('Fictional sticker receipt')};
+  })()`);
+  const toggleReceipts = () => chat.webContents.executeJavaScript('document.querySelector("#show-interaction-activity").click()');
+  events.push({ id: nextId++, kind: 'interaction_activity', text: 'Fictional sticker receipt', time: new Date().toISOString() });
+  await wait(async () => (await activityState()).count === 1, 'live sticker receipt missing from chat history');
+  assert.deepEqual(await activityState(), {count: 1, visible: 0, toasted: false});
+  await toggleReceipts();
+  assert.deepEqual(await activityState(), {count: 1, visible: 1, toasted: false});
+
   const historyReloaded = new Promise(resolve => chat.webContents.once('did-finish-load', resolve));
   chat.webContents.reload();
   await historyReloaded;
+  await wait(async () => (await activityState()).count === 1, 'sticker receipt did not restore on reload');
+  assert.deepEqual(await activityState(), {count: 1, visible: 1, toasted: false});
+  await toggleReceipts();
+  assert.deepEqual(await activityState(), {count: 1, visible: 0, toasted: false});
   await wait(() => chat.webContents.executeJavaScript('!!document.querySelector(".msg-image") && !!document.querySelector(".msg[data-media-id=fictional-voice] .msg-voice") && !!document.querySelector(".msg[data-media-id=fictional-voice-retry] .msg-voice")'), 'image and sent voice messages did not restore from history');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector(".msg[data-media-id=fictional-voice] .voice-transcript").hidden && document.querySelector(".msg[data-media-id=fictional-voice-retry] .voice-transcript").hidden'),true,'restored voice transcripts should remain hidden');
   await chat.webContents.executeJavaScript(`document.querySelector('.msg[data-media-id="fictional-voice"] .msg-voice').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:80,clientY:80}))`);
