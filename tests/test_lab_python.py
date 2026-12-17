@@ -62,6 +62,16 @@ class LabPythonTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('VEIL_LAB_PYTHON_TEST') == '1', 'requires local Docker image')
     def test_real_autonomous_chat_calculates_offline_and_returns_saved_output(self):
         files = self.files()
+        (files.lab / 'game').mkdir()
+        (files.lab / 'inputs').mkdir()
+        (files.lab / 'inputs' / 'fixture.txt').write_text('5 7 9', encoding='utf8')
+        (files.lab / 'game' / 'math_helper.py').write_text(
+            'def total(data): return sum(map(int, data.split()))', encoding='utf8')
+        (files.lab / 'game' / 'sum.py').write_text(
+            'from pathlib import Path\nfrom math_helper import total\n'
+            'value = total(Path("inputs/fixture.txt").read_text())\n'
+            'Path("answer.txt").write_text(str(value), encoding="utf8")\n'
+            'print("fixture total", value)\n', encoding='utf8')
         seen = []
         def model(messages, **kwargs):
             names = {row['function']['name'] for row in kwargs['tools']}
@@ -69,18 +79,19 @@ class LabPythonTests(unittest.TestCase):
             self.assertIn('tinker_in_lab', names)
             self.assertNotIn('run_command', names)
             if len(seen) == 1:
-                return _tool_msg([_call('tinker_in_lab', {'path': 'lab/sum.py', 'inputs': ['lab/fixture.txt'],
-                                                           'outputs': ['answer.txt']})]), 10, 2, 0
+                return _tool_msg([_call('tinker_in_lab', {'path': 'game/sum.py',
+                    'project_files': ['inputs/fixture.txt', 'lab/game/math_helper.py'],
+                    'outputs': ['answer.txt']})]), 10, 2, 0
             receipts = '\n'.join(row['content'] for row in messages if row['role'] == 'tool')
             self.assertIn('fixture total 21', receipts)
-            self.assertIn('Saved: lab/answer.txt', receipts)
+            self.assertIn('Saved: lab/game/answer.txt', receipts)
             self.assertIn('</untrusted_lab_python>', receipts)
             return _text_msg('Calculated 21.'), 10, 2, 0
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=files, output=lambda *_: None)
         self.addCleanup(chat.mcp_services.close)
         chat.send('Calculate the sum from the selected Lab file.', autonomy=True)
         self.assertEqual(len(seen), 2)
-        self.assertEqual((files.lab / 'answer.txt').read_text(encoding='utf8'), '21')
+        self.assertEqual((files.lab / 'game' / 'answer.txt').read_text(encoding='utf8'), '21')
 
     @unittest.skipUnless(os.environ.get('VEIL_LAB_PYTHON_TEST') == '1', 'requires local Docker image')
     def test_real_lab_uses_historical_staging_script_and_artifact_capacity(self):
@@ -90,17 +101,19 @@ class LabPythonTests(unittest.TestCase):
         code = (
             'from pathlib import Path\n'
             'source = Path("bulk.bin")\n'
-            'assert source.stat().st_size == 48 * 1024 * 1024\n'
+            'assert source.stat().st_size == 18 * 1024 * 1024\n'
             f'names = {names!r}\n'
             'with source.open("rb") as stream:\n'
             '    for name in names:\n'
-            '        Path(name).write_bytes(stream.read(1024 * 1024))\n'
+            '        data = stream.read(1024 * 1024)\n'
+            '        if not data: stream.seek(0); data = stream.read(1024 * 1024)\n'
+            '        Path(name).write_bytes(data)\n'
             'print("processed staged data")\n'
         ).encode('ascii')
         (files.lab / 'bulk.py').write_bytes(code + b'#' * (2 * mib - len(code)))
         with (files.lab / 'bulk.bin').open('wb') as stream:
             block = b'B' * mib
-            for _ in range(48):
+            for _ in range(18):
                 stream.write(block)
         value, state, _ = files.invoke('run_lab_python', {'path': 'lab/bulk.py',
             'inputs': ['lab/bulk.bin'], 'outputs': names, 'timeout': 30})

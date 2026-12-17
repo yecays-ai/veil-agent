@@ -18,14 +18,14 @@ from veil.windows.windows_process import hidden_subprocess_kwargs
 IMAGE = 'python:3.12-slim'
 MIB = 1024 * 1024
 MAX_SCRIPT_BYTES = 2 * MIB
-MAX_STAGED_BYTES = 50 * MIB
+MAX_STAGED_BYTES = 20 * MIB
 MAX_OUTPUT_BYTES = 20 * MIB
 MAX_OUTPUT_FILE_BYTES = 5 * MIB
 MAX_OUTPUT_FILES = 20
 MAX_INPUT_FILES = 30
 MAX_STDOUT_BYTES = 6144
 # JSON allows six bytes per escaped output character and Base64 rounds each file up.
-MAX_WIRE = 4 * ((MAX_OUTPUT_BYTES + 2) // 3 + MAX_OUTPUT_FILES) + 6 * MAX_STDOUT_BYTES + 8192
+MAX_WIRE = 4 * ((MAX_OUTPUT_BYTES + 2) // 3 + MAX_OUTPUT_FILES) + 6 * MAX_STDOUT_BYTES + 1024 * MAX_OUTPUT_FILES
 MAX_TIMEOUT = 30
 
 # Fixed guest bootstrap, not an interpolation of model-supplied code/arguments.
@@ -40,14 +40,16 @@ request = json.loads(stream.readline())
 work = Path('/tmp/lab')
 work.mkdir()
 for name, size in request.pop('files'):
-    with (work / name).open('xb') as target:
+    staged = work / name
+    staged.parent.mkdir(parents=True, exist_ok=True)
+    with staged.open('xb') as target:
         while size:
             chunk = stream.read(min(size, 64 * 1024))
             if not chunk:
                 raise ValueError('Incomplete staged file')
             target.write(chunk)
             size -= len(chunk)
-child = subprocess.Popen([sys.executable, '-I', '-B', request['script'], *request['args']],
+child = subprocess.Popen([sys.executable, '-E', '-s', '-B', request['script'], *request['args']],
                          cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT)
 captured = bytearray()
@@ -86,13 +88,15 @@ json.dump({'code': code, 'text': text, 'outputs': outputs}, sys.stdout, ensure_a
 
 TOOL = SimpleNamespace(name='run_lab_python', description=(
     'Run an existing Python script in your own Lab, offline. First write the script with write_file. '
-    'Only explicitly listed Lab inputs are copied by basename. The script runs in a temporary folder with '
+    'Only explicitly listed Lab inputs are copied, with their Lab-relative paths. The temporary working directory represents the Lab root, with '
     'standard Python libraries and no host or network access. Name any new output files to save next to the '
     'script; existing files are never replaced. Return bounded stdout and saved paths.'),
     inputSchema={'type': 'object', 'properties': {
-        'path': {'type': 'string', 'description': 'Workspace-relative .py path under the Lab folder.'},
+        'path': {'type': 'string', 'description': 'Lab-relative .py path (an optional Lab folder prefix is accepted).'},
         'inputs': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_INPUT_FILES,
-                   'description': 'Optional workspace-relative Lab files to copy by basename.'},
+                   'description': 'Optional Lab-relative files to copy; an optional Lab folder prefix is accepted.'},
+        'project_files': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_INPUT_FILES,
+                          'description': 'Legacy spelling of inputs; use only one of these fields.'},
         'outputs': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': MAX_OUTPUT_FILES,
                     'description': 'Optional flat output filenames to save beside the script.'},
         'args': {'type': 'array', 'items': {'type': 'string'}, 'maxItems': 12},
@@ -145,6 +149,11 @@ class LabPython:
         return self.engine is not None
 
     def _lab_path(self, value):
+        windows = PureWindowsPath(value)
+        if windows.drive or windows.root or not windows.parts or Path(value).is_absolute():
+            raise ValueError('Only relative Lab files can be used.')
+        if windows.parts[0].casefold() != self.lab.name.casefold():
+            value = self.lab.name + '/' + value
         path = self.resolve(value)
         if not path.is_relative_to(self.lab) or path == self.lab:
             raise ValueError('Only relative Lab files can be used.')
@@ -164,7 +173,9 @@ class LabPython:
         return data
 
     def _prepare(self, arguments):
-        if not isinstance(arguments, dict) or set(arguments) - {'path', 'inputs', 'outputs', 'args', 'timeout'}:
+        if (not isinstance(arguments, dict)
+                or set(arguments) - {'path', 'inputs', 'project_files', 'outputs', 'args', 'timeout'}
+                or {'inputs', 'project_files'} <= arguments.keys()):
             raise ValueError('Expected path and optional inputs, outputs, args and timeout.')
         path = arguments.get('path')
         if not isinstance(path, str) or not path.lower().endswith('.py'):
@@ -174,11 +185,13 @@ class LabPython:
         if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT:
             raise ValueError(f'timeout must be 1–{MAX_TIMEOUT} seconds.')
         files, remaining = {}, MAX_STAGED_BYTES
-        for src in [script, *(self._lab_path(item) for item in _names(arguments.get('inputs', []), count=MAX_INPUT_FILES))]:
-            if any(src.name.casefold() == name.casefold() for name in files):
+        listed = arguments.get('inputs', arguments.get('project_files', []))
+        for src in [script, *(self._lab_path(item) for item in _names(listed, count=MAX_INPUT_FILES))]:
+            relative = src.relative_to(self.lab).as_posix()
+            if any(relative.casefold() == name.casefold() for name in files):
                 raise ValueError('Staged files must have different names.')
             data = self._read(src, min(remaining, MAX_SCRIPT_BYTES) if src == script else remaining)
-            files[src.name] = data
+            files[relative] = data
             remaining -= len(data)
         outputs = {}
         for name in _names(arguments.get('outputs', []), count=MAX_OUTPUT_FILES):
@@ -186,10 +199,10 @@ class LabPython:
                 raise ValueError('Output names cannot contain a directory.')
             relative = (script.parent.relative_to(self.workspace) / name).as_posix()
             target = self._lab_path(relative)
-            if target.exists() or any(name.casefold() == used.casefold() for used in (*files, *outputs)):
+            if (target.exists() or any(name.casefold() == used.casefold() for used in (*files, *outputs))):
                 raise ValueError('Each output must be a new filename next to the script.')
             outputs[name] = relative
-        request = {'script': script.name, 'files': [(name, len(data)) for name, data in files.items()],
+        request = {'script': script.relative_to(self.lab).as_posix(), 'files': [(name, len(data)) for name, data in files.items()],
                    'outputs': list(outputs), 'args': _names(arguments.get('args', []), count=12),
                    'timeout': timeout, 'max_output': MAX_OUTPUT_BYTES,
                    'max_output_file': MAX_OUTPUT_FILE_BYTES, 'max_stdout': MAX_STDOUT_BYTES}
@@ -202,7 +215,7 @@ class LabPython:
                '--network=none', '--cap-drop=ALL', '--security-opt=no-new-privileges',
                '--read-only', '--user=65534:65534', '--cpus=1.0', '--memory=256m',
                '--memory-swap=256m', '--pids-limit=64', '--ipc=none', '--log-driver=none',
-               '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=72m,uid=65534,gid=65534,mode=700']
+               '--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=50m,uid=65534,gid=65534,mode=700']
         for proxy in ('HTTP_PROXY', 'HTTPS_PROXY', 'FTP_PROXY', 'ALL_PROXY', 'NO_PROXY'):
             cmd.extend(['-e', proxy + '=', '-e', proxy.lower() + '='])
         cmd.extend([IMAGE, 'python', '-I', '-B', '-c', GUEST])
