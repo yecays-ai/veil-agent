@@ -2255,15 +2255,10 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                     else:
                         chat.history, chat.rounds = chat.recent()
                     chat.emit_reply_bubbles(output, reply)
-                except TooLong as exc:
-                    chat.history, chat.rounds = chat.recent()
-                    output(str(exc))
-                except RequestFailed as exc:
-                    chat.history, chat.rounds = chat.recent()
-                    output(str(exc))
                 except UserError as exc:
                     chat.history, chat.rounds = chat.recent()
-                    output(str(exc))
+                    output(ChatOutput(getattr(exc, 'chat_message', str(exc)),
+                                      request_id=user.get('message_id'), is_error=True))
                 continue
             media = getattr(raw_text, 'media', None)
             message_id = getattr(raw_text, 'message_id', None)
@@ -2279,7 +2274,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             if text in ('/new', '/new-en'):
                 chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
-                output(notice)
+                output(ChatOutput(notice, reset=True))
                 continue
             if text == '/pause':
                 chat.set_activity_enabled(activity, False)

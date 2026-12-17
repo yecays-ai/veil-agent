@@ -177,5 +177,17 @@ output_cny_per_million = "8"
         self.assertEqual(out, reply)
 
 
+
+
+class DeliveredReplyTests(unittest.TestCase):
+    def test_new_paragraph_prevents_rewriting_the_rest_of_the_reply(self):
+        from veil.chat.bubble_split import _filter_delivered_restatement
+
+        delivered = ['First already visible.', 'Second already visible.']
+        self.assertEqual(_filter_delivered_restatement('\n\n'.join(delivered), delivered), '')
+        mixed = 'First already visible.\n\nBut here is why that matters.'
+        self.assertEqual(_filter_delivered_restatement(mixed, delivered), mixed)
+
+
 if __name__ == '__main__':
     unittest.main()

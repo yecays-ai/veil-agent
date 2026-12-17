@@ -539,6 +539,7 @@ output_cny_per_million = "8"
         queued = self.hub.inbox.get_nowait()
         received = queued if isinstance(queued, ChatAction) else self.hub._chat_batch(queued)
         steps = iter((received, '/quit'))
+        chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
         run_chat(chat, input_fn=lambda _: next(steps), output=self.hub.output,
                  start_notes=False, drop=lambda: 0)
         self.hub.busy = False  # serve_chat's loop normally owns this flag
@@ -849,7 +850,14 @@ output_cny_per_million = "8"
         self.assertEqual((transcript, error), ('Recognized words', None))
 
     def test_new_conversation_emits_reset_event(self):
-        self.hub.output('新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。')
+        self.hub.output('新对话已开始；这是普通通知里的引文。')
+        self.assertEqual(self.hub.snapshot(0)['events'][-1]['kind'], 'notice')
+        self.hub.output('请求失败只是普通通知里的引文。')
+        self.assertEqual(self.hub.snapshot(0)['events'][-1]['kind'], 'notice')
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        self.assertEqual(self.call('/api/send', {'text':'/new'})[0], 200)
+        self._run_one_chat_input(chat)
         event = self.hub.snapshot(0)['events'][-1]
         self.assertEqual(event['kind'], 'reset')
         self.assertIn('旧聊天保留', event['text'])
@@ -1589,6 +1597,7 @@ output_cny_per_million = "8"
 
         thread = threading.Thread(target=client)
         thread.start()
+        chat.life_records.set_auto_record_enabled(False)  # This fixture scripts only the conversation model.
         serve_chat(chat, self.hub)   # main thread: the chat loop uses signal handlers
         self.hub.stop()              # the loop and its chat writes have completed
         thread.join()

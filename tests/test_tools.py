@@ -606,7 +606,7 @@ max_result_bytes = 200
                     self._respond_with_proportional_usage(responses), tools=tools, output=lambda _: None)
         return chat, tools
 
-    def test_repeated_read_result_is_compacted(self):
+    def test_repeated_read_result_still_reaches_the_model(self):
         call = self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')
         responses = [self.message([call]), self.message([call]), self.message(content='Done.')]
         chat, tools = self._tool_loop(responses, ('one contents', '成功', 'one.txt'))
@@ -614,8 +614,8 @@ max_result_bytes = 200
         self.assertEqual(tools.invoke.call_count, 2)
         third = chat.model.call_args_list[2].args[0]
         tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
-        self.assertTrue(any('Same result as step 0' in text for text in tool_text))
-        self.assertEqual(sum('one contents' in text for text in tool_text), 1)
+        self.assertFalse(any('Same result as step 0' in text for text in tool_text))
+        self.assertEqual(sum('one contents' in text for text in tool_text), 2)
 
     def test_dynamic_and_side_effect_results_are_not_compacted(self):
         peek = self.tool_call('web_fetch', '{"url":"https://example.invalid"}', 'peek')
@@ -680,7 +680,7 @@ max_result_bytes = 200
         self.assertEqual(tools.invoke.call_count, 2)
         second = chat.model.call_args_list[2].args[0]
         tool_text = [message.get('content') or '' for message in second if message.get('role') == 'tool']
-        self.assertTrue(any('Same failure as step 0' in text for text in tool_text))
+        self.assertFalse(any('Same failure as step 0' in text for text in tool_text))
 
     def test_first_self_preview_shows_tools_and_capability_notice(self):
         tools = SimpleNamespace(

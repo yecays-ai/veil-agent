@@ -10,10 +10,10 @@ from veil.core.facts import autonomy_tool_refs, stable_hash, tool_arguments_hash
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.stickers import sticker_write_requested
-from veil.chat.tool_progress import LOOP_MESSAGE_TOOLS, tool_result_advances
+from veil.chat.tool_progress import tool_result_advances
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
 from veil.chat.chat_search import (
-    LOOP_DEDUP_TOOLS, mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomous_receipt_metadata,
+    mcp_tool_fact_metadata, record_tool_activity, tool_activity_metadata, visible_tool_timeline, autonomous_receipt_metadata,
 )
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning,
@@ -73,8 +73,6 @@ class ToolTurn:
         self.empty_retries = 0
         self.mixed_sent_messages = []
         self.steer_sent_boundary = 0
-        self.loop_result_history = {}
-        self.loop_failure_history = {}
         self.loop_progress_seen = set()
         self.no_progress_batches = 0
         self.no_progress_nudges = 0
@@ -818,44 +816,14 @@ class ToolTurn:
             args_hash = tool_arguments_hash(call.function.arguments)
             result_hash = stable_hash(execution.result)
             result_key = (canonical_name or call.function.name, args_hash)
-            previous_results = self.loop_result_history.setdefault(result_key, [])
-            previous = next((item for item in previous_results
-                             if item.get('hash') == result_hash), None)
-            previous_failure = self.loop_failure_history.get(result_key)
-            duplicate_result = bool(previous and previous.get('message') in self.loop_messages
-                                    and '较早的工具结果已缩短' not in str(
-                                        previous['message'].get('content') or ''))
-            same_failure = (canonical_name in LOOP_DEDUP_TOOLS
-                            and execution.state != '成功'
-                            and (duplicate_result or previous_failure == result_hash))
-            compact_duplicate = (duplicate_result and execution.state == '成功'
-                                 and canonical_name in LOOP_DEDUP_TOOLS)
-            compact = compact_duplicate or same_failure
-            if canonical_name in LOOP_MESSAGE_TOOLS:
-                compact = False
             batch_new_info |= tool_result_advances(
-                self.loop_progress_seen if self.max_steps == float('inf') else None,
-                result_key, result_hash, execution, canonical_name, args, replay_side_effect, compact, duplicate_result)
-            dedup_metadata = {}
-            if compact:
-                if compact_duplicate:
-                    marker = f'Same result as step {previous["step"]}; no new information.'
-                    duplicate_state = '重复结果'
-                else:
-                    marker = f'Same failure as step {previous["step"]}.' if previous else 'Same failure as before.'
-                    duplicate_state = '重复失败'
-                dedup_metadata = {'deduplicated': True,
-                                  'duplicate_of_step': previous['step'] if previous else None}
-                execution = _ToolExecution(
-                    marker, execution.state, execution.summary,
-                    checkpoint_verified=execution.checkpoint_verified,
-                    activity_detail=execution.activity_detail,
-                    failure_detail=execution.failure_detail)
+                self.loop_progress_seen, result_key, result_hash, execution, canonical_name, args,
+                replay_side_effect, bounded=self.max_steps != float('inf'))
             state = execution.state
             raw_execution_result = execution.result
             if canonical_name == 'send_message' and state == '成功' and chat.sent_messages:
                 self.mixed_sent_messages.extend(chat.sent_messages[sent_before:])
-            if state == '成功' and not compact and getattr(execution.result, 'capture_payload', None):
+            if state == '成功' and getattr(execution.result, 'capture_payload', None):
                 execution = replace(execution, result=register_tool_captures(chat, execution.result))
             reply_note = ''
             if unsent_reply and canonical_name == 'hold' and state == '成功':
@@ -869,16 +837,6 @@ class ToolTurn:
                 display_detail, result_state = self.context.append_tool_result(
                     call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note)
                 self.sync_trim_note()
-            if compact:
-                result_state = duplicate_state
-            elif not overflow and not duplicate_result and not same_failure:
-                if result_state not in ('已截断', '结果过长'):
-                    self.loop_result_history.setdefault(result_key, []).append(
-                        {'hash': result_hash, 'step': step, 'message': self.loop_messages[-1]})
-                    if state == '成功':
-                        self.loop_failure_history.pop(result_key, None)
-                    else:
-                        self.loop_failure_history[result_key] = result_hash
             log_detail = execution.result
             if canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name == 'browser':
                 log_detail = (execution.activity_detail or (
@@ -909,7 +867,7 @@ class ToolTurn:
                                               arguments_hash=tool_arguments_hash(call.function.arguments),
                                               result_hash=result_hash,
                                               side_effect=side_effect,
-                                              **dedup_metadata, **metadata, **activity_metadata))
+                                              **metadata, **activity_metadata))
             self.summaries[-1].update(autonomy_tool_refs(activity_metadata))
             self.result_summaries[call.id] = self.summaries[-1]
             self.result_call_ids[call.id] = call_id

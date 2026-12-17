@@ -91,7 +91,7 @@ class RequestNotSent(UserError):
 
 class ChatOutput(str):
     def __new__(cls, text, media=None, message_id=None, request_id=None, memory_refs=None, attachments=None,
-                is_error=False, *, virtual_card=None, virtual_card_event=None, receipt=None, reply_to=None):
+                is_error=False, *, virtual_card=None, virtual_card_event=None, receipt=None, reply_to=None, reset=False):
         value = super().__new__(cls, text)
         value.media = media
         value.message_id = message_id
@@ -100,6 +100,7 @@ class ChatOutput(str):
         value.attachments = list(attachments or [])
         value.is_error = bool(is_error)
         value.receipt = receipt
+        value.reset = reset
         value.reply_to = reply_to
         value.virtual_card = virtual_card if isinstance(virtual_card, dict) else None
         value.virtual_card_event = virtual_card_event if isinstance(virtual_card_event, dict) else None

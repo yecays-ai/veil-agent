@@ -55,27 +55,16 @@ _STICKER_MARKER_RE = re.compile(r'^\[(?:表情包：|贴纸 )[^\]]+\]$')
 
 
 def _filter_delivered_restatement(content, sent_messages):
-    """Preserve genuine new text while dropping exact duplicates of already-delivered text bubbles."""
+    """Drop a wholly redundant reply; never edit parts of a new one."""
     if not isinstance(content, str) or not content.strip():
         return ''
-    delivered = {
-        item.strip()
-        for item in (sent_messages or [])
-        if isinstance(item, str) and item.strip() and not _STICKER_MARKER_RE.fullmatch(item.strip())
-    }
-    if not delivered:
-        return content
+    delivered = {item.strip() for item in sent_messages if isinstance(item, str)
+                 and item.strip() and not _STICKER_MARKER_RE.fullmatch(item.strip())}
     stripped = content.strip()
     if stripped in delivered:
         return ''
     paragraphs = [part.strip() for part in re.split(r'\r?\n\s*\r?\n+', stripped) if part.strip()]
-    if len(paragraphs) > 1:
-        kept = [part for part in paragraphs if part not in delivered]
-        if not kept:
-            return ''
-        if len(kept) < len(paragraphs):
-            return '\n\n'.join(kept)
-    return content
+    return '' if paragraphs and all(part in delivered for part in paragraphs) else content
 
 
 def join_reply_continuation(previous, continuation):
