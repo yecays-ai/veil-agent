@@ -370,13 +370,14 @@ def _steps(root, role, request_id):
     if not directory.is_dir() or not request_id:
         return []
     safe = str(request_id)
-    if '/' in safe or '\\' in safe or '.' in safe:
+    if any(char in safe for char in '/\\.*?[]:'):
         return []
     rows = []
-    for path in sorted(directory.glob(safe + '.*.json')):
+    # Ticket 403 used a single <request_id>.json before numbered steps.
+    for path in [directory / (safe + '.json'), *sorted(directory.glob(safe + '.*.json'))]:
         record = _read(path)
-        if record:
-            rows.append(record)
+        if isinstance(record, dict) and record and str(record.get('request_id') or safe) == safe:
+            rows.append({**record, 'request_id': safe})
     rows.sort(key=lambda item: item.get('step') or 0)
     return rows
 
