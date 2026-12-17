@@ -1,6 +1,6 @@
 """Record bounded recent experiences for this role and combine them with autonomous activity for the next turn."""
 import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from veil import prompts
 from veil.brain.storage.brain_read import aware_record_time

@@ -27,7 +27,7 @@ from veil.chat.request_context import (
     request_byte_size, schema_top, usage_status_for, user_message_content, wrap_untrusted_tool_data,
 )
 from veil.core.facts import decode_tool_arguments
-from veil.system.ledger_recovery import Store
+from veil.system.ledger_recovery import Store as Store
 from veil.persona import persona_versions
 from veil import prompts
 from veil.chat.interactions import (
@@ -58,12 +58,12 @@ from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
-from veil.core.model_client import make_model
+from veil.core.model_client import make_model as make_model
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.tools.subagents import SUBAGENT_TOOL
-from veil.core.budget import ActivityState, Budget
+from veil.core.budget import ActivityState, Budget as Budget
 from veil.core.character_config import (
-    Character, load_character, parse_quiet_hours, positive_int, price,
+    Character, load_character as load_character, parse_quiet_hours, positive_int, price,
     toml_provider,
 )
 

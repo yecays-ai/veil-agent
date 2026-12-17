@@ -15,7 +15,6 @@ import hashlib
 import logging
 import json
 import sqlite3
-import re
 import threading
 import uuid
 from veil.core.model_settings import request_config

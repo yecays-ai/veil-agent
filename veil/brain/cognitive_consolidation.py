@@ -37,7 +37,7 @@ from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     DEFAULTS, POLICY_VERSION, load_persisted, load_state, settings_from, settings_snapshot, update_settings,
-    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
+    _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
