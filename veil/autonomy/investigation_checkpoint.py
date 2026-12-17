@@ -212,7 +212,7 @@ class InvestigationCheckpoint:
 
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,
                side_effect=None, canonical_name=None):
-        # Ticket 321: the model calls the role's alias (for example read_the_notes), while
+        # the model calls the role's alias (for example read_the_notes), while
         # the permission and read-only tables use the canonical name (read_text_file).
         # Classify with the canonical name, but keep the model-facing name in the evidence
         # so the continuation guard still matches the same call signature.

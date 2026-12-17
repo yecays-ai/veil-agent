@@ -1395,7 +1395,7 @@ $('sticker-file').onchange=async e=>{
   const input=document.getElementById('avatar-file');
   function pickAvatarFile(){input?.click()}
   function openAvatarModal(){
-    openWorkspaceModal(('自定义 '+characterName()+' 头像'),(body,close)=>{
+    openWorkspaceModal('自定义 '+characterName()+' 头像','',(body,close)=>{
       const frame=document.createElement('div');frame.className='avatar-preview-frame';
       const img=document.createElement('img');img.src=currentAvatarUrl||'assets/pep.png';img.alt=(characterName()+' 头像预览');
       frame.appendChild(img);
@@ -1478,7 +1478,7 @@ $('sticker-file').onchange=async e=>{
 
 })();
 
-function openWorkspaceModal(title, build, subtitle) {
+function openWorkspaceModal(title, subtitle, build) {
   const backdrop=$('veil-modal-backdrop');
   const body=$('veil-modal-body');
   const previous=document.activeElement;

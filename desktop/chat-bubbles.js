@@ -370,37 +370,12 @@ function recallAllowed(node){
   return node.classList.contains('user')&&!alreadyAnswered&&Number.isFinite(sentAt)&&Date.now()>=sentAt&&Date.now()-sentAt<=120000;
 }
 function showMessageEditDialog(node){
-  const layer=document.createElement('div');layer.className='chat-confirm-layer';
-  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Cancel edit');
-  const dialog=document.createElement('section');
-  dialog.className='chat-confirm-dialog chat-edit-dialog';
-  dialog.setAttribute('role','dialog');
-  dialog.setAttribute('aria-modal','true');
-  dialog.setAttribute('aria-labelledby','message-edit-title');
-  const title=document.createElement('h2');title.id='message-edit-title';title.textContent='Edit message';
-  const input=document.createElement('textarea');input.value=node.dataset.messageText||'';input.maxLength=12000;input.rows=5;input.setAttribute('aria-label','Message text');
-  const buttons=document.createElement('div'),cancel=document.createElement('button'),save=document.createElement('button');
-  cancel.type=save.type='button';cancel.textContent='Cancel';save.textContent='Save';
-  const close=()=>{layer.remove();node.focus({preventScroll:true})};backdrop.onclick=cancel.onclick=close;
+  const input=veilElement('textarea');input.value=node.dataset.messageText||'';input.maxLength=12000;input.rows=5;input.setAttribute('aria-label','Message text');
+  const cancel=veilElement('button','','Cancel'),save=veilElement('button','','Save');
+  const close=openChatDialog({title:'Edit message', content:[input], buttons:[cancel,save], initialFocus:input,
+    cancelButton:cancel, returnFocus:node, dismissLabel:'Cancel edit', dialogClass:'chat-edit-dialog'});
   save.onclick=()=>{const content=input.value.trim();if(!content){notify('Message cannot be empty.','error');input.focus();return}close();void runMessageAction('edit',node.dataset.messageId,{content})};
-  dialog.addEventListener('keydown',event=>{
-    if(event.key==='Escape'){
-      event.preventDefault();
-      close();
-      return
-    }
-    if(event.key==='Tab'){
-      const targets=[input,cancel,save],index=targets.indexOf(document.activeElement);
-      if(event.shiftKey&&index===0){
-        event.preventDefault();
-        save.focus()
-      }else if(!event.shiftKey&&index===2){
-        event.preventDefault();
-        input.focus()
-      }
-    }
-  });
-  buttons.append(cancel,save);dialog.append(title,input,buttons);layer.append(backdrop,dialog);document.body.appendChild(layer);input.focus();input.setSelectionRange(input.value.length,input.value.length);
+  input.setSelectionRange(input.value.length,input.value.length);
 }
 function showMessageActions(event,node){
   event.preventDefault();
@@ -469,24 +444,12 @@ function showMessageActions(event,node){
   (mobileActions&&reactionBar?reactionBar:menu).querySelector('button')?.focus({preventScroll:true});document.addEventListener('keydown',dismissMessageActions);
 }
 function showMessageDeleteConfirm(node,messageIds=null){
-  const layer=document.createElement('div');layer.className='chat-confirm-layer';
-  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Cancel delete');
-  const dialog=document.createElement('section');dialog.className='chat-confirm-dialog';dialog.setAttribute('role','alertdialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','message-delete-title');
-  const title=document.createElement('h2');title.id='message-delete-title';title.textContent=messageIds?.length>1?'Delete selected messages?':'Delete message?';
-  const text=document.createElement('p');text.textContent='This will permanently remove the selected chat record(s), attached media when no longer referenced, and their future conversation context.';
-  const buttons=document.createElement('div'),cancel=document.createElement('button'),remove=document.createElement('button');
-  cancel.type=remove.type='button';cancel.textContent='Cancel';remove.textContent='Delete';remove.className='danger';
-  const close=()=>{layer.remove();node?.focus({preventScroll:true})};backdrop.onclick=cancel.onclick=close;
-  dialog.addEventListener('keydown',event=>{
-    if(event.key==='Escape'){event.preventDefault();close();return}
-    if(event.key==='Tab'){
-      const targets=[cancel,remove],index=targets.indexOf(document.activeElement);
-      if(event.shiftKey&&index===0){event.preventDefault();remove.focus()}
-      else if(!event.shiftKey&&index===1){event.preventDefault();cancel.focus()}
-    }
-  });
+  const title=messageIds?.length>1?'Delete selected messages?':'Delete message?';
+  const text=veilElement('p','','This will permanently remove the selected chat record(s), attached media when no longer referenced, and their future conversation context.');
+  const cancel=veilElement('button','','Cancel'),remove=veilElement('button','danger','Delete');
+  const close=openChatDialog({title, content:[text], buttons:[cancel,remove], initialFocus:remove,
+    cancelButton:cancel, returnFocus:node||$('selection-delete'), dismissLabel:'Cancel delete', role:'alertdialog'});
   remove.onclick=()=>{close();void runMessageAction('delete',node?.dataset.messageId,messageIds?{message_ids:messageIds}:undefined)};
-  buttons.append(cancel,remove);dialog.append(title,text,buttons);layer.append(backdrop,dialog);document.body.appendChild(layer);remove.focus();
 }
 async function runMessageAction(action,messageId,extra={}){
   try{

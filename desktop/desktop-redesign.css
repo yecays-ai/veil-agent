@@ -102,7 +102,6 @@ html:not(.mobile) body:not(.detached-window) #log{background:rgb(var(--veil-canv
 .life-calendar-days span{padding:8px 4px;color:var(--veil-soft);font-size:13px}
 .life-calendar-days button{min-height:48px;font:14px "Segoe UI","Microsoft YaHei",sans-serif}
 .life-calendar-days button.selected{font-weight:650}
-.life-calendar-days button.has-record::after{width:5px;height:5px;background:var(--veil-sage)}
 .agenda-date{padding:0 0 16px}
 .agenda-date strong{font:600 24px/1.2 Georgia,"Songti SC",serif}
 .agenda-group-heading span{color:var(--veil-soft);font-size:13px}

@@ -161,7 +161,7 @@ class ToolTurn:
 
     def end_turn_here(self):
         chat = self.chat
-        # Ticket 138: Peter said done, or Lan pressed stop. The messages he already sent are the reply.
+        # Peter said done, or Lan pressed stop. The messages he already sent are the reply.
         if self.mixed_sent_messages:
             chat.reply_displayed = True
             return self.mixed_sent_messages[-1]
@@ -169,7 +169,7 @@ class ToolTurn:
 
     def lan_wrote_meanwhile(self, step):
         chat = self.chat
-        # Ticket 150: Lan sent more while this step was generating. Peter reads it in this
+        # Lan sent more while this step was generating. Peter reads it in this
         # same turn instead of ending on older messages and answering her in a separate turn.
         pending = chat.steer_pending
         return bool(not self.autonomy and not chat.user_stop.is_set() and callable(pending)
@@ -549,7 +549,7 @@ class ToolTurn:
         if (not self.autonomy and not content.strip() and not self.mixed_sent_messages
                 and not chat.reply_later_called and not chat.silent_chosen
                 and not getattr(chat, 'interaction_reply_ids', ())):
-            # Ticket 153: silence is only Peter's when he calls stay_silent. An empty
+            # silence is only Peter's when he calls stay_silent. An empty
             # answer with no tool call is a provider failure: ask the same step once more.
             reasoning = message_field(message, reasoning_field_for(self.active_cfg.provider))
             chat.store.append(f'{chat.cfg.id}/memory/_agent/diagnostics.jsonl', {
@@ -591,7 +591,7 @@ class ToolTurn:
                     chat.reply_displayed = True
                     self.final = self.mixed_sent_messages[-1]
                 elif self.offered is None:
-                    # Ticket 321: the last allowed model step has no tools. A model that
+                    # the last allowed model step has no tools. A model that
                     # still emits a textual tool call hit the step limit, not a provider
                     # failure; keep the checkpoint resumable for the remaining work.
                     chat.investigation.interrupt('step_limit', self.request_id, self.checkpoint_resuming)
@@ -852,7 +852,7 @@ class ToolTurn:
                 if result_text and result_text not in str(log_detail or ''):
                     log_detail = f'{log_detail} {result_text}'
             if state != '成功' and execution.failure_detail:
-                # Ticket 415: the funnel already wrote the real reason, the
+                # the funnel already wrote the real reason, the
                 # arguments received and, only when known, the correction.
                 log_detail = execution.failure_detail
             if private_print or background_job:
@@ -936,7 +936,7 @@ class ToolTurn:
                 and self.lan_wrote_meanwhile(step)):
             steered = chat.claim_steer()
             if steered is not None:
-                # Ticket 150: his done or silence was about her older messages; she has written since.
+                # his done or silence was about her older messages; she has written since.
                 chat.turn_done = False
                 chat.message_turn_done = False
                 chat.silent_chosen = False

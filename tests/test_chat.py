@@ -188,7 +188,7 @@ output_cny_per_million = "8"
         self.assertFalse(any(text.startswith('Capability update:') for text in system_texts))
 
     def test_heart_note_stays_private_and_can_be_released(self):
-        note = "Still happy about our joke yesterday. I want to draw that cat."
+        note = '这一段心情不属于公开聊天。' * 102 + '结尾也要保留。'
         self.model.side_effect = [(text, 100, 20, 10) for text in (
             'hi<heart>' + note + '</heart>', 'hello', 'ok<heart/>', 'done<heart>unfinished')]
         self.assertEqual(self.chat.send('first'), 'hi')
@@ -1216,7 +1216,6 @@ output_cny_per_million = "8"
                 complete.assert_called_once_with(persisted)
 
     def test_invalid_photo_history_falls_back_without_blocking_text_chat(self):
-        from veil.core.veil_agent import PHOTO_PLACEHOLDER
         for mime in ([], {}, None, 42, 'unsupported/type'):
             with self.subTest(mime=mime):
                 self.store.append(self.chat.path, {'role': 'user', 'content': 'caption',
@@ -1227,7 +1226,7 @@ output_cny_per_million = "8"
                 reopened.send('continue with text')
 
     def test_photo_file_limit_checked_before_read_and_read_is_bounded(self):
-        from veil.core.veil_agent import MAX_PHOTO_BYTES, PHOTO_PLACEHOLDER
+        from veil.core.veil_agent import MAX_PHOTO_BYTES
         folder = self.store.root / self.cfg.id / 'media'
         folder.mkdir(parents=True)
         image = folder / 'fictional.png'
@@ -1289,7 +1288,6 @@ output_cny_per_million = "8"
         # P2-1a: frontend sends each photo with its own request_id. After a refresh, the immediate
         # follow-up turn sees all 3 photos of that expression; unrelated later turns fall back to
         # placeholders instead of re-injecting vision tokens indefinitely.
-        from veil.core.veil_agent import PHOTO_PLACEHOLDER
         folder = self.store.root / 'test' / 'media'
         folder.mkdir(parents=True, exist_ok=True)
         for index in range(3):

@@ -98,7 +98,7 @@ def _saved_chunks(chat):
 
 
 def _eligible_chunks(chat):
-    # recent() already determines the real stepped rolling window (80 -> 61 at turn 81).
+    # recent() determines how many full rounds actually left the rolling window.
     dropped = (getattr(chat, 'history_window', None) or {}).get('dropped_rounds', 0)
     chunk_count = dropped // CHUNK_ROUNDS
     if not chunk_count:

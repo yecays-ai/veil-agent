@@ -65,7 +65,7 @@ class Hub(ScreenPopMixin):
     def __init__(self, name, activity, media_root=None, data_root=None, config_root=None):
         self.name = name
         self.data_root = Path(data_root) if data_root else ROOT / 'data'
-        self.started_at = time.time()          # ticket 432: the diagnostics page shows real uptime
+        self.started_at = time.time()          # the diagnostics page shows real uptime
         self.life_path = self.data_root / 'life-records.json'
         self.config_root = Path(config_root) if config_root else ROOT
         self.acceptance_limits = None
@@ -100,7 +100,7 @@ class Hub(ScreenPopMixin):
         self.autonomy = None
         self.glance = None
         self.last_client_seen = None
-        self.models_view = None       # ticket 134: what the 模型 settings card shows
+        self.models_view = None       # what the 模型 settings card shows
         self.models_reload_pending = False
         self.background_running = None
         self.capability_record = lambda: None
@@ -266,7 +266,7 @@ class Hub(ScreenPopMixin):
         return isinstance(text, str) and text.lstrip().startswith('/')
 
     def _wait_for_complete_expression(self, *, interruptible=False):
-        # Ticket 150 + P2-1: Peter starts only once Lan has finished one expression. Typing follows her
+        # Peter starts only once Lan has finished one expression. Typing follows her
         # keystrokes; a sticker panel, a recording, or attaching and uploading a photo holds him too.
         # No composing signal means he starts right away, and the ceiling only guards a stuck signal.
         started = time.monotonic()
@@ -380,7 +380,7 @@ class Hub(ScreenPopMixin):
         virtual_card_event = getattr(text, 'virtual_card_event', None)
         trace = getattr(text, 'trace', None)
         elapsed = getattr(text, 'elapsed', None)
-        life_id = getattr(text, 'life_id', None)   # ticket 385: a notice about a calendar record
+        life_id = getattr(text, 'life_id', None)   # a notice about a calendar record
         calendar_undo_id = getattr(text, 'calendar_undo_id', None)
         calendar_can_remind = getattr(text, 'calendar_can_remind', False)
         receipt = getattr(text, 'receipt', None)
@@ -390,7 +390,7 @@ class Hub(ScreenPopMixin):
         if receipt in ('message_processing', 'message_read') and isinstance(message_id, str):
             self.push(receipt, '', message_id=message_id)
         elif trace in ('thought', 'tool'):
-            # Ticket 226: tool lines and the model's reasoning are folded under the reply they belong to.
+            # tool lines and the model's reasoning are folded under the reply they belong to.
             self.push('trace', text, trace=trace,
                       **({'request_id': request_id} if isinstance(request_id, str) else {}),
                       **({'elapsed': elapsed} if isinstance(elapsed, (int, float)) else {}))
@@ -584,7 +584,7 @@ class Hub(ScreenPopMixin):
                 self.chat._apply_pending_model(fallback=after[1:])
 
     def refresh_models(self, reload=False):
-        """Ticket 134: rebuild the 模型 card's data; called at start and after every change."""
+        """rebuild the 模型 card's data; called at start and after every change."""
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
         if models is None:
             self.models_view = None
@@ -799,7 +799,7 @@ class Hub(ScreenPopMixin):
         return queue_request_reply(self)
 
     def steer_pending(self):
-        # Ticket 150: a cheap look, without taking anything, at whether Lan's words are waiting.
+        # a cheap look, without taking anything, at whether Lan's words are waiting.
         with self.inbox.mutex:
             first = self.inbox.queue[0] if self.inbox.queue else None
         return not self._is_command(first) and self.is_user_composing()
@@ -1084,7 +1084,7 @@ def main(argv=None):
                             from veil.brain.memory_agent import Memory
                             with Memory(cfg, store, budget, model,
                                         runtime_monitor=runtime_monitor) as memory:
-                                # Ticket 382: Peter's background model judges which memories fit what she just said.
+                                # Peter's background model judges which memories fit what she just said.
                                 memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
                                 from veil.brain.memory_native import NativeMemoryTools, ToolSet
                                 tools = ToolSet(tools, NativeMemoryTools(
