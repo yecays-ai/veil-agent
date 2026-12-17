@@ -192,6 +192,10 @@ apps_file = "windows-apps.toml"
 # A short idle window keeps the prompt's own final keystroke from blocking a requested action.
 idle_seconds = 3
 
+[desktop_file_read]
+# Allow reading visible non-sensitive files in the previously authorized Windows user folders.
+enabled = true
+
 [tool_aliases]
 windows_foreground = "peek_screen"
 windows_list = "snooping_around"

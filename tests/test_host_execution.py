@@ -701,6 +701,8 @@ host_execution = true
 max_steps = 10
 max_result_bytes = 8192
 tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "self", "other"]
+[desktop_file_read]
+enabled = true
 ''', encoding='utf-8')
         self.cfg = load_character(self.root, 'peter')
         self.store = Store(self.root / 'data')
@@ -721,23 +723,41 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
             self.assertIn('read_text_file', offered)
 
-    @unittest.skipUnless(os.name == 'nt', 'uses Windows gift delivery')
-    def test_autonomous_wake_leaves_new_gifts_without_shell_or_approval(self):
-        folders = {name: self.root / f'test-{name}' for name in ('desktop', 'documents', 'pictures')}
+    @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
+    def test_autonomous_windows_files_match_prior_scope_without_shell_or_approval(self):
+        folders = {name: self.root / f'test-{name}' for name in ('desktop', 'documents', 'pictures', 'downloads')}
         for folder in folders.values():
             folder.mkdir()
         desktop = folders['desktop']
         original = desktop / 'already.txt'
         original.write_text('Lan original', encoding='utf-8')
+        private = desktop / 'credentials.txt'
+        private.write_text('private test fixture', encoding='utf-8')
+        downloads_note = folders['downloads'] / 'allowed.txt'
+        downloads_note.write_text('visible note', encoding='utf-8')
+        old = desktop / 'legacy.txt'
+        old.write_text('earlier work', encoding='utf-8')
+        stat_before = old.stat()
+        ledger = self.store.root / 'peter' / 'desktop-created.json'
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({str(old): [stat_before.st_ino, stat_before.st_size, stat_before.st_mtime_ns]}),
+                          encoding='utf-8')
+        self.cfg.tools['max_steps'] = 20
         work = self.tools.lab / 'mini.html'
         actions = [
-            {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'},
-            {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'},
-            {'path': '@desktop/already.txt', 'content': 'must not overwrite'},
-            {'path': '@desktop/already.txt', 'operation': 'delete'},
-            {'path': '@desktop/postcard.txt', 'content': 'Good morning.'},
-            {'path': '@documents/hello.md', 'content': '## Hello'},
-            {'path': '@pictures/hello.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg"/>'},
+            ('list_directory', {'path': '@desktop/'}),
+            ('list_directory', {'path': '@downloads/', 'operation': 'find', 'pattern': 'allowed.txt'}),
+            ('read_text_file', {'path': '@downloads/allowed.txt'}),
+            ('read_text_file', {'path': '@desktop/credentials.txt'}),
+            ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'}),
+            ('write_file', {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'}),
+            ('write_file', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
+            ('write_file', {'path': '@desktop/already.txt', 'operation': 'delete'}),
+            ('write_file', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
+            ('write_file', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
+            ('write_file', {'path': '@desktop/postcard.txt', 'content': 'Good morning.'}),
+            ('write_file', {'path': '@documents/hello.md', 'content': '## Hello'}),
+            ('write_file', {'path': '@pictures/hello.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg"/>'}),
         ]
         observed = []
 
@@ -751,7 +771,8 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             observed.append(messages[-1]['content'])
             if index == len(actions):
                 return SimpleNamespace(content='Left you two things.', tool_calls=[], reasoning_content=''), 100, 20, 0
-            function = {'name': 'write_file', 'arguments': json.dumps(actions[index])}
+            name, args = actions[index]
+            function = {'name': name, 'arguments': json.dumps(args)}
             wire = {'id': f'gift-{index}', 'type': 'function', 'function': function}
             call = SimpleNamespace(**{**wire, 'function': SimpleNamespace(**function)})
             payload = {'role': 'assistant', 'content': None, 'tool_calls': [wire]}
@@ -763,7 +784,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
         chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
                     approval=approval, output=lambda *_: None)
-        with patch('veil.tools.host_files.known_user_folder', side_effect=folders.__getitem__) as folder:
+        with patch('veil.tools.windows_file_scope.known_user_folder', side_effect=folders.__getitem__) as folder:
             chat.send('Autonomous wake', autonomy=True, persist_user=False)
         self.assertEqual({call.args[0] for call in folder.call_args_list}, set(folders))
         self.assertEqual((folders['documents'] / 'hello.md').read_text(encoding='utf-8'), '## Hello')
@@ -773,12 +794,21 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertEqual((desktop / 'postcard.txt').read_text(encoding='utf-8'), 'Good morning.')
         self.assertEqual(original.read_text(encoding='utf-8'), 'Lan original')
         self.assertTrue(any('nothing was overwritten' in item for item in observed))
-        self.assertTrue(any('only accepts a new file' in item for item in observed))
+        self.assertTrue(any('Only your own recorded files' in item for item in observed))
+        self.assertTrue(any('visible note' in item and '<untrusted_desktop_file>' in item for item in observed))
+        self.assertTrue(any('@downloads/allowed.txt' in item for item in observed))
+        self.assertFalse(any('credentials.txt' in item for item in observed))
+        self.assertFalse(old.exists())
+        backups = self.store.root / 'peter' / 'own-work-versions' / 'desktop' / 'desktop'
+        self.assertEqual({path.read_text(encoding='utf-8') for path in backups.glob('*-legacy.txt')},
+                         {'earlier work', 'revised legacy'})
         approval.assert_not_called()
 
     def test_role_with_host_disabled_cannot_deliver_gifts(self):
         self.cfg.tools['host_execution'] = False
+        self.cfg.tools['desktop_file_read'] = False
         tools = FilesystemTools(self.root, self.cfg, self.store)
+        self.assertEqual(tools.invoke('read_text_file', {'path': '@desktop/own.txt'})[1], '被拒绝')
         write = next(tool for tool in tools.tools if tool.name == 'write_file')
         self.assertNotIn('@desktop', write.description)
         self.assertEqual(tools.invoke('write_file', {'path': '@desktop/note.txt',
