@@ -137,6 +137,41 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertEqual(existing.read_bytes(), b"KEEP=existing\n")
         self.assertEqual(list(self.target.iterdir()), [existing])
 
+    def test_older_cold_restore_keeps_sqlite_hard_delete(self):
+        from contextlib import closing
+        import sqlite3
+
+        from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+        from veil.brain.recall.brain_retrieval import search_rows
+        from veil.brain.storage.brain_writer import hard_delete
+
+        role = self.source / "data" / "fixture"
+        path = role / "brain.db"
+        with closing(_init_db(path)) as db:
+            _seed_memory(db, "mem-backup-001", "amberfrog private memory")
+            _seed_event(db, "evt-backup-001", "mem-backup-001", "amberfrog private story")
+            _seed_memory(db, "control", "pineapple control memory")
+        backup = self._create()
+        with closing(sqlite3.connect(path)) as db:
+            hard_delete(db, "mem-backup-001", "privacy deletion after T0")
+            marker = db.execute("SELECT * FROM tombstones").fetchone()
+            self.assertIsNone(db.execute("SELECT 1 FROM events WHERE event_id='evt-backup-001'").fetchone())
+
+        backup_restore.restore_backup(backup, self.source, replace=True,
+                                      confirm=lambda _: "RESTORE", desktop_dir=None)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT id FROM memories").fetchall(), [("control",)])
+            self.assertEqual(db.execute("SELECT * FROM tombstones").fetchall(), [marker])
+            self.assertIsNone(db.execute("SELECT 1 FROM events WHERE event_id='evt-backup-001'").fetchone())
+            for table in ("versions", "vectors", "relations", "sources", "quotes"):
+                self.assertEqual(db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE memory_id=?", ("mem-backup-001",)
+                ).fetchone()[0], 0)
+        self.assertFalse(search_rows(path, "amberfrog")[0])
+        self.assertTrue(search_rows(path, "pineapple")[0])
+        self.assertFalse((role / "memory-versions.jsonl").exists())
+        self.assertFalse((role / "events.jsonl").exists())
+
     def test_explicit_replace_preserves_safety_copy_before_restore(self):
         backup = self._create()
         self.target.mkdir()

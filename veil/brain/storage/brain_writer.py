@@ -506,6 +506,77 @@ def _sidecar(connection, memory_id, kind, raw=None):
                         json.dumps(payload, ensure_ascii=False, sort_keys=True)))
 
 
+def _erase_memory(connection, memory_id, tables):
+    # P6-S6-1: activation/proposal rows are derived state about this memory; a user deletion
+    # must erase them in the same transaction rather than leave a behavioural trace behind.
+    for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state',
+                  'sidecar_events', 'experience_recoveries', 'memory_activation',
+                  'memory_delivery_events', 'memory_delivery_receipts',
+                  'memory_importance_proposals'):
+        if table in tables:
+            connection.execute('DELETE FROM %s WHERE memory_id=?' % table, (memory_id,))
+    if 'delete_requests' in tables:
+        # Keep the request marker (a pending delete must not look resolved) but never the text
+        # Lan typed as the reason.
+        for request_id, status, created_at in connection.execute(
+                'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?',
+                (memory_id,)).fetchall():
+            connection.execute(
+                'UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?',
+                ('', json.dumps({'request_id': request_id, 'memory_id': memory_id,
+                                 'reason': '', 'status': status, 'created_at': created_at},
+                                ensure_ascii=False, sort_keys=True), request_id))
+    if 'event_ledger' in tables:
+        # Event-lifecycle rows carry stage text; this memory's rows go with it.
+        connection.execute('DELETE FROM event_ledger WHERE memory_id=?', (memory_id,))
+    if 'event_sources' in tables:
+        affected = [row[0] for row in connection.execute(
+            'SELECT DISTINCT event_id FROM event_sources WHERE memory_id=?', (memory_id,))]
+        if 'events' in tables:
+            affected = sorted(set(affected) | {row[0] for row in connection.execute(
+                'SELECT event_id FROM events WHERE memory_id=?', (memory_id,))})
+        connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
+        if 'events' in tables:
+            connection.execute('UPDATE events SET memory_id=NULL WHERE memory_id=?', (memory_id,))
+            if affected:
+                marks = ','.join('?' * len(affected))
+                connection.execute(
+                    'UPDATE events SET source_count=(SELECT COUNT(*) FROM event_sources '
+                    'WHERE event_sources.event_id=events.event_id) WHERE event_id IN (%s)' % marks,
+                    affected)
+        for event_id in affected:
+            remaining = connection.execute(
+                'SELECT COUNT(*) FROM event_sources WHERE event_id=?', (event_id,)).fetchone()[0]
+            if remaining:
+                continue
+            if 'event_stages' in tables:
+                connection.execute('DELETE FROM event_stages WHERE event_id=?', (event_id,))
+            if 'events' in tables:
+                connection.execute('DELETE FROM events WHERE event_id=?', (event_id,))
+            if 'event_ledger' in tables:
+                connection.execute('DELETE FROM event_ledger WHERE event_id=?', (event_id,))
+    elif 'events' in tables:
+        # Older Brain schemas have the event table but no source table.
+        connection.execute('DELETE FROM events WHERE memory_id=?', (memory_id,))
+    connection.execute('DELETE FROM memories WHERE id=?', (memory_id,))
+
+
+def apply_restore_tombstones(connection, markers):
+    """Apply original deletion markers to a staged, offline database in one write."""
+    ensure_schema(connection)
+    tables = {row[0] for row in connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    connection.execute('PRAGMA secure_delete=ON')
+    with connection:
+        connection.execute('BEGIN IMMEDIATE')
+        for memory_id, deleted_at, reason_hash in markers:
+            _erase_memory(connection, memory_id, tables)
+            connection.execute(
+                'INSERT OR IGNORE INTO tombstones(memory_id,deleted_at,reason_hash) VALUES(?,?,?)',
+                (memory_id, deleted_at, reason_hash))
+    refresh_digest(connection)
+
+
 def hard_delete(connection, memory_id, reason=''):
     """Erase sensitive content, keep only the minimal marker that prevents resurrection."""
     ensure_schema(connection)
@@ -515,55 +586,7 @@ def hard_delete(connection, memory_id, reason=''):
         connection.execute('BEGIN IMMEDIATE')
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
-        # P6-S6-1: activation/proposal rows are derived state about this memory; a user deletion
-        # must erase them in the same transaction rather than leave a behavioural trace behind.
-        for table in ('vectors', 'versions', 'relations', 'sources', 'quotes', 'sidecar_state',
-                      'sidecar_events', 'experience_recoveries', 'memory_activation',
-                      'memory_delivery_events', 'memory_delivery_receipts',
-                      'memory_importance_proposals'):
-            if table in tables:
-                connection.execute('DELETE FROM %s WHERE memory_id=?' % table, (memory_id,))
-        if 'delete_requests' in tables:
-            # Keep the request marker (a pending delete must not look resolved) but never the text
-            # Lan typed as the reason.
-            for request_id, status, created_at in connection.execute(
-                    'SELECT request_id,status,created_at FROM delete_requests WHERE memory_id=?',
-                    (memory_id,)).fetchall():
-                connection.execute(
-                    'UPDATE delete_requests SET reason=?,raw_json=? WHERE request_id=?',
-                    ('', json.dumps({'request_id': request_id, 'memory_id': memory_id,
-                                     'reason': '', 'status': status, 'created_at': created_at},
-                                    ensure_ascii=False, sort_keys=True), request_id))
-        if 'event_ledger' in tables:
-            # Event-lifecycle rows carry stage text; this memory's rows go with it.
-            connection.execute('DELETE FROM event_ledger WHERE memory_id=?', (memory_id,))
-        if 'event_sources' in tables:
-            affected = [row[0] for row in connection.execute(
-                'SELECT DISTINCT event_id FROM event_sources WHERE memory_id=?', (memory_id,))]
-            connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
-            if 'events' in tables:
-                connection.execute('UPDATE events SET memory_id=NULL WHERE memory_id=?', (memory_id,))
-                if affected:
-                    marks = ','.join('?' * len(affected))
-                    connection.execute(
-                        'UPDATE events SET source_count=(SELECT COUNT(*) FROM event_sources '
-                        'WHERE event_sources.event_id=events.event_id) WHERE event_id IN (%s)' % marks,
-                        affected)
-            for event_id in affected:
-                remaining = connection.execute(
-                    'SELECT COUNT(*) FROM event_sources WHERE event_id=?', (event_id,)).fetchone()[0]
-                if remaining:
-                    continue
-                if 'event_stages' in tables:
-                    connection.execute('DELETE FROM event_stages WHERE event_id=?', (event_id,))
-                if 'events' in tables:
-                    connection.execute('DELETE FROM events WHERE event_id=?', (event_id,))
-                if 'event_ledger' in tables:
-                    connection.execute('DELETE FROM event_ledger WHERE event_id=?', (event_id,))
-        elif 'events' in tables:
-            # Older Brain schemas have the event table but no source table.
-            connection.execute('DELETE FROM events WHERE memory_id=?', (memory_id,))
-        connection.execute('DELETE FROM memories WHERE id=?', (memory_id,))
+        _erase_memory(connection, memory_id, tables)
         connection.execute('INSERT OR REPLACE INTO tombstones(memory_id,deleted_at,reason_hash) '
                            'VALUES(?,?,?)', (memory_id, now(), _sha(reason)[:16]))
         _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')

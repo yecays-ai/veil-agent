@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -666,6 +667,47 @@ def _verify_restored_files(root, files, failure):
             raise BackupError(failure)
 
 
+def _apply_brain_tombstones(stage, sources, manifest):
+    """Apply SQLite privacy deletions before installing a historical role snapshot."""
+    from contextlib import closing
+
+    from veil.brain.storage.brain_writer import apply_restore_tombstones
+
+    changed = False
+    for staged in (stage / "data").glob("*/brain.db"):
+        relative = staged.relative_to(stage)
+        markers = {}
+        try:
+            for source in sources:
+                source = Path(source)
+                current = source / relative
+                paths = (source, source / "data", current.parent, current,
+                         current.with_name("brain.db-wal"), current.with_name("brain.db-shm"))
+                if any(path.is_symlink() for path in paths):
+                    raise BackupError("恢复的记忆删除依据含链接。")
+                if not current.is_file():
+                    continue
+                with closing(sqlite3.connect(current.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='tombstones' AND type='table'").fetchone():
+                        for row in db.execute("SELECT memory_id,deleted_at,reason_hash FROM tombstones"):
+                            markers.setdefault(row[0], row)
+            if not markers:
+                continue
+            with closing(sqlite3.connect(staged)) as db:
+                db.execute("PRAGMA journal_mode=DELETE")
+                apply_restore_tombstones(db, markers.values())
+        except sqlite3.Error as exc:
+            raise BackupError("记忆永久删除标记无法核验或应用，恢复未安装。") from exc
+        payload = f"payload/{relative.as_posix()}"
+        for entry in manifest["files"][:]:
+            if entry["path"] == payload:
+                entry.update(size=staged.stat().st_size, sha256=sha256_file(staged))
+            elif entry["path"] in (payload + "-wal", payload + "-shm"):
+                manifest["files"].remove(entry)
+        changed = True
+    return changed
+
+
 def _filter_staged_feedback_tombstones(stage, sources, manifest):
     """Preserve legacy feedback purge tombstones during cold restore without reviving P7 runtime."""
     from veil.brain.storage.brain_backup import (
@@ -779,6 +821,8 @@ def restore_backup(backup, target, *, replace=False, confirm=input, desktop_dir=
             tombstone_sources = [target]
             if original_safety is not None:
                 tombstone_sources.append(original_safety)
+            if _apply_brain_tombstones(stage, tombstone_sources, manifest):
+                notice("已按既有永久删除标记过滤旧记忆。")
             if _filter_staged_feedback_tombstones(stage, tombstone_sources, manifest):
                 notice("已按既有永久删除标记过滤旧反馈记录。")
 
