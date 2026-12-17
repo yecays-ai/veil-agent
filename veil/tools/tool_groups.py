@@ -36,7 +36,7 @@ GROUP_TOOL_NAMES = {
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'lab_file_digest', 'open_lab_game', 'preview_lab_page', 'move_lab_file',
-                      'subagent', 'mcp_local'}),
+                      'subagent', 'mcp_local', 'run_lab_python'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -115,7 +115,7 @@ def group_of(name):
 
 def effective_group(name, configured, *, autonomy=False):
     """The group that hides a tool for this role and request kind, or None if directly offered."""
-    if autonomy and name in ('web_search', 'web_fetch'):
+    if autonomy and name in ('web_search', 'web_fetch', 'run_lab_python'):
         return None  # Restore public lookup without making the heavier web tools standing tools.
     group = group_of(name)
     if group is None or not configured:

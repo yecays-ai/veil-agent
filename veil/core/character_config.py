@@ -229,6 +229,8 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'max_result_bytes': positive_int(tools.get('max_result_bytes', 8192)),
             'max_output_tokens': tools_output_limit,
             'persistent_append_file': tools.get('persistent_append_file'),
+            'desktop_file_read': _enabled_table(cfg['desktop_file_read'], 'desktop_file_read')
+            if 'desktop_file_read' in cfg else False,
             'lab': tools.get('lab', 'lab'),
             'lab_max_write_bytes': positive_int(tools.get('lab_max_write_bytes', 200000)),
             'reply_later_max_hours': positive_int(tools.get('reply_later_max_hours', 24)),

@@ -1893,7 +1893,7 @@ class Chat(MessageDelivery):
                     summary = (self.tools.preview_summary(call.function.name, args)
                                if hasattr(self.tools, 'preview_summary') else call.function.name)
                     should_stop = lambda: (self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-                    if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page'):
+                    if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page', 'run_lab_python'):
                         result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
                         activity_detail = getattr(result, 'activity_detail', None)
                     else:

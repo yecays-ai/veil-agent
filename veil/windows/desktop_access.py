@@ -90,16 +90,22 @@ def _windows_input_clock():
     return last_input_ms, now_ms
 
 
-_DESKTOP_FOLDER_GUID = '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}'
+_USER_FOLDER_GUIDS = {
+    'desktop': '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}',
+    'documents': '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}',
+    'pictures': '{33E28130-4E1E-4676-835A-98395C3BC3BB}',
+    'downloads': '{374DE290-123F-4565-9164-39C4925E467B}',
+}
 
 
-def _known_desktop_folder():
-    """The real (possibly OneDrive-redirected) Windows Desktop path."""
+def known_user_folder(name):
+    """The real (possibly OneDrive-redirected) Windows user folder."""
+    guid_value = _USER_FOLDER_GUIDS[name]
     if os.name == 'nt':
         class GUID(ctypes.Structure):
             _fields_ = [('Data1', ctypes.c_uint32), ('Data2', ctypes.c_uint16),
                         ('Data3', ctypes.c_uint16), ('Data4', ctypes.c_ubyte * 8)]
-        raw = uuid.UUID(_DESKTOP_FOLDER_GUID).bytes_le
+        raw = uuid.UUID(guid_value).bytes_le
         guid = GUID.from_buffer_copy(raw)
         path = ctypes.c_wchar_p()
         if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) == 0:
@@ -107,7 +113,12 @@ def _known_desktop_folder():
                 return Path(path.value)
             finally:
                 ctypes.windll.ole32.CoTaskMemFree(path)
-    return Path.home() / 'Desktop'
+        raise OSError(f'Windows could not locate {name}.')
+    return Path.home() / name.title()
+
+
+def _known_desktop_folder():
+    return known_user_folder('desktop')
 
 
 def desktop_item_names(limit=40, *, folder_for=None):

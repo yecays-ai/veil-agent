@@ -101,6 +101,7 @@ max_output_tokens = 32768
 persistent_append_file = "growth-journal.md"
 lab = "lab"
 lab_max_write_bytes = 200000
+python_sandbox = true
 enabled = true
 folder = "data/peter/workspace"
 max_steps = 0 # Auto: finish by progress, budget, or stop.
@@ -192,6 +193,10 @@ apps_file = "windows-apps.toml"
 # A short idle window keeps the prompt's own final keystroke from blocking a requested action.
 idle_seconds = 3
 
+[desktop_file_read]
+# Allow reading visible non-sensitive files in the previously authorized Windows user folders.
+enabled = true
+
 [tool_aliases]
 windows_foreground = "peek_screen"
 windows_list = "snooping_around"
@@ -205,6 +210,7 @@ write_file = "scribble"
 move_lab_file = "shove_it"
 lab_file_digest = "fingerprint_file"
 preview_lab_page = "test_drive"
+run_lab_python = "tinker_in_lab"
 send_message = "bubble_up"
 recall_message = "take_it_back"
 stay_silent = "ghost_mode"
