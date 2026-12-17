@@ -208,19 +208,43 @@ def reconcile_sidecar_state(connection):
                 relations[memory_id, target] = kind
             elif kind in ('merged', 'merged_into', 'unarchived'):
                 merges[memory_id] = target if kind != 'unarchived' else None
+        states = {row[0]: (row[1], row[2]) for row in connection.execute(
+            'SELECT memory_id,links_json,merged_into FROM sidecar_state')}
+        removals = []
         for (memory_id, target), kind in relations.items():
-            if kind == 'unlink':
+            if kind != 'unlink':
+                continue
+            links = json.loads(states.get(memory_id, ('[]', None))[0] or '[]')
+            if isinstance(links, list) and target in links:
+                removals.append((memory_id, target))
+        repairs = [(mid, target) for mid, target in merges.items()
+                   if isinstance(target, str) and states.get(mid, ('[]', None))[1] is None]
+        if removals or repairs:
+            # Verify the old trusted snapshot inside the same lock/transaction before accepting
+            # ANY legacy repair. Historical audit rows are evidence, not a reason to bless other changes.
+            from veil.brain.storage.veil_brain import canonical_digest, table_fingerprints
+
+            row = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+            stored = row[0] if row else None
+            per_table = isinstance(stored, str) and stored.startswith('{')
+            actual = (json.dumps(table_fingerprints(connection), sort_keys=True)
+                      if per_table else canonical_digest(connection))
+            if stored != actual:
+                raise sqlite3.DatabaseError('Brain sidecar migration does not match the trusted fingerprint')
+            for memory_id, target in removals:
                 brain_writer._set_link(connection, memory_id, target, present=False)
-        for memory_id, target in merges.items():
-            if isinstance(target, str):
+            for memory_id, target in repairs:
                 connection.execute(
                     "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
                     "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET "
-                    "merged_into=COALESCE(sidecar_state.merged_into,excluded.merged_into)",
+                    "merged_into=excluded.merged_into",
                     (memory_id, target))
+            if per_table:
+                value = json.dumps(table_fingerprints(connection), sort_keys=True)
+                connection.execute("UPDATE meta SET value=? WHERE key='digest'", (value,))
+            else:
+                brain_writer.apply_digest(connection)
         connection.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
-        if relations or merges:
-            brain_writer.apply_digest(connection)
 
 
 def migrate_role(store, role, archive_root=None):

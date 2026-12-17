@@ -104,12 +104,42 @@ class BrainStoreTests(unittest.TestCase):
         try:
             connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,raw_json) '
                                'VALUES(?,?,?,?)', ('a', 'merged', 't', raw))
-            connection.commit()
+            brain_writer.refresh_digest(connection)
             from veil.brain.storage.brain_migrate import reconcile_sidecar_state
             reconcile_sidecar_state(connection)
         finally:
             connection.close()
         self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').all()['a']['merged_into'])
+
+
+    def test_sidecar_migration_never_rebases_unrelated_tampering(self):
+        from contextlib import closing
+        from veil.brain.storage.brain_migrate import reconcile_sidecar_state
+
+        with closing(sqlite3.connect(self.db)) as connection:
+            memory = brain_writer.create_memory(connection, {'body': 'original'})['memory_id']
+            connection.execute(
+                "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
+                ('a', 'link', 't', json.dumps({'to': 'b'})))
+            brain_writer.refresh_digest(connection)
+            original = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0]
+            connection.execute("UPDATE memories SET body='changed outside Brain' WHERE id=?", (memory,))
+            connection.commit()
+            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+            reconcile_sidecar_state(connection)
+            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+            self.assertEqual(connection.execute(
+                "SELECT value FROM meta WHERE key='digest'").fetchone()[0], original)
+            connection.execute("DELETE FROM meta WHERE key='p7_sidecar_state_v1'")
+            connection.execute(
+                "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
+                ('a', 'merged', 't', json.dumps({'merged_into': 'b'})))
+            connection.commit()
+            with self.assertRaises(sqlite3.DatabaseError):
+                reconcile_sidecar_state(connection)
+            self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+            self.assertIsNone(connection.execute(
+                "SELECT 1 FROM sidecar_state WHERE memory_id='a'").fetchone())
 
 
 if __name__ == '__main__':
