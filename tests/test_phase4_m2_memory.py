@@ -174,12 +174,12 @@ class Phase4M2MemoryTests(unittest.TestCase):
             old = profile.status(with_text=True)['sections']['growth']['text']
             def rewrite(text, expected=old, key=None):
                 return profile.rewrite_dream_section('growth', expected, text, idempotency_key=key)
-            self.assertEqual(rewrite('Lan protected.\n\n' + 'x' * 3000)[1], '被拒绝')
-            self.assertEqual(rewrite('Erase Lan protected.')[1], '被拒绝')
+            self.assertEqual(rewrite('Lan protected.\n\n' + 'x' * 3000)[2]['code'], 'rejected_budget')
+            self.assertEqual(rewrite('Erase Lan protected.')[2]['code'], 'blocked_sovereignty')
             self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
             self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
             profile.save_section('growth', 'Lan changed this.')
-            self.assertEqual(rewrite('Lan protected.\n\nUpdated again.')[1], '被拒绝')
+            self.assertEqual(rewrite('Lan protected.\n\nUpdated again.')[2]['code'], 'conflict_stale')
             self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], 'Lan changed this.')
 
     def test_event_rewrite_merge_and_recall_loop(self):

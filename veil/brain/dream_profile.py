@@ -56,8 +56,7 @@ def apply_relationship(profile, update, sources=(), status=None):
     if status in ('confirmed', 'uncertain') and (sources or op['op'] == 'add'):
         op['status'] = status
     ops = [op, *({'op': 'retire', 'id': ref} for ref in dict.fromkeys(retire_ids))]
-    result = profile.invoke('profile_edit', {'section': 'relationship', 'ops': ops})
-    return result[0], result[1]
+    return profile.profile_edit({'section': 'relationship', 'ops': ops}, dream=True)
 
 
 def is_novel_text(candidate_text, existing_texts):

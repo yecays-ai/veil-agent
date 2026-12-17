@@ -253,10 +253,10 @@ class ProfileMaintenance:
 
     def rewrite_dream_section(self, section, old_text, new_text, *,
                               status='uncertain', sources=(), idempotency_key=None):
-        # Only rewrite the complete section Dream actually read.
-        name = 'profile_replace'  # Keep the existing ledger identity for restart replay.
+        # Keep the existing ledger identity for restart replay.
+        name = 'profile_replace'
         if section not in ('facts', 'growth') or not isinstance(old_text, str) or not isinstance(new_text, str):
-            return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', name
+            return 'Dream rewrite needs facts or growth and complete text.', '被拒绝', {'code': 'rejected'}
         args = {'section': section, 'old_text': old_text, 'new_text': new_text,
                 'status': status, 'sources': list(sources), 'full_section': True}
         if idempotency_key is not None:
@@ -267,37 +267,37 @@ class ProfileMaintenance:
                 key, fingerprint = self._operation_identity(name, args)
                 replayed = self._idempotent_result(data, key, fingerprint)
             except UserError as exc:
-                return str(exc), '被拒绝', name
+                return str(exc), '被拒绝', {'code': 'rejected'}
             if replayed is not None:
-                return self._capacity_receipt(data, section, replayed)
+                message, state, _ = self._capacity_receipt(data, section, replayed)
+                return message, state, {'code': 'accepted'}
             before = data[section]['text']
             if before != old_text:
-                return 'Section changed since the request; nothing was changed.', '被拒绝', name
+                return 'Section changed since the request; nothing was changed.', '被拒绝', {'code': 'conflict_stale'}
             after = re.sub(r'\n{3,}', '\n\n', new_text).strip()
-            old_parts, new_parts = set(_paragraphs(before)), set(_paragraphs(after))
-            if any(part in old_parts and part not in new_parts for part in data[section].get('lan_text', [])):
-                return identity_text('Cannot replace text saved by {user_name}.', self.cfg), '被拒绝', name
-            candidate = '\n\n'.join(sorted(new_parts - old_parts))
-            return self._save_profile_text(data, section, name, self._section_bytes(data, section),
-                                           after, candidate, key, fingerprint, sources)
-
-    def _save_profile_text(self, data, section, name, before_bytes, after, candidate, key, fingerprint, sources):
-        error = self._automatic_write_error(data, candidate)
-        if error:
-            return error, '被拒绝', name
-        old_data = json.loads(json.dumps(data, ensure_ascii=False))
-        data[section]['text'] = after
-        data[section]['updated_at'] = now()
-        after_bytes = self._section_bytes(data, section)
-        limit = self.section_budgets[section]
-        if after_bytes > limit and after_bytes > before_bytes:
-            return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', name
-        result = ('Saved. It takes effect from the next request.', '成功', name)
-        guard = {'kind': 'section_text', 'section': section, 'text': _norm_text(after)}
-        if key is not None:
-            self._remember_idempotent(data, key, fingerprint, result, guard=guard)
-        self._commit_with_version(name, old_data, data, sources=sources)
-        return self._capacity_receipt(data, section, result)
+            old_parts, new_parts = Counter(_paragraphs(before)), Counter(_paragraphs(after))
+            user_parts = Counter(data[section].get('lan_text', [])) & old_parts
+            if user_parts - new_parts:
+                message = identity_text('Cannot replace text saved by {user_name}.', self.cfg)
+                return message, '被拒绝', {'code': 'blocked_sovereignty'}
+            candidate = '\n\n'.join((new_parts - old_parts).elements())
+            if error := self._automatic_write_error(data, candidate):
+                return error, '被拒绝', {'code': 'blocked_sovereignty'}
+            before_bytes = self._section_bytes(data, section)
+            old_data = json.loads(json.dumps(data, ensure_ascii=False))
+            data[section]['text'] = after
+            data[section]['updated_at'] = now()
+            after_bytes = self._section_bytes(data, section)
+            limit = self.section_budgets[section]
+            if after_bytes > limit and after_bytes > before_bytes:
+                return _full_section(section, before_bytes, after_bytes, limit), '被拒绝', {'code': 'rejected_budget'}
+            result = ('Saved. It takes effect from the next request.', '成功', name)
+            if key is not None:
+                self._remember_idempotent(data, key, fingerprint, result,
+                                          guard={'kind': 'section_text', 'section': section, 'text': _norm_text(after)})
+            self._commit_with_version(name, old_data, data, sources=sources)
+            message, state, _ = self._capacity_receipt(data, section, result)
+            return message, state, {'code': 'accepted'}
 
     # ---------------------------------------------------------------- read
 
@@ -373,30 +373,33 @@ class ProfileMaintenance:
                                  + self._user_name() + '. She has to approve it first.'),
         }
 
-    def profile_edit(self, args, *, approval_preview=False, approved_base=None):
+    def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False):
+        def refused(message, code='rejected'):
+            return message, '被拒绝', {'code': code} if dream else 'profile_edit'
+
         if not isinstance(args, dict):
-            return 'arguments must be an object.', '被拒绝', 'profile_edit'
+            return refused('arguments must be an object.')
         section = args.get('section')
         if section not in EDIT_SECTIONS:
-            return 'section must be facts, growth or relationship.', '被拒绝', 'profile_edit'
+            return refused('section must be facts, growth or relationship.')
         ops = args.get('ops')
         if not isinstance(ops, list) or not 1 <= len(ops) <= 20:
-            return 'ops must be a list of 1 to 20 changes.', '被拒绝', 'profile_edit'
+            return refused('ops must be a list of 1 to 20 changes.')
         allow_protected = approved_base is not None
         with self.lock:
             try:
                 data = self._load()
             except UserError as exc:
-                return str(exc), '被拒绝', 'profile_edit'
+                return refused(str(exc))
             block = data[section]
             if allow_protected and (section != approved_base.get('section')
                     or block.get('updated_at', '') != approved_base.get('updated_at')
                     or _fingerprint(data, section) != approved_base.get('fingerprint')):
-                return ('The section changed after you read it. Nothing was changed; '
-                        'read profile_manifest again and retry.'), '被拒绝', 'profile_edit'
+                return refused('The section changed after you read it. Nothing was changed; '
+                               'read profile_manifest again and retry.', 'conflict_stale')
             plan = self._plan_edit(data, args, allow_protected=allow_protected)
             if plan.get('error'):
-                return plan['error'], '被拒绝', 'profile_edit'
+                return refused(plan['error'], plan.get('code', 'rejected'))
             if plan['needs_approval']:
                 if approval_preview:
                     return {
@@ -404,7 +407,7 @@ class ProfileMaintenance:
                         'base': {'section': section, 'updated_at': block.get('updated_at', ''),
                                  'fingerprint': _fingerprint(data, section)},
                     }
-                return plan['approval_message'], '被拒绝', 'profile_edit'
+                return refused(plan['approval_message'], 'blocked_sovereignty')
             result = self._edit_receipt(plan, allow_protected)
             sources = ()
             if section == 'facts':
@@ -413,9 +416,14 @@ class ProfileMaintenance:
                 if refs:
                     sources = [row['id'] for row in self._evaluate_sources(refs)['raw_origins']]
                     if set(refs) - set(sources):
-                        return 'Use a chat reference from a real user message. Nothing was changed.', '被拒绝', 'profile_edit'
+                        return refused('Use a chat reference from a real user message. Nothing was changed.')
             self._commit_with_version('profile_edit', data, plan['data'], sources=sources)
-            return result
+            if not dream:
+                return result
+            old_ids = {row['id'] for row in data['relationship']['items']}
+            item = next((row for row in plan['data']['relationship']['items']
+                         if row['id'] not in old_ids and row.get('status') != 'outdated'), None)
+            return result[0], result[1], {'code': 'accepted', 'item': item}
 
     # ---------------------------------------------------------------- planning
 
@@ -450,7 +458,7 @@ class ProfileMaintenance:
                 for part in _paragraphs(text):
                     error = self._automatic_write_error(work, part)
                     if error:
-                        return {'error': error + ' Nothing was changed.'}
+                        return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
                 additions.extend({'text': part, 'lan': False} for part in _paragraphs(text))
                 changes.append('add: ' + text)
                 continue
@@ -467,7 +475,7 @@ class ProfileMaintenance:
                 for part in _paragraphs(text):
                     error = self._automatic_write_error(work, part)
                     if error:
-                        return {'error': error + ' Nothing was changed.'}
+                        return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
                 if target['lan'] and _paragraphs(text) != [target['text']]:
                     protected.append(target['text'])
                 replaced[index] = [{'text': part, 'lan': target['lan']}
@@ -494,7 +502,7 @@ class ProfileMaintenance:
         after_lan = [entry['text'] for entry in entries if entry['lan']]
         after = _bytes(after_text)
         if after > limit and after > before:
-            return {'error': self._budget_error(section, before, after, limit)}
+            return {'error': self._budget_error(section, before, after, limit), 'code': 'rejected_budget'}
         work[section]['text'] = after_text
         work[section]['lan_text'] = after_lan
         work[section]['updated_at'] = now()
@@ -530,7 +538,7 @@ class ProfileMaintenance:
                 provenance = self._relationship_provenance(status, sources, claim_text=text, data=work)
                 error = self._automatic_write_error(work, text, source=provenance['source'])
                 if error:
-                    return {'error': error + ' Nothing was changed.'}
+                    return {'error': error + ' Nothing was changed.', 'code': 'blocked_sovereignty'}
                 item = self._new_relationship_item(text, provenance, notes)
                 items.append(item)
                 current[item['id']] = item
@@ -541,7 +549,7 @@ class ProfileMaintenance:
             if target is None:
                 return {'error': f'No current relationship note with id {item_id}. Nothing was changed.'}
             if target.get('locked'):
-                return {'error': f'{item_id} is locked by {self._user_name()}. Nothing was changed.'}
+                return {'error': f'{item_id} is locked by {self._user_name()}. Nothing was changed.', 'code': 'blocked_sovereignty'}
             if kind == 'retire':
                 if target.get('source') == 'user':
                     protected.append(target.get('text', ''))
@@ -570,7 +578,7 @@ class ProfileMaintenance:
                 protected.extend(row.get('text', '') for row in inherited if row.get('source') == 'user')
             replacement, note = self._replacement(target, inherited, text, op, work)
             if replacement.get('error'):
-                return {'error': replacement['error'] + ' Nothing was changed.'}
+                return {**replacement, 'error': replacement['error'] + ' Nothing was changed.'}
             items.append(replacement['item'])
             current[replacement['item']['id']] = replacement['item']
             changes.append(f'replace {item_id}: {target.get("text", "")} -> {text}')
@@ -588,7 +596,7 @@ class ProfileMaintenance:
         self._validate_relationship_items(items)
         after = self._section_bytes(work, 'relationship')
         if after > limit and after > before:
-            return {'error': self._budget_error('relationship', before, after, limit)}
+            return {'error': self._budget_error('relationship', before, after, limit), 'code': 'rejected_budget'}
         block['updated_at'] = now()
         return self._plan_result(work, 'relationship', ops, before, after, limit,
                                  list(dict.fromkeys(protected)), allow_protected, notes,
@@ -624,7 +632,7 @@ class ProfileMaintenance:
         if source != 'user':
             error = self._automatic_write_error(work, text, source=source, previous=target)
             if error:
-                return {'error': error}
+                return {'error': error, 'code': 'blocked_sovereignty'}
         item = {
             'id': uuid.uuid4().hex[:12], 'text': text, 'status': status, 'source': source,
             'sources': sources, 'authored_by': 'character', 'created_at': now(), 'updated_at': now(),
