@@ -547,7 +547,7 @@ class AutonomyController:
     def _natural_wait(self, reference, mean):
         # Seed per cycle so merely checking again (or restarting) never rolls a new time.
         rng = random.Random(f'{reference.isoformat()}|{mean:.1f}')
-        return max(min(rng.gammavariate(3, mean / 3), 3 * mean), min(MIN_NATURAL_GAP, mean / 3))
+        return max(min(rng.gammavariate(3, 1 / 3) * mean, 3 * mean), min(MIN_NATURAL_GAP, mean / 3))
 
     def _periodic_next_wake(self, state):
         enabled_at = state['enabled_at']

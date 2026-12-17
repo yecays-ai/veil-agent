@@ -48,6 +48,7 @@ class CalendarAgreements:
     def _process(self, user, reply, context):
         chat=self.chat
         try:
+            if not chat.life_records.auto_record_enabled(): return
             today=date.fromisoformat(now()[:10]); end=today+timedelta(days=60)
             existing=[r for r in chat.life_records.read() if r.get('kind')=='event' and
                       today.isoformat()<=r.get('date','')<=end.isoformat()]

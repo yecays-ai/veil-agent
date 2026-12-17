@@ -197,6 +197,8 @@ class CalendarAgreementsTest(unittest.TestCase):
             records.set_auto_record_enabled(False)
             agent.consider('就这么定了','好')
             self.assertIsNone(agent.worker)
+            agent._process('already queued', 'yes', [])
+            self.assertEqual(len(calls),3)
             records.set_auto_record_enabled(True)
             chat.budget=Budget(store,0,0)
             agent._process('就这么定了','好',[{'role':'user','content':'Saturday shipping-5'}])

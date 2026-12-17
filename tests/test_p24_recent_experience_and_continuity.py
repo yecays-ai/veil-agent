@@ -341,16 +341,19 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertEqual(row1['result'], '失败')
         self.assertEqual(row1['visual_status'], 'not_sent')
 
-        # Case 2: screenshot captured, but chat.send signature does not accept transient_images -> 'not_sent'
-        chat2 = Chat(cfg, self.store, self.budget, Mock(return_value=('ok', 100, 20, 0)))
-        chat2.send = lambda text, autonomy=False, extra_context=None: 'text-only answer'
+        # Case 2: a text-only observation succeeds without claiming to have seen an image.
+        text_model = Mock(return_value=('text-only answer', 100, 20, 0))
+        chat2 = Chat(cfg, self.store, self.budget, text_model)
         glance2 = GlanceController(chat2, hub, clock=object())
-        glance2._observe = Mock(return_value=({'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}, observed, None))
+        glance2._observe = Mock(return_value=(
+            {'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}, 'Window title only: Blog', None))
         glance2._desktop_is_open = lambda: True
         glance2.run()
         row2 = self.store.read('test/glance-last.json')[-1]['activity']
         self.assertEqual(row2['result'], '完成')
-        self.assertEqual(row2['visual_status'], 'not_sent')
+        self.assertEqual(row2['visual_status'], 'unavailable')
+        text_model.assert_called_once()
+        self.assertIsInstance(text_model.call_args.args[0][-1]['content'], str)
 
     def test_shown_text_survives_from_chat_and_wake_when_a_new_glance_starts(self):
         from veil.brain.recent_experiences import begin_glance, record_screen_message, recent_experience_context
