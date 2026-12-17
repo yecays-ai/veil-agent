@@ -99,9 +99,14 @@ class CalendarAgreementsTest(unittest.TestCase):
                     change = {'action': 'create', 'date': target, 'time': '15:00', 'title': 'Meet'}
                 return json.dumps(change), 12, 25, 0
 
-            chat = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store), model=model, life_records=records)
-            context = [{'role': 'user', 'content': 'x' * 66000 + f' We meet on {target} at 15:00.'}]
-            CalendarAgreements(chat, lambda _notice: None)._process('就这么定了', '好', context)
+            chat = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store), model=model, life_records=records,
+                                   path='chat.jsonl')
+            row = {'role': 'user', 'content': 'x' * 66000 + f' We meet on {target} at 15:00.'}
+            (Path(directory) / chat.path).write_text(json.dumps(row), encoding='utf-8')
+            agent = CalendarAgreements(chat, lambda _notice: None)
+            with patch.object(threading.Thread, 'start'):
+                agent.consider('就这么定了', '好')
+            agent._drain()
             rows = records.read()
             self.assertEqual([(r['date'], r['time'], r['title']) for r in rows], [(target, '15:00', 'Meet')])
 

@@ -260,13 +260,13 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(main_calls, [])
 
     def test_unusable_paid_summary_is_not_retried_after_restart(self):
-        for text, finish in [('cut off', 'length'), ('  ', 'stop')]:
+        for finish in ('stop', 'length'):
             with self.subTest(finish=finish), tempfile.TemporaryDirectory() as d:
                 calls = []
 
                 def bg(*args, **kwargs):
                     calls.append(True)
-                    return text, 100, 280, 0, finish
+                    return '  ', 100, 280, 0, finish
 
                 root = Path(d)
                 chat, _ = _make_chat(root, bg_model=bg)
@@ -277,20 +277,20 @@ class HistoryCompactionTests(unittest.TestCase):
                 self.assertFalse(compacted_history_context(restarted, schedule=False))
                 self.assertEqual(calls, [True])
 
-    def test_truncated_summary_keeps_completed_lines_without_retry(self):
+    def test_truncated_summary_keeps_a_single_usable_line_without_retry(self):
         calls = []
 
         def bg(*_args, **_kwargs):
             calls.append(True)
-            return '- Kept the agreed date.\n- Unfinished fragment', 100, 280, 0, 'length'
+            return '- Kept the agreed date. [chat:u_r0]', 100, 280, 0, 'length'
 
         chat, main_calls = _make_chat(self.root, bg_model=bg)
         _seed_rounds(chat, 24)
-        self.assertEqual(compact_pending_chunks(chat, sync=True)[0]['summary'], '- Kept the agreed date.')
+        self.assertTrue(compact_pending_chunks(chat, sync=True))
         restarted, _ = _make_chat(self.root, bg_model=bg)
         context = '\n'.join(compacted_history_context(restarted, schedule=False))
-        self.assertIn('Kept the agreed date.', context)
-        self.assertNotIn('Unfinished fragment', context)
+        self.assertIn('Kept the agreed date. [chat:u_r0]', context)
+        self.assertIn('Summary ended at the model output limit.', context)
         self.assertFalse(compact_pending_chunks(restarted, sync=True))
         self.assertEqual(calls, [True])
         self.assertEqual(main_calls, [])

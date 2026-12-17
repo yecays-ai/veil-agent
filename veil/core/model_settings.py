@@ -390,7 +390,7 @@ class ModelSettings:
             sync_directory(self.journal.parent)
             self.env_stage.unlink(missing_ok=True)
             self.blocked = False
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError):
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
 

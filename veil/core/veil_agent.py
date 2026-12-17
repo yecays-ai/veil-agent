@@ -1,5 +1,4 @@
-"""Local terminal chat. Private state stays beside this file."""
-import argparse
+"""Assemble a chat session and route its turns."""
 from contextlib import ExitStack
 import ast
 import base64
@@ -9,7 +8,6 @@ import logging
 import math
 import os
 import re
-import sys
 import time
 from dataclasses import replace
 import uuid
@@ -57,7 +55,7 @@ from veil.chat.chat_search import (
     safe_tool_activity_detail,
 )
 from veil.chat.delivery import MessageDelivery, saving
-from veil.chat.tool_turn import ToolTurn, request_text_reply
+from veil.chat.tool_turn import ToolTurn
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.core.model_client import make_model
@@ -65,11 +63,9 @@ from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_in
 from veil.tools.subagents import SUBAGENT_TOOL
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import (
-    Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
+    Character, load_character, parse_quiet_hours, positive_int, price,
     toml_provider,
 )
-
-from veil.paths import PROJECT_ROOT as ROOT
 
 logger = logging.getLogger(__name__)
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
@@ -1222,28 +1218,29 @@ class Chat(MessageInteractions, MessageDelivery):
             self._log_context(kind, request_id, context, stable)
             from veil.system.request_snapshots import TurnSnapshots
             snapshots = TurnSnapshots(self, context, request_id, kind)
-            tool_summaries = []
             if self.tool_mode:
                 snapshots.step(1, context.messages, context.tool_schema, sent=False)
             self._capability_request_active = True
             self.last_self = stable + '\n' + changing
-            if self.tool_mode:
-                try:
-                    reply, tool_summaries = self._tool_chat(
-                        context.messages, request_id, len(context.history), len(context.head),
-                        snapshot=snapshots.tool_step, autonomy=autonomy,
-                        checkpoint_goal=text,
-                        checkpoint_resuming=False,
-                        has_transient_glance=bool(context.valid_transient),
-                        has_user_uploaded_photo=context.has_user_uploaded_photo,
-                        refresh_input=lambda messages, item: context.refresh_input(messages, item, processing_batch),
-                        retry_of_request_id=retry_of_request_id)
-                finally:
+            def refresh_input(messages, item):
+                context.refresh_input(messages, item, processing_batch)
+                if not self.tool_mode:
+                    context.refit_plain_input(messages)
+
+            try:
+                reply, tool_summaries = self._tool_chat(
+                    context.messages, request_id, len(context.history), len(context.head),
+                    snapshot=snapshots.tool_step, autonomy=autonomy,
+                    checkpoint_goal=text,
+                    checkpoint_resuming=False,
+                    has_transient_glance=bool(context.valid_transient),
+                    has_user_uploaded_photo=context.has_user_uploaded_photo,
+                    refresh_input=refresh_input, retry_of_request_id=retry_of_request_id)
+            finally:
+                if self.tool_mode:
                     snapshots.save_relationship()
+            if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)
-            else:
-                reply = request_text_reply(
-                    self, context, snapshots, request_id, autonomy=autonomy, processing_batch=processing_batch)
         except (KeyboardInterrupt, EOFError):
             self.budget.settle_interrupted(request_id)
             raise
@@ -1965,72 +1962,3 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
     finally:
         chat.stop_memory_background_tasks()
         chat.mcp_services.close()
-
-
-def main():
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, 'reconfigure'):
-            stream.reconfigure(encoding='utf-8')
-    parser = argparse.ArgumentParser(description='VEIL 本机文字聊天')
-    parser.add_argument('--character', default='peter')
-    parser.add_argument('--cost', action='store_true')
-    args = parser.parse_args()
-    try:
-        store = Store(ROOT / 'data')
-        with store.lock():
-            budget = Budget(store)
-            cfg = load_character(ROOT, args.character)
-            budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
-            if cfg.glance:
-                budget.glance_daily = cfg.glance['daily_budget_cny']
-            budget.bind_model_settings(cfg.models)
-            if args.cost:
-                budget.activity_settings = ActivityState(store.root / cfg.id / 'resident-state.json')
-                total, cache, models = budget.cost_lines(cfg.id)
-                print(total)
-                print(cache)
-                print(models or '今天按模型：还没有花费。')
-                return 0
-            client, model = make_model(ROOT, cfg)
-            background_client, background_model = make_model(ROOT, cfg, provider=cfg.background_provider,
-                                                             purpose='background')
-            voice = make_voice(ROOT, cfg, store, budget)
-            use_memory = memory_available(cfg)
-            if (cfg.memory and cfg.memory.get('enabled')) and not use_memory:
-                print('记忆后台需要先选择 API 模型；请打开设置选择后重启。')
-            with client, background_client:
-                from veil.tools.tools_agent import FilesystemTools
-                from veil.integrations.web_tools import WebTools
-                with FilesystemTools(ROOT, cfg, store, web_factory=lambda root, config: WebTools(
-                        root, config, budget=budget)) as tools:
-                    if use_memory:
-                        from veil.brain.memory_agent import Memory
-                        with Memory(cfg, store, budget, model) as memory:
-                            # Peter's background model judges which memories fit what she just said.
-                            memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
-                            from veil.brain.memory_native import NativeMemoryTools, ToolSet
-                            tools = ToolSet(tools, NativeMemoryTools(
-                                memory, cfg.tools['max_result_bytes'], model=model))
-                            run_chat(Chat(cfg, store, budget, model, memory, tools, voice=voice,
-                                          background_model=background_model))
-                            for notice in memory.notices():
-                                print(notice)
-                    else:
-                        run_chat(Chat(cfg, store, budget, model, tools=tools, voice=voice,
-                                      background_model=background_model))
-        return 0
-    except UserError as exc:
-        print(str(exc))
-    except ImportError:
-        print('缺少运行依赖，请先按 README 完成安装。')
-    except (OSError, UnicodeError):
-        print('本机文件无法读写，已停止；请检查磁盘空间和文件权限。')
-    except (KeyboardInterrupt, EOFError):
-        print('\n已退出。')
-        return 0
-    return 1
-
-
-if __name__ == '__main__':
-    sys.modules.setdefault('veil_agent', sys.modules[__name__])
-    raise SystemExit(main())

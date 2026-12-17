@@ -666,7 +666,10 @@ daily_budget_cny = "2"
             'started_at': '2099-01-01T00:00:00+00:00',
             'finished_at': '2099-01-01T00:01:00+00:00',
             'decision': 'Inspect the fictional draft.', 'reason': 'A fictional check is due.',
-            'tools': [{'tool': 'read_text_file', 'path': 'lab/draft.md', 'state': '出错'}],
+            'tools': [{'tool': 'read_text_file', 'path': 'lab/draft.md', 'state': '出错'}, *[
+                {'tool': 'write_file', 'path': f'lab/check-{i}.md', 'state': state}
+                for i, state in enumerate(('结果未确认', '结果未知', '结果未确认'))
+            ]],
             'lab_files_changed': [], 'result': '失败', 'result_reason': 'Synthetic read failure.',
             'current_focus': 'Fictional draft', 'next_step': 'Verify the current file state.',
             'cost_cny': '0',
@@ -678,6 +681,8 @@ daily_budget_cny = "2"
         self.assertIn('System record | Last autonomous activity | Occurred at: 2099-01-01T00:00:00+00:00', context)
         self.assertIn('Historical execution data from that activity; current state is unknown.', context)
         self.assertIn('Synthetic read failure.', context)
+        for i in range(3):
+            self.assertIn(f'lab/check-{i}.md', context)
 
     def test_long_task_survives_controller_restart_and_is_in_autonomy_status(self):
         _, state, _ = self.chat.long_tasks.invoke('long_task_update', {

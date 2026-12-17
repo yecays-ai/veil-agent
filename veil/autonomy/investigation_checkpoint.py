@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import uuid
 
-from veil.core.agent_types import UserError, identity_text, now, timeline_time
+from veil.core.agent_types import UserError, now, timeline_time
 from veil.core.facts import stable_hash, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore
@@ -319,15 +319,10 @@ class InvestigationCheckpoint:
     def capture_work(self):
         """Project unfinished side-effect work and active long task without overwriting it on read-only turns."""
         try:
-            task = self.read()
-        except UserError:
-            task = None
-        try:
             long_task = self.long_tasks.read() if self.long_tasks is not None else None
         except UserError:
             long_task = None
         active_task = (long_task if long_task and long_task.get('status') != 'completed' else None)
-        confirmed, unconfirmed, failed = self._work_evidence(task)
         completed_signal = bool(long_task and long_task.get('status') == 'completed')
         completed_task_id = str((long_task or {}).get('task_id') or '') if completed_signal else ''
 
@@ -335,6 +330,7 @@ class InvestigationCheckpoint:
             stored = self._read()
             if stored is None:
                 return None
+            confirmed, unconfirmed, failed = self._work_evidence(stored)
             current = stored.get('work') if isinstance(stored.get('work'), dict) else None
             if not (confirmed or unconfirmed or failed):
                 if not completed_signal or not current:
@@ -349,8 +345,8 @@ class InvestigationCheckpoint:
             goal, source = '', ''
             if active_task and str(active_task.get('title') or '').strip():
                 goal, source = str(active_task['title']).strip(), 'long_task'
-            elif task and str(task.get('goal') or '').strip():
-                goal, source = str(task['goal']).strip(), 'request'
+            elif stored['goal'].strip():
+                goal, source = stored['goal'].strip(), 'request'
             goal = ' '.join(goal.split())[:MAX_WORK_GOAL_CHARS]
             next_step = (' '.join(str(active_task.get('next_step') or '').split())[:200]
                          if active_task else '')
@@ -433,8 +429,7 @@ class InvestigationCheckpoint:
         if value['failed']:
             lines.append('failed or rejected (do not report as done): ' + '; '.join(
                 f"{row['tool']} {row['path']} ({row['state']})" for row in value['failed']))
-        lines.append('next step: ' + (value['next_step'] if value['next_step'] else
-                                      identity_text('not recorded; decide from the evidence above or ask {user_name}', None)))
+        lines.append('next step: ' + (value['next_step'] or 'not recorded'))
         return '\n'.join(lines)
 
     def work_context(self, conversation_key, dropped_rounds):

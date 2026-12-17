@@ -1,7 +1,9 @@
 """Local stdio MCP services, isolated from VEIL's built-in tool runtime."""
 from veil.chat.attachment_utils import printer_image_result
 from veil.core.agent_types import RequestNotSent, identity_text
-from veil.integrations.mcp_local import local_failure, local_script, local_source, wait_for_local_worker
+from veil.integrations.mcp_local import (
+    MCPConfigError, NAME, local_failure, local_script, local_source, wait_for_local_worker,
+)
 from veil.integrations.mcp_schema import normalize_schema
 import asyncio
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
@@ -17,7 +19,6 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 TOOL_PREFIX = 'mcp__'
 CALL_TIMEOUT = 20
 # Ticket 200: starting a bridged service (cmd -> npx -> mcp-remote -> network) can take well over 10 seconds.
@@ -80,10 +81,6 @@ def _local_observer_url(instructions):
         except ValueError:
             continue
     return None
-
-
-class MCPConfigError(ValueError):
-    pass
 
 
 class MCPConflict(MCPConfigError):
@@ -404,6 +401,10 @@ def open_stdio_client(name, command, args, *, environment=None, cwd=None, start_
 
 
 class MCPServices:
+    def open_local_source(self, sid, source, *, should_stop):
+        return open_stdio_client(sid, sys.executable, ['-u', str(source)],
+                                 cwd=str(self.path.parent.resolve()), should_stop=should_stop)
+
     def __init__(self, path, initial_integrations=None, initial_services=None, managed_env=None, cfg=None, *, host_execution_allowed=None):
         self.cfg = cfg
         self.host_execution_allowed = host_execution_allowed or (lambda: False)

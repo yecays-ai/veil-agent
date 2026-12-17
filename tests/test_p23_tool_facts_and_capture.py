@@ -691,6 +691,23 @@ max_result_bytes = 500
         hub._remove_unreferenced_media([recalled.get('media'), *(recalled.get('attachments') or [])])
         self.assertFalse(saved_file.exists())
 
+    def test_early_capture_still_sends_after_nine_images(self):
+        import re
+        from veil.chat.attachment_utils import register_tool_captures
+        media_dir = self.root / 'data' / 'test' / 'media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        hub = Hub('Test', SimpleNamespace(is_active=lambda: False), media_root=media_dir)
+        chat = Chat(self.cfg, self.store, self.budget, Mock())
+        chat.attachment_saver = hub.media.save_attachment
+        payloads = tuple(CapturePayload(f'capture-{i}.png', FAKE_PNG, f'fixture:{i}') for i in range(9))
+        result = register_tool_captures(chat, CaptureToolResult('captured', capture_payload=payloads))
+        refs = re.findall(r'capture_ref: (cap_[\w-]+)', result)
+        self.assertEqual(len(refs), 9)
+        chat.send_message(json.dumps({'capture_ref': refs[0]}), 'r-capture')
+        attachment = next(row['attachments'][0] for row in self.store.read(chat.path) if row.get('attachments'))
+        self.assertEqual(attachment['name'], 'capture-0.png')
+        self.assertTrue(any(p.read_bytes() == FAKE_PNG for p in media_dir.glob('*.png')))
+
     def test_unsent_capture_is_discarded_at_turn_end_without_touching_disk(self):
         media_dir = self.root / 'data' / 'test' / 'media'
         media_dir.mkdir(parents=True, exist_ok=True)

@@ -371,10 +371,8 @@ class ModelRouter:
         if not dispatch:
             planned = self.planning_output(cand_cfg, role, tool_turn=tools is not None or role == 'autonomy')
             needed = chat.budget.estimate_reserve_amount(planned, estimated_input_tokens=tokens)
-            if needed > min(chat.budget.headroom()):
-                return False, 'budget_insufficient', None, None
             try:
-                chat.budget._enforce_category_budget(*chat.budget._reserve_category(), needed)
+                chat.budget.check_room(needed)
             except BudgetExceeded:
                 return False, 'budget_insufficient', None, None
         return True, '', cand_cfg, tokens
@@ -532,20 +530,6 @@ class ModelRouter:
             if not any(c['id'] == item['id'] for c in ordered):
                 ordered.append(item)
         return ordered
-
-    def _matching_hold(self, chat, reservation_id, cand_cfg):
-        if not reservation_id:
-            return None
-        from veil.core.budget import token_calibration_key
-        rows = chat.budget.store.read_incremental('costs.jsonl')
-        reserve = next((r for r in rows if r.get('type') == 'reserve' and r.get('id') == reservation_id), None)
-        if reserve is None:
-            return None
-        if any(r.get('type') == 'settle' and r.get('id') == reservation_id for r in rows):
-            return None
-        expected_key = token_calibration_key(getattr(cand_cfg, 'provider_name', ''), cand_cfg.provider)
-        if reserve.get('model') == cand_cfg.provider['model'] and reserve.get('provider_key') == expected_key:
-            return Decimal(reserve['amount'])
 
     @staticmethod
     def _output_capacity(cfg, role, tool_turn):
@@ -743,7 +727,7 @@ class ModelRouter:
 
             # Reserve independently for this specific attempt on cand_cfg.
             try:
-                reserved = self._matching_hold(chat, unused_reservation, cand_cfg)
+                reserved = chat.budget.matching_hold(unused_reservation, cand_cfg)
                 if unused_reservation and reserved is None:
                     release_unused()
                 cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
@@ -795,14 +779,13 @@ class ModelRouter:
                 if short_receipt or not allow_failover:
                     break
             else:
-                if tool_turn:
-                    if attempt_messages is not messages:
-                        messages[:] = attempt_messages
-                    chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
-                                                previous_usage=previous_usage if same else (None, None))
+                if attempt_messages is not messages:
+                    messages[:] = attempt_messages
+                chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
+                                            previous_usage=previous_usage if tool_turn and same else (None, None),
+                                            accept_unknown_usage=not tool_turn)
                 latency = round(time.monotonic() - started, 3)
-                if tool_turn:
-                    self.record_success(cand_id, latency)
+                self.record_success(cand_id, latency)
                 chat.last_actual_model = {
                     'id': cand_id, 'channel': cand_cfg.provider_name,
                     'model': cand_cfg.provider.get('model', ''),

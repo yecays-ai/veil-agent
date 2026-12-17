@@ -1,11 +1,4 @@
-"""Ticket 355 + P2-1: natural bubble splitting for assistant replies.
-
-Peter decides his own bubbles: in a normal reply every line he presses Enter on becomes one bubble.
-There is no bubble count cap, no length threshold and no punctuation heuristic. Blank lines add
-nothing, a fenced code block stays one bubble as written, and consecutive quote lines stay together
-while ordinary lines around them still split. ``limit`` exists only for tool calls that still have a
-send-count budget: extra bubbles merge into the last one so no text is dropped.
-"""
+"""Split replies at authored line breaks, keeping fenced code and consecutive quotes together."""
 
 import re
 

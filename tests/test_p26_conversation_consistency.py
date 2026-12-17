@@ -276,22 +276,27 @@ class ConversationConsistencyTests(unittest.TestCase):
         prompts = []
 
         def model(messages, **kwargs):
+            self.assertIsNone(kwargs.get('tools'))
             prompts.append(copy.deepcopy(messages))
-            hub.submit(f'supplement {len(prompts)}', f'input-{len(prompts)}')
-            return 'obsolete', 10, 2, 0
+            if len(prompts) <= 2:
+                hub.submit(f'supplement {len(prompts)}', f'input-{len(prompts)}')
+                return 'obsolete', 10, 2, 0
+            return 'all caught up', 10, 2, 0
 
         chat, hub, shown = self.make_chat(model)
         self.assertFalse(chat.tool_mode)
-        with self.assertRaisesRegex(RequestFailed, '已保留补充'):
-            chat.send('hello', message_id='first')
-        self.assertEqual(len(prompts), 2)
-        self.assertIn('supplement 1', str(prompts[1][-1]['content']))
+        self.assertEqual(chat.send('hello', message_id='first'), 'all caught up')
+        self.assertEqual(len(prompts), 3)
+        for extra in ('supplement 1', 'supplement 2'):
+            self.assertIn(extra, str(prompts[-1][-1]))
+        self.assertNotIn('obsolete', str(prompts[-1]))
         self.assertEqual([(row['role'], row['content']) for row in self.store.read(chat.path)],
-                         [('user', 'hello'), ('user', 'supplement 1'), ('user', 'supplement 2')])
-        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+                         [('user', 'hello'), ('user', 'supplement 1'), ('user', 'supplement 2'),
+                          ('assistant', 'all caught up')])
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
         charges = self.store.read('costs.jsonl')
         dispatched = [row['id'] for row in charges if row['type'] == 'dispatch']
-        self.assertEqual(len(set(dispatched)), 2)
+        self.assertEqual(len(set(dispatched)), 3)
         self.assertEqual([row['id'] for row in charges if row['type'] == 'settle'], dispatched)
 
     def test_interruption_after_delivered_bubble_preserves_it(self):

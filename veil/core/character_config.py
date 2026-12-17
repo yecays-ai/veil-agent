@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from veil.core.agent_types import UserError, character_name, user_name, identity_text
+from veil.core.agent_types import UserError, character_name, user_name
 from veil.core.model_settings import SettingsError
 from veil.persona import persona_versions
 from veil.persona.background import background_path

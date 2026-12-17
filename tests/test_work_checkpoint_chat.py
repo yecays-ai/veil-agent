@@ -57,7 +57,10 @@ output_cny_per_million = "8"
 
     def test_the_checkpoint_is_offered_on_the_first_request_and_not_again(self):
         self.chat.send('first')
-        self.assertIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
+        context = system_text(self.model.call_args.args[0])
+        self.assertIn('Work checkpoint:', context)
+        self.assertIn('next step: not recorded', context)
+        self.assertNotIn('or ask Lan', context)
         self.chat.send('second')
         self.assertNotIn('Work checkpoint:', system_text(self.model.call_args.args[0]))
 

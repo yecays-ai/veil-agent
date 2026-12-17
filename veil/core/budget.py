@@ -278,10 +278,15 @@ class Budget:
     def monthly_limit(self):
         return self._effective_limits()[1]
 
+    @synchronized
     def headroom(self):
         """(day room, month room) left under the current limits, pending reservations included."""
-        day, month, pending = self.totals()
-        daily_cap, monthly_cap = self._effective_limits()
+        stamp = self.clock()
+        return self._headroom(self._read_cost_totals(), stamp)
+
+    def _headroom(self, ledger, stamp):
+        day, month, pending = self._period_totals(ledger, stamp)
+        daily_cap, monthly_cap = self._effective_limits(stamp)
         return daily_cap - day - pending, monthly_cap - month - pending
 
     def _require_verified(self):
@@ -367,11 +372,9 @@ class Budget:
         character = getattr(self.local, 'autonomy', None)
         return (getattr(self.local, 'category', None) or ('autonomy' if character else 'chat'), character)
 
-    def _enforce_category_budget(self, category, character, amount, *, stamp=None, ledger=None):
+    def _enforce_category_budget(self, category, character, amount, *, stamp, ledger):
         if category not in ('autonomy', 'glance'):
             return ledger
-        stamp = stamp or self.clock()
-        ledger = ledger if ledger is not None else self._read_cost_totals()
         cap = (self.glance_daily if category == 'glance' else self.autonomy_daily) + self.current_grant(stamp)
         used, pending = self._category_from_totals(ledger, character, stamp, category)
         if category == 'glance' and pending > 0 and self.settle_stale_glance():
@@ -385,10 +388,15 @@ class Budget:
     def _enforce_period_budget(self, ledger, stamp, amount):
         day, month, pending = self._period_totals(ledger, stamp)
         daily_cap, monthly_cap = self._effective_limits(stamp)
-        if day + pending + amount > daily_cap:
-            raise BudgetExceeded(f'本次请求含预留将超过全程序日额度 ¥{daily_cap}，未发送。输入 /cost 查看。')
-        if month + pending + amount > monthly_cap:
-            raise BudgetExceeded(f'本次请求含预留将超过全程序月额度 ¥{monthly_cap}，未发送。输入 /cost 查看。')
+        for label, used, cap in (('日', day, daily_cap), ('月', month, monthly_cap)):
+            if used + pending + amount > cap:
+                raise BudgetExceeded(f'本次请求含预留将超过全程序{label}额度 ¥{cap}，未发送。输入 /cost 查看。')
+
+    @synchronized
+    def check_room(self, amount):
+        stamp = self.clock()
+        ledger = self._enforce_category_budget(*self._reserve_category(), amount, stamp=stamp, ledger=self._read_cost_totals())
+        self._enforce_period_budget(ledger, stamp, amount)
 
     STALE_GLANCE_SECONDS = 600
 
@@ -460,12 +468,14 @@ class Budget:
     def fit_output(self, cfg, ceiling, *, messages, tools, reserved=Decimal(0), wake_room=None,
                    context_window=None, output_budget_divisor=1, estimated_input_tokens=None):
         """Translate monetary room to tokens, sharing the room left after input when needed."""
-        room = min(self.headroom()) + reserved
+        stamp = self.clock()
+        ledger = self._read_cost_totals()
+        room = min(self._headroom(ledger, stamp)) + reserved
         category, character = self._reserve_category()
         if category in ('autonomy', 'glance'):
             cap = self.glance_daily if category == 'glance' else self.autonomy_daily
-            used, pending = self.category_totals(character, category=category)
-            room = min(room, cap + self.current_grant() - used - pending + reserved)
+            used, pending = self._category_from_totals(ledger, character, stamp, category)
+            room = min(room, cap + self.current_grant(stamp) - used - pending + reserved)
         if wake_room is not None:
             room = min(room, wake_room)
         input_tokens = (self.input_tokens(cfg, messages, tools) if estimated_input_tokens is None
@@ -488,6 +498,16 @@ class Budget:
         if (reserve := ledger.reserves.get(request_id)) is None:
             raise UserError('预算预留无法核对，已停止；请保留 data 文件夹。')
         return reserve, request_id in ledger.settles
+
+    @synchronized
+    def matching_hold(self, request_id, cfg):
+        if request_id:
+            ledger = self._read_cost_totals()
+            row = ledger.reserves.get(request_id)
+            if row and request_id not in ledger.settles:
+                key = token_calibration_key(getattr(cfg, 'provider_name', ''), cfg.provider)
+                if row.get('model') == cfg.provider['model'] and row.get('provider_key') == key:
+                    return Decimal(row['amount'])
 
     @synchronized
     def ensure_reserve(self, request_id, cfg, *, accounting=None, category=None, category_daily=None,
@@ -815,8 +835,8 @@ class Budget:
         if over_bound and not tolerate_over_bound:
             raise UserError('接口用量超过配置边界；已停止并保留预留费用，请核对供应商。')
         amount = self.usage_amount(p, prompt, completion, cached)
-        rows = self.store.read_incremental('costs.jsonl')
-        if any(row.get('type') == 'settle' and row.get('id') == request_id for row in rows):
+        _, already_settled = self._lookup_reservation(request_id)
+        if already_settled:
             return False
         settlement = {'type': 'settle', 'id': request_id,
                           'amount': str(amount), 'prompt_tokens': prompt,

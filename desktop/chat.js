@@ -260,10 +260,15 @@ function showEvent(e,motion=false){
   }else{
     renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
   }
-  if(e.kind==='approval'&&e.id!==pendingApproval){
-    const card=col.querySelector('.approval[data-id="'+e.id+'"]');
-    card.classList.add('done');card.querySelector('.status').textContent='审批已结束';
-  }else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
+  if(e.kind==='approval'&&e.id!==pendingApproval)finishApproval(e.id);
+  else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
+}
+function pendingCard(id=pendingApproval){
+  return id==null?null:col.querySelector(`.approval:not(.done)[data-id="${id}"]`);
+}
+function finishApproval(id){
+  const card=pendingCard(id);
+  if(card){card.classList.add('done');card.querySelector('.status').textContent='审批已结束'}
 }
 function applyRevealedEvent(e){
   if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
@@ -596,71 +601,6 @@ async function approve(card,status,answer,id){
     status.textContent='没收到确认，请核对后重试';
   }finally{card.dataset.sending='false'}
 }
-let voiceStyleEnabled=false,voiceStyleSaved=null;
-function renderVoiceStyle(v){
-  // Lan's rules and sample exchanges for how he talks; never overwrite text she is editing.
-  const block=$('voice-style-block');if(!block)return;
-  if(!v||v.available!==true){block.hidden=true;return}
-  block.hidden=false;voiceStyleEnabled=v.enabled===true;
-  $('voice-style-summary').textContent=(voiceStyleEnabled?'开着':'已关闭')+` · ${v.samples||0} 段样例 · ${v.characters||0} / ${v.limit||0} 字`;
-  $('voice-style-toggle').checked=voiceStyleEnabled;
-  if(detachedView){$('voice-style-control').hidden=$('voice-style-save').hidden=true;$('voice-style-text').readOnly=true} // a detached context window only reads
-  const box=$('voice-style-text'),text=typeof v.text==='string'?v.text:'';
-  if(voiceStyleSaved===null||box.value===voiceStyleSaved)box.value=text;
-  voiceStyleSaved=text;
-}
-async function postVoiceStyle(body,done){
-  const note=$('voice-style-note');note.textContent='';
-  try{const r=await api('/api/voice-style',body);const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'没保存成功');
-    if(body.text!==undefined&&$('voice-style-text').value===body.text)voiceStyleSaved=null;
-    renderVoiceStyle(d.voice_style);note.textContent=done}
-  catch(e){note.textContent=e.message||'没保存成功'}
-}
-if($('voice-style-toggle')){
-  $('voice-style-toggle').onchange=async event=>{
-    const toggle=event.currentTarget;toggle.disabled=true;
-    try{await postVoiceStyle({enabled:toggle.checked},toggle.checked?'已开启':'已关闭')}
-    finally{toggle.checked=voiceStyleEnabled;toggle.disabled=false}
-  };
-  $('voice-style-save').onclick=()=>postVoiceStyle({text:$('voice-style-text').value},'已保存，旧版本留在 persona/versions 里。');
-}
-let workCheckpointClosing=false;
-function renderWorkCheckpoint(cp){
-  const block=$('work-checkpoint-block'),list=$('work-checkpoint'),summary=$('work-checkpoint-summary'),close=$('work-checkpoint-close');
-  if(!block)return;
-  if(!cp){block.hidden=true;return}
-  block.hidden=false;
-  const state={open:'进行中',closed:'已结束',expired:'已失效'}[cp.status]||cp.status||'';
-  summary.textContent=state+(cp.status==='open'?'：结束后不再带入':'');
-  list.replaceChildren();
-  const rows=(items,label)=>Array.isArray(items)&&items.length?label+'：'+items.slice(0,4).map(r=>`${r.tool||'?'} ${r.path||''}${r.state?'（'+r.state+'）':''}`).join('；')+(items.length>4?`；另有 ${items.length-4} 条`:''):'';
-  const lines=[
-    ['meta',cp.goal?'目标：'+cp.goal:'目标：待确认'],
-    ['meta',rows(cp.confirmed,'已确认')],
-    ['meta',rows(cp.unconfirmed,'未确认（先核实）')],
-    ['meta',rows(cp.failed,'失败或被拒绝')],
-    ['meta','下一步：'+(cp.next_step||'待确认')],
-    ['meta','记录于 '+(shortTime(cp.updated_at)||'未知')+(cp.closed_at?'，结束于 '+shortTime(cp.closed_at):'')]
-  ];
-  list.appendChild(contextRow({head:[['strong','','工作断点'],['meta','',cp.goal?'':'目标待确认']],lines}));
-  if(close){
-    close.hidden=cp.status!=='open'||!!detachedView||workCheckpointClosing;
-    close.textContent=workCheckpointClosing?'正在结束…':'结束这个断点';
-  }
-}
-if($('work-checkpoint-close')){
-  $('work-checkpoint-close').onclick=async()=>{
-    if(workCheckpointClosing)return;
-    if(!confirm('结束这个断点？'))return;
-    workCheckpointClosing=true;renderWorkCheckpoint(liveCheckpoint);
-    try{const r=await api('/api/work-checkpoint',{action:'close',id:liveCheckpoint&&liveCheckpoint.id});const d=await r.json();
-      if(!r.ok)throw new Error(d.error||'没有结束成功');
-      liveCheckpoint=d.work_checkpoint||liveCheckpoint;
-    }catch(e){alert(e.message||'没有结束成功')}
-    finally{workCheckpointClosing=false;if(liveCheckpoint)renderWorkCheckpoint(liveCheckpoint)}
-  };
-}
 const approvalList=window.veilApprovalsNotify.createLoader({api,notify,onChange:syncDesktopRail});
 function resetChatTimeline(keepUnsent=false){
   clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
@@ -718,7 +658,9 @@ async function poll(){
       if(context===dashboardContext())nextDashboard=Date.now()+5000;
     }
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
-    const initial=after===0;pendingApproval=s.pending;
+    const initial=after===0;
+    if(pendingApproval!==s.pending)finishApproval(pendingApproval);
+    pendingApproval=s.pending;
     if(initial)syncComposing();
     for(const e of s.events){
       // One event that cannot be drawn must not look like a lost connection or stall the cursor.
@@ -728,14 +670,6 @@ async function poll(){
       }
       after=e.id;
     }
-    // Only the approval being asked right now can be clicked; older cards are inert.
-    document.querySelectorAll('.approval').forEach(c=>{
-      if(Number(c.dataset.id)!==s.pending){
-        c.classList.add('done');
-        const status=c.querySelector('.status');
-        if(status&&!status.textContent)status.textContent='审批已结束';
-      }
-    });
     syncDesktopRail();
     transcribingVoice=s.transcribing_voice===true;setBusy(s.busy);
     if(initial&&s.events.length&&stick)log.scrollTop=log.scrollHeight;
@@ -941,6 +875,7 @@ async function loadWindowsApps(){
   catch(error){if(seq===windowsAppsSeq)windowsAppsNotice()}
 }
 const inspection=window.createVeilChatInspection({$,api,notify,shortTime,setPage,detachedView});
+bindLiveContextControls();
 window.veilReadMemory=inspection.readRawMemory;
 document.querySelectorAll('[data-page], [data-rail-page]').forEach(button=>button.onclick=()=>
   window.veilWorkspace.go(button.dataset.page||button.dataset.railPage));
@@ -978,7 +913,7 @@ function syncDesktopRail(){
   syncText('rail-activity-count',$('activity-count').textContent);
   syncText('rail-life-count',$('life-count').textContent);
   const dotClass='rail-dot '+$('activity-work-dot').className.replace('status-dot','').trim();if($('rail-activity-dot').className!==dotClass)$('rail-activity-dot').className=dotClass;
-  const approval=[...document.querySelectorAll('.approval:not(.done)')].at(-1);
+  const approval=pendingCard();
   const pending=approvalList.items.filter(x=>x.status==='pending');
   $('rail-approval').hidden=!approval&&!pending.length;
   const railB=$('rail-approval').querySelector('b'),railSmall=$('rail-approval').querySelector('small');
@@ -986,14 +921,8 @@ function syncDesktopRail(){
   if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'在聊天里处理');}
   else {setRailText(railB,(characterName()+' 想运行一个操作'));setRailText(railSmall,'回聊天里确认');}
 }
-$('rail-approval-open').onclick=()=>{
-  if(approvalList.items.some(x=>x.status==='pending')){
-    window.veilApprovalsNotify.openChat();
-    return
-  }
-  setPage('chat');
-  [...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})
-};
+$('rail-approval-open').onclick=()=>window.veilApprovalsNotify.openChat(
+  approvalList.items.some(item=>item.status==='pending')||pendingApproval==null?undefined:`live-${pendingApproval}`);
 
 syncDesktopRail();
 let railDateTimer;

@@ -686,20 +686,21 @@ class AutonomyController:
         from veil.life.life_state import gap_text
         elapsed = gap_text(rows, stamp.isoformat(), cfg=self.chat.cfg) or 'No previous visible user message is recorded.'
         previous = activity_view(self.rows[-1]) if self.rows else None
+        unconfirmed = []
         auto_day, auto_pending = self.chat.budget.category_totals(self.chat.cfg.id)
         remaining = max(self.daily_budget - auto_day - auto_pending, 0)
         if previous is None:
             previous_text = 'System record | Last autonomous activity | No previous activity record.'
         else:
+            tools = previous.get('tools', [])
+            unconfirmed = [item for item in tools if item.get('state') in ('结果未确认', '结果未知')]
             prev_payload = {
                 'note_then': previous.get('note') or previous.get('decision') or '',
                 'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-                'successful_tools': [{**item, 'state': 'succeeded'} for item in previous.get('tools', [])
+                'successful_tools': [{**item, 'state': 'succeeded'} for item in tools
                                      if item.get('state') == '成功'][-WAKE_PREVIOUS_TOOL_LIMIT:],
-                'successful_tool_count': sum(1 for item in previous.get('tools', [])
-                                             if item.get('state') == '成功'),
-                'unconfirmed_tools': [item for item in previous.get('tools', [])
-                                      if item.get('state') in ('结果未确认', '结果未知')][-2:],
+                'successful_tool_count': sum(item.get('state') == '成功' for item in tools),
+                'unconfirmed_tools': unconfirmed,
                 'saved_files': previous.get('lab_files_changed', []),
             }
             if previous.get('deferred_thought'):
@@ -780,7 +781,8 @@ class AutonomyController:
             'reads': '', 'earlier': '', 'life': '',
             'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
             'travel': '', 'thoughts': '', 'threads': '',
-            'previous': 'Last autonomous activity: use autonomy_history to read it.\n',
+            'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
+                         'Use autonomy_history to read it.\n'),
         }
         text = ''.join(sections.values())
         for section, replacement in replacements.items():
@@ -1145,7 +1147,6 @@ class GlanceController:
             if error:
                 row['result_reason'] = error
                 return
-            window_context = str(observed)[:8000]
             transient_image = getattr(observed, 'image_data_uri', None)
             captured_image = isinstance(transient_image, str) and transient_image.startswith('data:image/')
             if captured_image:
@@ -1156,8 +1157,8 @@ class GlanceController:
             else:
                 row['visual_status'] = 'unavailable'
                 transient_image = None
-            context = (identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg) + '\n' + window_context)
-            context += ('\n' + prompts.text('autonomy.glance.note'))
+            context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg),
+                                 str(observed), prompts.text('autonomy.glance.note')))
             send_kwargs = {'autonomy': True, 'extra_context': context}
             if captured_image:
                 send_kwargs['transient_images'] = [transient_image]
