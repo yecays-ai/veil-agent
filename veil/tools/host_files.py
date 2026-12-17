@@ -136,7 +136,8 @@ def file_tool_for_role(tool, *, gifts, folder_reads):
     if folder_reads and tool.name in {'list_directory', 'read_text_file', 'read_image'}:
         return SimpleNamespace(name=tool.name, inputSchema=tool.inputSchema,
                                description=tool.description + ' You can use @desktop/, @documents/, '
-                               '@pictures/ and @downloads/ to read previously allowed Windows folders.')
+                               '@pictures/ and @downloads/ to read allowed Windows folders. '
+                               'For those folders, sizes includes visible descendants.')
     if tool.name != 'write_file' or not gifts:
         return tool
     schema = tool.inputSchema
@@ -429,7 +430,26 @@ def _read_single_image(target):
     return HostImageResult(text, uri)
 
 
-def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None):
+def _visible_size(path, visible, should_stop):
+    total = 0
+    for folder, dirs, files in os.walk(path):
+        if should_stop and should_stop():
+            raise ValueError('Stopped the Windows folder size scan.')
+        base = Path(folder)
+        if not _walk_entry(base, visible):
+            dirs[:] = []
+            continue
+        dirs[:] = [name for name in dirs if _walk_entry(base / name, visible)]
+        for name in files:
+            if should_stop and should_stop():
+                raise ValueError('Stopped the Windows folder size scan.')
+            entry = base / name
+            if _walk_entry(entry, visible):
+                total += entry.lstat().st_size
+    return total
+
+
+def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None, should_stop=None):
     if not target.exists():
         raise FileNotFoundError(f'Directory not found: {target}')
     if not target.is_dir():
@@ -441,7 +461,10 @@ def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None):
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
-                size = 0 if is_dir else entry.stat(follow_symlinks=False).st_size
+                if is_dir:
+                    size = _visible_size(Path(entry.path), visible, should_stop) if with_sizes and visible else 0
+                else:
+                    size = entry.stat(follow_symlinks=False).st_size
             except OSError:
                 is_dir = False
                 size = 0
@@ -453,8 +476,8 @@ def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None):
     if not entries:
         return '(empty directory)'
     if with_sizes:
-        return '\n'.join(f'{"[DIR]" if is_dir else "[FILE]"} {name} ({size} bytes)' if not is_dir else f'[DIR] {name}'
-                         for name, is_dir, size in entries)
+        return '\n'.join(f'{"[DIR]" if is_dir else "[FILE]"} {name} ({size} bytes)'
+                         if not is_dir or visible else f'[DIR] {name}' for name, is_dir, size in entries)
     return '\n'.join(f'{"[DIR]" if is_dir else "[FILE]"} {name}' for name, is_dir, _ in entries)
 
 
@@ -677,7 +700,7 @@ def _handle_delete(target, summary, version_hook):
 
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
-                          version_hook=None, resolve_path=resolve_host_path, scoped=False):
+                          version_hook=None, resolve_path=resolve_host_path, scoped=False, should_stop=None):
     """Execute any general host file or image tool directly on real paths without approval prompts."""
     if not isinstance(args, dict):
         return 'Arguments must be a JSON object.', '被拒绝', name
@@ -705,7 +728,8 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             if sort_by not in ('name', 'size'):
                 return 'sortBy must be "name" or "size".', '被拒绝', _path_summary(workspace, target)
             return _truncate_result(_list_dir(target, with_sizes=True, sort_by=sort_by,
-                                              visible=visible if scoped else None), max_result_bytes), '成功', _path_summary(workspace, target)
+                                              visible=visible if scoped else None,
+                                              should_stop=should_stop), max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'directory_tree':
             target = resolve_path(workspace, args.get('path', '.'))

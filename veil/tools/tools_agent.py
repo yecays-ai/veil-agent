@@ -636,7 +636,7 @@ class FilesystemTools:
             if name in {'write_file', 'delete_file', 'append_file', 'edit_file', 'create_directory'}:
                 with self.store.mutex:
                     return self.windows_scope.write(name, args, should_stop)
-            return self.windows_scope.read(name, args, max_bytes)
+            return self.windows_scope.read(name, args, max_bytes, should_stop)
         except (TypeError, ValueError) as exc:
             return str(exc), '被拒绝', path
         except OSError:

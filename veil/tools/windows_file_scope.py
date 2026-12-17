@@ -87,7 +87,7 @@ class WindowsFileScope:
                 raise ValueError('Hidden, linked or non-regular Windows paths are not available.')
         return base, path
 
-    def read(self, name, args, max_bytes):
+    def read(self, name, args, max_bytes, should_stop):
         if not self.reads:
             return 'Windows folder reading is not enabled for this role.', '被拒绝', name
         raw = args.get('path')
@@ -102,7 +102,7 @@ class WindowsFileScope:
 
         result, state, _ = invoke_host_file_tool(base, name, {**args, 'path': str(target)},
                                                 max_result_bytes=max_bytes, resolve_path=resolve,
-                                                scoped=True)
+                                                scoped=True, should_stop=should_stop)
         if state == '成功' and name == 'search_files' and result != 'No matches found.':
             prefix = raw.partition('/')[0] + '/'
             # Only filesystem matches, never an inserted exposure of arbitrary host paths.

@@ -731,6 +731,10 @@ enabled = true
         desktop = folders['desktop']
         original = desktop / 'already.txt'
         original.write_text('Lan original', encoding='utf-8')
+        group = desktop / 'group'
+        group.mkdir()
+        (group / 'visible.txt').write_bytes(b'abc')
+        (group / 'credentials.txt').write_bytes(b'omit this unrelated test fixture')
         private = desktop / 'credentials.txt'
         private.write_text('private test fixture', encoding='utf-8')
         downloads_note = folders['downloads'] / 'allowed.txt'
@@ -746,6 +750,7 @@ enabled = true
         work = self.tools.lab / 'mini.html'
         actions = [
             ('list_directory', {'path': '@desktop/'}),
+            ('list_directory', {'path': '@desktop/', 'operation': 'sizes', 'sortBy': 'size'}),
             ('list_directory', {'path': '@downloads/', 'operation': 'find', 'pattern': 'allowed.txt'}),
             ('read_text_file', {'path': '@downloads/allowed.txt'}),
             ('read_text_file', {'path': '@desktop/credentials.txt'}),
@@ -797,6 +802,7 @@ enabled = true
         self.assertTrue(any('Only your own recorded files' in item for item in observed))
         self.assertTrue(any('visible note' in item and '<untrusted_desktop_file>' in item for item in observed))
         self.assertTrue(any('@downloads/allowed.txt' in item for item in observed))
+        self.assertTrue(any('group (3 bytes)' in item for item in observed))
         self.assertFalse(any('credentials.txt' in item for item in observed))
         self.assertFalse(old.exists())
         backups = self.store.root / 'peter' / 'own-work-versions' / 'desktop' / 'desktop'
