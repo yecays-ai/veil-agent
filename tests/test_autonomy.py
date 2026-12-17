@@ -1364,7 +1364,7 @@ daily_budget_cny = "2"
                  helper.tool_call('write_file', '{"operation":"append","path":"lab/progress.md","content":"confirmed"}', 'write')]
         model = Mock(side_effect=[(helper.message(calls), 100, 20, 0), RuntimeError('fixture lost reply')])
         target = self.root / 'confirmed-progress.md'
-        def invoke(name, args, approval):
+        def invoke(name, args, approval, *, should_stop=None):
             if name == 'read_text_file':
                 return 'x' * 6000, '成功', 'lab/source.md'
             with target.open('a', encoding='utf-8') as stream:
@@ -1430,15 +1430,15 @@ daily_budget_cny = "2"
 
         self.activity.set(True)
         self.hub.chat = self.chat
-        self.hub.set_typing(True)
+        self.hub.set_composing(True)
         self.chat.output = self.hub.output
         self.chat.sticker_library = StickerLibrary(self.root / 'stickers')
         self.chat.sticker_library.add_bytes('dogs', 'hello', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
-        self.hub.media_root = self.root / 'media'
-        self.hub.media_root.mkdir()
+        self.hub.media.root = self.root / 'media'
+        self.hub.media.root.mkdir()
         file_bytes = b'synthetic notes'
         self.chat.attachment_reader = lambda name: {**inspect_attachment(name, file_bytes), 'data': file_bytes}
-        self.chat.attachment_saver = self.hub.save_attachment
+        self.chat.attachment_saver = self.hub.media.save_attachment
         expected = ['first line', 'second line', '[表情包：dogs/hello]', 'sticker caption', 'attached']
 
         def send_while_composing(*args, **kwargs):
@@ -1462,7 +1462,7 @@ daily_budget_cny = "2"
             self.hub._flush_autonomy_messages()
             self.assertEqual(self.store.read(self.chat.path), [])
             self.chat.turn_memory_refs = []
-            self.hub.set_typing(False)
+            self.hub.set_composing(False)
             self.hub.next_calendar_poll = float('inf')
             with patch.object(self.hub.inbox, 'get_nowait', side_effect=queue.Empty), \
                  patch.object(self.hub.inbox, 'get', side_effect=EOFError):
@@ -1482,7 +1482,7 @@ daily_budget_cny = "2"
     def test_queued_bubble_flushes_after_the_user_batch_commits(self):
         self.hub.chat = self.chat
         self.chat.output = self.hub.output
-        self.hub.set_typing(True)
+        self.hub.set_composing(True)
         self.chat.autonomy_mode = True
         self.chat.autonomy_run_id = 'wake-before-batch'
         self.chat.autonomy_composing_active = self.hub.is_user_composing
@@ -1491,7 +1491,7 @@ daily_budget_cny = "2"
 
         self.hub.inbox.put('first')
         self.hub.inbox.put('second')
-        self.hub.set_typing(False)
+        self.hub.set_composing(False)
         with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0):
             user_input = self.hub.input_fn()
         self.assertEqual(str(user_input), 'first\nsecond')
@@ -1504,13 +1504,13 @@ daily_budget_cny = "2"
 
     def test_stop_cancels_a_queued_autonomous_bubble(self):
         self.hub.chat = self.chat
-        self.hub.set_typing(True)
+        self.hub.set_composing(True)
         self.chat.autonomy_mode = True
         self.chat.autonomy_run_id = 'wake-1'
         self.chat.autonomy_composing_active = self.hub.is_user_composing
         self.assertEqual(self.chat.send_message('{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
         self.assertTrue(self.hub.stop_turn())
-        self.hub.set_typing(False)
+        self.hub.set_composing(False)
         self.hub._flush_autonomy_messages()
         self.assertEqual(self.store.read(self.chat.path), [])
 

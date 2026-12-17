@@ -7,17 +7,9 @@ bound to 127.0.0.1.
 import argparse
 import bisect
 import hashlib
-import hmac
-import json
 import logging
-import math
-import os
 import queue
-import re
 import secrets
-import socket
-import ssl
-import stat
 import sys
 import threading
 import time
@@ -25,118 +17,34 @@ from collections import OrderedDict
 from decimal import Decimal
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import Request, getproxies, urlopen
-from urllib.error import HTTPError, URLError
 
-from veil.core.runtime_env import env_file
-from veil.chat.attachment_utils import (ATTACHMENT_EXTENSIONS, MAX_ATTACHMENT_BYTES,
-                              inspect_attachment, redirected_path, valid_attachment_row)
+from veil.chat.attachment_utils import MediaFiles, MEDIA_ID_PATTERN
 from veil.core.model_settings import SettingsError
-from veil.chat.chat_search import safe_tool_activity_detail
+from veil.chat import chat_search, voice_output
 from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, timeline_attachments
 from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import Chat, background_cfg, make_model, make_voice, memory_available, run_chat
 from veil.paths import PROJECT_ROOT as ROOT
+from veil.tools import user_notices
 from veil.server import settings_notices
 from veil.system.ledger_recovery import Store
-from veil.persona import persona_versions
 from veil.autonomy.autonomy import AutonomyController, GlanceController
-from veil.server.http_routes import MEDIA_ID_PATTERN
 from veil.server.local_http import (
-    LocalRequestHandler, MAX_GENERATED_VOICE_BYTES, MAX_MEDIA_BYTES,
-    MAX_VOICE_UPLOAD_BYTES, VOICE_MIME, VOICE_TYPES, _get_desktop_icons_manager, clear_endpoint, save_endpoint,
+    LocalRequestHandler, clear_endpoint, save_endpoint,
 )
 from veil.server.hub_screen_pop import ScreenPopMixin
 
 MAX_ACTIVE_VOICE_TRANSCRIPTIONS = 4
-MAX_PENDING_MEDIA = 32
-PENDING_MEDIA_TTL = 60 * 60
 MAX_SUBMISSIONS = 1024
 MAX_LIVE_EVENTS = 5000   # live replay window for page reloads; older chat comes from the durable chat log
 EVENT_TRIM_SLACK = 500
-# Ticket 150: Peter waits only while Lan is actually typing. A keystroke counts as typing for
-# a few seconds; a draft she leaves alone does not hold him. The grace lets her next keystroke
-# arrive after she presses send; the ceiling only guards a stuck typing signal.
-TYPING_ACTIVE_SECONDS = 4.0
 TYPING_GRACE_SECONDS = 2.0
 TYPING_MAX_WAIT_SECONDS = 90.0
 TYPING_TOTAL_MAX_WAIT_SECONDS = 240.0
-MEDIA_TYPES = {
-    'image/png': ('.png', b'\x89PNG\r\n\x1a\n'),
-    'image/jpeg': ('.jpg', b'\xff\xd8\xff'),
-    'image/gif': ('.gif', b'GIF8'),
-    'image/webp': ('.webp', b'RIFF'),
-}
-SENSEVOICE_METADATA_TAG = re.compile(
-    r'<\|(?:zh|en|yue|ja|ko|nospeech|HAPPY|SAD|ANGRY|NEUTRAL|FEARFUL|DISGUSTED|SURPRISED|'
-    r'EMO_UNKNOWN|BGM|Speech|Applause|Laughter|Cry|Sneeze|Breath|Cough|Sing|Speech_Noise|'
-    r'withitn|woitn|GBG|Event_UNK)\|>', re.IGNORECASE)
-SENSEVOICE_EVENT_EMOJI = '🎼👏😀😭🤧😷'
-SENSEVOICE_EMOTION_EMOJI = '😊😔😞😡😰🤢😮'
-SENSEVOICE_EVENT_EMOJI_PREFIX = re.compile(rf'^(?:[{re.escape(SENSEVOICE_EVENT_EMOJI)}]\s*)+')
-SENSEVOICE_EMOTION_EMOJI_SUFFIX = re.compile(rf'\s*[{re.escape(SENSEVOICE_EMOTION_EMOJI)}]+$')
-
-
-VOICE_NO_SPEECH_ERROR = '没有识别到说话内容，可以重试识别。'
-
-
-def clean_voice_transcript(text):
-    """Remove SenseVoice rich emotion/event markers from dictation text."""
-    text = SENSEVOICE_METADATA_TAG.sub('', text).strip()
-    text = SENSEVOICE_EVENT_EMOJI_PREFIX.sub('', text)
-    return SENSEVOICE_EMOTION_EMOJI_SUFFIX.sub('', text).strip()
-VOICE_TRANSPORT_ERRORS = {
-    'dns': '语音识别 DNS 解析失败（socket.gaierror），请检查本机网络或 DNS。',
-    'tls_certificate': '语音识别 TLS 证书验证失败，请检查系统证书或 HTTPS 检查代理。',
-    'tls': '语音识别 TLS 握手失败，请检查系统时间、证书或 HTTPS 代理。',
-    'proxy': '语音识别代理连接失败，请检查代理设置。',
-    'timeout': '语音识别请求超时，录音已保留；可以稍后重试。',
-    'connection_refused': '语音识别连接被拒绝，请检查网络或代理。',
-    'socket': '语音识别 socket 连接失败，请检查本机网络。',
-    'transport': '语音识别传输失败，请查看 Agent 日志中的异常类型。',
-}
 logger = logging.getLogger(__name__)
 APPROVAL_WAIT_SECONDS = 600
-
-
-def voice_transport_category(exc):
-    """Classify urllib's wrapped transport exception without exposing credentials."""
-    reason = exc.reason if isinstance(exc, URLError) else exc
-    detail = str(reason).lower()
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return 'tls_certificate', reason
-    if isinstance(reason, ssl.SSLError):
-        return 'tls', reason
-    if 'proxy' in detail or 'tunnel' in detail or (getproxies().get('https') and isinstance(reason, OSError)):
-        return 'proxy', reason
-    if isinstance(reason, socket.gaierror):
-        return 'dns', reason
-    if isinstance(reason, (TimeoutError, socket.timeout)):
-        return 'timeout', reason
-    if isinstance(reason, ConnectionRefusedError) or getattr(reason, 'winerror', None) == 10061:
-        return 'connection_refused', reason
-    if isinstance(reason, OSError):
-        return 'socket', reason
-    return 'transport', reason
-
-
-def valid_media_row(row):
-    if not isinstance(row, dict):
-        return False
-    if row.get('kind') == 'attachment':
-        return valid_attachment_row(row)
-    media_id, filename, mime = row.get('id'), row.get('filename'), row.get('mime')
-    suffix = (MEDIA_TYPES[mime][0] if mime in MEDIA_TYPES else
-              ('.mp3' if mime == VOICE_MIME else VOICE_TYPES.get(mime)))
-    return (isinstance(media_id, str) and MEDIA_ID_PATTERN.fullmatch(media_id) is not None
-            and isinstance(mime, str) and suffix is not None
-            and filename == media_id + suffix
-            and isinstance(row.get('name'), str) and isinstance(row.get('request_id'), str)
-            and (row.get('submission_digest') is None or
-                 (isinstance(row.get('submission_digest'), str)
-                  and re.fullmatch(r'[0-9a-f]{64}', row['submission_digest']) is not None)))
 
 
 class ChatInput(str):
@@ -154,7 +62,7 @@ class ChatInput(str):
 class Hub(ScreenPopMixin):
     """Message list shared by the chat loop (main thread) and HTTP handlers."""
 
-    def __init__(self, name, activity, memory_port=None, media_root=None, data_root=None, config_root=None):
+    def __init__(self, name, activity, media_root=None, data_root=None, config_root=None):
         self.name = name
         self.data_root = Path(data_root) if data_root else ROOT / 'data'
         self.started_at = time.time()          # ticket 432: the diagnostics page shows real uptime
@@ -184,10 +92,6 @@ class Hub(ScreenPopMixin):
         self.transcribing_voice = False
         self.submissions = OrderedDict()  # recent request ids -> normalized text digest
         self.submission_pending = False  # admission reserved while media storage runs
-        self.user_typing = False
-        self.typed_at = None
-        # P2-1: choosing a sticker, recording, attaching or uploading a photo is composing too.
-        # Unlike typing it does not expire on its own; the wait ceiling guards a stuck signal.
         self.composing_clients = {}
         self.composing_client_seqs = {}
         self.composing = False
@@ -212,333 +116,13 @@ class Hub(ScreenPopMixin):
         self.last_interaction = time.monotonic() - 1200
         self.next_calendar_poll = 0.0
         self.autonomy_interrupted = threading.Event()
-        self.media_root = Path(media_root) if media_root else None
-        self.media_index = {}
-        self.startup_media_ids = set()
-        self.pending_media = OrderedDict()
-        self.pending_media_times = {}
-        self.media_lock = threading.RLock()
-        if self.media_root:
-            self.media_root.mkdir(parents=True, exist_ok=True)
-            if redirected_path(self.media_root) or not self.media_root.is_dir():
-                raise UserError('附件目录被重定向，已停止；请保留 data 文件夹。')
-            self.upload_root = self.media_root / '.uploads'
-            self.upload_root.mkdir(exist_ok=True)
-            if redirected_path(self.upload_root) or not self.upload_root.is_dir():
-                raise UserError('附件临时目录被重定向，已停止；请保留 data 文件夹。')
-            for upload in self.upload_root.iterdir():
-                if upload.is_file():
-                    upload.unlink(missing_ok=True)
-            index = self.media_root / 'index.jsonl'
-            try:
-                raw_index = index.read_bytes()
-                lines = raw_index.splitlines(keepends=True)
-                if lines and not lines[-1].endswith((b'\n', b'\r')):
-                    lines.pop()  # an interrupted final append was never committed
-                    repaired = index.with_suffix('.repair')
-                    repaired.write_bytes(b''.join(lines))
-                    repaired.replace(index)
-                for raw_line in lines:
-                    if not raw_line.strip():
-                        continue
-                    row = json.loads(raw_line.decode('utf-8'))
-                    if not valid_media_row(row):
-                        raise ValueError('invalid media index row')
-                    self.media_index[row['id']] = row
-                    digest = row.get('submission_digest')
-                    if digest:
-                        self.submissions[row['request_id']] = bytes.fromhex(digest)
-                        if len(self.submissions) > MAX_SUBMISSIONS:
-                            self.submissions.popitem(last=False)
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, UnicodeError) as exc:
-                raise UserError('媒体索引无法读取，已停止；请保留 data 文件夹。') from exc
-            recovered_voice = False
-            voice_mimes = {suffix: mime for mime, suffix in VOICE_TYPES.items()}
-            indexed = {row['filename'] for row in self.media_index.values()}
-            for candidate in self.media_root.iterdir():
-                if not candidate.is_file() or candidate.name in indexed:
-                    continue
-                attachment_match = re.fullmatch(r'([0-9a-f]{32})(\.[a-z0-9]{1,12})', candidate.name)
-                if attachment_match and attachment_match.group(2) in ATTACHMENT_EXTENSIONS:
-                    candidate.unlink(missing_ok=True)
-                    continue
-                match = re.fullmatch(r'([0-9a-f]{32})\.(png|jpg|gif|webp|webm|ogg|m4a|wav)', candidate.name)
-                if not match:
-                    continue
-                media_id, suffix = match.groups()
-                mime = voice_mimes.get('.' + suffix)
-                marker = self.media_root / ('.' + media_id + '.voice-pending')
-                if mime and marker.is_file() and not marker.is_symlink():
-                    if candidate.is_symlink():
-                        continue
-                    self.media_index[media_id] = {
-                        'id': media_id, 'filename': candidate.name, 'mime': mime,
-                        'kind': 'voice', 'name': 'voice', 'request_id': 'voice-' + media_id,
-                        'transcript': '',
-                        'transcription_error': '上次保存中断，录音已恢复；可以重试识别。'}
-                    recovered_voice = True
-                elif not mime:
-                    candidate.unlink(missing_ok=True)
-            if recovered_voice:
-                self._rewrite_media_index(index)
-            for marker in self.media_root.glob('.' + ('[0-9a-f]' * 32) + '.voice-pending'):
-                marker.unlink(missing_ok=True)
-            self.startup_media_ids = set(self.media_index)
-
-    def discard_unsent_voice(self, keep_ids):
-        """Delete recordings that were never sent in an earlier run; they are not replayed."""
-        with self.media_lock:
-            unsent = [row for row in self.media_index.values()
-                      if row.get('kind') == 'voice' and row['id'] in self.startup_media_ids
-                      and row['id'] not in keep_ids and not row.get('delivery_pending')
-                      and row.get('request_id') == 'voice-' + row['id']]
-            removed = []
-            for row in unsent:
-                try:
-                    (self.media_root / row['filename']).unlink(missing_ok=True)
-                except OSError:
-                    logger.warning('Unsent voice recording could not be deleted: %s', row['id'])
-                    continue
-                removed.append(row['id'])
-            if removed:
-                for media_id in removed:
-                    self.media_index.pop(media_id, None)
-                try:
-                    self._rewrite_media_index()
-                except OSError:
-                    logger.warning('Unsent voice index cleanup could not be persisted; it will be retried')
-
-    def tool_activity(self, limit=240):
-        """Project the append-only tool ledger into one current row per real call."""
-        chat = self.chat
-        if chat is None:
-            return []
-        # The desktop polls every 600 ms per window; only re-read the ledger when it changed.
-        try:
-            stat = (chat.store.root / f'{chat.cfg.id}/tools.jsonl').stat()
-            key = (chat.cfg.id, stat.st_size, stat.st_mtime_ns, limit)
-        except OSError:
-            key = None
-        cached = getattr(self, '_tool_activity_cache', None)
-        if key is not None and cached and cached[0] == key:
-            return cached[1]
-        rows = chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 5000)
-        projected = {}
-        order = []
-        memory_names = {'hold', 'breath_search', 'trace', 'dream', 'letter_write', 'letter_read',
-                        'letter_lock_update', 'I', 'memory_history', 'memory_catalog', 'memory_read'}
-        for index, row in enumerate(rows):
-            if not isinstance(row, dict) or not isinstance(row.get('tool'), str):
-                continue
-            call_id = row.get('call_id')
-            if not isinstance(call_id, str) or not call_id:
-                call_id = 'legacy:' + ':'.join(str(row.get(key, '')) for key in
-                                               ('request_id', 'time', 'tool', 'path'))
-                if call_id == 'legacy::::':
-                    call_id += str(index)
-            if call_id not in projected:
-                projected[call_id] = {'call_id': call_id, 'started_at': row.get('time'),
-                                      'request_id': row.get('request_id')}
-                order.append(call_id)
-            item = projected[call_id]
-            item.update({key: row[key] for key in ('tool', 'path', 'state', 'result_state') if key in row})
-            if 'detail' in row:
-                item['detail'] = safe_tool_activity_detail(row['detail'])
-            if isinstance(row.get('tool_input'), str):
-                item['tool_input'] = safe_tool_activity_detail(row['tool_input'], limit=1000)
-            if row.get('tool_input_truncated') is True:
-                item['tool_input_truncated'] = True
-            if isinstance(row.get('canonical_tool'), str):
-                item['canonical_tool'] = row['canonical_tool']
-            item['source'] = ('瞄一眼' if str(row.get('autonomy_run_id') or '').startswith('glance:') else
-                              '自主活动' if row.get('autonomy_run_id') else
-                              '委派任务' if row.get('category') == 'delegate' else
-                              '长期任务' if row['tool'].startswith('long_task_') else '聊天')
-            item['category'] = ('glance' if str(row.get('autonomy_run_id') or '').startswith('glance:') else
-                                'memory' if row['tool'] in memory_names else
-                                'long_task' if row['tool'].startswith('long_task_') else 'tool')
-            if row.get('autonomy_run_id'):
-                item['autonomy_run_id'] = row['autonomy_run_id']
-            lifecycle = row.get('screen_pop_event')
-            if (row.get('tool') == 'screen_pop' and
-                    lifecycle in ('shown', 'dismissed', 'finished')):
-                item['screen_pop_style'] = row.get('screen_pop_style')
-                item['screen_pop_total'] = row.get('screen_pop_total', 1)
-                item.setdefault('screen_pop_events', []).append({
-                    'event': lifecycle, 'time': row.get('time'),
-                    'item': row.get('screen_pop_item'),
-                })
-            if row.get('state') != '进行中':
-                item['finished_at'] = row.get('time')
-        for item in projected.values():
-            if item.get('tool') != 'screen_pop' or not item.get('screen_pop_events'):
-                continue
-            total = item.get('screen_pop_total', 1)
-            event_name = 'dismissed' if item.get('screen_pop_style') == 'popup' else 'finished'
-            completed = {entry.get('item') for entry in item['screen_pop_events']
-                         if entry.get('event') == event_name and isinstance(entry.get('item'), int)}
-            item['screen_pop_state'] = ('还开着' if item.get('screen_pop_style') == 'popup' else '弹幕播放中')
-            if len(completed) >= total:
-                item['screen_pop_state'] = ('已关闭' if item.get('screen_pop_style') == 'popup' else '弹幕结束')
-            labels = {'shown': 'shown', 'dismissed': 'dismissed', 'finished': 'finished'}
-            item['detail'] = '\n'.join(
-                f"{labels[event['event']]} at {event['time']}" +
-                (f" (item {event['item']})" if isinstance(event.get('item'), int) else '')
-                for event in item['screen_pop_events'] if event.get('time'))
-        result = [projected[call] for call in order[-limit:]]
-        if key is not None:
-            self._tool_activity_cache = (key, result)
-        return result
-
-    def live_context(self, tools, limit=10):
-        """Ticket 125: the newest context-log rows with their tool calls."""
-        chat = self.chat
-        if chat is None:
-            return {'turns': [], 'notes': None}
-        name = f'{chat.cfg.id}/context-log.jsonl'
-        try:
-            stat = (chat.store.root / name).stat()
-            key = (chat.cfg.id, stat.st_size, stat.st_mtime_ns, limit)
-        except OSError:
-            key = None
-        cached = getattr(self, '_context_log_cache', None)
-        if key is not None and cached and cached[0] == key:
-            rows = cached[1]
-        else:
-            try:
-                rows = chat.store.read_tail(name, limit) if key is not None else []
-            except (OSError, UserError, ValueError):
-                rows = []
-            if key is not None:
-                self._context_log_cache = (key, rows)
-        diagnostics = {}
-        try:
-            for item in chat.store.read_tail(f'{chat.cfg.id}/recall-diagnostics.jsonl', 40):
-                if isinstance(item, dict) and item.get('request_id'):
-                    diagnostics[item['request_id']] = {
-                        'ombre': list(item.get('ombre') or []),
-                        'hidden': list(item.get('hidden') or []),
-                        'vector': list(item.get('vector') or []),
-                        'judge': item.get('judge') if isinstance(item.get('judge'), dict) else {},
-                        'dropped': list(item.get('dropped') or []),
-                        'injected': list(item.get('injected') or []),
-                        'opening': list(item.get('opening') or []),
-                        'budget_dropped': list(item.get('budget_dropped') or []),
-                        'budget': item.get('budget') if isinstance(item.get('budget'), dict) else {},
-                        'items': list(item.get('items') or []),
-                        'reused': list(item.get('reused') or []),
-                        # Review: a follow-up carry is pasted this turn; only a block dropped because
-                        # the history already had it is "reused".
-                        'carried': list(item.get('carried') or []),
-                        # P6-S1: structured retrieval/degradation details (shared embedding,
-                        # model/dimension mismatch, judge reason/detail/timings). Kept as plain
-                        # dicts so the API stays additive for older desktop builds.
-                        'retrieval': item.get('retrieval')
-                        if isinstance(item.get('retrieval'), dict) else {},
-                        'degraded': item.get('degraded')
-                        if isinstance(item.get('degraded'), dict) else {},
-                        # Ticket 422: the three recall paths and the base that is carried every turn.
-                        'relationship_base': item.get('relationship_base')
-                        if isinstance(item.get('relationship_base'), dict) else {},
-                        'relevant_recall': list(item.get('relevant_recall') or []),
-                        'association': item.get('association')
-                        if isinstance(item.get('association'), dict) else {},
-                        'final_trim': item.get('final_trim') or '',
-                        'failure': item.get('failure') or '',
-                    }
-        except (OSError, UserError, ValueError):
-            diagnostics = {}
-        by_request = {}
-        for item in tools or []:
-            if item.get('request_id'):
-                by_request.setdefault(item['request_id'], []).append(
-                    {'tool': item.get('tool'), 'state': item.get('state')})
-        turns = []
-        for row in reversed(rows):
-            if not isinstance(row, dict):
-                continue
-            background = row.get('background') if isinstance(row.get('background'), dict) else {}
-            turns.append({
-                'time': row.get('time'), 'kind': row.get('kind'),
-                'history_rounds': row.get('history_rounds'),
-                'history_total_rounds': row.get('history_total_rounds'),
-                'history_dropped_rounds': row.get('history_dropped_rounds') or 0,
-                'history_dropped_since': row.get('history_dropped_since') or '',
-                'trim_note': row.get('trim_note') or '',
-                'memory_count': len(row.get('memory_ids') or []),
-                'background_count': len(background.get('paragraphs') or []) + len(background.get('core') or []),
-                'estimated_input_tokens': row.get('estimated_input_tokens'),
-                'actual_input_tokens': row.get('actual_input_tokens'),
-                'completion_tokens': row.get('completion_tokens'),
-                'latency_seconds': row.get('latency_seconds'),
-                'usage_status': row.get('usage_status'),
-                'sent': row.get('sent'),
-                'tools': by_request.get(row.get('request_id'), []),
-                'recall': diagnostics.get(row.get('request_id')),
-            })
-        voice_style = getattr(chat, 'voice_style', None)
-        checkpoint = getattr(chat, 'investigation', None)
-        try:
-            checkpoint_view = checkpoint.work_view() if checkpoint is not None else None
-        except UserError:
-            checkpoint_view = None
-        return {'turns': turns, 'tool_inventory': self.tool_inventory(key),
-                'voice_style': voice_style.status(with_text=True) if voice_style is not None else None,
-                'work_checkpoint': checkpoint_view}
-
-
-    # ---------- Ticket 394: Peter page ----------
-
-    @staticmethod
-    def _estimate_tokens(text):
-        if not isinstance(text, str) or not text:
-            return 0
-        ascii_chars = sum(1 for char in text if ord(char) < 128)
-        return int((ascii_chars + 3) // 4 + (len(text) - ascii_chars))
-
-    @staticmethod
-    def _page_versions(path):
-        try:
-            return [{'name': item.name,
-                     'time': item.stat().st_mtime}
-                    for item in persona_versions.list_versions(path)[:20]]
-        except OSError:
-            return []
-
-    def _page_error(self, operation, path, exc):
-        try:
-            path = Path(path)
-            log = self.chat.store.root / self.chat.cfg.id / 'peter-page-errors.jsonl'
-            log.parent.mkdir(parents=True, exist_ok=True)
-            row = {'time': now(), 'operation': operation, 'path': str(path),
-                   'bytes': path.stat().st_size if path.exists() else 0,
-                   'error': type(exc).__name__, 'message': str(exc)}
-            with log.open('a', encoding='utf-8') as handle:
-                handle.write(json.dumps(row, ensure_ascii=False) + '\n')
-        except OSError:
-            pass
-
-    def _write_page_file(self, path, text):
-        path = Path(path)
-        if not isinstance(text, str):
-            raise UserError('内容必须是文字。')
-        path.parent.mkdir(parents=True, exist_ok=True)
-        persona_versions.snapshot(path)
-        temporary = path.with_name(path.name + f'.{secrets.token_hex(4)}.tmp')
-        try:
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                handle.write(text.rstrip() + ('\n' if text.strip() else ''))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-        except OSError as exc:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-            raise UserError(f'写 {path.name} 失败：{exc}。修改没有保存；请重试。') from exc
+        self.media = MediaFiles(media_root)
+        for row in self.media.index.values():
+            digest = row.get('submission_digest')
+            if digest:
+                self.submissions[row['request_id']] = bytes.fromhex(digest)
+                if len(self.submissions) > MAX_SUBMISSIONS:
+                    self.submissions.popitem(last=False)
 
     def pending_approvals(self):
         return self.chat.pending_approvals.list()
@@ -555,460 +139,24 @@ class Hub(ScreenPopMixin):
             settings_notices.approval_decided(self, item, ChatAction)
         return item
 
-    def instructions_page(self):
-        """Ticket 400: every registered instruction with the text that would reach the model."""
-        from veil.prompts import instructions
-        chat = self.chat
-        if chat is None:
-            return {'categories': [], 'generated_at': ''}
-        return instructions.page(chat)
-
-    def save_instruction(self, body):
-        """Ticket 401: replace one instruction's text whole, then return the refreshed page."""
-        from veil.prompts import instructions
-        if not isinstance(body, dict):
-            raise UserError('请求格式不对。')
-        entry_id, text = body.get('id'), body.get('text')
-        if not isinstance(entry_id, str) or not entry_id:
-            raise UserError('缺少条目编号。')
-        if body.get('action') == 'reset':
-            instructions.reset(entry_id)
-            return {'page': instructions.page(self.chat)}
-        if not isinstance(text, str):
-            raise UserError('内容必须是文字。')
-        instructions.save(entry_id, text)
-        return {'page': instructions.page(self.chat)}
-
-    def peter_page(self):
-        chat = self.chat
-        persona_path = Path(chat.cfg.persona_path) if getattr(chat.cfg, 'persona_path', None) else None
-        background_path = Path(chat.cfg.background) if getattr(chat.cfg, 'background', None) else None
-        persona_text = chat.cfg.persona or ''
-        try:
-            background_text = background_path.read_text(encoding='utf-8-sig') if background_path else ''
-        except OSError as exc:
-            self._page_error('read_background', background_path, exc)
-            background_text = ''
-        user = chat.user_persona.status() if getattr(chat, 'user_persona', None) else None
-        learned = chat.profile.status(with_text=True) if getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else None
-        if learned is not None:
-            learned['versions'] = (chat.profile.read_version_history()
-                                   if hasattr(chat.profile, 'read_version_history') else [])
-        return {
-            'persona': {'text': persona_text, 'chars': len(persona_text),
-                        'bytes': len(persona_text.encode('utf-8')),
-                        'tokens': self._estimate_tokens(persona_text),
-                        'mtime': persona_path.stat().st_mtime if persona_path and persona_path.exists() else 0,
-                        'path': str(persona_path) if persona_path else '',
-                        'versions': self._page_versions(persona_path) if persona_path else []},
-            'background': {'text': background_text, 'chars': len(background_text),
-                           'bytes': len(background_text.encode('utf-8')),
-                           'tokens': self._estimate_tokens(background_text),
-                           'mtime': background_path.stat().st_mtime if background_path and background_path.exists() else 0,
-                           'path': str(background_path) if background_path else '',
-                           'versions': self._page_versions(background_path) if background_path else []},
-            'user_persona': user,
-            'learned': learned,
-            'error_log': str(chat.store.root / chat.cfg.id / 'peter-page-errors.jsonl'),
-        }
-
-    def save_peter_page(self, body):
-        action = body.get('action')
-        chat = self.chat
-        if action == 'load':
-            return self.peter_page()
-        if action == 'save_persona':
-            text = body.get('text')
-            if not isinstance(text, str) or not text.strip():
-                raise UserError('人设不能为空。')
-            if not getattr(chat.cfg, 'persona_path', None):
-                raise UserError('这个角色没有本机人设文件。')
-            path = Path(chat.cfg.persona_path)
-            self._write_page_file(path, text)
-            chat.reload_persona()
-            return self.peter_page()
-        if action == 'save_background':
-            text = body.get('text')
-            if not isinstance(text, str):
-                raise UserError('背景资料必须是文字。')
-            path = Path(chat.cfg.background)
-            self._write_page_file(path, text)
-            return self.peter_page()
-        if action == 'save_user_persona':
-            if not getattr(chat, 'user_persona', None):
-                raise UserError(identity_text('这个角色没有配置关于你（{user_name} 的人设）。', getattr(getattr(self, 'chat', None), 'cfg', None)))
-            chat.user_persona.save(body.get('text'))
-            return self.peter_page()
-        if action == 'save_learned':
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_section'):
-                raise UserError('这个角色没有启用已学习的上下文。')
-            section = body.get('section')
-            chat.profile.save_section(section, body.get('text'),
-                                      expected_updated_at=body.get('expected_updated_at'),
-                                      force=body.get('force') is True)
-            return self.peter_page()
-        if action == 'save_ongoing':
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_ongoing'):
-                raise UserError('这个角色没有启用已学习的上下文。')
-            chat.profile.save_ongoing(body.get('items'),
-                                      expected_updated_at=body.get('expected_updated_at'),
-                                      force=body.get('force') is True)
-            return self.peter_page()
-        if action == 'save_relationship':
-            # Ticket 422: Lan edits the stable relationship base herself; her text always wins.
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'save_relationship'):
-                raise UserError('这个角色没有启用已学习的上下文。')
-            chat.profile.save_relationship(body.get('items'),
-                                           expected_updated_at=body.get('expected_updated_at'),
-                                           force=body.get('force') is True)
-            return self.peter_page()
-        if action == 'lock_relationship':
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'set_relationship_lock'):
-                raise UserError('这个角色没有启用关系锁定。')
-            chat.profile.set_relationship_lock(body.get('id'), bool(body.get('locked')),
-                                               expected_updated_at=body.get('expected_updated_at'))
-            return self.peter_page()
-        if action == 'restore_relationship':
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'restore_relationship_item'):
-                raise UserError('这个角色没有启用关系恢复。')
-            chat.profile.restore_relationship_item(body.get('id'),
-                                                   expected_updated_at=body.get('expected_updated_at'))
-            return self.peter_page()
-        if action == 'reverify_relationship':
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'reverify_relationship_evidence'):
-                raise UserError('这个角色没有启用证据核验。')
-            chat.profile.reverify_relationship_evidence()
-            return self.peter_page()
-        if action == 'migrate_learned':
-            if not getattr(chat, 'profile', None) or not hasattr(chat.profile, 'migrate_storage'):
-                raise UserError('这个角色没有启用认知迁移。')
-            plan = chat.profile.migrate_storage(dry_run=body.get('apply') is not True)
-            page = self.peter_page()
-            page['migration'] = plan
-            return page
-        if action == 'restore':
-            section = body.get('section')
-            version = body.get('version')
-            if section not in ('persona', 'background', 'user_persona') or not isinstance(version, str):
-                raise UserError('只能恢复人设、背景或关于你的人设。')
-            target = Path(chat.cfg.persona_path) if section == 'persona' else (
-                Path(chat.cfg.background) if section == 'background' else chat.user_persona.path)
-            folder = persona_versions.versions_dir(target)
-            source = folder / Path(version).name
-            if not source.is_file() or not source.resolve().is_relative_to(folder.resolve()):
-                raise UserError('这个历史版本不存在。')
-            self._write_page_file(target, source.read_text(encoding='utf-8-sig'))
-            if section == 'persona':
-                chat.reload_persona()
-            return self.peter_page()
-        raise UserError('未知的保存操作。')
-
-    TOOL_USE_ROWS = 6000
-
-    def tool_inventory(self, key):
-        """Ticket 357: every tool definition with its size, where it sits, and how often it was used lately.
-
-        The list itself is built by the chat on its own thread (Chat.refresh_tool_inventory, once per
-        request). This runs on the polling thread, so it only reads that finished list and the tool log:
-        building it here would wait on the model-settings lock and could start MCP workers."""
-        chat = self.chat
-        listed = getattr(chat, 'tool_inventory_snapshot', None)
-        if not isinstance(listed, dict):
-            return None
-        cached = getattr(self, '_tool_inventory_cache', None)
-        if key is not None and cached and cached[0] == (key, id(listed)):
-            return cached[1]
-        result = {**listed, 'rows': [dict(row) for row in listed.get('rows', [])]}
-        counts, seen = {}, 0
-        try:
-            for row in chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', self.TOOL_USE_ROWS):
-                if isinstance(row, dict) and isinstance(row.get('tool'), str) and row.get('state') != '进行中':
-                    counts[row['tool']] = counts.get(row['tool'], 0) + 1
-                    seen += 1
-        except (OSError, UserError, ValueError):
-            counts, seen = {}, 0
-        for row in result['rows']:
-            row['recent_calls'] = counts.get(row['name'], 0) + (
-                counts.get(row['tool'], 0) if row['tool'] != row['name'] else 0)
-        result['recent_call_total'] = seen
-        if key is not None:
-            self._tool_inventory_cache = ((key, id(listed)), result)
-        return result
-
     sticker_library = None  # ticket 222; set at startup
 
-    def media_info(self, media_id):
-        with self.media_lock:
-            row = self.media_index.get(media_id)
-            return dict(row) if row else None
-
-    def attachment_info(self, media_id):
-        row = self.media_info(media_id)
-        return row if valid_attachment_row(row) else None
-
-    def save_attachment(self, snapshot):
-        if self.media_root is None or not isinstance(snapshot, dict):
-            return None
-        raw = snapshot.get('data')
-        try:
-            metadata = inspect_attachment(snapshot.get('name'), raw)
-        except ValueError:
-            return None
-        if any(snapshot.get(key) != metadata[key] for key in ('name', 'mime', 'view', 'size')):
-            return None
-        media_id = secrets.token_hex(16)
-        filename = media_id + metadata['suffix']
-        row = {'id': media_id, 'filename': filename, 'mime': metadata['mime'],
-               'view': metadata['view'], 'kind': 'attachment', 'name': metadata['name'],
-               'size': metadata['size'], 'request_id': 'assistant-attachment-' + media_id}
-        target = self.media_root / filename
-        with self.media_lock:
-            if redirected_path(self.media_root) or not self.media_root.is_dir():
-                raise OSError('attachment directory redirected')
-            if media_id in self.media_index or target.exists() or target.is_symlink():
-                return None
-            created = False
-            try:
-                with target.open('xb', buffering=0) as handle:
-                    created = True
-                    if handle.write(raw) != len(raw):
-                        raise OSError('short attachment write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                self.media_index[media_id] = row
-                created = True
-                self._rewrite_media_index()
-            except OSError:
-                if created:
-                    self.media_index.pop(media_id, None)
-                    target.unlink(missing_ok=True)
-                raise
-        return dict(row)
-
-    def read_attachment(self, media_id):
-        row = self.attachment_info(media_id)
-        if not row:
-            return None
-        path = self.media_root / row['filename']
-        try:
-            if (redirected_path(self.media_root) or redirected_path(path)
-                    or not path.is_file()):
-                return None
-            before = path.stat(follow_symlinks=False)
-            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != row['size']:
-                return None
-            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0))
-            with os.fdopen(fd, 'rb') as handle:
-                opened = os.fstat(handle.fileno())
-                identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != identity:
-                    return None
-                raw = handle.read(MAX_ATTACHMENT_BYTES + 1)
-                after_read = os.fstat(handle.fileno())
-            after = path.stat(follow_symlinks=False)
-            if (len(raw) != row['size'] or len(raw) > MAX_ATTACHMENT_BYTES or
-                    any((item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns) != identity
-                        for item in (after_read, after))):
-                return None
-            try:
-                metadata = inspect_attachment(row['name'], raw)
-            except ValueError:
-                return None
-            if any(row.get(key) != metadata[key] for key in ('name', 'mime', 'view', 'size')):
-                return None
-            return row, raw
-        except OSError:
-            return None
-
-    def register_voice_media(self, media):
-        if not isinstance(media, dict) or media.get('mime') != VOICE_MIME:
-            return None
-        media_id, filename = media.get('id'), media.get('filename')
-        if (not isinstance(media_id, str) or MEDIA_ID_PATTERN.fullmatch(media_id) is None
-                or filename != media_id + '.mp3'):
-            return None
-        row = {key: media[key] for key in ('id', 'filename', 'path', 'mime', 'name') if key in media}
-        row['request_id'] = 'assistant-voice-' + media_id
-        with self.media_lock:
-            self.media_index[media_id] = row
-        return dict(row)
-
-    def media_for_request(self, request_id):
-        with self.media_lock:
-            for row in reversed(list(self.media_index.values())):
-                if row.get('request_id') == request_id:
-                    return dict(row)
-        return None
-
-    def pending_media_info(self, media_id):
-        with self.media_lock:
-            row = self.pending_media.get(media_id)
-            return dict(row) if row else None
-
-    def save_media(self, mime, raw, original_name='image', upload_id=None):
-        if (self.media_root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str)
-                or not raw or len(raw) > MAX_MEDIA_BYTES):
-            return None
-        suffix, signature = MEDIA_TYPES[mime]
-        if not raw.startswith(signature) or (mime == 'image/webp' and raw[8:12] != b'WEBP'):
-            return None
-        media_id = (hmac.digest(json.dumps([upload_id, mime, original_name]).encode(),
-                                raw, 'sha256').hex()[:32] if upload_id else secrets.token_hex(16))
-        filename = media_id + suffix
-        row = dict(id=media_id, filename=filename, mime=mime, name=Path(original_name).name[:120] or 'image')
-        with self.media_lock:
-            cutoff = time.monotonic() - PENDING_MEDIA_TTL
-            for expired_id in [key for key, created in self.pending_media_times.items() if created <= cutoff]:
-                expired_row = self.pending_media.pop(expired_id, None)
-                self.pending_media_times.pop(expired_id, None)
-                if expired_row:
-                    (self.upload_root / expired_row['filename']).unlink(missing_ok=True)
-            if media_id in self.pending_media:
-                return dict(self.pending_media[media_id])
-            if media_id in self.media_index or len(self.pending_media) >= MAX_PENDING_MEDIA:
-                return None
-            pending_path = self.upload_root / filename
-            try:
-                pending_path.write_bytes(raw)
-            except OSError:
-                pending_path.unlink(missing_ok=True)
-                raise
-            self.pending_media[media_id] = row
-            self.pending_media_times[media_id] = time.monotonic()
-        return dict(row)
-
-    def save_voice(self, mime, raw, original_name='voice', duration=None):
-        """Durably save a recording before transcription so failures can be retried."""
-        if (self.media_root is None or mime not in VOICE_TYPES or not isinstance(original_name, str)
-                or not raw or len(raw) > MAX_VOICE_UPLOAD_BYTES):
-            return None
-        valid_container = ((mime == 'audio/webm' and raw.startswith(b'\x1a\x45\xdf\xa3'))
-                           or (mime == 'audio/ogg' and raw.startswith(b'OggS'))
-                           or (mime == 'audio/mp4' and len(raw) >= 12 and raw[4:8] == b'ftyp')
-                           or (mime == 'audio/wav' and raw.startswith(b'RIFF') and raw[8:12] == b'WAVE'))
-        if not valid_container:
-            return None
-        media_id = secrets.token_hex(16)
-        filename = media_id + VOICE_TYPES[mime]
-        row = {'id': media_id, 'filename': filename, 'mime': mime, 'kind': 'voice',
-               'name': Path(original_name).name[:120] or 'voice', 'request_id': 'voice-' + media_id,
-               'transcript': '', 'transcription_error': ''}
-        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-            val = float(duration)
-            if math.isfinite(val) and 0 < val <= 1200:
-                row['duration'] = int(val) if val.is_integer() else round(val, 1)
-        target = self.media_root / filename
-        index = self.media_root / 'index.jsonl'
-        marker = self.media_root / ('.' + media_id + '.voice-pending')
-        with self.media_lock:
-            try:
-                import os
-                with marker.open('xb', buffering=0) as handle:
-                    payload = json.dumps({'id': media_id, 'mime': mime, 'name': row['name']}).encode('utf-8')
-                    if handle.write(payload) != len(payload):
-                        raise OSError('short voice recovery marker write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                with target.open('wb', buffering=0) as handle:
-                    if handle.write(raw) != len(raw):
-                        raise OSError('short voice write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                self.media_index[media_id] = row
-                self._rewrite_media_index(index)
-                marker.unlink(missing_ok=True)
-            except OSError:
-                self.media_index.pop(media_id, None)
-                target.unlink(missing_ok=True)
-                marker.unlink(missing_ok=True)
-                raise
-        return dict(row)
-
-    def _rewrite_media_index(self, index=None):
-        index = index or self.media_root / 'index.jsonl'
-        replacement = index.with_suffix('.tmp')
-        data = ''.join(json.dumps(row, ensure_ascii=False) + '\n'
-                       for row in self.media_index.values()).encode('utf-8')
-        try:
-            with replacement.open('wb', buffering=0) as handle:
-                if handle.write(data) != len(data):
-                    raise OSError('short media index write')
-                handle.flush()
-                os.fsync(handle.fileno())
-            replacement.replace(index)
-        except OSError:
-            replacement.unlink(missing_ok=True)
-            raise
-
     def transcribe_voice(self, media_id):
-        with self.media_lock:
-            row = self.media_index.get(media_id)
+        with self.media.lock:
+            row = self.media.index.get(media_id)
             if not row or row.get('kind') != 'voice':
                 return None, '录音不存在或已损坏。'
-            path = self.media_root / row['filename']
+            path = self.media.root / row['filename']
             mime, name = row['mime'], row['filename']
         try:
             raw = path.read_bytes()
         except OSError:
             error = '录音文件无法读取，录音已保留；可以重试识别。'
-            self._record_voice_result(media_id, '', error)
+            self.media.record_voice_result(media_id, '', error)
             return None, error
-        transcript, error = self._transcribe_voice_bytes(raw, mime, name)
-        self._record_voice_result(media_id, transcript or '', error or '')
+        transcript, error = voice_output.transcribe_voice(self.config_root, raw, mime, name)
+        self.media.record_voice_result(media_id, transcript or '', error or '')
         return transcript, error
-
-    def transcribe_voice_bytes(self, raw, mime, name='dictation'):
-        """Transcribe an in-memory dictation without retaining it as a voice message."""
-        return self._transcribe_voice_bytes(raw, mime, name)
-
-    def _transcribe_voice_bytes(self, raw, mime, name):
-        from dotenv import dotenv_values
-        key = (dotenv_values(env_file(Path(self.config_root)), interpolate=False, encoding='utf-8-sig')
-               .get('EMBED_API_KEY') or '').strip()
-        if not key:
-            return None, '语音识别密钥未配置。'
-        try:
-            started = time.monotonic()
-            boundary = '----veil-' + secrets.token_hex(12)
-            body = bytearray()
-            def field(label, value):
-                body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{label}"\r\n\r\n{value}\r\n'.encode())
-            field('model', 'FunAudioLLM/SenseVoiceSmall')
-            body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode())
-            body.extend(raw)
-            body.extend(f'\r\n--{boundary}--\r\n'.encode())
-            request = Request('https://api.siliconflow.cn/v1/audio/transcriptions', data=bytes(body),
-                              headers={'Authorization': 'Bearer ' + key,
-                                       'Content-Type': 'multipart/form-data; boundary=' + boundary})
-            with urlopen(request, timeout=45) as response:
-                trace_id = getattr(response, 'headers', {}).get('x-siliconcloud-trace-id', '')
-                result = json.loads(response.read().decode('utf-8'))
-            transcript = result.get('text', '').strip() if isinstance(result, dict) else ''
-            transcript = clean_voice_transcript(transcript)
-            if not transcript:
-                logger.info('SenseVoice found no speech: audio_bytes=%d', len(raw))
-                return None, VOICE_NO_SPEECH_ERROR
-            logger.info('SenseVoice transcription complete: elapsed_seconds=%.2f audio_bytes=%d trace_id=%s',
-                        time.monotonic() - started, len(raw), trace_id or 'unavailable')
-        except HTTPError as exc:
-            logger.warning('SenseVoice HTTP failure: category=%s status=%s',
-                           'proxy' if exc.code == 407 else 'http', exc.code)
-            error = ('语音识别代理认证失败（HTTP 407），请检查代理设置。' if exc.code == 407 else
-                     f'语音识别服务返回 HTTP {exc.code}，请检查密钥或服务权限。'
-                     if exc.code in (401, 403) else f'语音识别服务返回 HTTP {exc.code}，请稍后重试。')
-            return None, error
-        except (URLError, TimeoutError, socket.timeout) as exc:
-            category, reason = voice_transport_category(exc)
-            logger.warning('SenseVoice transport failure: category=%s exception=%s errno=%s winerror=%s',
-                           category, type(reason).__name__, getattr(reason, 'errno', None),
-                           getattr(reason, 'winerror', None))
-            error = VOICE_TRANSPORT_ERRORS[category]
-            return None, error
-        except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
-            logger.warning('SenseVoice response failure: exception=%s', type(exc).__name__)
-            error = 'SenseVoice 返回内容无法解析或没有文字，录音已保留；可以重试识别。'
-            return None, error
-        return transcript, None
 
     def start_voice_transcription(self, media_id):
         """Start one background transcription and return its completion event."""
@@ -1016,13 +164,13 @@ class Hub(ScreenPopMixin):
             current = self.voice_jobs.get(media_id)
             if current:
                 return current
-            media = self.media_info(media_id)
+            media = self.media.info(media_id)
             if media and media.get('transcript'):
                 finished = threading.Event()
                 finished.set()
                 return finished
             if not self.voice_job_slots.acquire(blocking=False):
-                self._record_voice_result(media_id, '', '语音识别任务较多，录音已保留；可以稍后重试识别。')
+                self.media.record_voice_result(media_id, '', '语音识别任务较多，录音已保留；可以稍后重试识别。')
                 return None
             finished = threading.Event()
             self.voice_jobs[media_id] = finished
@@ -1042,11 +190,11 @@ class Hub(ScreenPopMixin):
         """Reuse an active job, or start one retry, and return its durable result."""
         finished = self.start_voice_transcription(media_id)
         if not finished:
-            media = self.media_info(media_id)
+            media = self.media.info(media_id)
             return None, (media or {}).get('transcription_error') or '语音识别任务较多，请稍后重试。'
         if not finished.wait(timeout):
             return None, '语音识别仍在进行；录音已保留，请稍后再看。'
-        media = self.media_info(media_id)
+        media = self.media.info(media_id)
         if not media:
             return None, '录音不存在或已损坏。'
         transcript = (media.get('transcript') or '').strip()
@@ -1079,7 +227,7 @@ class Hub(ScreenPopMixin):
                         if time.monotonic() >= deadline:
                             with self.cond:
                                 self.transcribing_voice = False
-                            media = self.media_info(media.get('id')) or media
+                            media = self.media.info(media.get('id')) or media
                             media['transcription_error'] = '语音识别耗时较长，录音已保留；可以重试识别。'
                             self.push('voice_status', '', media=media)
                             if callable(complete):
@@ -1090,13 +238,13 @@ class Hub(ScreenPopMixin):
                     with self.cond:
                         self.transcribing_voice = False
                         self.cond.notify_all()
-                media = self.media_info(media.get('id')) or media
+                media = self.media.info(media.get('id')) or media
                 transcript = (media.get('transcript') or '').strip()
             if not transcript:
                 if callable(complete):
                     complete(False)
-                with self.media_lock:
-                    row = self.media_index.get(media.get('id'))
+                with self.media.lock:
+                    row = self.media.index.get(media.get('id'))
                     if row:
                         row.pop('delivery_error', None)
                         media = dict(row)
@@ -1135,10 +283,8 @@ class Hub(ScreenPopMixin):
                     head = self.inbox.queue[0] if self.inbox.queue else None
                 if isinstance(head, ChatAction) or (head is not None and self._is_command(head)):
                     return
-                typing = (self.user_typing and self.typed_at is not None
-                          and current - self.typed_at < TYPING_ACTIVE_SECONDS)
                 composing = self._prune_composing(current)
-                if (current - arrived >= TYPING_GRACE_SECONDS and not typing
+                if (current - arrived >= TYPING_GRACE_SECONDS
                         and not composing and not self.transcribing_voice):
                     return
                 if current - started >= TYPING_TOTAL_MAX_WAIT_SECONDS:
@@ -1146,9 +292,6 @@ class Hub(ScreenPopMixin):
                     self.composing = False
                     self.composing_at = None
                     return
-                if current - arrived >= TYPING_MAX_WAIT_SECONDS:
-                    if not composing and not self.transcribing_voice:
-                        return
                 self.cond.wait(0.1)
 
     def _chat_batch(self, first, *, provisional=False):
@@ -1194,23 +337,14 @@ class Hub(ScreenPopMixin):
                     self.inbox.queue.extendleft(reversed(rows))
                     self.inbox.not_empty.notify()
             result.restore = restore
-        result.runtime_context = identity_text('{user_name} is typing.', getattr(getattr(self, 'chat', None), 'cfg', None)) if self.user_typing else None
+        result.runtime_context = None
         return result
-
-    def _record_voice_result(self, media_id, transcript, error):
-        with self.media_lock:
-            row = self.media_index.get(media_id)
-            if not row:
-                return
-            row['transcript'] = transcript
-            row['transcription_error'] = error
-            self._rewrite_media_index()
 
     def mark_voice_unsent(self, media, error=identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)):
         if not isinstance(media, dict) or media.get('kind') != 'voice':
             return
-        with self.media_lock:
-            row = self.media_index.get(media.get('id'))
+        with self.media.lock:
+            row = self.media.index.get(media.get('id'))
             if not row:
                 return
             row['request_id'] = 'voice-' + row['id']
@@ -1218,66 +352,7 @@ class Hub(ScreenPopMixin):
             row.pop('delivery_pending', None)
             row['delivery_error'] = error
             self.submissions.pop(media.get('request_id'), None)
-            self._rewrite_media_index()
-
-    def commit_media(self, media_id, request_id, submission_digest):
-        """Move one uploaded image into durable history, or return an existing commit."""
-        if media_id is None:
-            return None
-        with self.media_lock:
-            existing = self.media_index.get(media_id)
-            if existing:
-                if existing.get('request_id') == request_id:
-                    return dict(existing)
-                if existing.get('kind') == 'voice' and existing.get('request_id', '').startswith('voice-'):
-                    existing['request_id'] = request_id
-                    existing['submission_digest'] = submission_digest.hex()
-                    existing['delivery_pending'] = True
-                    existing.pop('delivery_error', None)
-                    self._rewrite_media_index()
-                    return dict(existing)
-                return None
-            pending = self.pending_media.get(media_id)
-            if not pending:
-                return None
-            row = {**pending, 'request_id': request_id,
-                   'submission_digest': submission_digest.hex()}
-            if row.get('kind') == 'voice':
-                row['delivery_pending'] = True
-            source = self.upload_root / row['filename']
-            target = self.media_root / row['filename']
-            index = self.media_root / 'index.jsonl'
-            replacement = index.with_suffix('.tmp')
-            moved = False
-            try:
-                with source.open('rb+') as image_handle:
-                    os.fsync(image_handle.fileno())
-                source.replace(target)
-                moved = True
-                data = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
-                previous = index.read_bytes() if index.exists() else b''
-                with replacement.open('wb', buffering=0) as handle:
-                    combined = previous + data
-                    if handle.write(combined) != len(combined):
-                        raise OSError('short media index write')
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                replacement.replace(index)
-            except OSError:
-                try:
-                    replacement.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                if moved:
-                    try:
-                        target.replace(source)
-                    except OSError:
-                        pass
-                raise
-            self.pending_media.pop(media_id, None)
-            self.pending_media_times.pop(media_id, None)
-            self.media_index[media_id] = row
-            return dict(row)
+            self.media.rewrite_index()
 
     def push(self, kind, text, **metadata):
         with self.cond:
@@ -1322,7 +397,7 @@ class Hub(ScreenPopMixin):
         elif reset:
             self.push('reset', text)
         elif text.startswith(prefix):
-            voice = self.register_voice_media(media)
+            voice = self.media.register_voice_media(media)
             safe_attachments = timeline_attachments(self, attachments)
             settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
                       **({'media': voice} if voice else {}),
@@ -1363,16 +438,7 @@ class Hub(ScreenPopMixin):
             with self.cond:
                 self.submissions.pop(request_id, None)
         elif isinstance(media, dict) and media.get('kind') == 'voice':
-            with self.media_lock:
-                row = self.media_index.get(media.get('id'))
-                if row and row.get('delivery_pending'):
-                    row.pop('delivery_pending', None)
-                    try:
-                        self._rewrite_media_index()
-                    except OSError:
-                        row['delivery_pending'] = True
-                if row:
-                    media = dict(row)
+            media = self.media.finish_voice(media)
         with self.cond:
             if committed and media:
                 self.push('user', text, media=media, request_id=request_id, message_id=request_id)
@@ -1431,9 +497,9 @@ class Hub(ScreenPopMixin):
             self._flush_autonomy_messages()
             if self.chat is not None and time.monotonic() >= self.next_calendar_poll:
                 self.next_calendar_poll = time.monotonic() + 5
-                calendar = settings_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
+                calendar = user_notices.claim_calendar_work(self.chat, time.monotonic() - self.last_interaction >= 1200)
                 with self.cond:
-                    scheduled = calendar or settings_notices.claim_due_scheduled_work(self.chat)
+                    scheduled = calendar or user_notices.claim_due_scheduled_work(self.chat)
                     if scheduled is not None:
                         self.busy = True
                         return ChatAction(*scheduled)
@@ -1586,7 +652,7 @@ class Hub(ScreenPopMixin):
         # excludes concurrent submissions and new autonomy work until publication.
         try:
             try:
-                media = self.commit_media(media_id, request_id, text_digest)
+                media = self.media.commit_media(media_id, request_id, text_digest)
             except OSError:
                 with self.cond:
                     self.submit_errors[request_id] = '图片或语音文件没能保存到本机。'
@@ -1637,142 +703,6 @@ class Hub(ScreenPopMixin):
                 self.submission_pending = False
                 self.cond.notify_all()
 
-    def message_action(self, action, message_id=None, *, message_ids=None, content=None, favorite=None, card=None):
-        card_actions = {
-            'create_transfer': 'transfer', 'create_gift': 'gift',
-            'card_receive': 'receive', 'card_accept': 'accept',
-            'card_decline': 'decline',
-        }
-        if action in card_actions:
-            from veil.life.virtual_cards import VirtualCardError, client_action_id
-            if self.chat is None:
-                return '当前聊天不可用。'
-            with self.cond:
-                if self.stopping or self.stopped:
-                    return 'Agent 服务已退出。'
-                if self.busy or self.submission_pending or self.autonomy_busy:
-                    return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(getattr(self, 'chat', None), 'cfg', None))
-                self.busy = True
-            try:
-                if action in ('create_transfer', 'create_gift'):
-                    if not isinstance(card, dict):
-                        raise UserError('卡片内容无效。')
-                    client_id = client_action_id(card.get('client_id'))
-                    fields = {key: card.get(key) for key in ('amount', 'note', 'icon', 'content') if key in card}
-                    row, created = self.chat.create_virtual_card(
-                        'user', card_actions[action], fields, client_action_id=client_id)
-                    if created:
-                        self.push('user', row['content'], message_id=row['message_id'],
-                                  virtual_card=row['virtual_card'])
-                    return '虚拟卡片已发送。'
-                if not isinstance(message_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', message_id):
-                    return '无效的消息操作。'
-                updated, event, content = self.chat.act_on_virtual_card('user', message_id, card_actions[action])
-                self.push('message_updated', content, message_id=message_id, virtual_card=updated)
-                self.push(event['role'], event['content'], message_id=event['message_id'],
-                          virtual_card_event=event['virtual_card_event'])
-                return '虚拟卡片状态已更新。'
-            except VirtualCardError as exc:
-                return exc.zh
-            except UserError as exc:
-                return str(exc)
-            except OSError:
-                return '虚拟卡片未能安全保存，请保留数据后重试。'
-            finally:
-                with self.cond:
-                    self.busy = False
-                    self.cond.notify_all()
-        allowed = ('delete', 'recall', 'regenerate', 'edit', 'favorite')
-        if action not in allowed or self.chat is None:
-            return '无效的消息操作。'
-        ids = message_ids if action == 'delete' and message_ids is not None else [message_id]
-        if (not isinstance(ids, list) or not ids or len(ids) > 100
-                or any(not isinstance(item, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', item) for item in ids)):
-            return '无效的消息操作。'
-        with self.cond:
-            if self.stopping or self.stopped:
-                return 'Agent 服务已退出。'
-            if self.busy or self.submission_pending or self.autonomy_busy:
-                return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(getattr(self, 'chat', None), 'cfg', None))
-            self.busy = True
-        queued = False
-        try:
-            if action == 'regenerate':
-                user, removed = self.chat.prepare_regeneration(message_id)
-                with self.cond:
-                    self.inbox.put(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
-                    queued = True
-                return '已开始重新生成。'
-            if action == 'delete':
-                rows = self.chat.delete_messages(ids)
-                publish_removed = getattr(self.chat, 'message_removed', None)
-                if callable(publish_removed):
-                    publish_removed(rows)
-                else:
-                    for row in rows:
-                        self.push('message_removed', '', message_id=row['message_id'])
-                        try:
-                            self._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
-                        except (OSError, UserError):
-                            pass
-                return '已删除所选消息。' if len(rows) > 1 else '消息已删除。'
-            if action == 'edit':
-                row = self.chat.edit_message(message_id, content)
-                self.push('message_updated', row['content'], message_id=message_id, edited=True, favorite=row.get('favorite', False))
-                return '消息已更新。'
-            if action == 'favorite':
-                row = self.chat.favorite_message(message_id, favorite)
-                self.push('message_updated', '', message_id=message_id, favorite=row['favorite'])
-                return '已收藏消息。' if favorite else '已取消收藏。'
-            row = self.chat.recall_message(message_id)
-            publish_recalled = getattr(self.chat, 'message_recalled', None)
-            if callable(publish_recalled):
-                publish_recalled(row)
-            else:
-                self.push('message_recalled', '[Message recalled]', message_id=message_id)
-                try:
-                    self._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
-                except (OSError, UserError):
-                    pass
-            return '消息已撤回。'
-        except UserError as exc:
-            return str(exc)
-        except OSError:
-            return '消息记录未能安全更新，请保留数据后重试。'
-        finally:
-            if not queued:
-                with self.cond:
-                    self.busy = False
-                    self.cond.notify_all()
-
-    def message_memory(self, message_id):
-        if self.chat is None or not isinstance(message_id, str):
-            raise UserError('无效的消息。')
-        _, row = self.chat.message_record(message_id)
-        if row.get('role') != 'assistant':
-            raise UserError(identity_text('只有 {character_name} 的回复有记忆引用。', getattr(getattr(self, 'chat', None), 'cfg', None)))
-        refs = row.get('memory_refs', [])
-        if not isinstance(refs, list):
-            refs = []
-        return list(dict.fromkeys(ref for ref in refs
-                                  if isinstance(ref, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', ref)))[:24]
-
-    MEMORY_KIND_LABELS = {'search': '搜索命中', 'feel': '情绪相关', 'context': '借上文命中',
-                          'opening': '开场', 'rotation': '轮换选出', 'random': '随机想起',
-                          'association': '自然浮现', 'relevant': '相关记忆', 'followup': '追问延续'}
-
-    def message_memory_kinds(self, message_id, items):
-        """Ticket 353: how each recalled memory was chosen, as a short Chinese label; may be empty."""
-        try:
-            _, row = self.chat.message_record(message_id)
-        except Exception:
-            return {}
-        kinds = row.get('memory_ref_kinds')
-        if not isinstance(kinds, dict):
-            return {}
-        return {key: self.MEMORY_KIND_LABELS[kinds[key]] for key in items
-                if isinstance(kinds.get(key), str) and kinds[key] in self.MEMORY_KIND_LABELS}
-
     def _remove_unreferenced_media(self, media):
         candidates = media if isinstance(media, list) else [media]
         media_ids = {item.get('id') for item in candidates
@@ -1783,21 +713,7 @@ class Hub(ScreenPopMixin):
                                  if isinstance(item, dict)})
                    for row in self.chat.store.read(self.chat.path)):
                 continue
-            with self.media_lock:
-                row = self.media_index.pop(media_id, None)
-                if not row:
-                    continue
-                try:
-                    self._rewrite_media_index()
-                except OSError:
-                    self.media_index[media_id] = row
-                    raise
-            try:
-                (self.media_root / row['filename']).unlink(missing_ok=True)
-            except OSError:
-                # The chat ledger and media index no longer reference it. A locked
-                # file is harmless and can be reclaimed on a later startup.
-                pass
+            self.media.discard(media_id)
 
     def approval(self, prompt):
         with self.cond:
@@ -1835,15 +751,6 @@ class Hub(ScreenPopMixin):
 
     def stop_turn(self):
         return settings_notices.stop_turn(self)
-
-    def set_typing(self, typing):
-        with self.cond:
-            if self.stopping or self.stopped:
-                return False
-            self.user_typing = bool(typing)
-            self.typed_at = time.monotonic() if typing else None
-            self.cond.notify_all()
-            return True
 
     def _prune_composing(self, current=None):
         if current is None:
@@ -1885,9 +792,7 @@ class Hub(ScreenPopMixin):
         with self.cond:
             current = time.monotonic()
             composing = self._prune_composing(current)
-            typing = (self.user_typing and self.typed_at is not None
-                      and current - self.typed_at < TYPING_ACTIVE_SECONDS)
-            return bool(composing or typing or self.transcribing_voice
+            return bool(composing or  self.transcribing_voice
                         or self.submission_pending or (include_queued and not self.inbox.empty()))
 
     def request_reply(self):
@@ -1924,9 +829,22 @@ class Hub(ScreenPopMixin):
         with self.cond:
             return self.events[bisect.bisect_right(self.events, after, key=lambda event: event['id']):]
 
-    def snapshot(self, after):
-        tool_activity = self.tool_activity()
-        live_context = self.live_context(tool_activity)
+    def snapshot(self, after, *, compact=False, context='full'):
+        notices = getattr(self.chat, 'user_notices', None)
+        jobs = getattr(notices, 'host_jobs', None)
+        agents = getattr(notices, 'subagents', None)
+        jobs_count = jobs.active_count() if jobs else 0
+        agents_count = agents.active_count() if agents else 0
+        with self.cond:
+            data = {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
+                    'transcribing_voice': self.transcribing_voice,
+                    'stopping': self.stopping and not self.stopped, 'stopped': self.stopped,
+                    'started_at': self.started_at, 'pending': self.pending, 'ready': self.ready,
+                    'active_background_jobs': jobs_count, 'active_subagents': agents_count}
+        data['events'] = project_timeline_quotes(self.chat, data['events'])
+        if compact:
+            return data
+        tool_activity = chat_search.tool_activity(self)
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
         lock = getattr(models, 'lock', None)
         if lock is not None and not lock.acquire(blocking=False):
@@ -1943,21 +861,18 @@ class Hub(ScreenPopMixin):
         glance = self.glance.status() if self.glance else {}
         activity_enabled = self.activity.enabled()
         status = settings_notices.chat_status(self)
-        with self.cond:
-            data = {'events': self.events_after(after), 'busy': self.busy and not self.autonomy_busy,
-                    'transcribing_voice': self.transcribing_voice,
-                    'user_typing': self.user_typing,
-                    'stopping': self.stopping and not self.stopped, 'stopped': self.stopped,
-                    'name': self.name, **identity_names(getattr(self.chat, 'cfg', None)), 'pending': self.pending, 'ready': self.ready,
-                    'activity_enabled': activity_enabled,
-                    'current_capabilities': current_capabilities,
-                    'capability_record': capability_record,
-                    **status,
-                    'tool_activity': tool_activity,
-                    'live_context': live_context,
-                    'memory_available': self.memory_tools is not None,
-                    'models': self.models_view, **autonomy, **glance}
-        data['events'] = project_timeline_quotes(self.chat, data['events'])
+        data.update(status)
+        data.update(autonomy)
+        data.update(glance)
+        data.update(name=self.name, activity_enabled=activity_enabled,
+                    current_capabilities=current_capabilities, capability_record=capability_record,
+                    tool_activity=tool_activity,
+                    models=self.models_view,
+                    **identity_names(getattr(self.chat, 'cfg', None)))
+        if context == 'full':
+            data['live_context'] = chat_search.live_context(self, tool_activity)
+        elif context == 'voice':
+            data['voice_style'] = chat_search.voice_style_view(self.chat)
         return data
 
 
@@ -2003,7 +918,7 @@ def serve_chat(chat, hub, acceptance=False):
         files.attach_game_manager(hub.game_manager)
     if getattr(files, 'host_ready', False) and callable(getattr(files, 'read_lab_attachment', None)):
         chat.attachment_reader = files.read_lab_attachment
-        chat.attachment_saver = hub.save_attachment
+        chat.attachment_saver = hub.media.save_attachment
         chat.attachment_discarder = hub._remove_unreferenced_media
     if hasattr(chat, 'refresh_tool_inventory'):
         chat.refresh_tool_inventory()  # advertise tools after the delivery hooks are bound
@@ -2031,10 +946,10 @@ def serve_chat(chat, hub, acceptance=False):
         message.get('media', {}).get('id') for message in chat.store.read(chat.path)
         if isinstance(message.get('media'), dict) and message['media'].get('kind') == 'voice'
     }
-    hub.discard_unsent_voice(completed_voice_ids)
+    hub.media.discard_unsent_voice(completed_voice_ids)
     incoming = chat.recover_uncommitted_incoming() if hasattr(chat, 'recover_uncommitted_incoming') else ()
     tracked_voice_ids = completed_voice_ids | {row['media']['id'] for row in incoming if row.get('media')}
-    for media in hub.media_index.values():
+    for media in hub.media.index.values():
         if (media.get('kind') == 'voice' and media['id'] not in tracked_voice_ids
                 and media.get('delivery_pending')):
             hub.push('user', media.get('transcript') or '', time=now(), history=True, media=dict(media))
@@ -2090,8 +1005,8 @@ def save_crash_traceback(path, tb_text):
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(safe, encoding='utf-8')
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning('Could not save redacted service traceback (%s)', type(exc).__name__)
 
 
 def main(argv=None):
@@ -2143,7 +1058,7 @@ def main(argv=None):
             from veil.system.runtime_monitor import RuntimeMonitor
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity)
             use_memory = memory_available(cfg)
-            hub = Hub(cfg.name, activity, None, store.root / cfg.id / 'media',
+            hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
                       data_root=data_dir, config_root=config_root)
             if cfg.memory and cfg.memory.get('enabled') and not use_memory:
                 hub.push('notice', '模型还没有选择，记忆后台暂未启动；请在设置里选择模型后重启。')

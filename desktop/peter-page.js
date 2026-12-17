@@ -1,5 +1,5 @@
 
-/* Ticket 394: Peter page. Loads and saves the persona, background, learned context and Lan's persona. */
+/* Peter page. Loads and saves the persona, background, learned context and Lan's persona. */
 (function () {
   var $p = function (id) { return document.getElementById(id); };
   var state = null, dirty = new Set(), revisions = {}, queue = Promise.resolve();
@@ -58,7 +58,7 @@
     for (let i = 0; i < list.length; i++) select.append(new Option(shortTime(list[i].time), list[i].name));
   }
   function isOpen(item) { return item.status === 'active' || item.status === 'uncertain'; }
-  // Ticket 413: only unfinished items are "进行中". Finished ones are kept for Lan and listed in a
+  // only unfinished items are "进行中". Finished ones are kept for Lan and listed in a
   // closed block below; they never reach the model's context and do not use the shared byte budget.
   function renderOngoing(items) {
     var box = $p('peter-ongoing');
@@ -110,7 +110,7 @@
     meta.append(status, sources, remove);
     return meta;
   }
-  // Ticket 422: the stable relationship base. Each row is one thing that is true right now.
+  // the stable relationship base. Each row is one thing that is true right now.
   // "不再适用" keeps the row for history but stops it from reaching the model.
   function renderRelationship(items) {
     var box = $p('peter-relationship');
@@ -348,6 +348,10 @@
     if (!await save('ongoing')) await load();
   }
   function renderCounts() {
+    for (const field of ['persona', 'background', 'user']) {
+      const id = 'peter-' + field;
+      $p(id + '-count').textContent = Array.from($p(id).value).length + ' 字';
+    }
     var budgets = state?.learned?.budgets;
     var used = budgets?.used_bytes ?? state?.learned?.used_bytes;
     var max = budgets?.max_bytes ?? state?.learned?.max_bytes;

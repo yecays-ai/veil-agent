@@ -17,7 +17,7 @@ from veil.system.ledger_recovery import is_unverified
 _SLOT = BoundedSemaphore(3)
 _LOCK = Lock()
 _ACTIVE = {}
-_MAX_BUBBLE_CHARS = 3000
+MAX_BUBBLE_CHARS = 3000
 _LITERAL = re.compile(r"\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60[^\x60\n]+\x60|https?://[^\s<>\x60\u3000-\u303f\uff00-\uffef]*[^\s<>\x60\u3000-\u303f\uff00-\uffef.,!?;:)]")
 _MODEL = "tencent/Hunyuan-MT-7B"
 class TranslationBusy(Exception):
@@ -93,7 +93,7 @@ def _translate(text, key, data_root):
 def translate_bubble(text, config_root, data_root):
     if not eligible(text):
         return 200, {"translation": ""}
-    if len(text) > _MAX_BUBBLE_CHARS:
+    if len(text) > MAX_BUBBLE_CHARS:
         return 413, {"code": "translation_too_long"}
     values = dotenv_values(env_file(config_root), interpolate=False, encoding="utf-8-sig")
     key = (values.get("VEIL_TRANSLATION_SILICONFLOW_KEY") or "").strip()

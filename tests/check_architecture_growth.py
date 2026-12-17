@@ -111,6 +111,13 @@ def main(base, head):
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         before = git("show", f"{base}:{path}").decode("utf-8-sig") if old_id == 0 else ""
         after = git("show", f"{head}:{path}").decode("utf-8-sig")
+        lengths = [max(map(len, source.splitlines()), default=0) for source in (before, after)]
+        summary = f"{path}: max line {lengths[0]} → {lengths[1]}"
+        if path.endswith(".py"):
+            counts = [sum(isinstance(n, ast.stmt) for n in ast.walk(ast.parse(source)))
+                      for source in (before, after)]
+            summary += f", statements {counts[0]} → {counts[1]}"
+        print(summary)
         violations.extend(oversized(path, before, after))
         if path.startswith('veil/') and path.endswith('.py'):
             violations.extend(boundary_violations(path, before, after))

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = ['workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
+const source = ['chat-inspection.js', 'workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
   .map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
 
 class Element {

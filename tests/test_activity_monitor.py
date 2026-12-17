@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from veil.chat.chat_search import tool_activity
 from veil.core.veil_agent import Store, nowhere_activity_metadata, safe_tool_activity_detail
 from veil.server.web_agent import Hub
 
@@ -22,14 +23,14 @@ class ActivityMonitorTests(unittest.TestCase):
         self.store.append(path, {'request_id': 'r1', 'call_id': 'r1:0:c1', 'tool': 'read_text_file',
                                  'path': 'lab/notes.md', 'state': '进行中',
                                  'time': '2026-10-25T12:00:01+00:00'})
-        running = self.hub.tool_activity()
+        running = tool_activity(self.hub)
         self.assertEqual(len(running), 1)
         self.assertEqual(running[0]['state'], '进行中')
         self.store.append(path, {'request_id': 'r1', 'call_id': 'r1:0:c1', 'tool': 'read_text_file',
                                  'path': 'lab/notes.md', 'state': '成功', 'detail': '读取成功',
                                  'result_state': '已截断',
                                  'time': '2026-10-25T12:00:02+00:00'})
-        finished = self.hub.tool_activity()
+        finished = tool_activity(self.hub)
         self.assertEqual(len(finished), 1)
         self.assertEqual(finished[0]['state'], '成功')
         self.assertEqual(finished[0]['result_state'], '已截断')
@@ -40,7 +41,7 @@ class ActivityMonitorTests(unittest.TestCase):
         self.store.append('test/tools.jsonl', {'request_id': 'r2', 'call_id': 'r2:0:m1', 'tool': 'hold',
                           'path': '新建记忆', 'state': '成功', 'autonomy_run_id': 'wake-1',
                           'time': '2026-10-25T12:01:00+00:00'})
-        item = self.hub.tool_activity()[0]
+        item = tool_activity(self.hub)[0]
         self.assertEqual(item['source'], '自主活动')
         self.assertEqual(item['category'], 'memory')
 
@@ -78,7 +79,7 @@ class ActivityMonitorTests(unittest.TestCase):
             'autonomy_run_id': 'wake-3', 'time': '2026-10-31T12:03:00+00:00'})
         self.store.append('peter/tools.jsonl', {'request_id': 'other', 'call_id': 'private',
             'tool': 'mcp__nowhere__say', 'state': '成功', 'tool_input': 'other role text'})
-        rows = self.hub.tool_activity()
+        rows = tool_activity(self.hub)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['tool_input'], 'A fictional quote')
         self.assertEqual(rows[0]['canonical_tool'], 'mcp__nowhere__say')
@@ -112,21 +113,21 @@ class ActivityMonitorTests(unittest.TestCase):
 
         self.store.append('test/tools.jsonl', {'call_id': 'old', 'tool': 'read_text_file',
             'path': 'lab/notes.md', 'state': '成功', 'detail': '{"password":"hunter2"}'})
-        item = self.hub.tool_activity()[0]
+        item = tool_activity(self.hub)[0]
         self.assertNotIn('hunter2', item['detail'])
 
     def test_unchanged_ledger_is_not_reread_on_every_poll(self):
         self.store.append('test/tools.jsonl', {'call_id': 'c1', 'tool': 'read_text_file',
                           'path': 'lab/a.md', 'state': '成功'})
-        first = self.hub.tool_activity()
+        first = tool_activity(self.hub)
         calls = []
         original = self.store.read_tail
         self.store.read_tail = lambda *args: calls.append(args) or original(*args)
-        self.assertIs(self.hub.tool_activity(), first)
+        self.assertIs(tool_activity(self.hub), first)
         self.assertEqual(calls, [])
         self.store.append('test/tools.jsonl', {'call_id': 'c2', 'tool': 'hold',
                           'path': 'new', 'state': '成功'})
-        self.assertEqual(len(self.hub.tool_activity()), 2)
+        self.assertEqual(len(tool_activity(self.hub)), 2)
         self.assertEqual(len(calls), 1)
 
     def test_store_read_tail_parses_only_the_requested_recent_records(self):

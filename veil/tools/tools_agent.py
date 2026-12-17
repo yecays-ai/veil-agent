@@ -231,6 +231,7 @@ class FilesystemTools:
         self.lab = None
         self.lab_preview, self.lab_python = None, None
         self.host_jobs = None
+        self.web_tools = None
         self.browser_tools = BrowserTools(cfg)
         integration_cfg = SimpleNamespace(**vars(cfg))
         integration_cfg.web = {**(getattr(cfg, 'web', None) or {}), 'enabled': True,
@@ -290,7 +291,6 @@ class FilesystemTools:
         self.grant_path = Path(store.root) / cfg.id / 'append-grant.json'
         self.host_ready = False
         self.host_execution_enabled = settings.get('host_execution') is True
-        self.web_tools = None
         self.startup_notice = ('Windows 桌面交互白名单配置无效，启动、窗口动作和 UIA 操作已关闭。'
                                if interaction_error else None)
         if not self.enabled:
@@ -587,7 +587,7 @@ class FilesystemTools:
         if name in WEB_TOOL_NAMES:
             if self.web_tools is None:
                 return 'This web tool is unavailable for the current role.', '被拒绝', name
-            return self.web_tools.invoke(name, args, approval)
+            return self.web_tools.invoke(name, args, approval, should_stop=should_stop)
         policy = tool_policy(name)
         if policy == 'deny' or name not in {tool.name for tool in self.tools}:
             return 'This tool is not authorized for the current role. Choose an available tool; permissions cannot be bypassed.', '被拒绝', name

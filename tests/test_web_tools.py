@@ -60,6 +60,13 @@ class WebToolsTests(unittest.TestCase):
                 patch('veil.integrations.web_tools.DDGS', Mock()):
             return root, cfg, WebTools(root, cfg, worker_factory=factory), factory
 
+    def test_stop_before_request_does_not_call_search(self):
+        _, _, tools, _ = self.make_tools()
+        with patch.object(tools, '_search') as search:
+            _, state, _ = tools.invoke('web_search', {'query': 'fixture'}, should_stop=lambda: True)
+        self.assertEqual(state, '已停止')
+        search.assert_not_called()
+
     def test_search_returns_bounded_sources_as_untrusted_data_without_logging_query(self):
         worker = Mock()
         _, _, tools, _ = self.make_tools(worker=worker, max_bytes=4096)

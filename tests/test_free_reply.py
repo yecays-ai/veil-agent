@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 from tests.timeline_support import without_time
 from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character
 from veil.core.agent_types import RequestFailed
-from veil.server import settings_notices
+from veil.chat import delivery as chat_delivery
+from veil.tools import user_notices
 from veil.server.chat_timeline import restore_chat_timeline
 from veil.server.web_agent import Hub, ChatAction
 from veil.core.veil_agent import ActivityState
@@ -420,8 +421,8 @@ class FreeReplyTests(unittest.TestCase):
         router = Mock()
         router.claim_due_paused_task.return_value = {'id': 'paused'}
         chat = SimpleNamespace(claim_due_reply_later=lambda: {'daily_cap': '2026-12-10'}, paused_tasks=router)
-        self.assertEqual('scheduled_notice', settings_notices.claim_due_scheduled_work(chat)[0])
-        self.assertEqual(('paused_task_resume', {'id': 'paused'}), settings_notices.claim_due_scheduled_work(chat))
+        self.assertEqual('scheduled_notice', user_notices.claim_due_scheduled_work(chat)[0])
+        self.assertEqual(('paused_task_resume', {'id': 'paused'}), user_notices.claim_due_scheduled_work(chat))
 
     def test_due_reply_later_claim_writes_pending_processing_record(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
@@ -440,14 +441,14 @@ class FreeReplyTests(unittest.TestCase):
         self.seed_due_reply_later('rl-2')
         due = {'id': 'rl-2', 'batch_id': 'batch-1', 'note': 'think again'}
         with patch.object(chat, 'send', return_value='好的'), patch.object(chat, 'emit_reply_bubbles'):
-            settings_notices.reply_later_due(chat, due, lambda *_: None)
+            chat_delivery.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'replied')
         self.assertTrue(saved['pending'][0]['finished_at'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
         self.seed_due_reply_later('rl-3', state='claimed')
         with patch.object(chat, 'send', side_effect=RequestFailed('模型接口出错。')):
-            settings_notices.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
+            chat_delivery.reply_later_due(chat, {'id': 'rl-3', 'batch_id': 'batch-1'}, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
         self.assertEqual(saved['pending'][0]['state'], 'failed')
         self.assertIn('模型接口出错', saved['pending'][0]['reason'])
@@ -481,12 +482,12 @@ class FreeReplyTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=output.append)
         self.assertEqual(chat.send('Reply when ready'), '')
         from datetime import datetime, timedelta
-        with patch.object(settings_notices, 'datetime', wraps=datetime) as clock:
+        with patch.object(chat_delivery, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=6)
-            action, due = settings_notices.claim_due_scheduled_work(chat)
+            action, due = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'reply_later_due')
         self.assertIn('first', due['note'])
-        settings_notices.reply_later_due(chat, due, output.append)
+        chat_delivery.reply_later_due(chat, due, output.append)
         path = self.store.root / 'test/reply-later.json'
         rows = json.loads(path.read_text(encoding='utf-8'))['pending']
         self.assertEqual([(row['note'], row['state']) for row in rows],
@@ -500,17 +501,17 @@ class FreeReplyTests(unittest.TestCase):
         intact = path.read_bytes()
         damaged = intact[:-2]
         path.write_bytes(damaged)
-        action, note = settings_notices.claim_due_scheduled_work(chat)
+        action, note = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'scheduled_notice')
         self.assertIn('定时回复记录读不到', str(note))
-        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+        self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
         for args in ({'minutes': 5, 'note': 'never overwrite'}, {'cancel': True}):
             detail, result, _ = chat.reply_later(json.dumps(args))
             self.assertEqual(result, '出错')
             self.assertIn('原记录未改动', detail)
             self.assertEqual(path.read_bytes(), damaged)
         path.write_bytes(intact)
-        self.assertEqual(settings_notices.claim_due_scheduled_work(chat)[0], 'reply_later_due')
+        self.assertEqual(user_notices.claim_due_scheduled_work(chat)[0], 'reply_later_due')
 
 if __name__ == '__main__':
     unittest.main()
@@ -615,17 +616,17 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         from unittest.mock import patch
         hub = self.hub()
         hub.inbox.put(('wait', None, None, 'id-1', False))
-        hub.set_typing(True)
+        hub.set_composing(True)
 
         def keep_typing_then_send():
             for _ in range(5):
                 time.sleep(0.1)
-                hub.set_typing(True)
+                hub.set_composing(True)
             hub.inbox.put(('listen to me', None, None, 'id-2', False))
-            hub.set_typing(False)
+            hub.set_composing(False)
 
         worker = threading.Thread(target=keep_typing_then_send)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2), patch('veil.server.web_agent.TYPING_ACTIVE_SECONDS', 0.3):
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
             worker.start()
             batch = hub._input_fn()
         worker.join()
@@ -646,14 +647,14 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         import time
         from unittest.mock import patch
         hub = self.hub()
-        hub.set_typing(True)
-        hub.typed_at = time.monotonic() - 10
+        hub.set_composing(True)
+        hub.composing_clients['default'] = time.monotonic() - 100
         hub.inbox.put(('hi', None, None, 'id-1', False))
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2), patch('veil.server.web_agent.TYPING_ACTIVE_SECONDS', 0.3):
+        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
             started = time.monotonic()
             batch = hub._input_fn()
         self.assertEqual(str(batch), 'hi')
-        self.assertEqual(batch.runtime_context, '用户 is typing.')
+        self.assertIsNone(batch.runtime_context)
         self.assertLess(time.monotonic() - started, 1.5)
 
     def test_sticker_panel_or_upload_is_composing_too(self):
@@ -723,7 +724,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
     def test_request_reply_does_not_wait_for_typing(self):
         import time
         hub = self.hub()
-        hub.set_typing(True)
+        hub.set_composing(True)
         hub.inbox.put(('hi', None, None, 'id-1', False))
         hub.inbox.put(ChatAction('request_reply', {}))
         started = time.monotonic()

@@ -727,26 +727,6 @@ def hard_delete(connection, memory_id, reason=''):
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 
-def restore_version(connection, memory_id, seq, *, vector=None, embedder=None):
-    ensure_schema(connection)
-    row = connection.execute('SELECT old_content FROM versions WHERE memory_id=? AND seq=?',
-                             (memory_id, seq)).fetchone()
-    if row is None:
-        raise KeyError('version')
-    old_content = row[0] or ''
-    changes = {'body': old_content}
-    if isinstance(old_content, str) and old_content.startswith('---\n'):
-        from veil.brain.storage.veil_brain import parse_frontmatter
-        meta, body = parse_frontmatter(old_content)
-        if body.strip():
-            changes = {'body': body.strip()}
-            title = meta.get('title') or meta.get('name')
-            if isinstance(title, str) and title.strip():
-                changes['title'] = title.strip()[:100]
-    return update_memory(connection, memory_id, changes, vector=vector,
-                         embedder=embedder, operation_reason='restore version %s' % seq)
-
-
 def apply_merge_into(connection, source_id, target_id, reason=''):
     """Archive a duplicate within the caller's transaction."""
     if source_id == target_id:
@@ -873,15 +853,6 @@ def prepare_embedding_reindex(connection, model):
         raise
     return {'model': model, 'vectors_cleared': int(cleared),
             'memories_marked_pending': int(live)}
-
-
-def get_memory(connection, memory_id):
-    connection.row_factory = sqlite3.Row
-    try:
-        row = connection.execute('SELECT * FROM memories WHERE id=?', (memory_id,)).fetchone()
-        return dict(row) if row else None
-    finally:
-        connection.row_factory = None
 
 
 def add_source(connection, memory_id, via, when=None):

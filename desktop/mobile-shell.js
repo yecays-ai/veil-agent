@@ -5,53 +5,15 @@ if (window.veilMobile) {
   const settings = document.getElementById('more-view');
   const settingsTabs = [...document.querySelectorAll('[data-settings-panel]')];
   const showSettings = panel => {
+    const changed = settings.dataset.phoneSettings !== panel;
     settings.dataset.phoneSettings = panel;
+    if (changed && document.body.dataset.currentPage === 'more') refreshDashboard();
     for (const button of settingsTabs) button.setAttribute('aria-pressed', String(button.dataset.settingsPanel === panel));
     settings.scrollTop = 0;
   };
   for (const button of settingsTabs) button.onclick = () => showSettings(button.dataset.settingsPanel);
   document.getElementById('phone-general-notifications').append(document.getElementById('phone-web-push'));
-  // Swap just the changed files. The chat, composer, and appearance stay mounted.
-  const styles = [...document.querySelectorAll('link[rel="stylesheet"]')].flatMap(link => {
-    const url = new URL(link.href);
-    const name = url.pathname.match(/^\/mobile\/([\w.-]+\.css)$/)?.[1];
-    return url.origin === location.origin && name ? [{ link, url, name }] : [];
-  });
-  let checkingStyles = false;
-  const refreshStyles = async () => {
-    if (document.hidden || checkingStyles || !styles.length) return;
-    checkingStyles = true;
-    try {
-      const { ok, data } = await window.veilDesktop.request('/mobile/ui-styles.json', null, 4000);
-      if (!ok) return;
-      for (const style of styles) {
-        const version = data[style.name];
-        if (typeof version !== 'string' || style.version === version || style.pending) continue;
-        const previous = style.link;
-        const next = previous.cloneNode(false);
-        style.url.searchParams.set('v', version);
-        next.href = style.url.href;
-        const timer = setTimeout(() => finish(false), 4000);
-        const finish = loaded => {
-          clearTimeout(timer);
-          next.onload = next.onerror = null;
-          style.pending = false;
-          if (!loaded) { next.remove(); return; }
-          previous.remove();
-          style.link = next;
-          style.version = version;
-        };
-        next.onload = () => finish(true);
-        next.onerror = () => finish(false);
-        style.pending = true;
-        previous.after(next);
-      }
-    } finally { checkingStyles = false; }
-  };
-  document.addEventListener('visibilitychange', refreshStyles);
-  setInterval(refreshStyles, 5000);
-  refreshStyles();
-
+  document.getElementById('chat-preferences').append(document.getElementById('voice-style-block'));
   const closeApps = () => {
     document.documentElement.classList.remove('mobile-apps-open');
     apps.setAttribute('aria-expanded', 'false');

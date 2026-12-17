@@ -2,13 +2,14 @@
 
 import json
 import logging
-import re
 import sqlite3
 import time
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from veil.chat import chat_search
+from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
@@ -22,7 +23,6 @@ MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/ve
                        '/api/memory/unarchive',
                        '/api/memory/lock', '/api/memory/seen', '/api/memory/event/split',
                        '/api/memory/event/move')
-MEDIA_ID_PATTERN = re.compile(r'^[0-9a-f]{32}$')
 
 
 class ApiRoutes:
@@ -99,7 +99,8 @@ class ApiRoutes:
             if (view := self.headers.get('X-Veil-Phone-View')) and self.chat_device() == 'phone':
                 from veil.autonomy.phone_push import record_phone_view
                 record_phone_view(self.hub, view, after)
-            if after == 0:
+            compact = query.get('compact') == ['1']
+            if after == 0 and not compact:
                 self.hub.models_reload_pending = True
             if self.hub.models_reload_pending and not self.hub.busy:
                 models = getattr(getattr(self.hub.chat, 'cfg', None), 'models', None)
@@ -119,7 +120,8 @@ class ApiRoutes:
                     finally:
                         if env_lock is not None:
                             env_lock.release()
-            snapshot = self.hub.snapshot(after)
+            context = (query.get('context') or ['full'])[0]
+            snapshot = self.hub.snapshot(after, compact=compact, context=context)
             self._send(200, snapshot)
 
     def _get_mcp(self, query):
@@ -187,7 +189,8 @@ class ApiRoutes:
                     'cognition_revised': int(cs_tot.get('cognition_revised', 0)),
                     'settings_revision': int(cs.get('settings_revision', 1)),
                 }
-        except Exception:
+        except (OSError, UserError, ValueError, TypeError, sqlite3.Error):
+            logger.exception("Cannot read consolidation budget")
             consolidation_budget = None
         experience = getattr(self.hub.chat, 'experience', None)
         experience_budget = experience.status() if experience is not None else None
@@ -285,8 +288,8 @@ class ApiRoutes:
         if authority is not None and hasattr(authority, 'embedding_model'):
             try:
                 configured_model = authority.embedding_model() or ''
-            except Exception:
-                configured_model = ''
+            except (OSError, UserError, ValueError, sqlite3.Error):
+                logger.exception('Cannot read embedding model')
         try:
             report = run_health_scan(
                 data_root, role_id, db_path,
@@ -512,8 +515,8 @@ class ApiRoutes:
                         role_id=cfg.id, persisted=persisted_cons, runtime=runtime_cons,
                     )
                     view['entries'].extend(cons_view.get('entries') or [])
-                except Exception:
-                    pass
+                except (OSError, UserError, ValueError, sqlite3.Error):
+                    logger.exception('Cannot read consolidation settings')
             self._send(200, view)
         elif url.path == '/api/budget/summary':
             self._get_budget_summary(url)
@@ -541,10 +544,7 @@ class ApiRoutes:
 
     def _post_memory_change(self, url):
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= 64 * 1024:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
+            body = self._read_json_body(64 * 1024)
             if not isinstance(body, dict) or not isinstance(body.get('id'), str):
                 raise ValueError
         except (ValueError, TypeError, UnicodeError):
@@ -655,19 +655,19 @@ class ApiRoutes:
             elif result == 'media_storage':
                 response = {'error': 'media_storage', 'message': self.hub.submit_errors.pop(request_id, '')}
                 if (isinstance(supplied_media, dict) and isinstance(media_id, str)
-                        and self.hub.media_info(media_id)
-                        and self.hub.media_info(media_id).get('kind') == 'voice'):
-                    response['media'] = self.hub.media_info(media_id)
+                        and self.hub.media.info(media_id)
+                        and self.hub.media.info(media_id).get('kind') == 'voice'):
+                    response['media'] = self.hub.media.info(media_id)
                 self._send(500, response)
             else:
                 response = {'error': result}
                 if (isinstance(supplied_media, dict) and isinstance(media_id, str)
-                        and self.hub.media_info(media_id)
-                        and self.hub.media_info(media_id).get('kind') == 'voice'):
+                        and self.hub.media.info(media_id)
+                        and self.hub.media.info(media_id).get('kind') == 'voice'):
                     self.hub.mark_voice_unsent(
-                        self.hub.media_info(media_id),
+                        self.hub.media.info(media_id),
                         identity_text('{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。', getattr(self.hub.chat, 'cfg', None)))
-                    response['media'] = self.hub.media_info(media_id)
+                    response['media'] = self.hub.media.info(media_id)
                 self._send(409, response)
 
     def _post_voice_retry(self, body):
@@ -676,7 +676,7 @@ class ApiRoutes:
             self._send(400, {'error': 'invalid voice'})
         else:
             transcript, error = self.hub.retry_voice_transcription(media_id)
-            media = self.hub.media_info(media_id)
+            media = self.hub.media.info(media_id)
             if not media:
                 self._send(404, {'error': 'invalid voice'})
             else:
@@ -697,14 +697,6 @@ class ApiRoutes:
             self._send(200, {'ok': True})
         else:
             self._send(409, {'error': 'not replying'})
-
-    def _post_typing(self, body):
-        if not isinstance(body.get('typing'), bool):
-            self._send(400, {'error': 'typing'})
-        elif self.hub.set_typing(body['typing']):
-            self._send(200, {'ok': True})
-        else:
-            self._send(409, {'error': 'stopping'})
 
     def _post_composing(self, body):
         if not isinstance(body.get('composing'), bool):
@@ -796,7 +788,6 @@ class ApiRoutes:
         elif not request_id:
             self._send(400, {'error': '缺少 id 或 message_id。'})
             return
-        from veil.system import diagnostics
         failure = next((row for row in reversed(diagnostics._rows(
             diagnostics.provider_path(chat.store.root, chat.cfg.id), 400))
             if row.get('request_id') == request_id), None)
@@ -823,7 +814,7 @@ class ApiRoutes:
             key = (chat.cfg.id, stat.st_size, stat.st_mtime_ns, 240)
         except OSError:
             key = None
-        return chat, chat.cfg.id, self.hub.tool_inventory(key)
+        return chat, chat.cfg.id, chat_search.tool_inventory(self.hub, key)
 
     @staticmethod
     def _hours(query):
@@ -1000,12 +991,7 @@ class ApiRoutes:
             self._post_voice()
             return
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= MAX_BODY:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError
+            body = self._read_json_body(MAX_BODY)
         except ValueError:
             self._send(400, {'error': 'bad request'})
             return
@@ -1056,7 +1042,6 @@ class ApiRoutes:
         '/api/approve': ('_post_approve', True),
         '/api/stop': ('_post_stop', False),
         '/api/desktop-icons/restore': ('_post_desktop_icons_restore', True),
-        '/api/typing': ('_post_typing', True),
         '/api/composing': ('_post_composing', True),
         '/api/request-reply': ('_post_request_reply', False),
         '/api/activity': ('_post_activity', True),

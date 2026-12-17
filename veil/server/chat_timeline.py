@@ -1,11 +1,12 @@
 """Restore the bounded chat timeline and message receipts at startup."""
+import re
 from datetime import datetime
 
-from veil.chat.delivery import read_reply_later
-from veil.core.agent_types import ChatOutput, UserError, now, timeline_time
+from veil.chat.delivery import read_reply_later, failed_chat_batch, latest_reply_message_id
+from veil.core.agent_types import ChatOutput, UserError, identity_text, timeline_time
 
 
-PROCESSING_LOG = 'message-processing.jsonl'
+
 REACTION_REPLY_WINDOW_SECONDS = 300
 
 
@@ -15,7 +16,57 @@ class ChatAction:
         self.payload = payload
 
 
+MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,100}')
+
+
+def valid_message_action(body):
+    if not isinstance(body, dict):
+        return False
+    action = body.get('action')
+    if action in ('memory', 'heart'):
+        item = body.get('message_id')
+        return (set(body) == {'action', 'message_id'} and isinstance(item, str)
+                and MESSAGE_ID.fullmatch(item) is not None)
+    if action in ('create_transfer', 'create_gift'):
+        card = body.get('card')
+        if set(body) != {'action', 'card'} or not isinstance(card, dict):
+            return False
+        fields = {'amount', 'note'} if action == 'create_transfer' else {'icon', 'content'}
+        return (set(card) == fields | {'client_id'}
+                and all(isinstance(card[field], str) for field in fields)
+                and isinstance(card['client_id'], str)
+                and re.fullmatch(r'[A-Za-z0-9_-]{8,64}', card['client_id']) is not None)
+    if action not in ('read', 'react', 'voice_state', 'delete', 'edit', 'favorite', 'recall', 'regenerate',
+                       'card_receive', 'card_accept', 'card_decline'):
+        return False
+    if action == 'read' or (action == 'delete' and 'message_ids' in body):
+        ids = body.get('message_ids')
+        return (set(body) == {'action', 'message_ids'} and isinstance(ids, list)
+                and 1 <= len(ids) <= 100
+                and all(isinstance(item, str) and MESSAGE_ID.fullmatch(item) for item in ids))
+    item = body.get('message_id')
+    if not isinstance(item, str) or not MESSAGE_ID.fullmatch(item):
+        return False
+    fields = {'action', 'message_id'}
+    if action == 'react':
+        emoji = body.get('emoji')
+        return (set(body) == fields | {'emoji'} and isinstance(emoji, str) and len(emoji.strip()) <= 16)
+    if action == 'voice_state':
+        return (set(body) == fields | {'state'}
+                and body.get('state') in ('transcript_viewed', 'played_partial', 'played_complete'))
+    if action == 'edit':
+        value = body.get('content')
+        return (set(body) == fields | {'content'} and isinstance(value, str)
+                and 0 < len(value) <= 12000 and bool(value.strip()))
+    if action == 'favorite':
+        return set(body) == fields | {'favorite'} and type(body.get('favorite')) is bool
+    return set(body) == fields
+
+
 def post_message_action(handler, body):
+    if not valid_message_action(body):
+        handler._send(400, {'ok': False, 'message': '无效的消息操作。'})
+        return
     action, message_id = body.get('action'), body.get('message_id')
     if action in ('read', 'react', 'voice_state'):
         if handler.hub.chat is None:
@@ -58,14 +109,14 @@ def post_message_action(handler, body):
         return
     if action == 'memory':
         try:
-            items = handler.hub.message_memory(message_id)
+            items, kinds = message_memory(handler.hub, message_id)
         except UserError as exc:
             handler._send(409, {'ok': False, 'message': str(exc)})
         else:
             handler._send(200, {'ok': True, 'items': items,
-                             'kinds': handler.hub.message_memory_kinds(message_id, items)})
+                             'kinds': kinds})
         return
-    result = handler.hub.message_action(action, message_id, message_ids=body.get('message_ids'),
+    result = message_action(handler.hub, action, message_id, message_ids=body.get('message_ids'),
                                 content=body.get('content'), favorite=body.get('favorite'),
                                 card=body.get('card'))
     accepted = result in ('已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。',
@@ -81,33 +132,6 @@ def post_message_action(handler, body):
     handler._send(200 if accepted else 409,
                {'ok': accepted, 'message': result, 'action': action if accepted else None})
     return
-
-
-def _chat_processing(chat):
-    """Project ordinary batches onto surviving user messages in the current conversation."""
-    users = {row['message_id']: row.get('request_id') for row in chat.history_events
-             if row.get('role') == 'user' and not row.get('recalled')}
-    latest = {}
-    for row in chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}'):
-        batch = row.get('batch_id')
-        if batch and not batch.startswith('reply_later:'):
-            previous = latest.get(batch, {})
-            latest[batch] = {**previous, **row}
-    for batch, row in reversed(latest.items()):
-        msg_id = next((key for key in (row.get('message_ids') or [batch]) if key in users), None)
-        request_id = row.get('request_id')
-        if msg_id or (request_id and request_id in users.values()):
-            yield {**row, 'request_id': users.get(msg_id) or request_id or batch}
-
-
-def latest_user_request(chat):
-    return next((row.get('request_id') for row in reversed(chat.history_events)
-                 if row.get('role') == 'user' and not row.get('recalled')), None)
-
-
-def latest_reply_message_id(chat):
-    return next((row.get('message_id') for row in reversed(chat.history_events)
-                 if row.get('role') == 'assistant' and row.get('origin') == 'reply' and not row.get('recalled')), None)
 
 
 def queue_request_reply(hub):
@@ -126,44 +150,6 @@ def queue_request_reply(hub):
             hub.autonomy_interrupted.set()
         hub.busy = True
         return True
-
-
-def failed_chat_batch(chat, request_id):
-    return next((row for row in _chat_processing(chat)
-                 if request_id and row['request_id'] == request_id and row['state'] in ('failed', 'pending')), None)
-
-
-def settle_chat_reply(chat, batch):
-    if batch:
-        chat.store.append(f'{chat.cfg.id}/{PROCESSING_LOG}',
-                          {'batch_id': batch['batch_id'], 'state': 'replied', 'at': now()})
-        chat.paused_tasks.cancel_paused_task('reply_delivered', request_id=batch['request_id'])
-
-
-def reply_delivered_since(chat, task):
-    created = datetime.fromisoformat(task['created_at'])
-    return any(row['request_id'] == task.get('request_id') and row['state'] == 'replied'
-               and datetime.fromisoformat(row['at']) >= created for row in _chat_processing(chat))
-
-
-def resume_input_is_current(chat, task):
-    request_id = task.get('request_id')
-    if not request_id:
-        return True
-    history = chat._chat_rows()
-    rows = {row['message_id']: row for row in history[chat.session_start:]
-            if row.get('role') == 'user' and row.get('request_id') == request_id}
-    if any(row.get('recalled') for row in rows.values()):
-        return False
-    processing = chat.store.read(f'{chat.cfg.id}/{PROCESSING_LOG}')
-    batch = next((row.get('batch_id') for row in reversed(processing)
-                  if row.get('request_id') == request_id and row.get('state') == 'failed'), None)
-    if not batch:
-        return bool(rows) or not any(row.get('request_id') == request_id and row.get('role') == 'user'
-                                     for row in history[:chat.session_start])
-    original_ids = next((row['message_ids'] for row in processing
-                         if row.get('batch_id') == batch and row.get('message_ids')), ())
-    return bool(rows) and {key for key in original_ids if key} <= rows.keys()
 
 
 def _restore_unresolved(hub, chat):
@@ -215,7 +201,7 @@ def reconcile_reply_later(chat):
 
 def timeline_attachments(hub, attachments):
     return [info for item in attachments or [] if isinstance(item, dict)
-            if (info := hub.attachment_info(item.get('id')))]
+            if (info := hub.media.attachment_info(item.get('id')))]
 
 
 def project_timeline_quotes(chat, events):
@@ -288,10 +274,10 @@ def restore_chat_timeline(hub, chat):
         if message['role'] == 'interaction_activity':
             hub.push('interaction_activity', message['content'], time=message['time'], history=True)
             continue
-        media = message.get('media') or (hub.media_for_request(message.get('request_id'))
+        media = message.get('media') or (hub.media.media_for_request(message.get('request_id'))
                                          if message['role'] == 'user' else None)
         if message['role'] == 'assistant' and isinstance(media, dict):
-            media = hub.register_voice_media(media)
+            media = hub.media.register_voice_media(media)
         attachments = timeline_attachments(hub, message.get('attachments'))
         state = states.get(message['message_id']) or {}
 
@@ -316,3 +302,133 @@ def restore_chat_timeline(hub, chat):
         hub.push('message_read', '', message_id=read_message_id)
     _restore_unresolved(hub, chat)
     reconcile_reply_later(chat)
+
+
+def message_action(hub, action, message_id=None, *, message_ids=None, content=None, favorite=None, card=None):
+    card_actions = {
+        'create_transfer': 'transfer', 'create_gift': 'gift',
+        'card_receive': 'receive', 'card_accept': 'accept',
+        'card_decline': 'decline',
+    }
+    if action in card_actions:
+        from veil.life.virtual_cards import VirtualCardError, client_action_id
+        if hub.chat is None:
+            return '当前聊天不可用。'
+        with hub.cond:
+            if hub.stopping or hub.stopped:
+                return 'Agent 服务已退出。'
+            if hub.busy or hub.submission_pending or hub.autonomy_busy:
+                return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(getattr(hub, 'chat', None), 'cfg', None))
+            hub.busy = True
+        try:
+            if action in ('create_transfer', 'create_gift'):
+                if not isinstance(card, dict):
+                    raise UserError('卡片内容无效。')
+                client_id = client_action_id(card.get('client_id'))
+                fields = {key: card.get(key) for key in ('amount', 'note', 'icon', 'content') if key in card}
+                row, created = hub.chat.create_virtual_card(
+                    'user', card_actions[action], fields, client_action_id=client_id)
+                if created:
+                    hub.push('user', row['content'], message_id=row['message_id'],
+                              virtual_card=row['virtual_card'])
+                return '虚拟卡片已发送。'
+            if not isinstance(message_id, str) or not MESSAGE_ID.fullmatch(message_id):
+                return '无效的消息操作。'
+            updated, event, content = hub.chat.act_on_virtual_card('user', message_id, card_actions[action])
+            hub.push('message_updated', content, message_id=message_id, virtual_card=updated)
+            hub.push(event['role'], event['content'], message_id=event['message_id'],
+                      virtual_card_event=event['virtual_card_event'])
+            return '虚拟卡片状态已更新。'
+        except VirtualCardError as exc:
+            return exc.zh
+        except UserError as exc:
+            return str(exc)
+        except OSError:
+            return '虚拟卡片未能安全保存，请保留数据后重试。'
+        finally:
+            with hub.cond:
+                hub.busy = False
+                hub.cond.notify_all()
+    allowed = ('delete', 'recall', 'regenerate', 'edit', 'favorite')
+    if action not in allowed or hub.chat is None:
+        return '无效的消息操作。'
+    ids = message_ids if action == 'delete' and message_ids is not None else [message_id]
+    if (not isinstance(ids, list) or not ids or len(ids) > 100
+            or any(not isinstance(item, str) or not MESSAGE_ID.fullmatch(item) for item in ids)):
+        return '无效的消息操作。'
+    with hub.cond:
+        if hub.stopping or hub.stopped:
+            return 'Agent 服务已退出。'
+        if hub.busy or hub.submission_pending or hub.autonomy_busy:
+            return identity_text('{character_name} 正在处理消息，请稍后再试。', getattr(getattr(hub, 'chat', None), 'cfg', None))
+        hub.busy = True
+    queued = False
+    try:
+        if action == 'regenerate':
+            user, removed = hub.chat.prepare_regeneration(message_id)
+            with hub.cond:
+                hub.inbox.put(ChatAction('regenerate', {'user': user, 'remove_ids': removed}))
+                queued = True
+            return '已开始重新生成。'
+        if action == 'delete':
+            rows = hub.chat.delete_messages(ids)
+            publish_removed = getattr(hub.chat, 'message_removed', None)
+            if callable(publish_removed):
+                publish_removed(rows)
+            else:
+                for row in rows:
+                    hub.push('message_removed', '', message_id=row['message_id'])
+                    try:
+                        hub._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
+                    except (OSError, UserError):
+                        pass
+            return '已删除所选消息。' if len(rows) > 1 else '消息已删除。'
+        if action == 'edit':
+            row = hub.chat.edit_message(message_id, content)
+            hub.push('message_updated', row['content'], message_id=message_id, edited=True, favorite=row.get('favorite', False))
+            return '消息已更新。'
+        if action == 'favorite':
+            row = hub.chat.favorite_message(message_id, favorite)
+            hub.push('message_updated', '', message_id=message_id, favorite=row['favorite'])
+            return '已收藏消息。' if favorite else '已取消收藏。'
+        row = hub.chat.recall_message(message_id)
+        publish_recalled = getattr(hub.chat, 'message_recalled', None)
+        if callable(publish_recalled):
+            publish_recalled(row)
+        else:
+            hub.push('message_recalled', '[Message recalled]', message_id=message_id)
+            try:
+                hub._remove_unreferenced_media([row.get('media'), *(row.get('attachments') or [])])
+            except (OSError, UserError):
+                pass
+        return '消息已撤回。'
+    except UserError as exc:
+        return str(exc)
+    except OSError:
+        return '消息记录未能安全更新，请保留数据后重试。'
+    finally:
+        if not queued:
+            with hub.cond:
+                hub.busy = False
+                hub.cond.notify_all()
+
+def message_memory(hub, message_id):
+    if hub.chat is None or not isinstance(message_id, str):
+        raise UserError('无效的消息。')
+    _, row = hub.chat.message_record(message_id)
+    if row.get('role') != 'assistant':
+        raise UserError(identity_text('只有 {character_name} 的回复有记忆引用。', getattr(getattr(hub, 'chat', None), 'cfg', None)))
+    refs = row.get('memory_refs', [])
+    if not isinstance(refs, list):
+        refs = []
+    items = list(dict.fromkeys(ref for ref in refs
+                              if isinstance(ref, str) and MESSAGE_ID.fullmatch(ref)))[:24]
+
+    kinds = row.get('memory_ref_kinds') or {}
+    return items, {key: MEMORY_KIND_LABELS[kinds[key]] for key in items
+                   if isinstance(kinds, dict) and isinstance(kinds.get(key), str) and kinds[key] in MEMORY_KIND_LABELS}
+
+
+MEMORY_KIND_LABELS = {'search': '搜索命中', 'feel': '情绪相关', 'context': '借上文命中',
+                      'opening': '开场', 'rotation': '轮换选出', 'random': '随机想起',
+                      'association': '自然浮现', 'relevant': '相关记忆', 'followup': '追问延续'}

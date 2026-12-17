@@ -25,3 +25,4 @@ e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:876 The rewrite could 
 b717589fc2e2 feedback:runtime veil/chat/tool_turn.py:545 {user_name} pressed Request Reply. This one request must produce actual message 
 821c779790f1 feedback:runtime veil/chat/tool_turn.py:972  The reply text you wrote alongside the tool call was not sent to {user_name}. I
 f008b66a78f7 feedback:runtime veil/core/veil_agent.py:1104 Internal recall candidates for your recall_message tool only. Never show these I
+bdc7207a9ba9 feedback:runtime veil/tools/user_notices.py:357 Continue only the original owner task below; stop if it is complete. Command ou

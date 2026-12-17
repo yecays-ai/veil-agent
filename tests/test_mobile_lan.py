@@ -171,7 +171,6 @@ class MobileLanTest(TestCase):
                 'endpoint': 'https://example.test/fixture'}})[0], 400)
             self.assertEqual(self.request(port, endpoint, {'subscription': subscription})[0], 200)
             with patch.object(phone_push, '_send_web', return_value=201) as send:
-                self.assertEqual(self.request(port, endpoint, {'test': True})[0], 200)
                 cfg = SimpleNamespace(id='fixture', name='Companion', root=folder)
                 store = SimpleNamespace(root=Path(folder))
                 hub = Hub('Companion', ActivityState(store.root / 'fixture/activity.json'))
@@ -185,12 +184,12 @@ class MobileLanTest(TestCase):
                     phone_push.notify(cfg, 'approval', store=store, approval='a' * 12)
                     phone_push.notify(cfg, 'danmaku', store=store)
                 self.assertEqual([c.args[1] for c in send.call_args_list],
-                                 ['test', 'chat', 'chat', 'approval', 'danmaku'])
-                self.assertEqual(send.call_args_list[3].args[3], 'a' * 12)
+                                 ['chat', 'chat', 'approval', 'danmaku'])
+                self.assertEqual(send.call_args_list[2].args[3], 'a' * 12)
                 self.assertEqual([e['kind'] for e in hub.events], ['assistant', 'assistant'])
                 self.assertFalse(calls)
             self.assertEqual(self.request(port, endpoint, {'subscription': None})[0], 200)
-            self.assertEqual(self.request(port, endpoint, {'test': True})[0], 409)
+            self.assertEqual(self.request(port, endpoint, {'test': True})[0], 400)
 
     def test_mobile_page_reuses_desktop_and_limits_access(self):
         with TemporaryDirectory() as folder, self.phone(folder) as (port, calls):

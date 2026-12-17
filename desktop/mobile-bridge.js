@@ -29,14 +29,29 @@ if (!window.veilDesktop) {
   const themePills = document.querySelector('.topbar .theme-pills');
   document.querySelector('[data-phone-theme-pills]').replaceWith(themePills.cloneNode(true));
   const token = new URLSearchParams(location.search).get('t') || '';
+  function phoneView() {
+    if (document.visibilityState !== 'visible' || document.body.dataset.currentPage !== 'chat') return ':other';
+    if (Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).some(node => {
+      if (!node.getClientRects().length) return false;
+      const style = getComputedStyle(node);
+      return style.visibility === 'visible' && style.opacity !== '0';
+    })) return ':other';
+    const log = document.getElementById('log').getBoundingClientRect();
+    const seen = Array.from(document.querySelectorAll('[data-push-event]')).slice(-32).filter(node => {
+      const rect = node.getBoundingClientRect();
+      const toast = node.classList.contains('toast');
+      return rect.height && rect.bottom > (toast ? 0 : log.top) && rect.top < (toast ? innerHeight : log.bottom);
+    });
+    return ':chat:' + seen.map(node => node.dataset.pushEvent).join(',');
+  }
   const request = async (path, body, timeoutMs = 30000) => {
     const controller = new AbortController();
     if (path === '/api/brain/consolidation/run' || path === '/api/brain/health/scan') timeoutMs = 120000;
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Math.min(120000, timeoutMs)));
     try {
       const binding = window.veilMobile.pushBinding;
-      const view = binding && path.startsWith('/api/events?')
-        ? {'X-Veil-Phone-View': binding + (document.visibilityState === 'visible' && document.body.dataset.currentPage === 'chat' ? ':chat' : ':other')}
+      const view = binding && path.startsWith('/api/events?') && serverStartedAt > 0
+        ? {'X-Veil-Phone-View': binding + ':' + serverStartedAt + phoneView()}
         : {};
       const response = await fetch(path, {
         method: body ? 'POST' : 'GET',
@@ -176,7 +191,7 @@ if (!window.veilDesktop) {
     onOpenLifeRecord: listen, onOpenInstruction: listen, onOpenApprovals: listen,
     onThemeChanged: listen, onAvatarChanged: listen, onCustomCssChanged: listen,
     focusView: no, detachView: no, mergeView: no, collapse: no, expand: no,
-    chooseFolder: no, chooseBackground, saveBackground,
+    chooseBackground, saveBackground,
     clearBackground: async () => (await request('/api/mobile/background', { clear: true })).ok,
     getBackground: async () => (await request('/api/mobile/background')).data.dataUrl || null,
     // Mobile custom CSS uses the shared browser storage, not a desktop file.

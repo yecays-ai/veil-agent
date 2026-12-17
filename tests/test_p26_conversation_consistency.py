@@ -155,7 +155,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_composing_without_queued_message_waits_before_dispatch_or_delivery(self):
         for phase in ('preparing', 'generating'):
-            for state in ('composing', 'typing', 'transcribing'):
+            for state in ('composing', 'transcribing'):
                 with self.subTest(phase=phase, state=state):
                     prompts, seen_while_active = [], []
                     finished = Event()
@@ -163,9 +163,7 @@ class ConversationConsistencyTests(unittest.TestCase):
 
                     def signal(value):
                         active[0] = value
-                        if state == 'typing':
-                            hub.set_typing(value)
-                        elif state == 'composing':
+                        if state == 'composing':
                             hub.set_composing(value)
                         else:
                             with hub.cond:

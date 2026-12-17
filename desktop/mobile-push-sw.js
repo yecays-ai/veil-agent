@@ -2,7 +2,9 @@ self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 
 self.addEventListener('push', event => {
-  const data = event.data.json();
+  let data;
+  try { data = event.data?.json(); } catch { data = null; }
+  if (!data || typeof data.title !== 'string') data = { title: '新通知' };
   event.waitUntil(self.registration.showNotification(data.title, {
     body: data.body,
     data: { approval: data.kind === 'approval', approvalId: data.approval },

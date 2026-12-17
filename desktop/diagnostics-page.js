@@ -1,15 +1,10 @@
-/* Ticket 432: developer diagnostics page with explicit maintenance handoff.
+/* developer diagnostics page with explicit maintenance handoff.
    Loaded after chat.js, so api()/notify()/setPage()/openSnapshot() are available. */
 (function () {
   var overview = null, links = [], loading = false;
   function $(id) { return document.getElementById(id); }
 
-  function node(tag, className, text) {
-    var element = document.createElement(tag);
-    if (className) element.className = className;
-    if (text !== undefined && text !== null) element.textContent = String(text);
-    return element;
-  }
+  const node = veilElement;
 
   function clear(host) { while (host && host.firstChild) host.removeChild(host.firstChild); }
 
@@ -529,6 +524,8 @@
             notify('这个版本还不支持打开外部维护页。', 'error');
           }
         }, false);
+      } else if (item.state === 'command' || item.state === 'not_ready') {
+        host.appendChild(node('p', 'muted', item.name + ' · ' + item.hint));
       } else if (item.state === 'page' && item.page !== 'workspace-budget' && item.page !== 'brain-health') {
         addShortcut(item.name, item.hint || '', function () { window.veilWorkspace.go(item.page); }, false);
       }

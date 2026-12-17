@@ -161,7 +161,7 @@ max_result_bytes = 4096
                 'type': 'object', 'properties': {'path': {'type': 'string'}, 'content': {'type': 'string'}}})],
             capability_event=None,
             preview_summary=lambda name, args: args['path'],
-            invoke=lambda name, args, approval: ('Append completed.', '成功', args['path']))
+            invoke=lambda name, args, approval, *, should_stop: ('Append completed.', '成功', args['path']))
         calls = [SimpleNamespace(id='call-one', function=SimpleNamespace(
             name='write_file', arguments=json.dumps({'operation': 'append', 'path': 'lab/part-one.md', 'content': 'Fictional first section.'}))),]
         class FakeMessage:
@@ -226,7 +226,7 @@ max_result_bytes = 4096
                 'type': 'object', 'properties': {'bucket_id': {'type': 'string'}, 'content': {'type': 'string'}}})],
             capability_event=None,
             preview_summary=lambda name, args: 'Fictional old title',
-            invoke=lambda name, args, approval: ('Memory changed.', '成功', 'Fictional new title（旧版本已留档）'))
+            invoke=lambda name, args, approval, *, should_stop: ('Memory changed.', '成功', 'Fictional new title（旧版本已留档）'))
         calls = [SimpleNamespace(id='trace-one', function=SimpleNamespace(
             name='trace', arguments=json.dumps({'bucket_id': 'memory-001', 'content': 'Corrected fictional memory.'}))),]
 

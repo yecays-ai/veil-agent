@@ -84,6 +84,10 @@ class HostJobs:
             LOG.warning('Could not read persisted host job %s; not replayed', job, exc_info=True)
             return None
 
+    def active_count(self):
+        with self.lock:
+            return sum(job.status != 'detached' for job in self.active.values())
+
     def active_context(self):
         with self.lock:
             ids = ', '.join(self.active)

@@ -39,12 +39,7 @@
     return formatted == null ? '—' : `¥${formatted}`;
   };
 
-  function create(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  }
+  const create = veilElement;
 
   function meterRatio(spent, limit) {
     const s = Number(spent);

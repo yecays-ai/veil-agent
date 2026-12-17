@@ -41,7 +41,7 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_update_archives_old_body_and_restore_brings_it_back(self):
+    def test_update_archives_old_body(self):
         connection = self.connect()
         try:
             created = brain_writer.create_memory(connection, {'body': 'before', 'title': 'T'},
@@ -51,30 +51,6 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(result['status'], 'saved')
             version = connection.execute('SELECT seq,old_content FROM versions').fetchone()
             self.assertEqual(version[1], 'before')
-            restored = brain_writer.restore_version(connection, created['memory_id'], version[0],
-                                                    embedder=lambda _: vector())
-            self.assertEqual(restored['status'], 'saved')
-            self.assertEqual(connection.execute('SELECT body FROM memories').fetchone()[0], 'before')
-        finally:
-            connection.close()
-
-    def test_restore_version_parses_frontmatter_from_legacy_version(self):
-        connection = self.connect()
-        try:
-            created = brain_writer.create_memory(connection, {'body': 'after', 'title': 'New Title'},
-                                                 embedder=lambda _: vector())
-            memory_id = created['memory_id']
-            legacy_raw = '---\ntitle: Old Title\ncreated: 2026-01-01\n---\nlegacy body text\n'
-            connection.execute(
-                "INSERT INTO versions(memory_id, seq, old_content, time, operation_reason) VALUES(?, 99, ?, '2026-01-01', 'legacy')",
-                (memory_id, legacy_raw),
-            )
-            connection.commit()
-            restored = brain_writer.restore_version(connection, memory_id, 99, embedder=lambda _: vector())
-            self.assertEqual(restored['status'], 'saved')
-            row = connection.execute('SELECT title, body FROM memories WHERE id=?', (memory_id,)).fetchone()
-            self.assertEqual(row[0], 'Old Title')
-            self.assertEqual(row[1], 'legacy body text')
         finally:
             connection.close()
 

@@ -171,9 +171,7 @@ async function toggleChat() {
   if (connecting) return; connecting = true;
   try {
     let root = agentRoot();
-    const adjacent = app.isPackaged
-      ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
-      : path.resolve(__dirname, '..', 'veil-agent');
+    const adjacent = adjacentAgentRoot();
     if (!root && await validRoot(adjacent)) { root = adjacent; settings.root = root; await save().catch(() => {}); }
     if (!root) root = await selectRoot(); if (!root) return;
     agentEndpoint = await connect(root); if (quitting) return;
@@ -435,13 +433,15 @@ ipcMain.on('screen-pop:finished', event => {
       found.record.finished.has(found.item.index)) return;
   recordScreenPopFinished(found.record, found.item);
 });
+function adjacentAgentRoot() {
+  return app.isPackaged
+    ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
+    : path.resolve(__dirname, '..', 'veil-agent');
+}
 async function discoverRunningAgentForScreenPop(replace = false) {
   const previous = agentEndpoint;
   if (quitting || (previous && !replace)) return false;
-  const adjacent = app.isPackaged
-    ? path.resolve(path.dirname(process.execPath), '..', '..', '..', 'veil-agent')
-    : path.resolve(__dirname, '..', 'veil-agent');
-  const root = agentRoot() || adjacent;
+  const root = agentRoot() || adjacentAgentRoot();
   if (!await validRoot(root)) return false;
   const endpoint = await readEndpoint(root, { requireReady: false });
   if (!endpoint || quitting || previous !== agentEndpoint || endpoint.url === previous?.url) return false;
@@ -454,7 +454,11 @@ async function pollScreenPop() {
   if (screenPopPolling || quitting) return;
   screenPopPolling = true;
   try {
-    if (!agentEndpoint) await discoverRunningAgentForScreenPop();
+    if (!agentEndpoint) {
+      if (Date.now() - lastEndpointRetry < 3000) return;
+      lastEndpointRetry = Date.now();
+      await discoverRunningAgentForScreenPop();
+    }
     if (!agentEndpoint) return;
     const result = await endpointRequest('/api/screen-pop/next');
     for (const command of Array.isArray(result.commands) ? result.commands : []) {
@@ -493,130 +497,114 @@ const fromChatPage = event => fromChat(event) || detachedViewFromEvent(event) !=
 // Memory page actions the renderer may post (ticket 363 added versions, archive, lock and seen).
 const MEMORY_POSTS = ['/api/memory/edit', '/api/memory/delete', '/api/memory/versions', '/api/memory/restore-version',
   '/api/memory/archive', '/api/memory/unarchive', '/api/memory/lock', '/api/memory/seen',
-  '/api/memory/event/split', '/api/memory/event/move', '/api/experience-memory',
-  '/api/work-checkpoint'];
-const DIAGNOSTICS_POSTS = ['/api/diagnostics/handoff', '/api/diagnostics/verify-tool', '/api/diagnostics/memory-review'];
-function allowedChatRequest(pathname, method) {
-  if (method === 'GET') {
-    let url;
-    try { url = new URL(pathname, 'http://127.0.0.1'); } catch { return false; }
-    const keys = [...url.searchParams.keys()];
-    if (url.pathname === '/api/events') return keys.length === 1 && keys[0] === 'after' && /^\d+$/.test(url.searchParams.get('after'));
-    if (url.pathname === '/api/life' || url.pathname === '/api/stickers' || url.pathname === '/api/windows-apps' || url.pathname === '/api/peter-page' || url.pathname === '/api/pending-approvals') return keys.length === 0;
-    if (url.pathname === '/api/chat/together') return keys.length === 0;
-    if (url.pathname === '/api/chat/search') {
-      return keys.every(key => ['q', 'id', 'offset', 'day'].includes(key));
-    }
-    if (url.pathname === '/api/memory/events') return keys.length === 0;
-    if (url.pathname === '/api/memory/event') {
-      return keys.length === 1 && keys[0] === 'id' && /^[A-Za-z0-9_-]{1,80}$/.test(url.searchParams.get('id') || '');
-    }
-    if (url.pathname === '/api/config/overview' || url.pathname === '/api/budget/summary' || url.pathname === '/api/brain/overview' || url.pathname === '/api/peter-page/versions') return keys.length === 0;
-    if (url.pathname === '/api/brain/consolidation') {
-      return keys.every(key => ['limit', 'experience_page', 'experience_limit'].includes(key))
-        && (url.searchParams.get('limit') === null || /^\d{1,2}$/.test(url.searchParams.get('limit') || ''))
-        && (url.searchParams.get('experience_page') === null || /^\d{1,4}$/.test(url.searchParams.get('experience_page') || ''))
-        && (url.searchParams.get('experience_limit') === null || /^\d{1,3}$/.test(url.searchParams.get('experience_limit') || ''));
-    }
-    if (url.pathname === '/api/memory/library') {
-      const allowedKeys = new Set(['q', 'status', 'kind', 'source', 'sort', 'limit', 'offset']);
-      return keys.every(key => allowedKeys.has(key)) &&
-        (url.searchParams.get('q') === null || (url.searchParams.get('q') || '').length <= 200) &&
-        (url.searchParams.get('limit') === null || /^\d{1,3}$/.test(url.searchParams.get('limit') || '')) &&
-        (url.searchParams.get('offset') === null || /^\d{1,6}$/.test(url.searchParams.get('offset') || ''));
-    }
-    if (url.pathname === '/api/brain/growth') {
-      return keys.every(key => ['range', 'from_date', 'to_date'].includes(key));
-    }
-    if (url.pathname === '/api/brain/day-changes') {
-      return keys.every(key => key === 'date');
-    }
-    if (url.pathname === '/api/brain/growth-report') {
-      return keys.every(key => ['from_date', 'to_date', 'include_content', 'include_health', 'format'].includes(key));
-    }
-    if (url.pathname === '/api/brain/recall-turns') {
-      return keys.every(key => ['page', 'limit', 'date', 'purpose', 'model', 'status'].includes(key));
-    }
-    if (url.pathname === '/api/brain/recall-report') {
-      return keys.every(key => key === 'request_id');
-    }
-    if (url.pathname === '/api/brain/health') {
-      return keys.every(key => ['from', 'to'].includes(key)) &&
-        keys.every(key => {
-          const val = url.searchParams.get(key) || '';
-          return val === '' || /^\d{4}-\d{2}-\d{2}$/.test(val);
-        });
-    }
-    if (url.pathname === '/api/brain/health/export') {
-      return keys.every(key => key === 'format') &&
-        (url.searchParams.get('format') === null || ['markdown', 'json'].includes(url.searchParams.get('format')));
-    }
-    if (url.pathname === '/api/instructions') return keys.length === 0;
-    if (url.pathname === '/api/request-snapshots')
-      return keys.length <= 1 && keys.every(key => key === 'limit') &&
-        (url.searchParams.get('limit') === null || /^\d{1,2}$/.test(url.searchParams.get('limit')));
-    if (url.pathname === '/api/request-snapshot') {
-      if (keys.length !== 1) return false;
-      const id = url.searchParams.get('id'), messageId = url.searchParams.get('message_id');
-      if (keys[0] === 'id') return /^[A-Za-z0-9_-]{1,80}$/.test(id || '');
-      if (keys[0] === 'message_id') return /^[A-Za-z0-9_-]{1,80}$/.test(messageId || '');
-      return false;
-    }
-    if (['/api/diagnostics/overview', '/api/diagnostics/links', '/api/diagnostics/memory-review'].includes(url.pathname))
-      return keys.length === 0;
-    if (url.pathname === '/api/diagnostics/issues') {
-      const module = url.searchParams.get('module');
-      return keys.every(key => ['hours', 'module', 'limit'].includes(key)) &&
-        (url.searchParams.get('hours') === null || /^\d{1,3}$/.test(url.searchParams.get('hours') || '')) &&
-        (module === null || /^[a-z_]{1,24}$/.test(module)) &&
-        (url.searchParams.get('limit') === null || /^\d{1,3}$/.test(url.searchParams.get('limit') || ''));
-    }
-    if (url.pathname === '/api/diagnostics/trace') {
-      const id = url.searchParams.get('request_id') || url.searchParams.get('run_id') || url.searchParams.get('call_id');
-      return keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0]) &&
-        /^[A-Za-z0-9_:.+-]{1,120}$/.test(id || '');
-    }
-    if (url.pathname === '/api/diagnostics/report') {
-      const scope = url.searchParams.get('scope');
-      const id = url.searchParams.get('id');
-      return keys.every(key => ['scope', 'id', 'hours'].includes(key)) &&
-        (scope === 'overview' ? id === null : scope === 'issue' && /^[A-Za-z0-9_.-]{1,120}$/.test(id || '')) &&
-        (url.searchParams.get('hours') === null || /^\d{1,3}$/.test(url.searchParams.get('hours') || ''));
-    }
-    if (url.pathname === '/api/mcp') return keys.length === 0 ||
-      (keys.length === 1 && keys[0] === 'retry' && url.searchParams.get('retry') === '1');
-    if (url.pathname === '/api/memory/read') {
-      const id = url.searchParams.get('id'), offset = url.searchParams.get('offset'), version = url.searchParams.get('version');
-      return keys.includes('id') && keys.length === new Set(keys).size && keys.every(key => ['id', 'offset', 'version'].includes(key)) &&
-        /^[A-Za-z0-9_-]{1,100}$/.test(id || '') && (offset === null || /^\d{1,8}$/.test(offset)) &&
-        (version === null || /^[a-f0-9]{64}$/.test(version));
-    }
-    return false;
+  '/api/memory/event/split', '/api/memory/event/move', '/api/work-checkpoint'];
+const BRAIN_VIEWS = ['brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events'];
+const CONFIG_VIEWS = ['workspace-budget', 'diagnostics', 'instructions'];
+const noQuery = (_params, keys) => keys.length === 0;
+const onlyKeys = (...allowed) => (_params, keys) => keys.every(key => allowed.includes(key));
+const optional = (params, key, pattern) => !params.has(key) || pattern.test(params.get(key));
+const itemId = /^[A-Za-z0-9_-]{1,80}$/;
+const SNAPSHOT_VIEWS = ['context', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
+const EVENT_VIEWS = ['activity', 'context', 'mcp', 'memory', 'life', 'more', 'peter', ...BRAIN_VIEWS, ...CONFIG_VIEWS];
+const SETTINGS_VIEWS = ['more', ...CONFIG_VIEWS];
+const MAIN_ONLY = [];
+// Each path declares its query contract and where detached renderers may reach it.
+const CHAT_GET = new Map([
+  ['/api/events', [(p, keys) => {
+    const order = keys.join(',');
+    return /^[0-9]+$/.test(p.get('after')) && (order === 'after' ||
+      (order === 'after,compact' && p.get('compact') === '1') ||
+      (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
+  }, EVENT_VIEWS]],
+  ['/api/life', [noQuery, ['life']]],
+  ['/api/stickers', [noQuery, MAIN_ONLY]],
+  ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
+  ['/api/peter-page', [noQuery, ['peter', ...BRAIN_VIEWS]]],
+  ['/api/peter-page/versions', [noQuery, ['peter', ...BRAIN_VIEWS]]],
+  ['/api/pending-approvals', [noQuery, ['activity', ...CONFIG_VIEWS]]],
+  ['/api/chat/together', [noQuery, MAIN_ONLY]],
+  ['/api/chat/search', [onlyKeys('q', 'id', 'offset', 'day'), MAIN_ONLY]],
+  ['/api/memory/events', [noQuery, ['memory', ...BRAIN_VIEWS]]],
+  ['/api/memory/event', [(p, keys) => keys.length === 1 && keys[0] === 'id' && itemId.test(p.get('id') || ''), ['memory', ...BRAIN_VIEWS]]],
+  ['/api/config/overview', [noQuery, SETTINGS_VIEWS]],
+  ['/api/budget/summary', [noQuery, SETTINGS_VIEWS]],
+  ['/api/brain/overview', [noQuery, ['memory', ...BRAIN_VIEWS]]],
+  ['/api/brain/consolidation', [(p, keys) => onlyKeys('limit', 'experience_page', 'experience_limit')(p, keys)
+    && optional(p, 'limit', /^[0-9]{1,2}$/) && optional(p, 'experience_page', /^[0-9]{1,4}$/)
+    && optional(p, 'experience_limit', /^[0-9]{1,3}$/), BRAIN_VIEWS]],
+  ['/api/memory/library', [(p, keys) => onlyKeys('q', 'status', 'kind', 'source', 'sort', 'limit', 'offset')(p, keys)
+    && (p.get('q') || '').length <= 200 && optional(p, 'limit', /^[0-9]{1,3}$/) && optional(p, 'offset', /^[0-9]{1,6}$/), ['memory', ...BRAIN_VIEWS]]],
+  ['/api/brain/growth', [onlyKeys('range', 'from_date', 'to_date'), BRAIN_VIEWS]],
+  ['/api/brain/day-changes', [onlyKeys('date'), BRAIN_VIEWS]],
+  ['/api/brain/growth-report', [onlyKeys('from_date', 'to_date', 'include_content', 'include_health', 'format'), BRAIN_VIEWS]],
+  ['/api/brain/recall-turns', [onlyKeys('page', 'limit', 'date', 'purpose', 'model', 'status'), BRAIN_VIEWS]],
+  ['/api/brain/recall-report', [onlyKeys('request_id'), BRAIN_VIEWS]],
+  ['/api/brain/health', [(p, keys) => onlyKeys('from', 'to')(p, keys)
+    && keys.every(key => /^([0-9]{4}-[0-9]{2}-[0-9]{2})?$/.test(p.get(key) || '')), BRAIN_VIEWS]],
+  ['/api/brain/health/export', [(p, keys) => onlyKeys('format')(p, keys)
+    && (!p.has('format') || ['markdown', 'json'].includes(p.get('format'))), BRAIN_VIEWS]],
+  ['/api/instructions', [noQuery, CONFIG_VIEWS]],
+  ['/api/request-snapshots', [(p, keys) => keys.length <= 1 && onlyKeys('limit')(p, keys)
+    && optional(p, 'limit', /^[0-9]{1,2}$/), SNAPSHOT_VIEWS]],
+  ['/api/request-snapshot', [(p, keys) => keys.length === 1 && ['id', 'message_id'].includes(keys[0])
+    && itemId.test(p.get(keys[0]) || ''), SNAPSHOT_VIEWS]],
+  ['/api/diagnostics/overview', [noQuery, [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
+  ['/api/diagnostics/links', [noQuery, [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
+  ['/api/diagnostics/memory-review', [noQuery, ['diagnostics']]],
+  ['/api/diagnostics/issues', [(p, keys) => onlyKeys('hours', 'module', 'limit')(p, keys)
+    && optional(p, 'hours', /^[0-9]{1,3}$/) && optional(p, 'module', /^[a-z_]{1,24}$/)
+    && optional(p, 'limit', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
+  ['/api/diagnostics/trace', [(p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
+    && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
+  ['/api/diagnostics/report', [(p, keys) => onlyKeys('scope', 'id', 'hours')(p, keys)
+    && (p.get('scope') === 'overview' ? !p.has('id') : p.get('scope') === 'issue' && /^[A-Za-z0-9_.-]{1,120}$/.test(p.get('id') || ''))
+    && optional(p, 'hours', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
+  ['/api/mcp', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && keys[0] === 'retry' && p.get('retry') === '1'),
+    p => p.has('retry') ? ['mcp'] : ['mcp', ...CONFIG_VIEWS]]],
+  ['/api/memory/read', [(p, keys) => keys.includes('id') && keys.length === new Set(keys).size
+    && onlyKeys('id', 'offset', 'version')(p, keys) && /^[A-Za-z0-9_-]{1,100}$/.test(p.get('id') || '')
+    && optional(p, 'offset', /^[0-9]{1,8}$/) && optional(p, 'version', /^[a-f0-9]{64}$/), ['memory', ...BRAIN_VIEWS]]],
+]);
+const posts = (paths, views) => paths.map(path => [path, views]);
+const CHAT_POST = new Map([
+  ...posts(['/api/send', '/api/media', '/api/voice', '/api/voice/retry', '/api/approve', '/api/message/action',
+    '/api/chat/translate', '/api/chat/together', '/api/stop', '/api/composing', '/api/request-reply',
+    '/api/stickers', '/api/stickers/upload', '/api/voice-style'], MAIN_ONLY),
+  ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
+  ...posts(MEMORY_POSTS, ['memory', ...BRAIN_VIEWS]),
+  ...posts(['/api/diagnostics/handoff', '/api/diagnostics/verify-tool', '/api/diagnostics/memory-review'], ['diagnostics']),
+  ...posts(['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category',
+    '/api/windows-apps'], SETTINGS_VIEWS),
+  ...posts(['/api/exit'], ['more']),
+  ...posts(['/api/experience-memory'], ['memory', ...BRAIN_VIEWS, ...SETTINGS_VIEWS]),
+  ...posts(['/api/pending-approvals'], ['activity', ...CONFIG_VIEWS]),
+  ...posts(['/api/instructions'], CONFIG_VIEWS),
+  ...posts(['/api/mcp'], ['mcp', ...CONFIG_VIEWS]),
+  ...posts(['/api/life'], ['life']),
+  ...posts(['/api/peter-page'], ['peter', ...BRAIN_VIEWS]),
+  ...posts(['/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle', '/api/brain/consolidation/run'], BRAIN_VIEWS),
+  ...posts(['/api/brain/consolidation/settings'], [...BRAIN_VIEWS, ...SETTINGS_VIEWS]),
+]);
+function allowedChatRequest(pathname, method, detachedView) {
+  const allChat = !detachedView || detachedView === 'chat';
+  if (method === 'POST') {
+    const authorized = CHAT_POST.get(pathname);
+    return Boolean(authorized && (allChat || authorized.includes(detachedView)));
   }
-  return method === 'POST' && ['/api/send', '/api/media', '/api/voice', '/api/voice/retry',
-    '/api/approve', '/api/activity', '/api/glance', '/api/quiet-hours', '/api/exit',
-    '/api/message/action', '/api/chat/translate', '/api/chat/together', ...MEMORY_POSTS, ...DIAGNOSTICS_POSTS, '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/stop',
-    '/api/typing', '/api/composing', '/api/request-reply', '/api/mcp', '/api/windows-apps', '/api/life', '/api/stickers', '/api/stickers/upload',
-    '/api/brain/health/scan', '/api/brain/health/settings', '/api/brain/layer-toggle',
-    '/api/brain/consolidation/settings', '/api/brain/consolidation/run',
-    '/api/voice-style', '/api/peter-page', '/api/pending-approvals', '/api/instructions'].includes(pathname);
+  if (method !== 'GET') return false;
+  let url;
+  try { url = new URL(pathname, 'http://127.0.0.1'); } catch { return false; }
+  const route = CHAT_GET.get(url.pathname);
+  if (!route || !route[0](url.searchParams, [...url.searchParams.keys()])) return false;
+  if (allChat) return true;
+  // A detached page uses canonical same-service routes; fragments or path aliases grant nothing.
+  if (pathname !== url.pathname + url.search) return false;
+  const views = typeof route[1] === 'function' ? route[1](url.searchParams) : route[1];
+  return views.includes(detachedView);
 }
 ipcMain.handle('chat:request', async (event, pathname, body, timeoutMs) => {
   const detachedView = detachedViewFromEvent(event);
-  const detachedAllowed = !detachedView || detachedView === 'chat' ||
-    (detachedView === 'activity' && ((!body && (pathname?.startsWith('/api/events?') || pathname === '/api/pending-approvals')) || (body && ['/api/activity', '/api/glance', '/api/quiet-hours', '/api/pending-approvals'].includes(pathname)))) ||
-    (detachedView === 'diagnostics' && body && DIAGNOSTICS_POSTS.includes(pathname)) ||
-    (detachedView === 'context' && !body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/request-snapshot'))) ||
-    (detachedView === 'mcp' && ((!body && pathname?.startsWith('/api/events?')) || pathname === '/api/mcp' || (!body && pathname === '/api/mcp?retry=1'))) ||
-    (detachedView === 'memory' && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/memory/') || pathname === '/api/brain/overview' || pathname?.startsWith('/api/brain/memory-'))) ||
-      (body && (MEMORY_POSTS.includes(pathname) || pathname?.startsWith('/api/brain/memory-'))))) ||
-    (detachedView === 'life' && ((!body && (pathname?.startsWith('/api/events?') || pathname === '/api/life')) || (body && pathname === '/api/life'))) ||
-    (detachedView === 'more' && ((!body && (pathname?.startsWith('/api/events?') || ['/api/config/overview', '/api/budget/summary', '/api/windows-apps'].includes(pathname))) || (body && ['/api/exit', '/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/windows-apps', '/api/brain/consolidation/settings'].includes(pathname)))) ||
-    (detachedView === 'peter' && (pathname === '/api/peter-page' || pathname === '/api/peter-page/versions' || (!body && pathname?.startsWith('/api/events?')))) ||
-    (['brain-home', 'brain-health', 'brain-recall', 'brain-cognition', 'workspace-events'].includes(detachedView) && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/brain/') || pathname?.startsWith('/api/memory/') || pathname?.startsWith('/api/diagnostics/') || pathname?.startsWith('/api/request-snapshot') || pathname?.startsWith('/api/peter-page'))) || (body && (MEMORY_POSTS.includes(pathname) || pathname === '/api/peter-page' || pathname?.startsWith('/api/brain/'))))) ||
-    (['workspace-budget', 'diagnostics', 'instructions'].includes(detachedView) && ((!body && (pathname?.startsWith('/api/events?') || pathname?.startsWith('/api/config/') || pathname === '/api/budget/summary' || pathname === '/api/windows-apps' || pathname === '/api/mcp' || pathname === '/api/pending-approvals' || pathname?.startsWith('/api/diagnostics/') || pathname === '/api/instructions' || pathname?.startsWith('/api/request-snapshot'))) || (body && ['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category', '/api/experience-memory', '/api/windows-apps', '/api/mcp', '/api/pending-approvals', '/api/instructions', '/api/brain/consolidation/settings'].includes(pathname))));
-  const reviewWindow = pathname !== '/api/diagnostics/memory-review' || !detachedView || ['chat', 'diagnostics'].includes(detachedView);
-  if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET') || !detachedAllowed || !reviewWindow)
+  if (!fromChatPage(event) || typeof pathname !== 'string' || !allowedChatRequest(pathname, body ? 'POST' : 'GET', detachedView))
     return { ok: false, status: 403, data: { error: '请求未允许。' } };
   if (body && (typeof body !== 'object' || Array.isArray(body)))
     return { ok: false, status: 400, data: { error: '无效请求。' } };
@@ -751,11 +739,6 @@ ipcMain.handle('chat:save-background', async (event, dataUrl) => {
     await fs.rm(temporary, { force: true }).catch(() => {});
   }
   settings.backgroundExt = '.jpg'; await save();
-});
-ipcMain.handle('chat:choose-folder', async event => {
-  if (!(fromChat(event) || detachedViewFromEvent(event) === 'more')) return null;
-  const choice = await dialog.showOpenDialog(chat, { title: ('选择 '+characterName()+' 可以改的项目文件夹'), properties: ['openDirectory'] });
-  return choice.canceled || !choice.filePaths[0] ? null : choice.filePaths[0];
 });
 ipcMain.handle('chat:get-background', async event => {
   if (!fromChatPage(event)) return null;
@@ -984,7 +967,7 @@ ipcMain.handle('view:set-pinned', (event, view, pinned) => {
   win.webContents.send('view:pinned-state', val);
   return val;
 });
-// Ticket 385: a notice about a calendar record opens it in whichever window shows the life page.
+// a notice about a calendar record opens it in whichever window shows the life page.
 ipcMain.handle('life:open-record', (event, id) => {
   if (!fromChatPage(event) || typeof id !== 'string' || !/^[\w:.-]{1,120}$/.test(id)) return false;
   const life = detachedWindows.get('life');
@@ -1028,7 +1011,6 @@ ipcMain.on('desktop:expand', event => {
   }
   settings.chatBounds = chat.getBounds(); saveSoon();
 });
-ipcMain.on('desktop:show-activity', () => { showActivity(); });
 ipcMain.on('pet:toggle', event => { if (fromPet(event)) toggleChat(); });
 ipcMain.on('pet:menu', event => { if (fromPet(event)) showMenu(); });
 ipcMain.on('pet:drag-start', event => { if (fromPet(event)) drag = { cursor: screen.getCursorScreenPoint(), bounds: pet.getBounds() }; });
@@ -1062,7 +1044,6 @@ ipcMain.on('menu:action', async (event, action, value) => {
   hideMenu();
   if (action === 'chat') toggleChat();
   else if (action === 'appearance') showAppearance();
-  else if (action === 'size' && Number.isFinite(value)) { createPet(Math.max(160, Math.min(720, Math.round(value)))); save().catch(() => {}); }
   else if (action === 'activity') showActivity();
   else if (action === 'quit-agent') {
     if (quitting) return;
@@ -1070,9 +1051,7 @@ ipcMain.on('menu:action', async (event, action, value) => {
     try {
       await flushScreenPopWindows();
       if (!agentEndpoint) {
-        const root = agentRoot() || (app.isPackaged
-          ? path.resolve(path.dirname(process.execPath), '..', '..', '..')
-          : path.resolve(__dirname, '..'));
+        const root = agentRoot() || adjacentAgentRoot();
         agentEndpoint = await readEndpoint(root);
       }
       if (agentEndpoint) await endpointRequest('/api/exit', 'POST', {});

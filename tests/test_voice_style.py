@@ -1,4 +1,6 @@
 """Ticket 355: the local "how I talk" file reaches every model the same way, and Lan can switch and edit it."""
+import json
+from http.server import ThreadingHTTPServer
 import tempfile
 import unittest
 from pathlib import Path
@@ -153,6 +155,32 @@ output_cny_per_million = "8"
         self.chat.send('again')
         row=self.chat.store.read('test/context-log.jsonl')[-1]
         self.assertEqual([row[k] for k in ('user_persona_chars','voice_style_chars','experience_chars')],[0,0,0])
+
+
+    def test_phone_save_updates_the_desktop_context_and_next_chat(self):
+        from test_mobile_lan import KEY, LOCAL_KEY, MobileLanTest, serve
+        from veil.core.budget import ActivityState
+        from veil.server.mobile_gateway import create_server
+        from veil.server.web_agent import Hub, make_handler
+
+        data = self.root / 'data'
+        self.chat.voice_style.path.write_text('Old sample\n', encoding='utf-8')
+        hub = Hub('Test', ActivityState(data / 'test' / 'resident-state.json'))
+        hub.chat = self.chat
+        request = MobileLanTest().request
+        desktop = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(hub, LOCAL_KEY))
+        with serve(desktop) as desktop_port:
+            (data / 'web_service.json').write_text(
+                json.dumps({'port': desktop_port, 'token': LOCAL_KEY}), encoding='utf-8')
+            with serve(create_server('127.0.0.1', 0, '127.0.0.0/24', data, KEY, 'test')) as phone_port:
+                status, _, body = request(phone_port, '/api/voice-style', {'text': '> hi\nhey you'})
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)['voice_style']['text'], '> hi\nhey you')
+            status, _, body = request(desktop_port, '/api/events', key=LOCAL_KEY)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['live_context']['voice_style']['text'], '> hi\nhey you')
+        self.chat.send('hello')
+        self.assertIn('> hi\nhey you', self.seen[-1][1]['content'])
 
 
 if __name__ == '__main__':

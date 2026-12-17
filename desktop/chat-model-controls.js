@@ -115,3 +115,124 @@
   });
   window.syncVeilModelParameters = () => parameters.forEach(sync => sync());
 })();
+
+function bindSelectControls(){
+  const veilSelectState=new WeakMap();
+  let veilSelectCurrent=null;
+  const menu=veilElement('div','veil-select-menu');
+  menu.id='veil-select-options';
+  menu.setAttribute('role','listbox');
+  document.body.append(menu);
+
+  function syncVeilSelect(select){
+    const state=veilSelectState.get(select);if(!state)return;
+    const option=select.selectedOptions[0];
+    state.trigger.textContent=option?.textContent||'请选择';
+    state.trigger.disabled=select.disabled;
+    if(veilSelectCurrent!==select)return;
+    menu.replaceChildren(...[...select.options].map((item,index)=>{
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='veil-select-option';
+      button.role='option';
+      button.textContent=item.textContent;
+      button.disabled=item.disabled;
+      button.setAttribute('aria-selected',String(index===select.selectedIndex));
+      button.onclick=()=>{
+        select.selectedIndex=index;
+        select.dispatchEvent(new Event('input',{bubbles:true}));
+        select.dispatchEvent(new Event('change',{bubbles:true}));
+        closeVeilSelect(true);
+      };
+      return button;
+    }));
+  }
+  function closeVeilSelect(restoreFocus=false){
+    if(!veilSelectCurrent)return;
+    const state=veilSelectState.get(veilSelectCurrent);
+    state.trigger.setAttribute('aria-expanded','false');
+    menu.classList.remove('open');
+    menu.replaceChildren();
+    if(restoreFocus)state.trigger.focus();
+    veilSelectCurrent=null}
+  function openVeilSelect(select,focusSelected=false){
+    closeVeilSelect();
+    const state=veilSelectState.get(select);
+    if(!state||select.disabled)return;
+    if(select.hasAttribute('data-model-picker'))return window.pickFromVeilSelect(select);
+    veilSelectCurrent=select;
+    syncVeilSelect(select);
+    const trigger=state.trigger,rect=trigger.getBoundingClientRect();
+    menu.style.minWidth=Math.max(rect.width,Math.min(360,Math.max(...[...select.options].map(option=>[...option.textContent].length*8+32),240)) )+'px';
+    menu.classList.add('open');
+    menu.style.left=Math.max(8,Math.min(rect.left,innerWidth-menu.offsetWidth-8))+'px';
+    const menuHeight=menu.offsetHeight,top=rect.bottom+6+menuHeight>innerHeight-8?Math.max(8,rect.top-menuHeight-6):rect.bottom+6;
+    menu.style.top=top+'px';
+    trigger.setAttribute('aria-expanded','true');
+    if(focusSelected)(menu.querySelector('[aria-selected="true"]')||menu.querySelector('.veil-select-option'))?.focus()}
+  function enhanceVeilSelect(select){
+    if(!select.isConnected||veilSelectState.has(select))return;
+    const trigger=document.createElement('button');
+    trigger.type='button';
+    trigger.className='veil-select-trigger';
+    trigger.setAttribute('aria-haspopup',select.hasAttribute('data-model-picker')?'dialog':'listbox');
+    trigger.setAttribute('aria-expanded','false');
+    trigger.setAttribute('aria-label',select.getAttribute('aria-label')||select.closest('label')?.childNodes[0]?.textContent?.trim()||select.parentElement?.textContent?.replace(select.textContent,'').trim()||'选择');
+    trigger.setAttribute('aria-controls',select.hasAttribute('data-model-picker')?'model-picker':menu.id);
+    const wrapper=document.createElement('span');
+    wrapper.className='veil-select';
+    const parent=select.parentElement;
+    select.classList.add('veil-select-native');
+    select.setAttribute('aria-hidden','true');
+    select.tabIndex=-1;
+    if(parent.tagName==='LABEL'){
+      parent.append(wrapper);
+      parent.after(select);
+    }else select.after(wrapper);
+    wrapper.append(trigger);
+    const state={trigger};
+    veilSelectState.set(select,state);
+    trigger.onclick=()=>veilSelectCurrent===select?closeVeilSelect():openVeilSelect(select);
+    trigger.onkeydown=event=>{
+      if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+        event.preventDefault();
+        openVeilSelect(select,true);
+      }else if(event.key==='Escape')closeVeilSelect();
+    };
+    select.addEventListener('change',()=>syncVeilSelect(select));
+    syncVeilSelect(select)}
+
+  menu.onkeydown=event=>{
+    const options=[...menu.querySelectorAll('.veil-select-option:not(:disabled)')];
+    const index=options.indexOf(document.activeElement);
+    if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+      event.preventDefault();
+      const target=index+(event.key==='ArrowDown'?1:-1);
+      options[Math.max(0,Math.min(options.length-1,target))]?.focus();
+    }else if(event.key==='Home'||event.key==='End'){
+      event.preventDefault();
+      options[event.key==='Home'?0:options.length-1]?.focus();
+    }else if(event.key==='Escape'){
+      event.preventDefault();
+      closeVeilSelect(true);
+    }else if(event.key==='Tab')closeVeilSelect();
+  };
+
+  function enhanceVeilSelects(root=document){if(root.matches?.('select'))enhanceVeilSelect(root);root.querySelectorAll?.('select').forEach(enhanceVeilSelect)}
+  enhanceVeilSelects();
+  new MutationObserver(records=>{
+    if(veilSelectCurrent&&!veilSelectCurrent.isConnected)closeVeilSelect();
+    const dirty=new Set();
+    for(const record of records){
+      const select=record.target.closest?.('select');
+      if(select)dirty.add(select);
+      else for(const node of record.addedNodes){
+        if(node.nodeType===Node.ELEMENT_NODE)enhanceVeilSelects(node);
+      }
+    }
+    dirty.forEach(syncVeilSelect);
+  }).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','label','value']});
+  document.addEventListener('click',event=>{if(!veilSelectCurrent)return;const state=veilSelectState.get(veilSelectCurrent);if(!menu.contains(event.target)&&!state.trigger.contains(event.target))closeVeilSelect()});
+  window.addEventListener('resize',()=>closeVeilSelect());window.addEventListener('scroll',()=>closeVeilSelect(),true);
+  return syncVeilSelect;
+}

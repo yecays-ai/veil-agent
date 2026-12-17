@@ -106,5 +106,5 @@ class PhonePushTests(unittest.TestCase):
                 return response
 
             with patch.object(Session, 'send', side_effect=transmit) as send:
-                self.assertEqual(phone_push.web_push_settings(folder, 'fixture', {'test': True})[0], 200)
+                self.assertEqual(phone_push._send_web(phone_push._web_state(Path(folder)/'fixture/web-push.json'), 'chat', '聊天消息'), 201)
                 send.assert_called_once()

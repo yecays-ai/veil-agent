@@ -40,7 +40,9 @@ from veil.tools import tool_failures
 from veil.persona.voice_style import VoiceStyle
 from veil.persona.background import append_context_log, context_chars, request_kind
 
-from veil.server import settings_notices
+from veil.autonomy import long_tasks
+from veil.chat import delivery as chat_delivery
+from veil.tools import user_notices
 from veil.core.agent_types import (identity_text, AUTONOMY_WAKE, BudgetExceeded, EmptyReplyError,
                          GLANCE_WAKE, ChatOutput, LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, _ToolExecution, now, timeline_time)
@@ -48,7 +50,7 @@ from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata,
     safe_tool_activity_detail,
 )
-from veil.chat.delivery import MessageDelivery, saving
+from veil.chat.delivery import MessageDelivery, paused_task_due, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError, connection_pool, output_capacity, read_request_key
@@ -720,7 +722,7 @@ class Chat(MessageDelivery):
                 break
 
     def claim_due_reply_later(self):
-        return settings_notices.claim_due_reply_later(self)
+        return chat_delivery.claim_due_reply_later(self)
 
     def start_new_conversation(self):
         self.paused_tasks.cancel_paused_task('new_conversation')
@@ -1307,64 +1309,14 @@ class Chat(MessageDelivery):
             if delivered:
                 confirm = getattr(self.memory, 'confirm_delivery', None)
                 if callable(confirm):
-                    # P6-S6-1: the confirmed turn carries the conversation key and whether this
-                    # reply replaced a previous one, so activation counts a regenerated reply as
-                    # a real exposure without a second reinforcement. A test/minimal Chat without
-                    # a session path simply has no conversation key, and a memory implementation
-                    # that only accepts request_id still gets the plain call.
-                    try:
-                        session_key = self._conversation_key()
-                    except (AttributeError, OSError, ValueError):
-                        session_key = ''
-                    kwargs = {}
-                    try:
-                        import inspect
-                        parameters = inspect.signature(confirm).parameters
-                        kinds = {item.kind for item in parameters.values()}
-                        if (inspect.Parameter.VAR_KEYWORD in kinds
-                                or 'session_key' in parameters):
-                            kwargs['session_key'] = session_key
-                        if (inspect.Parameter.VAR_KEYWORD in kinds
-                                or 'regenerated' in parameters):
-                            kwargs['regenerated'] = bool(
-                                getattr(self, 'regeneration_parent_message_id', None))
-                        if (inspect.Parameter.VAR_KEYWORD in kinds
-                                or 'activation' in parameters):
-                            # Autonomy can succeed with an internal reply that was never shown to
-                            # Lan. S5 keeps its cooldown, but S6-1 must not count that as delivered.
-                            kwargs['activation'] = bool(
-                                self.sent_messages or getattr(self, 'reply_row_saved', False))
-                    except (TypeError, ValueError):
-                        kwargs = {}
-                    confirm(req_id, **kwargs)
+                    confirm(req_id, session_key=self._conversation_key(),
+                            regenerated=bool(getattr(self, 'regeneration_parent_message_id', None)),
+                            activation=bool(self.sent_messages or self.reply_row_saved))
             elif getattr(self.memory, 'last_recall_marks', None):
-                self._rollback_undelivered_recall(req_id)
+                self.memory.rollback_recall(req_id)
             save_debug = getattr(self.memory, 'save_recall_debug', None)
             if callable(save_debug):
                 save_debug(req_id)
-    def _rollback_undelivered_recall(self, req_id):
-        """Roll back this turn's recall. Check the signature first so an internal TypeError is not retried."""
-        rollback = self.memory.rollback_recall
-        import inspect
-        try:
-            params = inspect.signature(rollback).parameters
-            kinds = {item.kind for item in params.values()}
-            accepts_id = (
-                inspect.Parameter.VAR_POSITIONAL in kinds
-                or inspect.Parameter.VAR_KEYWORD in kinds
-                or 'request_id' in params
-                or any(item.kind in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                ) for item in params.values())
-            )
-        except (TypeError, ValueError):
-            accepts_id = False
-        if accepts_id:
-            rollback(req_id)
-        else:
-            rollback()
-
     def _capture_autonomy_snapshot(self):
         """Capture per-run tool summaries and recall diagnostics before releasing the send lock."""
         run_id = getattr(self, 'autonomy_run_id', None)
@@ -1490,7 +1442,7 @@ class Chat(MessageDelivery):
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
                          event_time=event_time)
         context.fit(autonomy=autonomy, persist_user=persist_user, reaction_notice=reaction_notice)
-        spend_before = settings_notices.turn_spend_marker(self)
+        spend_before = long_tasks.turn_spend_marker(self)
         tool_cfg = replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
             'max_output_tokens', self.cfg.max_output_tokens)) if self.tool_mode else self.cfg
         request_id = self.model_router.reserve_for_turn(self, tool_cfg, context, autonomy=autonomy)
@@ -1539,7 +1491,7 @@ class Chat(MessageDelivery):
                 resuming = bool(retry_of_request_id) and self.investigation.resumes(retry_of_request_id)
                 self.investigation.interrupt(reason, request_id, resuming)
             if allow_auto_resume:
-                settings_notices.record_paused_task(
+                long_tasks.record_paused_task(
                     self, exc, request_id=request_id, text=text, autonomy=autonomy,
                     retry_of_request_id=retry_of_request_id, spend_before=spend_before)
             if not self.last_send_persisted and context.mids:
@@ -1842,8 +1794,7 @@ class Chat(MessageDelivery):
                         result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
                         activity_detail = getattr(result, 'activity_detail', None)
                     else:
-                        import inspect
-                        kwargs = {'should_stop': should_stop} if 'should_stop' in inspect.signature(self.tools.invoke).parameters else {}
+                        kwargs = {'should_stop': should_stop}
                         if getattr(self.tools, 'host_execution_enabled', False) is True:
                             kwargs['owner_host_turn'] = (not autonomy and self.host_turn.host_access())
                         result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
@@ -2222,22 +2173,22 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
             raw_text = input_fn('你: ')
             action = getattr(raw_text, 'action', None)
             if action == 'request_reply':
-                settings_notices.request_reply(chat, raw_text.payload, output)
+                chat_delivery.request_reply(chat, raw_text.payload, output)
                 continue
             if action == 'system_notice':
-                settings_notices.deliver(chat, raw_text.payload, output)
+                user_notices.deliver(chat, raw_text.payload, output)
                 continue
             if action == 'reply_later_due':
-                settings_notices.reply_later_due(chat, raw_text.payload, output)
+                chat_delivery.reply_later_due(chat, raw_text.payload, output)
                 continue
             if action == 'paused_task_resume':
-                settings_notices.paused_task_due(chat, raw_text.payload, output, runner=autonomy)
+                paused_task_due(chat, raw_text.payload, output, runner=autonomy)
                 continue
             if action == 'calendar_reminder_due':
-                settings_notices.calendar_due(chat, raw_text.payload, output)
+                user_notices.calendar_due(chat, raw_text.payload, output)
                 continue
             if action == 'calendar_daily_due':
-                settings_notices.daily_due(chat, raw_text.payload, output)
+                user_notices.daily_due(chat, raw_text.payload, output)
                 continue
             if action == 'scheduled_notice':
                 output(raw_text.payload); continue

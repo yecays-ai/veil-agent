@@ -162,9 +162,12 @@
     ticket.onclick = () => openSearch(best[0]);
   }
 
+  let togetherLoad = 0;
   async function loadTogether() {
+    const seq = ++togetherLoad;
     try {
       const data = await request('together');
+      if (seq !== togetherLoad) return;
       pick('together-days').textContent = data.days === null ? '从哪天开始？' : '在一起第 ' + data.days + ' 天';
       pick('together-streak').textContent = data.streak ? '火花 · ' + data.streak + ' 天' : '小火花';
       pick('together-lit').textContent = data.lit_today ? '今天的火花亮着' : '今天还没聊上';
@@ -182,7 +185,7 @@
       buildCalendar(data);
       renderKeepsakes(data);
       status.textContent = '';
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { if (seq === togetherLoad) status.textContent = error.message; }
   }
   dateEditor.querySelector('form').onsubmit = async event => {
     event.preventDefault();

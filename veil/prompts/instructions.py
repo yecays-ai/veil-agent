@@ -7,6 +7,7 @@ editable copies of the same text is how versions get confused.
 """
 from datetime import datetime
 
+from veil.core.agent_types import UserError
 from veil import prompts
 from veil.prompts import registry
 
@@ -115,3 +116,19 @@ def reset(entry_id):
         prompts.tools().reset(entry_id[len(TOOL_ID_PREFIX):])
     else:
         prompts.store().reset(entry_id)
+
+
+def save_page(chat, body):
+    """Replace one instruction's text whole, then return the refreshed page."""
+    if not isinstance(body, dict):
+        raise UserError('请求格式不对。')
+    entry_id, text = body.get('id'), body.get('text')
+    if not isinstance(entry_id, str) or not entry_id:
+        raise UserError('缺少条目编号。')
+    if body.get('action') == 'reset':
+        reset(entry_id)
+        return {'page': page(chat)}
+    if not isinstance(text, str):
+        raise UserError('内容必须是文字。')
+    save(entry_id, text)
+    return {'page': page(chat)}

@@ -1374,7 +1374,7 @@ max_result_bytes = 200
         tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={}),
                        SimpleNamespace(name='send_message', description='Send', inputSchema={})]
         tools.capability_event = None
-        tools.invoke.side_effect = lambda name, args, _approval=None: (
+        tools.invoke.side_effect = lambda name, args, _approval=None, *, should_stop: (
             ('source-%s ' % args['path'][-1]) + ('x' * 5990), '成功', args['path'])
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 

@@ -1,8 +1,4 @@
-"""Bounded, role-local recent experience projection across glance, autonomy, garden, and travel pack.
-
-Read-only projection over existing ledgers (`recent-experiences.json`, `autonomy.jsonl`, chat history,
-and tool facts). Never a new database and never consumes records on first read.
-"""
+"""Record bounded recent experiences for this role and combine them with autonomous activity for the next turn."""
 import json
 from datetime import datetime, timedelta
 

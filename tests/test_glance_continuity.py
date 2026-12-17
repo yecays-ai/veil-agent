@@ -101,7 +101,7 @@ class GlanceContinuityTests(unittest.TestCase):
             notify.assert_not_called()
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertEqual([event['kind'] for event in hub.events], ['system'])
-            notify.assert_called_once_with(self.cfg, 'danmaku', store=self.chat.store)
+            notify.assert_called_once_with(self.cfg, 'danmaku', store=self.chat.store, view=(hub, hub.events[0]['id']))
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertTrue(hub.record_screen_pop_event({'id': pop_id, 'event': 'finished', 'item': 1}))
             notify.assert_called_once()
@@ -111,10 +111,10 @@ class GlanceContinuityTests(unittest.TestCase):
             assistant_events = [event for event in hub.events if event['kind'] == 'assistant']
             self.assertEqual([event['message_id'] for event in assistant_events], ['saved', 'saved-next'])
             self.assertEqual(notify.call_args_list, [
-                call(self.cfg, 'danmaku', store=self.chat.store),
+                call(self.cfg, 'danmaku', store=self.chat.store, view=(hub, hub.events[0]['id'])),
                 *(call(self.cfg, 'chat', store=self.chat.store, view=(hub, event['id']))
                   for event in assistant_events),
-                call(self.cfg, 'popup', store=self.chat.store),
+                call(self.cfg, 'popup', store=self.chat.store, view=(hub, hub.events[-1]['id'])),
             ])
 
     def test_next_glance_replaces_old_at_start_even_if_new_observation_fails(self):

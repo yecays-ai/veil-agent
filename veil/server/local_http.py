@@ -1,4 +1,6 @@
 """Loopback HTTP transport and endpoint handlers for the desktop."""
+from veil.persona import persona_versions
+from veil.prompts import instructions
 import base64
 import hmac
 from http.server import BaseHTTPRequestHandler
@@ -7,23 +9,15 @@ import os
 import re
 import threading
 
-from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES
+from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
 from veil.core.agent_types import identity_text, UserError
-from veil.server.http_routes import ApiRoutes, MEDIA_ID_PATTERN
+from veil.server.http_routes import ApiRoutes
 
 
 profile_page_write_lock = threading.Lock()
 
 MAX_MEDIA_BYTES = MAX_PHOTO_BYTES
-MAX_VOICE_UPLOAD_BYTES = 10 * 1024 * 1024
 
-VOICE_TYPES = {
-    'audio/webm': '.webm',
-    'audio/ogg': '.ogg',
-    'audio/mp4': '.m4a',
-    'audio/wav': '.wav',
-}
-VOICE_MIME = 'audio/mpeg'
 MAX_GENERATED_VOICE_BYTES = 25 * 1024 * 1024
 
 
@@ -39,7 +33,7 @@ def _get_desktop_icons_manager(hub):
             if mgr:
                 return mgr
     from veil.windows.desktop_icons import DesktopIconsManager, FakeDesktopIconsBackend, Win32DesktopIconsBackend
-    from veil.core.veil_agent import Store
+    from veil.system.ledger_recovery import Store
     backend = Win32DesktopIconsBackend() if os.name == 'nt' else FakeDesktopIconsBackend()
     store = getattr(hub, 'store', None) or (getattr(hub.chat, 'store', None) if hub.chat else None)
     if store is None:
@@ -75,6 +69,15 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass  # never log requests: URLs carry the token
+
+    def _read_json_body(self, limit):
+        length = int(self.headers.get('Content-Length') or 0)
+        if not 0 < length <= limit or self.headers.get('Transfer-Encoding'):
+            raise ValueError
+        body = json.loads(self.rfile.read(length))
+        if not isinstance(body, dict):
+            raise ValueError
+        return body
 
     def _send(self, code, body, ctype='application/json; charset=utf-8', extra_headers=None):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -197,7 +200,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
             self._send(400, {'error': 'invalid attachment'})
             return
-        saved = self.hub.read_attachment(media_ids[0])
+        saved = self.hub.media.read_attachment(media_ids[0])
         if not saved:
             self._send(404, {'error': 'attachment not found'})
             return
@@ -282,10 +285,9 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
     def _post_sticker_upload(self):
         library = self.hub.sticker_library
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if library is None or not 0 < length <= 3_300_000:
+            if library is None:
                 raise ValueError
-            body = json.loads(self.rfile.read(length))
+            body = self._read_json_body(3_300_000)
             raw = base64.b64decode(body['data'], validate=True)
             name, pack = body.get('name'), body.get('pack')
             if not isinstance(name, str) or not isinstance(pack, str):
@@ -335,14 +337,14 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         if not self._guard((query.get('t') or [''])[0]):
             return
         media_id = url.path.rsplit('/', 1)[-1].split('.', 1)[0]
-        media = self.hub.media_info(media_id)
+        media = self.hub.media.info(media_id)
         if not media:
             self._send(404, {'error': 'not found'})
             return
         try:
-            path = self.hub.media_root / media['filename']
+            path = self.hub.media.root / media['filename']
             if media.get('kind') == 'attachment':
-                saved = self.hub.read_attachment(media_id)
+                saved = self.hub.media.read_attachment(media_id)
                 if not saved:
                     raise OSError('attachment unavailable')
                 _, attachment_data = saved
@@ -429,12 +431,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_screen_pop(self, url):
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= 2048:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError
+            body = self._read_json_body(2048)
         except (ValueError, TypeError, UnicodeError):
             self._send(400, {'error': 'invalid screen-pop request'})
             return
@@ -456,7 +453,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         try:
             accepted = self.hub.record_screen_pop_event(body)
-        except Exception:
+        except (OSError, UserError):
             self._send(500, {'error': 'screen-pop event could not be saved'})
             return
         self._send(200 if accepted else 409,
@@ -465,12 +462,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_media(self):
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= MAX_MEDIA_BYTES * 2:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError
+            body = self._read_json_body(MAX_MEDIA_BYTES * 2)
             mime = body.get('mime')
             encoded = body.get('data')
             if not isinstance(mime, str) or not isinstance(encoded, str):
@@ -479,7 +471,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             upload_id = body.get('upload_id')
             if upload_id is not None and (not isinstance(upload_id, str) or not re.fullmatch(r'[a-f0-9]{32}', upload_id)):
                 raise ValueError
-            media = self.hub.save_media(mime, raw, body.get('name', 'image'), upload_id=upload_id) if upload_id else self.hub.save_media(mime, raw, body.get('name', 'image'))
+            media = self.hub.media.save_media(mime, raw, body.get('name', 'image'), upload_id=upload_id) if upload_id else self.hub.media.save_media(mime, raw, body.get('name', 'image'))
             if not media:
                 raise ValueError
         except (ValueError, base64.binascii.Error):
@@ -492,15 +484,12 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_voice(self):
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= MAX_VOICE_UPLOAD_BYTES * 2:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
+            body = self._read_json_body(MAX_VOICE_UPLOAD_BYTES * 2)
             mime, encoded = body.get('mime'), body.get('data')
             if not isinstance(mime, str) or not isinstance(encoded, str):
                 raise ValueError
             raw = base64.b64decode(encoded, validate=True)
-            media = self.hub.save_voice(mime, raw, body.get('name', 'voice'), duration=body.get('duration'))
+            media = self.hub.media.save_voice(mime, raw, body.get('name', 'voice'), duration=body.get('duration'))
             if not media:
                 raise ValueError
         except (ValueError, TypeError, base64.binascii.Error):
@@ -511,22 +500,23 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         if body.get('send_first') is True:
             self.hub.start_voice_transcription(media['id'])
-            media = self.hub.media_info(media['id'])
+            media = self.hub.media.info(media['id'])
             self._send(202, {'ok': True, 'media': media})
         else:
             transcript, error = self.hub.transcribe_voice(media['id'])
-            media = self.hub.media_info(media['id'])
+            media = self.hub.media.info(media['id'])
             self._send(200, {'ok': True, 'media': media, 'transcript': transcript,
                              'transcription_error': error})
         return
 
     def _post_desktop_icons_restore(self, body):
+        from veil.windows.desktop_icons import DesktopIconsError
         mgr = _get_desktop_icons_manager(self.hub)
         snap_id = body.get('snapshot_id') if isinstance(body, dict) else None
         try:
             res = mgr.restore_snapshot(snapshot_id=snap_id)
             self._send(200, {'ok': True, 'result': res})
-        except Exception as exc:
+        except (DesktopIconsError, UserError, ValueError, OSError) as exc:
             self._send(400, {'error': str(exc)})
 
     def _post_activity(self, body):
@@ -613,7 +603,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         if not self._header_guard():
             return
         try:
-            self._send(200, self.hub.instructions_page())
+            self._send(200, instructions.page(self.hub.chat) if self.hub.chat else {'categories': [], 'generated_at': ''})
         except UserError as exc:
             self._send(400, {'error': str(exc)})
         except OSError as exc:
@@ -622,7 +612,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_instructions(self, body):
         try:
-            self._send(200, self.hub.save_instruction(body))
+            self._send(200, instructions.save_page(self.hub.chat, body))
         except UserError as exc:
             self._send(400, {'error': str(exc)})
         except OSError as exc:
@@ -632,7 +622,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         if not self._header_guard():
             return
         try:
-            data = self.hub.peter_page()
+            data = persona_versions.peter_page(self.hub.chat)
             if isinstance(data, dict) and isinstance(data.get('learned'), dict):
                 from veil.brain.brain_p4_api import _compute_cognition_budget
                 data['learned']['budget'] = _compute_cognition_budget(data['learned'])
@@ -645,7 +635,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
     def _post_peter_page(self, body):
         try:
             with profile_page_write_lock:
-                data = self.hub.save_peter_page(body)
+                data = persona_versions.save_peter_page(self.hub.chat, body)
             self._send(200, data)
         except UserError as exc:
             text = str(exc)
@@ -655,8 +645,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_windows_apps(self, body):
         """Lan adds an open app to Peter's list, or removes one she added (both take effect at once)."""
-        if not self._header_guard():
-            return
         path, interaction = self._windows_apps_path()
         body = body if isinstance(body, dict) else {}
         try:
@@ -756,12 +744,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
 
     def _post_life(self):
         try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if not 0 < length <= 20000:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict):
-                raise ValueError
+            body = self._read_json_body(20000)
             from veil.life.life_records import edit_desktop_record
             if self.hub.chat is None:
                 self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})

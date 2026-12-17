@@ -1042,7 +1042,7 @@ enabled = true
 
     @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
     def test_background_jobs_run_through_chat_and_resume_from_notice(self):
-        from veil.server.settings_notices import deliver
+        from veil.tools.user_notices import deliver
         from veil.tools.host_jobs import HostJobs
         from veil.tools.user_notices import UserNotices
         import re

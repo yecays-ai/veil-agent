@@ -1,4 +1,4 @@
-"""Ticket 432: read-only developer diagnostics for VEIL.
+"""Read-only developer diagnostics for VEIL.
 Everything in this module is read-only: it never writes to Peter's chat, memory,
 tool ledger, autonomy records or configuration. Every reader degrades to
 "unknown" instead of raising, because a broken diagnostic page must never break
@@ -22,22 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from veil.autonomy.phone_push import FAILURE_LOG, failure_issues
 
-# Only obvious secrets. Real protection is that this module never reads chat or
-# memory bodies; this is the belt-and-braces pass for text that was already logged.
-SECRET = re.compile(r'sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}'
-                    r'|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}'
-                    r'|xox[baprs]-[A-Za-z0-9-]{10,}'
-                    r'|Bearer\s+[A-Za-z0-9._~+/=-]{8,}')
-# Ticket 432 review: also key=value / JSON credentials, URL credentials and query params.
-CREDENTIAL = re.compile(
-    r'(?i)(["\']?(?:(?<![a-z0-9_-])(?:[a-z0-9]+[_-])*(?:api[_-]?key|access[_-]?token|auth[_-]?token|'
-    r'client[_-]?secret|x-api-key|authorization|token|secret|password|passwd|pwd)(?:[_-][a-z0-9]+)*|密码|密钥)["\']?)'
-    r'([ \t]*[:=：][ \t]*)(?!["\']?\[已隐藏\]["\']?(?=$|[\s,;&}\]]))'
-    r'("[^"\r\n]*"|\'[^\'\r\n]*\'|(?:\[已隐藏\]|[^\s,;&}\]])+)')
-URL_CREDENTIAL = re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@')
-QUERY_CREDENTIAL = re.compile(
-    r'(?i)([?&](?:api[_-]?key|access[_-]?token|key|token|secret|auth|password|passwd)=)'
-    r'(?!\[已隐藏\](?=$|[&\s"\']))([^&\s"\']+)')
+from veil.brain.content_safety import redact_text
 
 # Wake ids are ISO timestamps (2026-11-23T23:36:01.806219+08:00) and call ids
 # may carry uppercase letters, so the plus sign belongs to a real id.
@@ -172,16 +157,6 @@ def _text(value):
 
 def valid_id(value):
     return bool(ID_PATTERN.match(_text(value)))
-
-
-def redact_text(value, *, with_count=False):
-    '''Hide obvious secrets and optionally count actual replacements.'''
-    text, count = _text(value), 0
-    for pattern, replacement in ((SECRET, '[已隐藏]'), (URL_CREDENTIAL, r'\1[已隐藏]@'),
-                                 (QUERY_CREDENTIAL, r'\1[已隐藏]'), (CREDENTIAL, r'\1\2[已隐藏]')):
-        text, replaced = pattern.subn(replacement, text)
-        count += replaced
-    return (text, count) if with_count else text
 
 
 def _time_text(value):
@@ -566,8 +541,8 @@ def _consolidation_snapshot(root, role, hub=None):
     }
 
 
-def _brain_health_module(root, role, now):
-    bh_settings, bh_latest, bh_sched = _brain_health_snapshot(root, role)
+def _brain_health_module(snapshot, now):
+    bh_settings, bh_latest, bh_sched = snapshot
     sched_err_time = _parse_time(bh_sched.get('time')) if isinstance(bh_sched, dict) and bh_sched.get('status') == 'error' else None
     latest_time = _parse_time(bh_latest.get('scanned_at')) if isinstance(bh_latest, dict) else None
     if bh_settings.get('enabled') is False or bh_settings.get('schedule') == 'manual_only':
@@ -593,7 +568,38 @@ def _brain_health_module(root, role, now):
     return _module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检')
 
 
-def module_states(root, role, hub=None, now=None):
+def _budget_state(hub):
+    budget_row = None
+    daily = None
+    unverified = False
+    if hub is not None and getattr(hub, 'chat', None) is not None:
+        budget_row = _guard(lambda: hub.chat.budget.category_totals(hub.chat.cfg.id))
+        daily = getattr(hub.chat.budget, 'autonomy_daily', None)
+        from veil.system.ledger_recovery import is_unverified
+        unverified = bool(_guard(lambda: is_unverified(hub.chat.budget.store.root)))
+    if unverified:
+        return _module('budget', 'error', '费用账本存在待核实记录，付费请求已暂停')
+    elif isinstance(budget_row, tuple) and len(budget_row) == 2:
+        spent, pending = budget_row
+        return _module('budget', 'running', '来自预算账本的分类合计',
+                               reason=f'今天自主活动 ¥{spent}（预留 ¥{pending}）'
+                                      + (f' / 上限 ¥{daily}' if daily else ''))
+    else:
+        return _module('budget', 'unknown', '命令行模式：没有预算合计')
+
+
+def _chat_state(hub):
+    if hub is None:
+        return _module('chat', 'unknown', '命令行模式：没有运行中的服务可读')
+    if getattr(hub, 'stopped', False):
+        return _module('chat', 'paused', 'Hub.stopped 为真')
+    extra = {'started_at': _time_text(getattr(hub, 'started_at', None))}
+    if getattr(hub, 'ready', False):
+        return _module('chat', 'running', 'Hub.ready 为真', extra=extra)
+    return _module('chat', 'attention', 'Hub 已启动但还没进入等待输入状态', extra=extra)
+
+
+def module_states(root, role, hub=None, now=None, *, health=None):
     now = now or _now()
     modules = []
     tools = _rows(tools_path(root, role), 1200)
@@ -603,19 +609,7 @@ def module_states(root, role, hub=None, now=None):
     memory_diag = _rows(memory_diag_path(root, role), 200)
     experience = _rows(experience_path(root, role), 80)
 
-    ready = bool(getattr(hub, 'ready', False)) if hub is not None else None
-    stopped = bool(getattr(hub, 'stopped', False)) if hub is not None else None
-    started = getattr(hub, 'started_at', None) if hub is not None else None
-    if hub is None:
-        modules.append(_module('chat', 'unknown', '命令行模式：没有运行中的服务可读'))
-    elif stopped:
-        modules.append(_module('chat', 'paused', 'Hub.stopped 为真'))
-    elif ready:
-        modules.append(_module('chat', 'running', 'Hub.ready 为真',
-                               extra={'started_at': _time_text(started)}))
-    else:
-        modules.append(_module('chat', 'attention', 'Hub 已启动但还没进入等待输入状态',
-                               extra={'started_at': _time_text(started)}))
+    modules.append(_chat_state(hub))
 
     last_ok = _latest(contexts, lambda row: bool(row.get('sent')) and
                       row.get('usage_status') not in ('preflight', 'untrusted'))
@@ -711,7 +705,7 @@ def module_states(root, role, hub=None, now=None):
     else:
         modules.append(_module('consolidation', 'unknown', '没有认知巩固配置或运行记录'))
 
-    modules.append(_brain_health_module(root, role, now))
+    modules.append(_brain_health_module(health or _brain_health_snapshot(root, role), now))
 
     autonomy_status = _guard(lambda: hub.autonomy.status() if getattr(hub, 'autonomy', None) else {}) or {}
     enabled = _guard(lambda: hub.activity.enabled()) if getattr(hub, 'activity', None) else None
@@ -835,24 +829,7 @@ def module_states(root, role, hub=None, now=None):
     else:
         modules.append(_module('long_task', 'unknown', '没有长期任务记录'))
 
-    budget_row = None
-    daily = None
-    unverified = False
-    if hub is not None and getattr(hub, 'chat', None) is not None:
-        budget_row = _guard(lambda: hub.chat.budget.category_totals(hub.chat.cfg.id))
-        daily = getattr(hub.chat.budget, 'autonomy_daily', None)
-        from veil.system.ledger_recovery import is_unverified
-        unverified = bool(_guard(lambda: is_unverified(hub.chat.budget.store.root)))
-    if unverified:
-        modules.append(_module('budget', 'error', '费用账本存在待核实记录，付费请求已暂停'))
-    elif isinstance(budget_row, tuple) and len(budget_row) == 2:
-        spent, pending = budget_row
-        modules.append(_module('budget', 'running', '来自预算账本的分类合计',
-                               reason=f'今天自主活动 ¥{spent}（预留 ¥{pending}）'
-                                      + (f' / 上限 ¥{daily}' if daily else '')))
-    else:
-        modules.append(_module('budget', 'unknown', '命令行模式：没有预算合计'))
-
+    modules.append(_budget_state(hub))
     if hub is None:
         modules.append(_module('desktop', 'unknown', '命令行模式：服务端未运行，无法确认桌面连接'))
     else:
@@ -1589,7 +1566,7 @@ def overview(root, role, hub=None, inventory=None, hours=72):
         'incomplete': bool(bh_latest.get('incomplete')) if isinstance(bh_latest, dict) else False,
         'scheduler': bh_sched,
     }
-    modules = module_states(root, role, hub=hub)
+    modules = module_states(root, role, hub=hub, health=(bh_settings, bh_latest, bh_sched))
     return {'generated_at': _now().isoformat(timespec='seconds'), 'character': role,
             'service': service_info(root, role, hub),
             'modules': modules,
@@ -1709,6 +1686,23 @@ def _issue_line(issue):
     return line
 
 
+def _offline_report_data(root, role, hours):
+    snapshot = _json(snapshot_path(root, role), {})
+    data = snapshot if isinstance(snapshot, dict) else {}
+    # The command line is also used when the service died: never trust an old
+    # snapshot for "what went wrong", always re-read the ledgers for issues.
+    data['issues'] = recent_issues(root, role, hours=hours)
+    if not data.get('modules'):
+        data['modules'] = module_states(root, role)
+    if not data.get('config'):
+        data['config'] = [{'id': 'config-unknown', 'level': 'unknown',
+                           'title': '配置校验需要服务运行',
+                           'detail': '命令行模式下读不到工具清单和模型配置。',
+                           'evidence': '没有运行中的服务', 'hint': '服务起来后打开诊断页，或在服务内生成报告。'}]
+    service = data.get('service') if isinstance(data.get('service'), dict) else service_info(root, role)
+    return data, service
+
+
 def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
     """Plain text for the clipboard: no chat text, no memory text, no API key."""
     now = _now()
@@ -1716,19 +1710,7 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
         data = overview(root, role, hub=hub, inventory=inventory, hours=hours)
         service = data['service']
     else:
-        snapshot = _json(snapshot_path(root, role), {})
-        data = snapshot if isinstance(snapshot, dict) else {}
-        # The command line is also used when the service died: never trust an old
-        # snapshot for "what went wrong", always re-read the ledgers for issues.
-        data['issues'] = recent_issues(root, role, hours=hours)
-        if not data.get('modules'):
-            data['modules'] = module_states(root, role)
-        if not data.get('config'):
-            data['config'] = [{'id': 'config-unknown', 'level': 'unknown',
-                               'title': '配置校验需要服务运行',
-                               'detail': '命令行模式下读不到工具清单和模型配置。',
-                               'evidence': '没有运行中的服务', 'hint': '服务起来后打开诊断页，或在服务内生成报告。'}]
-        service = data.get('service') if isinstance(data.get('service'), dict) else service_info(root, role)
+        data, service = _offline_report_data(root, role, hours)
 
     blocks = [_report_header(service, now)]
     if hub is None and data.get('generated_at'):

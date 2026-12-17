@@ -45,9 +45,9 @@ class EventLedgerTests(unittest.TestCase):
         self.assertEqual((archive / 'stage-evidence.jsonl').stat().st_mode & 0o444, 0o444)
         connection = sqlite3.connect(str(self.db))
         try:
-            self.assertEqual(brain_events.ledger_count(connection, 'stage-evidence'), 1)
-            self.assertEqual(brain_events.ledger_count(connection, 'event-version'), 1)
-            self.assertEqual(brain_events.ledger_count(connection, 'event-op'), 1)
+            self.assertEqual(len(brain_events.read_ledger(connection, 'stage-evidence')), 1)
+            self.assertEqual(len(brain_events.read_ledger(connection, 'event-version')), 1)
+            self.assertEqual(len(brain_events.read_ledger(connection, 'event-op')), 1)
             self.assertEqual(brain_events.read_state(connection, 'event-dream')['last_outcome'],
                              'succeeded')
         finally:
@@ -82,7 +82,7 @@ class StartupMigrationTests(unittest.TestCase):
         self.assertFalse((role_dir / 'stage-evidence.jsonl').exists())
         connection = sqlite3.connect(str(db))
         try:
-            self.assertEqual(brain_events.ledger_count(connection, 'stage-evidence'), 1)
+            self.assertEqual(len(brain_events.read_ledger(connection, 'stage-evidence')), 1)
         finally:
             connection.close()
 

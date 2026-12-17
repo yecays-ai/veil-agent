@@ -56,7 +56,7 @@ class ChatSendUITests(unittest.TestCase):
                 return {'ok': status == 200, 'status': status, 'data': data}
 
             with phone as port, sync_playwright() as pw:
-                browser = pw.chromium.launch(channel='msedge')
+                browser = pw.chromium.launch()
                 page = browser.new_page(viewport={'width':390,'height':844},has_touch=True,is_mobile=True) if mobile else browser.new_page()
                 page.on('pageerror', lambda exc: errors.append(str(exc)))
                 if mobile:

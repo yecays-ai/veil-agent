@@ -126,7 +126,7 @@ class DesktopComposerContract(unittest.TestCase):
           selectedImages: [],
         });
         vm.runInContext(fs.readFileSync('desktop/chat-photos.js', 'utf8'), ctx);
-        ctx.refreshPhotoStack = () => {};
+        ctx.refreshPhotoStack = ctx.renderImagePreviews = () => {};
         ctx.uploadImage = async image => {
           if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
           return image.media ||= {id: 'media-' + image.key};
@@ -231,7 +231,7 @@ class DesktopComposerContract(unittest.TestCase):
           api: async (path, payload) => { posts.push([path, payload]); return {ok: true, json: async () => ({ok: true})}; },
         });
         vm.runInContext([
-          section('const composerMore=', "document.querySelectorAll('[data-cmd="),
+          section('const composerMore=', "col.addEventListener('click'"),
           section('imageButton.onclick=', "['dragenter','dragover']"),
           section('stickerButton.onclick=', "$('sticker-manage').onclick"),
         ].join('\n'), ctx);
@@ -354,10 +354,11 @@ class DesktopComposerContract(unittest.TestCase):
         vm.runInContext('pickerOpen = false;', mainCtx);
         mainCtx.syncComposing();
         // Getting permission and starting the recorder are one uninterrupted expression.
-        const voice = script.slice(script.indexOf('async function startVoice('),
-                                   script.indexOf('async function uploadVoice('));
-        const finish = script.slice(script.indexOf('async function finishVoice('),
-                                    script.indexOf('async function retryVoice('));
+        const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
+        const voice = voiceScript.slice(voiceScript.indexOf('async function startVoice('),
+                                   voiceScript.indexOf('async function uploadVoice('));
+        const finish = voiceScript.slice(voiceScript.indexOf('async function finishVoice('),
+                                    voiceScript.indexOf('async function retryVoice('));
         const stream = { getTracks: () => [{ stop() {} }] };
         const controls = {};
         Object.assign(mainCtx, {
@@ -395,6 +396,7 @@ class DesktopComposerContract(unittest.TestCase):
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
         const script = fs.readFileSync('desktop/chat.js', 'utf8');
+        const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
         const section = (start, end) => {
           const offset = script.indexOf(start);
           assert.notEqual(offset, -1, start);
@@ -462,8 +464,8 @@ class DesktopComposerContract(unittest.TestCase):
         });
         vm.runInContext([
           section('function applyRevealedEvent(', 'function esc('),
-          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function phoneComposerOpen(')),
-          section('async function startVoice(', 'function stopVoice('),
+          fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function phoneComposerOpen(')).split('let messageActionLayer=')[0],
+          voiceScript.slice(voiceScript.indexOf('async function startVoice('), voiceScript.indexOf('function stopVoice(')),
         ].join('\n'), ctx);
 
         (async () => {

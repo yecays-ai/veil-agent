@@ -982,28 +982,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             plan['applied'] = True
             return plan
 
-    def rollback_migration(self, backup_path):
-        """Undo this schema migration, not any user edits made since the backup."""
-        src = Path(backup_path)
-        with self.lock:
-            try:
-                backup = json.loads(src.read_bytes())
-            except (OSError, ValueError) as exc:
-                raise UserError(f'读取迁移备份失败：{exc}') from exc
-            self._upgrade_ongoing(backup)
-            self._upgrade_relationship(backup)
-            self._validate(backup)
-            if not self.path.exists():
-                raise UserError('当前笔记文件缺失；无法确认迁移后的修改，请保留备份并先恢复当前文件。')
-            current = self._load()
-            restored = copy.deepcopy(current)
-            # The migration only added an empty veto list. Current content is authoritative,
-            # including removals and cleared vetoes: copying old rows would resurrect them.
-            if 'vetoed' not in backup['relationship'] and restored['relationship'].get('vetoed') == []:
-                restored['relationship'].pop('vetoed')
-            self._commit_with_version('rollback_s3_migration', current, restored)
-            return restored
-
     def _validate_items(self, items):
         seen = set()
         for index, item in enumerate(items):

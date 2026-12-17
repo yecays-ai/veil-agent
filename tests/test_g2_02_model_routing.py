@@ -1,4 +1,5 @@
 """G2-02 end-to-end tests: real make_model + OpenAI SDK + isolated fake providers (zero network/paid API)."""
+from veil.server.chat_timeline import message_action
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -16,7 +17,8 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent,
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
-from veil.server import settings_notices
+from veil.chat.delivery import paused_task_due
+from veil.tools import user_notices
 from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import Store
@@ -940,15 +942,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         due = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertIsNotNone(due)
         normal_output, normal_approval = restarted.output, restarted.approval
-        reopened_hub.set_typing(True)
+        reopened_hub.set_composing(True)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            settings_notices.paused_task_due(restarted, due, reopened_hub.output, runner=reopened)
+            paused_task_due(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
                              for row in store.read('test/chat.jsonl')))
         self.assertFalse(any(event.get('text') == 'A real resumed bubble.' for event in reopened_hub.events))
-        reopened_hub.set_typing(False)
+        reopened_hub.set_composing(False)
         reopened_hub._flush_autonomy_messages()
         reopened_hub._flush_autonomy_messages()
         task = restarted.paused_tasks.paused_task()
@@ -1022,7 +1024,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         outputs = []
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            settings_notices.paused_task_due(restarted, due, outputs.append)
+            paused_task_due(restarted, due, outputs.append)
 
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'completed')
         # Completed write_file from step 0 was NOT re-executed on resume!
@@ -1059,7 +1061,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNotNone(claimed)
         restarted.paused_tasks.cancel_paused_task('user_stop')
         calls_before_cancel = len(harness.calls)
-        settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
+        paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
 
     def test_resumed_autonomy_charges_the_same_wake(self):
@@ -1087,7 +1089,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            settings_notices.paused_task_due(chat, task, lambda *_: None)
+            paused_task_due(chat, task, lambda *_: None)
         self.assertEqual(len(harness.calls), 1)
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
         self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
@@ -1114,20 +1116,20 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.send(marker, message_id='recall-test')
         hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))
         hub.chat, hub.busy = chat, False
-        self.assertEqual(hub.message_action('recall', message_id='recall-test'), '消息已撤回。')
+        self.assertEqual(message_action(hub, 'recall', message_id='recall-test'), '消息已撤回。')
         ready = True
         self._advance(3600)
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
-        action, due = settings_notices.claim_due_scheduled_work(restarted)
+        action, due = user_notices.claim_due_scheduled_work(restarted)
         self.assertEqual(action, 'paused_task_resume')
         attempts = len(harness.calls)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            settings_notices.paused_task_due(restarted, due, hub.output)
+            paused_task_due(restarted, due, hub.output)
         self.assertEqual(len(harness.calls), attempts)
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'cancelled')
 
     def test_manual_reply_ends_old_automatic_resume(self):
-        from veil.server import chat_timeline
+        from veil.chat import delivery
 
         harness = FakeProviderHarness({})
         _, store, _, chat, _ = self._make_chat(harness)
@@ -1142,9 +1144,9 @@ class G202ModelRoutingTests(unittest.TestCase):
             goal='Please reply', input_text='Please reply', completed_results=[],
             failure_reason='provider unavailable',
             failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
-        batch = chat_timeline.failed_chat_batch(chat, 'original')
+        batch = delivery.failed_chat_batch(chat, 'original')
         self.assertIsNotNone(batch)
-        chat_timeline.settle_chat_reply(chat, batch)
+        delivery.settle_chat_reply(chat, batch)
         self.assertEqual(chat.paused_tasks.paused_task()['status'], 'cancelled')
         self._advance(3600)
         self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
@@ -1163,7 +1165,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'batch_id': 'original', 'state': 'replied',
             'at': (datetime.fromisoformat(task['created_at']) + timedelta(seconds=1)).isoformat()})
         with patch.object(chat, 'send') as send:
-            settings_notices.paused_task_due(chat, claimed, lambda *_: None)
+            paused_task_due(chat, claimed, lambda *_: None)
         send.assert_not_called()
         self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'cancelled')
 
@@ -1225,7 +1227,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                              for row in store.read(chat.path)), 1)
 
     def test_resume_rejects_previous_session_input_even_if_task_was_already_claimed(self):
-        from veil.server.chat_timeline import resume_input_is_current
+        from veil.chat.delivery import resume_input_is_current
 
         harness = FakeProviderHarness({
             'fake-primary': lambda _: httpx.Response(503, json={'error': {'message': 'fixture down'}}),
@@ -1264,7 +1266,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             return send(*args, **kwargs)
 
         with patch.object(restarted, 'send', side_effect=stop_after_selecting_resume):
-            settings_notices.paused_task_due(restarted, claimed, lambda *_: None)
+            paused_task_due(restarted, claimed, lambda *_: None)
         self.assertEqual(harness.calls, [])
         second = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertEqual(second['request_id'], 'second')
@@ -1484,7 +1486,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         due = router.claim_due_paused_task(chat)
         out = []
         with patch.object(chat, 'send', side_effect=TooLong('本轮已无法继续容纳所需上下文。')):
-            settings_notices.paused_task_due(chat, due, out.append)
+            paused_task_due(chat, due, out.append)
         task = router.paused_task()
         self.assertEqual(task['status'], 'exhausted')
         self.assertEqual(task['failed_candidates'], [])
@@ -1550,12 +1552,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self._advance(3600)
         with patch('veil.autonomy.long_tasks._can_auto_resume', return_value=False):
             self.assertIsNone(router.claim_due_paused_task(chat))
-        action, payload = settings_notices.claim_due_scheduled_work(chat)
+        action, payload = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'scheduled_notice')
         self.assertIn('自动续跑失败', str(payload))
         self.assertIn('没有完成', str(payload))
         self.assertEqual(payload.request_id, 'exhausted-1')
-        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+        self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
 
     def test_lost_authorization_paused_task_leaves_one_visible_result(self):
         harness = FakeProviderHarness({})
@@ -1567,7 +1569,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self._advance(3600)
         with patch.object(chat.model_router, '_candidates_for_role', return_value=[]):
             self.assertIsNone(router.claim_due_paused_task(chat))
-        action, payload = settings_notices.claim_due_scheduled_work(chat)
+        action, payload = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'scheduled_notice')
         self.assertIn('没有完成', str(payload))
         self.assertIn('授权', str(payload))
@@ -1584,7 +1586,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         chat.user_stop.set()
         self.assertIsNone(router.claim_due_paused_task(chat))
         self.assertIsNone(router.last_terminal_notice)
-        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+        self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
 
     def test_corrupt_paused_task_state_is_reported_once(self):
         harness = FakeProviderHarness({})
@@ -1592,10 +1594,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         router = chat.model_router
         router.path.parent.mkdir(parents=True, exist_ok=True)
         router.path.write_text('{bad state', encoding='utf-8')
-        action, payload = settings_notices.claim_due_scheduled_work(chat)
+        action, payload = user_notices.claim_due_scheduled_work(chat)
         self.assertEqual(action, 'scheduled_notice')
         self.assertIn('模型切换记录无法读取', str(payload))
-        self.assertIsNone(settings_notices.claim_due_scheduled_work(chat))
+        self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
 
     def test_all_failed_dispatch_logs_provider_error_once_per_attempt(self):
         harness = FakeProviderHarness({

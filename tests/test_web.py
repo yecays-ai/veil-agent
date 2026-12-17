@@ -1,3 +1,4 @@
+from veil.server.chat_timeline import message_action
 import json
 import base64
 import hashlib
@@ -21,7 +22,8 @@ from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import (ActivityState, Budget, Chat, Store, UserError, collapse_latest_photo,
                         estimate_request_tokens, load_character, run_chat)
-from veil.server.web_agent import Hub, clean_voice_transcript, serve_chat, start_server, voice_transport_category
+from veil.server.web_agent import Hub, serve_chat, start_server
+from veil.chat.voice_output import clean_voice_transcript, transcribe_voice, voice_transport_category
 from veil.tools.tools_agent import FilesystemTools
 
 TOKEN = 'test-token'
@@ -110,10 +112,10 @@ output_cny_per_million = "8"
         self.assertEqual(react('old-voice', '❤️')[0], 200)
         self.assertTrue(self.hub.inbox.empty())
         seed('while-typing', now)
-        self.hub.user_typing, self.hub.typed_at = True, time.monotonic()
+        self.hub.set_composing(True)
         self.assertEqual(react('while-typing', '❤️')[0], 200)
         self.assertTrue(self.hub.inbox.empty())
-        self.hub.user_typing = False
+        self.hub.set_composing(False)
 
         seed('latest-voice', now)
         self.assertEqual(react('latest-voice', '❤️')[0], 200)
@@ -502,12 +504,12 @@ output_cny_per_million = "8"
 
     def test_lab_attachment_survives_restart_and_is_served_as_safe_content(self):
         raw = b'<html><script>window.bad=true</script><body>game</body></html>'
-        attachment = self.hub.save_attachment({'name': 'game.html', 'suffix': '.html',
+        attachment = self.hub.media.save_attachment({'name': 'game.html', 'suffix': '.html',
             'mime': 'text/html', 'view': 'html', 'size': len(raw), 'data': raw})
         self.assertTrue(attachment)
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'reopen-state.json'),
                        media_root=self.store.root / 'test' / 'media')
-        self.assertEqual(reopened.read_attachment(attachment['id']), (attachment, raw))
+        self.assertEqual(reopened.media.read_attachment(attachment['id']), (attachment, raw))
         self.assertEqual(self.call(f"/api/attachment?id={attachment['id']}")[1]['attachment'], attachment)
         self.assertEqual(self.call(f"/api/attachment-text?id={attachment['id']}")[0], 415)
 
@@ -523,7 +525,7 @@ output_cny_per_million = "8"
 
     def test_lab_text_attachment_is_served_as_plain_text(self):
         raw = b'<script>this is only text</script>'
-        attachment = self.hub.save_attachment({'name': 'notes.txt', 'suffix': '.txt',
+        attachment = self.hub.media.save_attachment({'name': 'notes.txt', 'suffix': '.txt',
             'mime': 'text/plain', 'view': 'text', 'size': len(raw), 'data': raw})
         self.assertTrue(attachment)
         self.assertEqual(self.call(f"/api/attachment-text?id={attachment['id']}")[1]['text'],
@@ -585,7 +587,7 @@ output_cny_per_million = "8"
         self.assertEqual(len(sent), 2)
         for attachment in sent:
             self.assertEqual(attachment['name'], 'proof.html')
-            self.assertEqual(self.hub.read_attachment(attachment['id'])[1], raw)
+            self.assertEqual(self.hub.media.read_attachment(attachment['id'])[1], raw)
 
         (root / 'web_service.json').write_text(json.dumps({'port': self.port, 'token': TOKEN}), encoding='utf-8')
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, KEY, 'fixture')
@@ -625,7 +627,7 @@ output_cny_per_million = "8"
             serve_chat(chat, self.hub)
         raw = b'<html><body>Fictional</body></html>'
         chat.attachment_reader = lambda _: {**inspect_attachment('proof.html',raw), 'data':raw}
-        chat.attachment_saver = self.hub.save_attachment
+        chat.attachment_saver = self.hub.media.save_attachment
         self.assertEqual(self.call('/api/send', {'text':'Fictional original'})[0], 200)
         self._run_one_chat_input(chat)
         events = self.call('/api/events?after=0')[1]['events']
@@ -633,11 +635,11 @@ output_cny_per_million = "8"
         reply = next((e for e in events if e.get('attachments')), None)
         self.assertIsNotNone(reply, [(e['kind'], e['text']) for e in events])
         self.assertEqual((reply['reply_to'], reply['quote_text']), (original['message_id'], 'Fictional original'))
-        path = self.hub.media_root / reply['attachments'][0]['filename']
+        path = self.hub.media.root / reply['attachments'][0]['filename']
         self.assertTrue(path.is_file())
         reopened = Chat(cfg, self.store, Budget(self.store), model)
         self.assertTrue(any('Sent files: ["proof.html"]' in str(m['content']) for m in reopened.history))
-        replay = Hub('Test', ActivityState(self.store.root / 'test/replay-state.json'), media_root=self.hub.media_root)
+        replay = Hub('Test', ActivityState(self.store.root / 'test/replay-state.json'), media_root=self.hub.media.root)
         restore_chat_timeline(replay, reopened)
         self.assertEqual(next(e for e in replay.events if e.get('attachments'))['reply_to'], original['message_id'])
         receipt = {'role':'assistant', 'content':'Fictional page really printed.',
@@ -737,14 +739,14 @@ output_cny_per_million = "8"
                     output=self.hub.output)
         chat.attachment_reader = lambda path: {'name': 'poem.txt', 'suffix': '.txt',
             'mime': 'text/plain', 'view': 'text', 'size': len(raw), 'data': raw}
-        chat.attachment_saver = self.hub.save_attachment
+        chat.attachment_saver = self.hub.media.save_attachment
         chat.attachment_discarder = self.hub._remove_unreferenced_media
         result, state, _ = chat.send_message(json.dumps({'text': 'A poem for you.',
                                                          'file': 'lab/poem.txt'}),
                                              'attachment-restart')
         self.assertEqual((result, state), ('Sent.', '成功'))
         original = self.store.read('test/chat.jsonl')[0]['attachments'][0]
-        self.assertEqual((self.hub.media_root / original['filename']).read_bytes(), raw)
+        self.assertEqual((self.hub.media.root / original['filename']).read_bytes(), raw)
 
         reopened_hub = Hub('Test', ActivityState(self.store.root / 'test' / 'reopen-state.json'),
                            media_root=self.store.root / 'test' / 'media')
@@ -754,13 +756,13 @@ output_cny_per_million = "8"
         replayed = next(event for event in reopened_hub.events if event['kind'] == 'assistant')
 
         self.assertEqual(replayed['attachments'], [original])
-        self.assertEqual(reopened_hub.read_attachment(original['id']), (original, raw))
+        self.assertEqual(reopened_hub.media.read_attachment(original['id']), (original, raw))
 
     def test_delete_and_recall_chat_actions_clean_attachment_snapshots(self):
         raw = b'Fictional attachment data.'
-        deleted = self.hub.save_attachment({'name': 'deleted.txt', 'suffix': '.txt',
+        deleted = self.hub.media.save_attachment({'name': 'deleted.txt', 'suffix': '.txt',
             'mime': 'text/plain', 'view': 'text', 'size': len(raw), 'data': raw})
-        recalled = self.hub.save_attachment({'name': 'recalled.txt', 'suffix': '.txt',
+        recalled = self.hub.media.save_attachment({'name': 'recalled.txt', 'suffix': '.txt',
             'mime': 'text/plain', 'view': 'text', 'size': len(raw), 'data': raw})
         stamp = datetime.now(timezone.utc).isoformat()
         self.store.append('test/chat.jsonl', {
@@ -778,16 +780,16 @@ output_cny_per_million = "8"
         with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
             serve_chat(chat, self.hub)
 
-        self.assertEqual(self.hub.message_action('delete', message_id='deleted-message'), '消息已删除。')
-        self.assertNotIn(deleted['id'], self.hub.media_index)
-        self.assertFalse((self.hub.media_root / deleted['filename']).exists())
+        self.assertEqual(message_action(self.hub, 'delete', message_id='deleted-message'), '消息已删除。')
+        self.assertNotIn(deleted['id'], self.hub.media.index)
+        self.assertFalse((self.hub.media.root / deleted['filename']).exists())
 
-        self.assertEqual(self.hub.message_action('recall', message_id='recalled-message'), '消息已撤回。')
+        self.assertEqual(message_action(self.hub, 'recall', message_id='recalled-message'), '消息已撤回。')
         recalled_row = next(row for row in self.store.read('test/chat.jsonl')
                             if row.get('message_id') == 'recalled-message')
         self.assertEqual(recalled_row['attachments'], [])
-        self.assertNotIn(recalled['id'], self.hub.media_index)
-        self.assertFalse((self.hub.media_root / recalled['filename']).exists())
+        self.assertNotIn(recalled['id'], self.hub.media.index)
+        self.assertFalse((self.hub.media.root / recalled['filename']).exists())
 
     def test_edit_and_favorite_actions_update_row_and_publish_event(self):
         stamp = datetime.now(timezone.utc).isoformat()
@@ -799,10 +801,10 @@ output_cny_per_million = "8"
         with patch('veil.server.web_agent.run_chat'), patch.object(self.hub, 'request_stop'):
             serve_chat(chat, self.hub)
         self.hub.busy = False
-        self.assertEqual(self.hub.message_action('edit', message_id='edit-message', content='Edited reply.'), '消息已更新。')
+        self.assertEqual(message_action(self.hub, 'edit', message_id='edit-message', content='Edited reply.'), '消息已更新。')
         event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
         self.assertEqual((event['message_id'], event['text'], event.get('edited')), ('edit-message', 'Edited reply.', True))
-        self.assertEqual(self.hub.message_action('favorite', message_id='edit-message', favorite=True), '已收藏消息。')
+        self.assertEqual(message_action(self.hub, 'favorite', message_id='edit-message', favorite=True), '已收藏消息。')
         favorite_event = [e for e in self.hub.events if e['kind'] == 'message_updated'][-1]
         self.assertNotIn('edited', favorite_event)
         row = next(r for r in self.store.read('test/chat.jsonl') if r.get('message_id') == 'edit-message')
@@ -825,7 +827,7 @@ output_cny_per_million = "8"
                 category, reason = voice_transport_category(exc)
                 self.assertEqual(category, expected_category)
                 self.assertEqual(type(reason).__name__, expected_type)
-        with patch('veil.server.web_agent.getproxies', return_value={'https': 'http://fictional-proxy.invalid:8080'}):
+        with patch('veil.chat.voice_output.getproxies', return_value={'https': 'http://fictional-proxy.invalid:8080'}):
             category, reason = voice_transport_category(urllib.error.URLError(socket.gaierror(11001, 'lookup failed')))
         self.assertEqual(category, 'proxy')
         self.assertEqual(type(reason).__name__, 'gaierror')
@@ -845,8 +847,8 @@ output_cny_per_million = "8"
             def __exit__(self, *_): return False
             def read(self): return '{"text":"Recognized words😞"}'.encode()
         with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch(
-                'veil.server.web_agent.urlopen', return_value=Response()):
-            transcript, error = self.hub.transcribe_voice_bytes(b'fictional audio', 'audio/wav')
+                'veil.chat.voice_output.urlopen', return_value=Response()):
+            transcript, error = transcribe_voice(self.hub.config_root, b'fictional audio', 'audio/wav', 'dictation')
         self.assertEqual((transcript, error), ('Recognized words', None))
 
     def test_new_conversation_emits_reset_event(self):
@@ -1061,7 +1063,7 @@ output_cny_per_million = "8"
         self.assertEqual(reopened_user['content'][1], sent_user['content'][1])
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'other-state.json'),
                        media_root=self.store.root / 'test' / 'media')
-        self.assertEqual(reopened.media_for_request('test-request-1')['id'], media['id'])
+        self.assertEqual(reopened.media.media_for_request('test-request-1')['id'], media['id'])
         self.assertEqual(reopened.submit('[图片]', 'test-request-1', media['id']), 'duplicate')
 
         # Losing an old photo must degrade that turn to a placeholder instead
@@ -1076,14 +1078,14 @@ output_cny_per_million = "8"
         hub = Hub('Test', ActivityState(self.store.root / 'test' / 'expiring-state.json'),
                   media_root=media_root)
         png = b'\x89PNG\r\n\x1a\nfictional'
-        with patch('veil.server.web_agent.MAX_PENDING_MEDIA', 1), patch('veil.server.web_agent.time.monotonic') as clock:
+        with patch('veil.chat.attachment_utils.MAX_PENDING_MEDIA', 1), patch('veil.server.web_agent.time.monotonic') as clock:
             clock.return_value = 10
-            first = hub.save_media('image/png', png, 'first.png')
+            first = hub.media.save_media('image/png', png, 'first.png')
             self.assertIsNotNone(first)
             clock.return_value = 10 + 60 * 60 + 1
-            second = hub.save_media('image/png', png, 'second.png')
+            second = hub.media.save_media('image/png', png, 'second.png')
         self.assertIsNotNone(second)
-        self.assertIsNone(hub.pending_media_info(first['id']))
+        self.assertIsNone(hub.media.pending_media_info(first['id']))
         self.assertFalse((media_root / '.uploads' / first['filename']).exists())
 
     def test_pending_upload_retry_reuses_slot_at_capacity(self):
@@ -1091,14 +1093,14 @@ output_cny_per_million = "8"
                   media_root=self.store.root / 'test' / 'retry-media')
         png = b'\x89PNG\r\n\x1a\nfictional'
         nonce = '1' * 32
-        with patch('veil.server.web_agent.MAX_PENDING_MEDIA', 1):
-            first = hub.save_media('image/png', png, 'first.png', upload_id=nonce)
+        with patch('veil.chat.attachment_utils.MAX_PENDING_MEDIA', 1):
+            first = hub.media.save_media('image/png', png, 'first.png', upload_id=nonce)
             self.assertIsNotNone(first)
-            self.assertEqual(hub.save_media('image/png', png, 'first.png', upload_id=nonce), first)
-            self.assertIsNone(hub.save_media('image/png', png + b'x', 'first.png', upload_id=nonce))
-            self.assertIsNone(hub.save_media('image/png', png, 'other.png', upload_id=nonce))
-            self.assertIsNone(hub.save_media('image/png', png, 'first.png', upload_id='2' * 32))
-        self.assertEqual(list(hub.pending_media), [first['id']])
+            self.assertEqual(hub.media.save_media('image/png', png, 'first.png', upload_id=nonce), first)
+            self.assertIsNone(hub.media.save_media('image/png', png + b'x', 'first.png', upload_id=nonce))
+            self.assertIsNone(hub.media.save_media('image/png', png, 'other.png', upload_id=nonce))
+            self.assertIsNone(hub.media.save_media('image/png', png, 'first.png', upload_id='2' * 32))
+        self.assertEqual(list(hub.media.pending_media), [first['id']])
 
     def test_image_request_rejects_bad_metadata_and_commands(self):
         self.hub.busy = False
@@ -1130,8 +1132,8 @@ output_cny_per_million = "8"
         self.hub.busy = True
         status, _ = self.call('/api/send', {'text': 'hello', 'media': {'id': media['id']}})
         self.assertEqual(status, 200)
-        self.assertIsNotNone(self.hub.media_info(media['id']))
-        self.assertIsNone(self.hub.pending_media_info(media['id']))
+        self.assertIsNotNone(self.hub.media.info(media['id']))
+        self.assertIsNone(self.hub.media.pending_media_info(media['id']))
 
     def test_torn_final_media_index_row_keeps_completed_history(self):
         media_root = self.store.root / 'test' / 'torn-media'
@@ -1142,7 +1144,7 @@ output_cny_per_million = "8"
             (json.dumps(first) + '\n' + '{"id":"torn').encode())
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'torn-state.json'),
                        media_root=media_root)
-        self.assertEqual(reopened.media_info(first['id'])['request_id'], 'first')
+        self.assertEqual(reopened.media.info(first['id'])['request_id'], 'first')
         self.assertEqual((media_root / 'index.jsonl').read_text(), json.dumps(first) + '\n')
 
     def test_restart_removes_unindexed_final_media_from_interrupted_commit(self):
@@ -1164,7 +1166,7 @@ output_cny_per_million = "8"
             json.dumps({'id': media_id, 'mime': 'audio/webm', 'name': 'voice'}))
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'voice-recovery-state.json'),
                        media_root=media_root)
-        recovered = reopened.media_info(media_id)
+        recovered = reopened.media.info(media_id)
         self.assertEqual(recovered['request_id'], 'voice-' + media_id)
         self.assertIn('已恢复', recovered['transcription_error'])
         self.assertTrue((media_root / 'index.jsonl').exists())
@@ -1178,32 +1180,32 @@ output_cny_per_million = "8"
         audio.write_bytes(b'\x1a\x45\xdf\xa3unrelated audio')
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'unmarked-state.json'),
                        media_root=media_root)
-        self.assertIsNone(reopened.media_info(media_id))
+        self.assertIsNone(reopened.media.info(media_id))
         self.assertTrue(audio.exists())
 
     def test_voice_bytes_are_fsynced_before_index_commit(self):
         with patch('os.fsync') as sync, patch.object(
-                self.hub, '_rewrite_media_index', side_effect=lambda index=None: self.assertTrue(sync.called)):
-            media = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio')
+                self.hub.media, 'rewrite_index', side_effect=lambda index=None: self.assertTrue(sync.called)):
+            media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio')
         self.assertIsNotNone(media)
 
     def test_committed_voice_stays_recoverable_until_chat_event_is_durable(self):
-        media = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio')
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio')
         request_id = 'request-voice-fixture'
-        committed = self.hub.commit_media(media['id'], request_id, hashlib.sha256(b'hello').digest())
+        committed = self.hub.media.commit_media(media['id'], request_id, hashlib.sha256(b'hello').digest())
         self.assertTrue(committed['delivery_pending'])
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'voice-pending-state.json'),
                        media_root=self.store.root / 'test' / 'media')
-        recovered = reopened.media_info(media['id'])
+        recovered = reopened.media.info(media['id'])
         self.assertTrue(recovered['delivery_pending'])
         reopened.finish_media_submission(True, 'hello', recovered, request_id)
-        self.assertNotIn('delivery_pending', reopened.media_info(media['id']))
+        self.assertNotIn('delivery_pending', reopened.media.info(media['id']))
 
     def test_restart_does_not_replay_a_voice_send_outside_the_recent_history_window(self):
-        media = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio')
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio')
         media_id = media['id']
-        self.hub.media_index[media_id]['request_id'] = 'voice-send-' + media_id
-        self.hub._rewrite_media_index()
+        self.hub.media.index[media_id]['request_id'] = 'voice-send-' + media_id
+        self.hub.media.rewrite_index()
         voice_event_media = {key: media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')}
         self.store.append('test/chat.jsonl', {
             'role': 'user', 'content': '[voice message] fictional transcript', 'time': '2026-10-23T10:00:00+08:00',
@@ -1225,12 +1227,12 @@ output_cny_per_million = "8"
                              if isinstance(event.get('media'), dict)))
 
     def test_restart_deletes_unsent_recordings_instead_of_replaying_them(self):
-        silent = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional silence')
-        failed = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional network failure')
-        self.hub._record_voice_result(failed['id'], '', '语音识别服务返回 HTTP 500，请稍后重试。')
-        sending = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional mid send')
-        self.hub.media_index[sending['id']].update(request_id='voice-send-x', delivery_pending=True)
-        self.hub._rewrite_media_index()
+        silent = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional silence')
+        failed = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional network failure')
+        self.hub.media.record_voice_result(failed['id'], '', '语音识别服务返回 HTTP 500，请稍后重试。')
+        sending = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional mid send')
+        self.hub.media.index[sending['id']].update(request_id='voice-send-x', delivery_pending=True)
+        self.hub.media.rewrite_index()
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'unsent-voice-state.json'),
                        media_root=self.store.root / 'test' / 'media')
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
@@ -1239,9 +1241,9 @@ output_cny_per_million = "8"
         pushed = {event['media']['id'] for event in reopened.events if isinstance(event.get('media'), dict)}
         for gone in (silent, failed):
             self.assertNotIn(gone['id'], pushed)
-            self.assertNotIn(gone['id'], reopened.media_index)
-            self.assertFalse((reopened.media_root / gone['filename']).exists())
-        self.assertIn(sending['id'], reopened.media_index)
+            self.assertNotIn(gone['id'], reopened.media.index)
+            self.assertFalse((reopened.media.root / gone['filename']).exists())
+        self.assertIn(sending['id'], reopened.media.index)
 
     def test_snapshot_exposes_the_same_capability_record_used_by_peter(self):
         record = 'CAPABILITY RECORD\n2026-10-22T00:00:00+00:00: Capability update: added fictional_tool.'
@@ -1255,13 +1257,13 @@ output_cny_per_million = "8"
                  'name': 'voice message'}
         audio = b'ID3fictional'
         (self.store.root / 'test' / 'media' / media['filename']).write_bytes(audio)
-        registered = self.hub.register_voice_media(media)
+        registered = self.hub.media.register_voice_media(media)
         self.assertEqual(registered['id'], media['id'])
         self.assertEqual(registered['request_id'], 'assistant-voice-' + media['id'])
-        self.hub._rewrite_media_index()
+        self.hub.media.rewrite_index()
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'resident-state.json'),
                        media_root=self.store.root / 'test' / 'media')
-        self.assertEqual(reopened.media_info(media_id)['request_id'], registered['request_id'])
+        self.assertEqual(reopened.media.info(media_id)['request_id'], registered['request_id'])
         request = urllib.request.Request(
             f'http://127.0.0.1:{self.port}/media/{media["filename"]}?t={TOKEN}')
         with urllib.request.urlopen(request, timeout=5) as response:
@@ -1286,7 +1288,7 @@ output_cny_per_million = "8"
             self.assertTrue(self.wait(lambda: self.hub.ready and not self.hub.busy))
             body = {'mime': 'audio/webm', 'name': 'voice.webm',
                     'data': base64.b64encode(raw).decode(), 'send_first': True}
-            with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch('veil.server.web_agent.urlopen', side_effect=transcribe):
+            with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch('veil.chat.voice_output.urlopen', side_effect=transcribe):
                 status, uploaded = self.call('/api/voice', body)
                 self.assertEqual(status, 202)
                 self.assertEqual(uploaded['media']['transcript'], '')
@@ -1322,7 +1324,7 @@ output_cny_per_million = "8"
             def __exit__(self, *_): return False
             def read(self): return b'{"text":"web transcript"}'
         with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch(
-                'veil.server.web_agent.urlopen', return_value=Response()):
+                'veil.chat.voice_output.urlopen', return_value=Response()):
             status, result = self.call('/api/voice', {
                 'mime': 'audio/webm', 'name': 'voice.webm',
                 'data': base64.b64encode(raw).decode()})
@@ -1333,9 +1335,9 @@ output_cny_per_million = "8"
 
     def test_failed_voice_transcription_is_durable_and_retryable_without_sending(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
-        media = self.hub.save_voice('audio/webm', raw, 'voice.webm')
+        media = self.hub.media.save_voice('audio/webm', raw, 'voice.webm')
         with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch(
-                'veil.server.web_agent.urlopen', side_effect=urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed'))):
+                'veil.chat.voice_output.urlopen', side_effect=urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed'))):
             transcript, error = self.hub.transcribe_voice(media['id'])
         self.assertIsNone(transcript)
         self.assertIn('DNS', error)
@@ -1343,9 +1345,9 @@ output_cny_per_million = "8"
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
         reopened = Hub('Test', ActivityState(self.store.root / 'test' / 'reopened-state.json'),
                        media_root=self.store.root / 'test' / 'media')
-        retained = reopened.media_info(media['id'])
+        retained = reopened.media.info(media['id'])
         self.assertEqual(retained['transcription_error'], error)
-        self.assertEqual((reopened.media_root / retained['filename']).read_bytes(), raw)
+        self.assertEqual((reopened.media.root / retained['filename']).read_bytes(), raw)
 
         class Response:
             def __enter__(self): return self
@@ -1353,7 +1355,7 @@ output_cny_per_million = "8"
             def read(self): return b'{"text":"hello after retry"}'
 
         with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch(
-                'veil.server.web_agent.urlopen', return_value=Response()):
+                'veil.chat.voice_output.urlopen', return_value=Response()):
             status, result = self.call('/api/voice/retry', {'media_id': media['id']})
         self.assertEqual(status, 200)
         self.assertEqual(result['transcript'], 'hello after retry')
@@ -1361,7 +1363,7 @@ output_cny_per_million = "8"
         self.assertEqual(result['media']['transcription_error'], '')
 
     def test_voice_retry_reuses_an_active_background_transcription(self):
-        media = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', 'voice.webm')
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', 'voice.webm')
         started, release, retry_started = threading.Event(), threading.Event(), threading.Event()
         retry_result = []
         class Response:
@@ -1374,7 +1376,7 @@ output_cny_per_million = "8"
                 raise TimeoutError('fictional transcription gate timed out')
             return Response()
         with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch(
-                'veil.server.web_agent.urlopen', side_effect=transcribe) as request:
+                'veil.chat.voice_output.urlopen', side_effect=transcribe) as request:
             self.hub.start_voice_transcription(media['id'])
             self.assertTrue(started.wait(2), 'background transcription did not start')
             def retry():
@@ -1390,7 +1392,7 @@ output_cny_per_million = "8"
         self.assertEqual(retry_result, [('one transcription only', None)])
 
     def test_background_voice_transcription_has_a_bounded_worker_limit(self):
-        medias = [self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', f'voice-{i}.webm')
+        medias = [self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', f'voice-{i}.webm')
                   for i in range(5)]
         all_started, release = threading.Event(), threading.Event()
         started_count, started_lock = [0], threading.Lock()
@@ -1407,7 +1409,7 @@ output_cny_per_million = "8"
                 raise TimeoutError('fictional transcription gate timed out')
             return Response()
         with patch('dotenv.dotenv_values', return_value={'EMBED_API_KEY': 'fictional'}), patch(
-                'veil.server.web_agent.urlopen', side_effect=transcribe) as request:
+                'veil.chat.voice_output.urlopen', side_effect=transcribe) as request:
             jobs = [self.hub.start_voice_transcription(media['id']) for media in medias[:4]]
             self.assertTrue(all_started.wait(5), 'four background workers did not start')
             rejected = self.hub.start_voice_transcription(medias[4]['id'])
@@ -1415,31 +1417,31 @@ output_cny_per_million = "8"
             release.set()
             self.assertTrue(all(job.wait(5) for job in jobs), 'background worker did not finish')
             self.assertEqual(request.call_count, 4)
-        self.assertIn('任务较多', self.hub.media_info(medias[4]['id'])['transcription_error'])
+        self.assertIn('任务较多', self.hub.media.info(medias[4]['id'])['transcription_error'])
 
     def test_failed_chat_save_restores_voice_as_retryable_and_never_claims_delivery(self):
         raw = b'\x1a\x45\xdf\xa3fictional webm audio'
-        media = self.hub.save_voice('audio/webm', raw, 'voice.webm')
-        self.hub._record_voice_result(media['id'], 'hello Peter', '')
+        media = self.hub.media.save_voice('audio/webm', raw, 'voice.webm')
+        self.hub.media.record_voice_result(media['id'], 'hello Peter', '')
         digest = b'1' * 32
-        committed = self.hub.commit_media(media['id'], 'fictional-request', digest)
+        committed = self.hub.media.commit_media(media['id'], 'fictional-request', digest)
         self.hub.finish_media_submission(False, '[voice message] hello Peter', committed,
                                          'fictional-request')
-        retained = self.hub.media_info(media['id'])
+        retained = self.hub.media.info(media['id'])
         self.assertEqual(retained['request_id'], 'voice-' + media['id'])
         self.assertNotIn('submission_digest', retained)
         self.assertIn('没有交给 角色', retained['delivery_error'])
         self.assertFalse(any(event['kind'] == 'user' for event in self.hub.snapshot(0)['events']))
 
     def test_busy_voice_send_is_queued_with_same_idempotency_key(self):
-        media = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
-        self.hub._record_voice_result(media['id'], 'hello Peter', '')
+        media = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional audio', 'voice.webm')
+        self.hub.media.record_voice_result(media['id'], 'hello Peter', '')
         self.hub.busy = True
         request_id = 'voice-send-' + media['id']
         status, _ = self.call('/api/send', {'text': '[voice message] hello Peter',
                                             'request_id': request_id, 'media': {'id': media['id']}})
         self.assertEqual(status, 200)
-        retained = self.hub.media_info(media['id'])
+        retained = self.hub.media.info(media['id'])
         self.assertEqual(retained['transcript'], 'hello Peter')
         self.assertNotIn('delivery_error', retained)
         self.assertEqual(retained['request_id'], request_id)
@@ -1457,7 +1459,7 @@ output_cny_per_million = "8"
         self.run_loop(scenario)
         rows = [row for row in self.store.read('test/chat.jsonl') if row['role'] == 'user']
         self.assertEqual([row['content'] for row in rows].count('[voice message] hello Peter'), 1)
-        self.assertNotIn('delivery_error', self.hub.media_info(media['id']))
+        self.assertNotIn('delivery_error', self.hub.media.info(media['id']))
 
 
     def test_photo_is_budgeted_as_vision_tokens_and_collapsed_after_first_request(self):
@@ -1485,7 +1487,7 @@ output_cny_per_million = "8"
     def test_chat_append_failure_releases_photo_output_buffer_and_stops_service(self):
         hub = self.hub
         hub.busy = False
-        media = hub.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+        media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
         self.assertEqual(hub.submit('photo', 'failed-append', media['id']), 'accepted')
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         append = self.store.append
@@ -1507,16 +1509,16 @@ output_cny_per_million = "8"
     def test_slow_media_commit_does_not_block_events_or_other_handlers(self):
         hub = self.hub
         hub.busy = False
-        media = hub.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+        media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
         entered, release = threading.Event(), threading.Event()
-        commit = hub.commit_media
+        commit = hub.media.commit_media
         results = []
         def slow_commit(*args):
             entered.set()
             if not release.wait(5):
                 raise OSError('test timed out')
             return commit(*args)
-        with patch.object(hub, 'commit_media', side_effect=slow_commit):
+        with patch.object(hub.media, 'commit_media', side_effect=slow_commit):
             worker = threading.Thread(target=lambda: results.append(
                 hub.submit('photo', 'slow', media['id'])))
             worker.start()
@@ -1542,8 +1544,8 @@ output_cny_per_million = "8"
     def test_failed_media_commit_releases_admission_for_retry(self):
         hub = self.hub
         hub.busy = False
-        media = hub.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
-        with patch.object(hub, 'commit_media', side_effect=OSError('fictional')):
+        media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+        with patch.object(hub.media, 'commit_media', side_effect=OSError('fictional')):
             self.assertEqual(hub.submit('photo', 'retry', media['id']), 'media_storage')
         self.assertFalse(hub.submission_pending)
         self.assertFalse(hub.busy)
@@ -1565,10 +1567,10 @@ output_cny_per_million = "8"
     def test_failed_media_submission_allows_resubmission_with_same_request_id(self):
         hub = self.hub
         hub.busy = False
-        media = hub.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+        media = hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
         self.assertEqual(hub.submit('look at this', 'retry-req-1', media_id=media['id']), 'accepted')
         self.assertIn('retry-req-1', hub.submissions)
-        committed = hub.media_info(media['id'])
+        committed = hub.media.info(media['id'])
         hub.finish_media_submission(committed=False, text='look at this', media=committed, request_id='retry-req-1')
         self.assertNotIn('retry-req-1', hub.submissions)
         hub.busy = False
@@ -1603,6 +1605,26 @@ output_cny_per_million = "8"
         thread.join()
         self.assertNotIn('error', result, result.get('error'))
         return result
+
+    def test_service_main_starts_isolated_chat_and_clears_endpoint_on_exit(self):
+        from contextlib import nullcontext
+        from veil.server import web_agent
+        cfg_root = self.store.root.parent
+        isolated_data = cfg_root / 'launcher-test-data'
+        def connected(chat, hub, **options):
+            endpoint = json.loads((isolated_data / 'web_service.json').read_text(encoding='utf-8'))
+            request = urllib.request.Request(f"http://127.0.0.1:{endpoint['port']}/api/events",
+                                             headers={'X-Token': endpoint['token']})
+            with urllib.request.urlopen(request, timeout=4) as response:
+                self.assertIsInstance(json.load(response)['events'], list)
+            self.assertEqual(hub.media.root, isolated_data.resolve() / 'test' / 'media')
+            self.assertTrue(options['acceptance'])
+        with patch.object(web_agent, 'make_model', side_effect=lambda *_a, **_kw: (nullcontext(), self.model)), \
+             patch.object(web_agent, 'serve_chat', side_effect=connected) as serving:
+            self.assertEqual(web_agent.main(['--acceptance', '--character', 'test',
+                                             '--config-root', str(cfg_root), '--data-dir', str(isolated_data)]), 0)
+        serving.assert_called_once()
+        self.assertFalse((isolated_data / 'web_service.json').exists())
 
     def test_rejects_wrong_token_host_and_origin(self):
         self.assertEqual(self.call('/api/events', token='wrong')[0], 403)
@@ -1836,7 +1858,7 @@ output_cny_per_million = "8"
             self.assertTrue(self.wait(lambda: any(e['kind'] == 'error'
                                                   for e in self.call('/api/events')[1]['events'])))
             self.assertTrue(self.wait(lambda: self.call('/api/events')[1]['busy'] is False))
-            from veil.server.settings_notices import _record_reply_later_processing
+            from veil.chat.delivery import _record_reply_later_processing
             _record_reply_later_processing(self.hub.chat, {'id': 'unrelated'}, 'replied')
             result['retry'] = self.call('/api/request-reply', {})[0]
             self.assertTrue(self.wait(lambda: any(e['text'] == 'Recovered reply'
@@ -1931,7 +1953,7 @@ output_cny_per_million = "8"
         self.run_loop(scenario)
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
         fresh = Hub('Test', ActivityState(self.store.root / 'test/restart-state.json'),
-                    media_root=self.hub.media_root)
+                    media_root=self.hub.media.root)
         restore_chat_timeline(fresh, reopened)
         self.assertNotIn('fixture prior text', [event['text'] for event in fresh.events])
         self.assertFalse(any(event['kind'] == 'error' for event in fresh.events))
@@ -2109,6 +2131,39 @@ output_cny_per_million = "8"
         self.assertEqual([m['content'] for m in self.store.read('test/chat.jsonl')][1:], texts)
         self.assertEqual(self.model.call_count, 1)
 
+    def test_dashboard_reads_recall_only_on_demand_and_only_when_the_source_changes(self):
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat.voice_style.path.write_text('Fixture voice style', encoding='utf-8')
+        context_path = 'test/context-log.jsonl'
+        recall_path = 'test/recall-diagnostics.jsonl'
+        self.store.append(context_path, {'request_id': 'turn-a', 'kind': 'chat'})
+        self.store.append(recall_path, {'request_id': 'turn-a', 'injected': ['old']})
+
+        with patch.object(self.store, 'read_tail', wraps=self.store.read_tail) as tail:
+            def recall_reads():
+                return sum(call.args[0] == recall_path for call in tail.call_args_list)
+
+            for _ in range(2):
+                chat = self.call('/api/events?after=0&context=none')[1]
+                self.assertNotIn('live_context', chat)
+                self.assertNotIn('voice_style', chat)
+                self.assertIn('pending', chat)
+                self.assertIn('activity_enabled', chat)
+                self.assertIn('active_background_jobs', chat)
+                self.assertIn('tool_activity', chat)
+                phone_settings = self.call('/api/events?after=0&context=voice')[1]
+                self.assertEqual(phone_settings['voice_style']['text'], 'Fixture voice style')
+                self.assertNotIn('live_context', phone_settings)
+            self.assertEqual(recall_reads(), 0)
+            for _ in range(2):
+                full = self.call('/api/events?after=0')[1]
+                self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['old'])
+            self.assertEqual(recall_reads(), 1)
+            self.store.append(recall_path, {'request_id': 'turn-a', 'injected': ['changed']})
+            full = self.call('/api/events?after=0')[1]
+            self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['changed'])
+            self.assertEqual(recall_reads(), 2)
+
     def test_phone_push_suppresses_only_a_message_the_paired_foreground_chat_received(self):
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription
@@ -2126,11 +2181,13 @@ output_cny_per_million = "8"
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
         gateway.scheme = 'https'
 
-        def poll(port, after, view, binding):
+        def poll(port, after, view, binding, generation=None):
+            started_at = self.hub.started_at if generation is None else generation
+            receipt = f'{binding}:{view}' if generation is False else f'{binding}:{started_at}:{view}'
             connection = HTTPConnection('127.0.0.1', port, timeout=4)
             try:
                 connection.request('GET', '/api/events?after=' + str(after),
-                                   headers={'X-Token': KEY, 'X-Veil-Phone-View': binding + ':' + view})
+                                   headers={'X-Token': KEY, 'X-Veil-Phone-View': receipt})
                 response = connection.getresponse()
                 self.assertEqual(response.status, 200)
                 return json.loads(response.read())
@@ -2156,7 +2213,7 @@ output_cny_per_million = "8"
             self.assertFalse(completed.wait(0.2), 'give the opening app time to confirm delivery')
             messages = poll(port, 0, 'chat', binding)['events']
             current = next(row['id'] for row in messages if row.get('message_id') == 'foreground')
-            poll(port, current, 'chat', binding)
+            poll(port, current, f'chat:{current}', binding)
             self.assertTrue(completed.wait(3))
             send.assert_not_called()
 
@@ -2168,7 +2225,7 @@ output_cny_per_million = "8"
             self.assertFalse(completed.wait(0.2))
             messages = poll(port, current, 'chat', binding)['events']
             current = next(row['id'] for row in messages if row.get('message_id') == 'returning')
-            poll(port, current, 'chat', binding)
+            poll(port, current, f'chat:{current}', binding)
             self.assertTrue(completed.wait(3))
             send.assert_not_called()
 
@@ -2184,6 +2241,59 @@ output_cny_per_million = "8"
                 self.hub.output(ChatOutput('Test: still push', message_id=value + view))
                 self.assertTrue(completed.wait(3))
             self.assertEqual(send.call_count, 3)
+
+            from veil.server.settings_notices import publish_approval_request
+            with patch('veil.windows.screen_pop.screen_state', return_value=(True, False, None)):
+                for seen in (False, True):
+                    completed.clear()
+                    poll(port, current, 'chat', binding)
+                    self.call('/api/screen-pop/next')
+                    results = []
+                    command = {'style': 'popup', 'text': 'fixture', 'count': 1}
+                    worker = threading.Thread(target=lambda: results.append(self.hub.request_screen_pop(command)))
+                    worker.start()
+                    self.assertTrue(self.wait(lambda: self.call('/api/screen-pop/next')[1]['commands']))
+                    pending = self.call('/api/screen-pop/next')[1]['commands'][0]
+                    self.assertEqual(self.call('/api/screen-pop/claim', pending)[0], 200)
+                    event = dict(pending, event='shown', total=1, style='popup')
+                    self.assertEqual(self.call('/api/screen-pop/event', event)[0], 200)
+                    worker.join(3)
+                    self.assertEqual(results[0]['state'], 'shown')
+                    current = self.hub.last_event_id
+                    poll(port, current, f'chat:{current}' if seen else 'other', binding)
+                    self.assertTrue(completed.wait(3))
+                    self.assertEqual(send.call_count, 4)
+
+            for seen in (True, False):
+                completed.clear()
+                publish_approval_request(self.hub, {'message_id': f'approval:{seen}:request',
+                                                    'content': 'fixture', 'time': datetime.now().isoformat()})
+                event = self.hub.last_event_id
+                poll(port, event, f'chat:{event if seen else current}', binding)
+                self.assertTrue(completed.wait(3))
+                self.assertEqual(send.call_count, 4 if seen else 5)
+
+            # Old DOM can carry a freshly reused numeric event id when a new Hub starts.
+            completed.clear()
+            self.hub.output(ChatOutput('Test: same id in another generation', message_id='restart'))
+            current = self.hub.last_event_id
+            poll(port, current, f'chat:{current}', binding, generation=self.hub.started_at - 1)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 6, 'a receipt from before the restart must not suppress push')
+            # A receipt from an older client without a generation is not proof either.
+            completed.clear()
+            self.hub.output(ChatOutput('Test: generation missing', message_id='legacy-phone'))
+            current = self.hub.last_event_id
+            poll(port, current, f'chat:{current}', binding, generation=False)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 7)
+            completed.clear()
+            self.hub.output(ChatOutput('Test: rendered after restart', message_id='new-phone'))
+            current = self.hub.last_event_id
+            poll(port, current, f'chat:{current}', binding)
+            self.assertTrue(completed.wait(3))
+            self.assertEqual(send.call_count, 7)
+
 
     def test_locked_desktop_screen_pop_can_send_phone_without_claiming_windows_display(self):
         from tests.test_phone_push import subscription
@@ -2337,7 +2447,7 @@ output_cny_per_million = "8"
         self.assertIn('desktop unlocked', wake)
         with tempfile.TemporaryDirectory() as folder:
             phone_port = self._phone_gateway(folder, phone_token)
-            photo = self.hub.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+            photo = self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
             self.hub.autonomy_busy = True
             self.assertEqual(self._phone_send(phone_port, phone_token, '[图片]', 'phone-steer',
                                               media=photo), 200)
@@ -2370,8 +2480,8 @@ output_cny_per_million = "8"
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
         self.hub.chat = chat
         phone_token = 'phone-' * 5
-        voice = self.hub.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', duration=2)
-        self.hub._record_voice_result(voice['id'], 'a voice message', None)
+        voice = self.hub.media.save_voice('audio/webm', b'\x1a\x45\xdf\xa3fictional voice', duration=2)
+        self.hub.media.record_voice_result(voice['id'], 'a voice message', None)
         with tempfile.TemporaryDirectory() as folder:
             phone_port = self._phone_gateway(folder, phone_token)
             self.assertEqual(self._phone_send(phone_port, phone_token, 'still queued',
@@ -2379,7 +2489,7 @@ output_cny_per_million = "8"
             self.assertEqual(self._phone_send(phone_port, phone_token, 'a voice message',
                                               'voice-restart', media=voice), 200)
         reopened = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        hub = Hub('Test', self.hub.activity, media_root=self.hub.media_root)
+        hub = Hub('Test', self.hub.activity, media_root=self.hub.media.root)
         with patch('veil.server.web_agent.run_chat'):
             serve_chat(reopened, hub, acceptance=True)
         batch = hub._chat_batch(hub.inbox.get_nowait())
@@ -2482,6 +2592,11 @@ class StartupErrorTests(unittest.TestCase):
                 message = web_launcher.startup_error()
             self.assertIn(error.read_text(encoding='utf-8').strip(), message)
             self.assertTrue(message.startswith(web_launcher.FAILED))
+            with patch('veil.system.diagnostics.redact_text', side_effect=ValueError('private detail')), self.assertLogs(web_agent.logger) as warning:
+                web_agent.save_crash_traceback(root / 'trace.txt', 'private detail')
+            self.assertIn('ValueError', warning.output[0])
+            self.assertNotIn('private detail', warning.output[0])
+            self.assertFalse((root / 'trace.txt').exists())
 
 
 if __name__ == '__main__':

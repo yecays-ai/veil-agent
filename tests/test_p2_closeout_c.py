@@ -114,12 +114,12 @@ class VoiceDurationContextTests(unittest.TestCase):
             (root / 'media').mkdir(parents=True, exist_ok=True)
             ogg = b'OggS' + b'\x00' * 32
 
-            saved = hub.save_voice('audio/ogg', ogg, 'v1.ogg', duration=16)
+            saved = hub.media.save_voice('audio/ogg', ogg, 'v1.ogg', duration=16)
             self.assertEqual(saved['duration'], 16)
-            self.assertEqual(hub.media_index[saved['id']]['duration'], 16)
+            self.assertEqual(hub.media.index[saved['id']]['duration'], 16)
 
             for bad in (0, -3, 1201, True, 'bad', float('nan'), None):
-                row = hub.save_voice('audio/ogg', ogg, 'v.ogg', duration=bad)
+                row = hub.media.save_voice('audio/ogg', ogg, 'v.ogg', duration=bad)
                 self.assertIsNotNone(row)
                 self.assertNotIn('duration', row)
 

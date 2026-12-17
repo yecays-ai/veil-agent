@@ -177,19 +177,19 @@ function setBusy(b){
   if(!b&&!stopReplyInFlight)stopReplyPending=false;
   const waiting=(b||revealQueue.length>0)&&!stopReplyPending;
   const hasDraft=!!box.value.trim()||selectedImages.length>0;
-  const canStop=waiting&&!hasDraft&&!transcribingVoice&&!stopping&&!stopped;
+  const canStop=(waiting||backgroundCount>0)&&!hasDraft&&!transcribingVoice&&!stopping&&!stopped;
   const mode=canStop?'stop':'send';
   if(sendBtn.dataset.mode!==mode)sendBtn.dataset.mode=mode;
-  const stopLabel=stopReplyInFlight||stopReplyPending?'正在停止回复':b?'停止回复':'立即显示剩余消息';
+  const stopLabel=stopReplyInFlight||stopReplyPending?'正在停止回复':b?'停止回复':revealQueue.length?'立即显示剩余消息':'停止后台任务（'+backgroundCount+'）';
   const label=stopReplyInFlight||canStop?stopLabel:'发送';
   sendBtn.setAttribute('aria-label',label);sendBtn.title=label;
   sendBtn.disabled=stopReplyInFlight||(canStop?stopReplyPending:(sending||choosingImage||voiceSending||stopping||stopped||!!voiceRecorder||voicePermissionPending));
-  const replyBtn=$('request-reply'),stopInComposer=waiting&&hasDraft&&!transcribingVoice&&!stopping&&!stopped;
+  const replyBtn=$('request-reply'),stopInComposer=(waiting||backgroundCount>0)&&hasDraft&&!transcribingVoice&&!stopping&&!stopped;
   replyBtn.dataset.mode=stopInComposer?'stop':'request';
   replyBtn.title=stopInComposer?stopLabel:'请求回复';
   replyBtn.setAttribute('aria-label',replyBtn.title);
   replyBtn.disabled=stopReplyInFlight||(stopInComposer&&stopReplyPending);
-  voiceHold.disabled=(sending||stopping||stopped||voiceSending)&&!voiceRecorder;
+  voiceHold.disabled=voiceHold.dataset?.unavailable==='true'||(sending||stopping||stopped||voiceSending)&&!voiceRecorder;
   const stillComposing=phoneComposerOpen();
   const showIndicator=waiting&&!stopped&&(transcribingVoice||(!stillComposing&&replyDotsReady()));
   if(showIndicator&&!typing){
@@ -215,11 +215,11 @@ function setBusy(b){
 }
 async function stopTurn(){
   if(stopReplyPending||transcribingVoice||stopping||stopped)return;
-  if(!busy){flushRevealQueue();setBusy(false);return}
+  if(!busy&&!backgroundCount){flushRevealQueue();setBusy(false);return}
   stopReplyInFlight=stopReplyPending=true;setBusy(busy);
   try{
     if(!(await api('/api/stop',{})).ok)throw Error('stop failed');
-  }catch(_){stopReplyPending=false;if(busy)notify('没能停止回复，请再试一次','error')}
+  }catch(_){stopReplyPending=false;if(busy||backgroundCount)notify('没能停止回复，请再试一次','error')}
   finally{stopReplyInFlight=false;setBusy(busy)}
 }
 
@@ -325,3 +325,185 @@ function quoteMessage(node){
   box.focus();box.setSelectionRange(box.value.length,box.value.length);
 }
 function clearQuote() {pendingQuote=null;$('quote-bar').hidden=true;}
+
+let backgroundCount=0;
+let messageActionLayer=null;
+let selectedMessageIds=new Set();
+let multiSelect=false;
+function findMessageBubble(messageId){
+  if(!messageId)return null;
+  return [...col.querySelectorAll('.msg[data-message-id]')].find(node=>node.dataset.messageId===messageId)||null;
+}
+function moveAssistantHeadToNext(node){
+  const head=node.querySelector(':scope > .msg-assistant-head');
+  const next=node.nextElementSibling;
+  if(head&&next?.matches('.msg.assistant.grouped')){next.prepend(head);next.classList.remove('grouped')}
+}
+function removeMessageBubble(messageId){
+  const node=findMessageBubble(messageId);
+  if(!node)return;
+  selectedMessageIds.delete(messageId);updateSelectionBar();
+  if(messageActionLayer?.dataset.messageId===messageId)closeMessageActions();
+  discardBubbleTranslation(node);moveAssistantHeadToNext(node);
+  node.remove();detachPhotoBubble(node);
+  syncMessageReceipt();
+  const last=[...col.querySelectorAll('.msg[data-time]')].at(-1);
+  previousMessage=last?{kind:last.classList.contains('user')?'user':'assistant',time:Date.parse(last.dataset.time)||Date.now()}:null;
+}
+function closeMessageActions(){
+  if(!messageActionLayer)return;
+  messageActionLayer.stopPositioning?.();
+  messageActionLayer.remove();messageActionLayer=null;
+  document.removeEventListener('keydown',dismissMessageActions);
+}
+function dismissMessageActions(event){if(event.key==='Escape')closeMessageActions()}
+function canRegenerateMessage(node){
+  const requestId=node.dataset.requestId;
+  if(!requestId)return false;
+  const messages=[...col.querySelectorAll('.msg[data-message-id]')],index=messages.indexOf(node);
+  return index>=0&&!messages.slice(index+1).some(next=>next.classList.contains('user')||
+    (next.classList.contains('assistant')&&next.dataset.requestId!==requestId));
+}
+function recallAllowed(node){
+  const sentAt=Date.parse(node.dataset.time||'');
+  const alreadyAnswered=[...col.querySelectorAll('.msg.assistant[data-message-id]')].some(reply=>reply.dataset.requestId===node.dataset.requestId);
+  return node.classList.contains('user')&&!alreadyAnswered&&Number.isFinite(sentAt)&&Date.now()>=sentAt&&Date.now()-sentAt<=120000;
+}
+function showMessageEditDialog(node){
+  const layer=document.createElement('div');layer.className='chat-confirm-layer';
+  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Cancel edit');
+  const dialog=document.createElement('section');
+  dialog.className='chat-confirm-dialog chat-edit-dialog';
+  dialog.setAttribute('role','dialog');
+  dialog.setAttribute('aria-modal','true');
+  dialog.setAttribute('aria-labelledby','message-edit-title');
+  const title=document.createElement('h2');title.id='message-edit-title';title.textContent='Edit message';
+  const input=document.createElement('textarea');input.value=node.dataset.messageText||'';input.maxLength=12000;input.rows=5;input.setAttribute('aria-label','Message text');
+  const buttons=document.createElement('div'),cancel=document.createElement('button'),save=document.createElement('button');
+  cancel.type=save.type='button';cancel.textContent='Cancel';save.textContent='Save';
+  const close=()=>{layer.remove();node.focus({preventScroll:true})};backdrop.onclick=cancel.onclick=close;
+  save.onclick=()=>{const content=input.value.trim();if(!content){notify('Message cannot be empty.','error');input.focus();return}close();void runMessageAction('edit',node.dataset.messageId,{content})};
+  dialog.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){
+      event.preventDefault();
+      close();
+      return
+    }
+    if(event.key==='Tab'){
+      const targets=[input,cancel,save],index=targets.indexOf(document.activeElement);
+      if(event.shiftKey&&index===0){
+        event.preventDefault();
+        save.focus()
+      }else if(!event.shiftKey&&index===2){
+        event.preventDefault();
+        input.focus()
+      }
+    }
+  });
+  buttons.append(cancel,save);dialog.append(title,input,buttons);layer.append(backdrop,dialog);document.body.appendChild(layer);input.focus();input.setSelectionRange(input.value.length,input.value.length);
+}
+function showMessageActions(event,node){
+  event.preventDefault();
+  if(stopping||stopped||node.classList.contains('recalled')||!node.dataset.messageId)return;
+  closeMessageActions();
+  const voice=node.classList.contains('voice-message')||!!node.querySelector('.msg-voice');
+  const transcript=node.querySelector('.msg-voice .voice-transcript');
+  const user=node.classList.contains('user'),favorite=node.dataset.favorite==='true';
+  const actions=voice?[
+    ['transcribe',transcript&&!transcript.hidden?'Hide text':'Transcribe','file-text',!transcript?.textContent.trim()],
+    ['favorite',favorite?'取消收藏':'收藏','star',false],['download','Download','download',!node.dataset.mediaFilename],
+    ['request','This request','eye',false],['delete','Delete','trash',false],...(user?[['recall','Recall','undo',!recallAllowed(node)]]:[])
+  ]:[
+    ['copy','Copy','copy',!(node.dataset.messageText||'').trim()||!!node.dataset.mediaFilename],
+    ['edit','Edit','pencil',node.classList.contains('virtual-card-message')||!((node.dataset.messageText||'').trim())||!!node.dataset.mediaFilename],
+    ['quote','Quote','quote',!(node.dataset.messageText||'').trim()],
+    ['memory','Memory','brain',user],['request','This request','eye',false],['select','Select','select',false],
+    ['favorite',favorite?'取消收藏':'收藏','star',false],...(user?[['recall','Recall','undo',!recallAllowed(node)]]:[]),
+    ['delete','Delete','trash',false],['regenerate','Regenerate','rotate-ccw',user||!canRegenerateMessage(node)]
+  ];
+  if(!user)actions.splice(2,0,['heart','偷看心情','eye',false]);
+  const layer=document.createElement('div');layer.className='chat-action-layer';layer.dataset.messageId=node.dataset.messageId;
+  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-action-backdrop';backdrop.setAttribute('aria-label','Close message actions');backdrop.onclick=closeMessageActions;
+  const selected=node.cloneNode(true);
+  selected.classList.remove('is-selected');
+  selected.classList.add('chat-action-selected');
+  selected.removeAttribute('data-message-id');
+  selected.removeAttribute('tabindex');
+  selected.setAttribute('aria-hidden','true');
+  const menu=document.createElement('div');menu.className='chat-message-actions';menu.setAttribute('role','menu');menu.setAttribute('aria-label','Message actions');
+  const mobileActions=document.documentElement.classList.contains('mobile'),reactionBar=window.veilInteractions.buildReactionBar(node,closeMessageActions,mobileActions);if(reactionBar&&!mobileActions)menu.appendChild(reactionBar);
+  for(const [action,label,iconName,disabled] of actions){
+    const button=document.createElement('button');button.type='button';button.className='chat-action-item'+(action==='delete'?' danger':'');button.setAttribute('role','menuitem');
+    if(!disabled&&['edit','delete','recall','regenerate','favorite'].includes(action))button.dataset.requiresIdle='';
+    button.disabled=disabled===true||('requiresIdle' in button.dataset&&(busy||sending));
+    button.innerHTML=window.veilIcon(iconName,24)+`<small>${label}</small>`;
+    button.onclick=()=>{
+      if(action==='delete'){closeMessageActions();showMessageDeleteConfirm(node);return}
+      if(action==='copy'){
+        const content=node.dataset.messageText||'';closeMessageActions();
+        (window.veilDesktop?.copyText?window.veilDesktop.copyText(content):navigator.clipboard.writeText(content)).then(()=>notify('消息已复制。')).catch(()=>notify('复制失败','error'));
+        return;
+      }
+      if(action==='transcribe'){
+        const text=node.querySelector('.msg-voice .voice-transcript');
+        if(text){text.hidden=!text.hidden;if(!text.hidden&&!user)window.veilInteractions?.reportVoiceState(node.dataset.messageId,'transcript_viewed')}
+        closeMessageActions();return;
+      }
+      if(action==='quote'){closeMessageActions();quoteMessage(node);return}
+      if(action==='memory'||action==='heart'){closeMessageActions();inspection.showMessageMemory(node,action==='heart');return}
+      if(action==='request'){closeMessageActions();inspection.openSnapshotForMessage(node.dataset.messageId);return}
+      if(action==='select'){closeMessageActions();multiSelect=true;selectedMessageIds.add(node.dataset.messageId);updateSelectionBar();refreshMessageSelection();return}
+      if(action==='download'){
+        const filename=node.dataset.mediaFilename;closeMessageActions();
+        if(filename)window.veilDesktop.mediaUrl(filename).then(url=>{const link=document.createElement('a');link.href=url;link.download=filename;link.click()}).catch(()=>notify('Unable to download this voice message.','error'));
+        return;
+      }
+      if(action==='edit'){closeMessageActions();showMessageEditDialog(node);return}
+      if(action==='favorite'){closeMessageActions();void runMessageAction('favorite',node.dataset.messageId,{favorite:node.dataset.favorite!=='true'});return}
+      closeMessageActions();void runMessageAction(action,node.dataset.messageId);
+    };
+    menu.appendChild(button);
+  }
+  layer.append(backdrop,selected,menu);if(mobileActions&&reactionBar){reactionBar.classList.add('is-floating');layer.append(reactionBar)}document.body.appendChild(layer);messageActionLayer=layer;
+  layer.stopPositioning=window.veilInteractions.watchMenuPosition(log,node,selected,menu,closeMessageActions,mobileActions?reactionBar:null);
+  (mobileActions&&reactionBar?reactionBar:menu).querySelector('button')?.focus({preventScroll:true});document.addEventListener('keydown',dismissMessageActions);
+}
+function showMessageDeleteConfirm(node,messageIds=null){
+  const layer=document.createElement('div');layer.className='chat-confirm-layer';
+  const backdrop=document.createElement('button');backdrop.type='button';backdrop.className='chat-confirm-backdrop';backdrop.setAttribute('aria-label','Cancel delete');
+  const dialog=document.createElement('section');dialog.className='chat-confirm-dialog';dialog.setAttribute('role','alertdialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-labelledby','message-delete-title');
+  const title=document.createElement('h2');title.id='message-delete-title';title.textContent=messageIds?.length>1?'Delete selected messages?':'Delete message?';
+  const text=document.createElement('p');text.textContent='This will permanently remove the selected chat record(s), attached media when no longer referenced, and their future conversation context.';
+  const buttons=document.createElement('div'),cancel=document.createElement('button'),remove=document.createElement('button');
+  cancel.type=remove.type='button';cancel.textContent='Cancel';remove.textContent='Delete';remove.className='danger';
+  const close=()=>{layer.remove();node?.focus({preventScroll:true})};backdrop.onclick=cancel.onclick=close;
+  dialog.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.preventDefault();close();return}
+    if(event.key==='Tab'){
+      const targets=[cancel,remove],index=targets.indexOf(document.activeElement);
+      if(event.shiftKey&&index===0){event.preventDefault();remove.focus()}
+      else if(!event.shiftKey&&index===1){event.preventDefault();cancel.focus()}
+    }
+  });
+  remove.onclick=()=>{close();void runMessageAction('delete',node?.dataset.messageId,messageIds?{message_ids:messageIds}:undefined)};
+  buttons.append(cancel,remove);dialog.append(title,text,buttons);layer.append(backdrop,dialog);document.body.appendChild(layer);remove.focus();
+}
+async function runMessageAction(action,messageId,extra={}){
+  try{
+    const response=await api('/api/message/action',{action,message_id:messageId,...extra});
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw new Error(result.message||result.error||'Message action failed.');
+    notify(result.message||'Done');
+    if(action==='delete'&&extra.message_ids){multiSelect=false;selectedMessageIds.clear();updateSelectionBar();refreshMessageSelection()}
+    if(action==='regenerate')setBusy(true);
+  }catch(error){notify(error.message||'Message action failed.','error')}
+}
+function refreshMessageSelection(){
+  document.querySelectorAll('.msg[data-message-id]').forEach(node=>node.classList.toggle('is-selected',selectedMessageIds.has(node.dataset.messageId)));
+}
+function updateSelectionBar(){
+  const bar=$('selection-bar');if(!bar)return;
+  col.classList.toggle('photo-select',multiSelect);
+  bar.hidden=!multiSelect;$('selection-count').textContent=`已选 ${selectedMessageIds.size} 条`;
+  $('selection-delete').disabled=selectedMessageIds.size===0;
+}

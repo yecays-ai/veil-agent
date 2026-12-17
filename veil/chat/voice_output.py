@@ -1,7 +1,14 @@
-"""MiniMax voice output. Secrets are read locally and never logged or persisted."""
+"""Voice transport for MiniMax playback and SenseVoice transcription. Secrets are read locally and never logged or persisted."""
 from dataclasses import dataclass
 from decimal import Decimal
 import json
+import logging
+import secrets
+import ssl
+import socket
+import time
+from urllib.request import Request, getproxies, urlopen
+from urllib.error import HTTPError, URLError
 import http.client
 import os
 from veil.core.runtime_env import env_file
@@ -185,3 +192,107 @@ class MiniMaxVoice:
             (self.media_root / media['filename']).unlink(missing_ok=True)
         except (OSError, KeyError, TypeError):
             pass
+
+
+logger = logging.getLogger(__name__)
+SENSEVOICE_METADATA_TAG = re.compile(
+    r'<\|(?:zh|en|yue|ja|ko|nospeech|HAPPY|SAD|ANGRY|NEUTRAL|FEARFUL|DISGUSTED|SURPRISED|'
+    r'EMO_UNKNOWN|BGM|Speech|Applause|Laughter|Cry|Sneeze|Breath|Cough|Sing|Speech_Noise|'
+    r'withitn|woitn|GBG|Event_UNK)\|>', re.IGNORECASE)
+SENSEVOICE_EVENT_EMOJI = '🎼👏😀😭🤧😷'
+SENSEVOICE_EMOTION_EMOJI = '😊😔😞😡😰🤢😮'
+SENSEVOICE_EVENT_EMOJI_PREFIX = re.compile(rf'^(?:[{re.escape(SENSEVOICE_EVENT_EMOJI)}]\s*)+')
+SENSEVOICE_EMOTION_EMOJI_SUFFIX = re.compile(rf'\s*[{re.escape(SENSEVOICE_EMOTION_EMOJI)}]+$')
+
+
+VOICE_NO_SPEECH_ERROR = '没有识别到说话内容，可以重试识别。'
+
+
+def clean_voice_transcript(text):
+    """Remove SenseVoice rich emotion/event markers from dictation text."""
+    text = SENSEVOICE_METADATA_TAG.sub('', text).strip()
+    text = SENSEVOICE_EVENT_EMOJI_PREFIX.sub('', text)
+    return SENSEVOICE_EMOTION_EMOJI_SUFFIX.sub('', text).strip()
+
+
+VOICE_TRANSPORT_ERRORS = {
+    'dns': '语音识别 DNS 解析失败（socket.gaierror），请检查本机网络或 DNS。',
+    'tls_certificate': '语音识别 TLS 证书验证失败，请检查系统证书或 HTTPS 检查代理。',
+    'tls': '语音识别 TLS 握手失败，请检查系统时间、证书或 HTTPS 代理。',
+    'proxy': '语音识别代理连接失败，请检查代理设置。',
+    'timeout': '语音识别请求超时，录音已保留；可以稍后重试。',
+    'connection_refused': '语音识别连接被拒绝，请检查网络或代理。',
+    'socket': '语音识别 socket 连接失败，请检查本机网络。',
+    'transport': '语音识别传输失败，请查看 Agent 日志中的异常类型。',
+}
+def voice_transport_category(exc):
+    """Classify urllib's wrapped transport exception without exposing credentials."""
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    detail = str(reason).lower()
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return 'tls_certificate', reason
+    if isinstance(reason, ssl.SSLError):
+        return 'tls', reason
+    if 'proxy' in detail or 'tunnel' in detail or (getproxies().get('https') and isinstance(reason, OSError)):
+        return 'proxy', reason
+    if isinstance(reason, socket.gaierror):
+        return 'dns', reason
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return 'timeout', reason
+    if isinstance(reason, ConnectionRefusedError) or getattr(reason, 'winerror', None) == 10061:
+        return 'connection_refused', reason
+    if isinstance(reason, OSError):
+        return 'socket', reason
+    return 'transport', reason
+
+
+def transcribe_voice(config_root, raw, mime, name):
+    from dotenv import dotenv_values
+    key = (dotenv_values(env_file(config_root), interpolate=False, encoding='utf-8-sig')
+           .get('EMBED_API_KEY') or '').strip()
+    if not key:
+        return None, '语音识别密钥未配置。'
+    try:
+        started = time.monotonic()
+        boundary = '----veil-' + secrets.token_hex(12)
+        body = bytearray()
+        def field(label, value):
+            body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{label}"\r\n\r\n{value}\r\n'.encode())
+        field('model', 'FunAudioLLM/SenseVoiceSmall')
+        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode())
+        body.extend(raw)
+        body.extend(f'\r\n--{boundary}--\r\n'.encode())
+        request = Request('https://api.siliconflow.cn/v1/audio/transcriptions', data=bytes(body),
+                          headers={'Authorization': 'Bearer ' + key,
+                                   'Content-Type': 'multipart/form-data; boundary=' + boundary})
+        with urlopen(request, timeout=45) as response:
+            trace_id = getattr(response, 'headers', {}).get('x-siliconcloud-trace-id', '')
+            result = json.loads(response.read().decode('utf-8'))
+        transcript = result.get("text") if isinstance(result, dict) else None
+        if not isinstance(transcript, str):
+            raise ValueError("invalid transcript")
+        transcript = clean_voice_transcript(transcript)
+        if not transcript:
+            logger.info('SenseVoice found no speech: audio_bytes=%d', len(raw))
+            return None, VOICE_NO_SPEECH_ERROR
+        logger.info('SenseVoice transcription complete: elapsed_seconds=%.2f audio_bytes=%d trace_id=%s',
+                    time.monotonic() - started, len(raw), trace_id or 'unavailable')
+    except HTTPError as exc:
+        logger.warning('SenseVoice HTTP failure: category=%s status=%s',
+                       'proxy' if exc.code == 407 else 'http', exc.code)
+        error = ('语音识别代理认证失败（HTTP 407），请检查代理设置。' if exc.code == 407 else
+                 f'语音识别服务返回 HTTP {exc.code}，请检查密钥或服务权限。'
+                 if exc.code in (401, 403) else f'语音识别服务返回 HTTP {exc.code}，请稍后重试。')
+        return None, error
+    except (URLError, TimeoutError, socket.timeout) as exc:
+        category, reason = voice_transport_category(exc)
+        logger.warning('SenseVoice transport failure: category=%s exception=%s errno=%s winerror=%s',
+                       category, type(reason).__name__, getattr(reason, 'errno', None),
+                       getattr(reason, 'winerror', None))
+        error = VOICE_TRANSPORT_ERRORS[category]
+        return None, error
+    except (OSError, ValueError) as exc:
+        logger.warning('SenseVoice response failure: exception=%s', type(exc).__name__)
+        error = 'SenseVoice 返回内容无法解析或没有文字，录音已保留；可以重试识别。'
+        return None, error
+    return transcript, None

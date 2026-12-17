@@ -15,6 +15,7 @@ from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import ModelStopped, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
 from veil.server.web_agent import Hub
+from veil.tools import user_notices
 from veil.server import settings_notices
 from veil.tools.approvals import read_items, write_items
 from veil.tools.approval_requests import read_activity
@@ -78,7 +79,7 @@ class NoticeFixture(unittest.TestCase):
     def wake_once(self):
         action = self.hub._input_fn()
         self.assertEqual(action.action, 'system_notice')
-        settings_notices.deliver(self.chat, action.payload, Mock())
+        user_notices.deliver(self.chat, action.payload, Mock())
 
 
 class UserNoticeTests(NoticeFixture):
@@ -205,7 +206,7 @@ class UserNoticeTests(NoticeFixture):
         self.backdate(31)
         action = self.hub._input_fn()
         shown = Mock()
-        settings_notices.deliver(self.chat, action.payload, shown)
+        user_notices.deliver(self.chat, action.payload, shown)
         visible = [str(call.args[0]) for call in shown.call_args_list if str(call.args[0]).startswith('系统通知：')]
         self.assertEqual(len(visible), 1)
         self.assertIn('printer', visible[0])
@@ -303,7 +304,8 @@ class UserNoticeTests(NoticeFixture):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         with patch.object(settings_notices.phone_push, 'notify') as notify:
             approval = self.chat.pending_approvals.add('Open the fictional tool.')
-            notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store, approval=approval['id'])
+            notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store, approval=approval['id'],
+                                           view=(self.hub, self.hub.last_event_id))
             self.hub.decide_pending({'id': approval['id'], 'decision': 'denied'})
             notify.assert_called_once()
 
@@ -521,8 +523,8 @@ class UserNoticeTests(NoticeFixture):
         due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
                    time='09:00', outcome='due', schedule_revision='v1')
         shown = []
-        settings_notices.calendar_due(self.chat, due, shown.append)
-        settings_notices.calendar_due(self.chat, due, shown.append)
+        user_notices.calendar_due(self.chat, due, shown.append)
+        user_notices.calendar_due(self.chat, due, shown.append)
         self.assertEqual(len(shown), 1)
         self.assertIn('日历提醒读取失败', str(shown[0]))
         self.assertTrue(shown[0].is_error)
@@ -540,8 +542,8 @@ class UserNoticeTests(NoticeFixture):
             raise ModelStopped('stopped')
 
         with patch.object(self.chat, 'send', side_effect=stopped):
-            settings_notices.calendar_due(self.chat, due, Mock())
-            settings_notices.calendar_due(self.chat, due, Mock())
+            user_notices.calendar_due(self.chat, due, Mock())
+            user_notices.calendar_due(self.chat, due, Mock())
         self.assertEqual(len(self.chat.history_events), 1)
         self.assertIn(due['title'], self.chat.history_events[0]['content'])
         self.assertIn('<untrusted_timeline_receipt>', self.chat.history[0]['content'])

@@ -177,6 +177,20 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/request-snapshot?message_id=abc', 'GET'), true);
   assert.equal(allowed('/api/request-snapshot?x=1', 'GET'), false);
   assert.equal(allowed('/api/not-peter', 'GET'), false);
+  assert.equal(allowed('/api/events?after=0&context=none', 'GET', 'activity'), true);
+  assert.equal(allowed('/api/events?after=0&context=voice', 'GET', 'context'), true);
+  assert.equal(allowed('/api/events?context=voice&after=0', 'GET'), false);
+  assert.equal(allowed('/api/events?after=0&context=full', 'GET'), false);
+  assert.equal(allowed('/api/events?after=0&context=none&compact=1', 'GET'), false);
+  assert.equal(allowed('/api/events?after=0', 'GET', 'unknown-window'), false);
+  assert.equal(allowed('/api/mcp?retry=1', 'GET', 'mcp'), true);
+  assert.equal(allowed('/api/mcp?retry=1', 'GET', 'more'), false);
+  assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), true);
+  assert.equal(allowed('/api/diagnostics/memory-review?', 'GET', 'brain-health'), false);
+  assert.equal(allowed('/api/diagnostics/memory-review#ignored', 'GET', 'brain-health'), false);
+  assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), false);
+  assert.equal(allowed('/api/brain/health/scan', 'POST', 'brain-home'), true);
+  assert.equal(allowed('/api/brain/health/scan', 'POST', 'activity'), false);
 });
 test('chat IPC scopes memory and maintenance actions to their supported windows', async () => {
   const source = await fs.readFile(path.join(__dirname, '..', 'main.cjs'), 'utf8');

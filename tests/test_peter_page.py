@@ -1,4 +1,5 @@
 
+from veil.persona import persona_versions
 import json
 import tempfile
 import unittest
@@ -54,17 +55,17 @@ class PeterPageTests(unittest.TestCase):
         self.hub.chat = chat
 
     def test_page_data_and_edits(self):
-        data = Hub.peter_page(self.hub)
+        data = persona_versions.peter_page(self.hub.chat)
         self.assertEqual(data['persona']['text'], 'Old persona')
         self.assertEqual(data['user_persona']['text'], 'Lan is a designer.')
         self.assertEqual(data['learned']['sections']['facts']['text'], 'Lan likes blue.\n')
-        saved = Hub.save_peter_page(self.hub, {'action': 'save_learned', 'section': 'growth',
+        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'growth',
                                                'text': 'Repair first, explain later.'})
         self.assertIn('Repair first', saved['learned']['sections']['growth']['text'])
-        saved = Hub.save_peter_page(self.hub, {'action': 'save_persona', 'text': 'New persona'})
+        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'New persona'})
         self.assertEqual(saved['persona']['text'], 'New persona')
         self.assertEqual(self.hub.chat.cfg.persona, 'New persona')
-        saved = Hub.save_peter_page(self.hub, {'action': 'save_user_persona', 'text': 'Lan is a painter.'})
+        saved = persona_versions.save_peter_page(self.hub.chat, {'action': 'save_user_persona', 'text': 'Lan is a painter.'})
         self.assertEqual(saved['user_persona']['text'], 'Lan is a painter.')
 
     def test_phone_profile_edit_is_visible_on_desktop_and_can_restore(self):
@@ -100,13 +101,13 @@ class PeterPageTests(unittest.TestCase):
 
     def test_over_budget_and_empty_persona_are_rejected(self):
         with self.assertRaises(UserError):
-            Hub.save_peter_page(self.hub, {'action': 'save_learned', 'section': 'facts', 'text': 'x' * 5000})
+            persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'facts', 'text': 'x' * 5000})
         with self.assertRaises(UserError):
-            Hub.save_peter_page(self.hub, {'action': 'save_persona', 'text': '   '})
+            persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': '   '})
 
     def test_restore_persona_version(self):
-        Hub.save_peter_page(self.hub, {'action': 'save_persona', 'text': 'Second persona'})
-        data = Hub.peter_page(self.hub)
+        persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'Second persona'})
+        data = persona_versions.peter_page(self.hub.chat)
         version = data['persona']['versions'][0]['name']
-        restored = Hub.save_peter_page(self.hub, {'action': 'restore', 'section': 'persona', 'version': version})
+        restored = persona_versions.save_peter_page(self.hub.chat, {'action': 'restore', 'section': 'persona', 'version': version})
         self.assertIn(restored['persona']['text'], ('Old persona', 'Second persona'))

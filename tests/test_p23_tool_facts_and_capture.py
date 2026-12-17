@@ -632,7 +632,7 @@ max_result_bytes = 500
         tools.capability_event = None
         tools.invoke = Mock()
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
-        chat.attachment_saver = hub.save_attachment
+        chat.attachment_saver = hub.media.save_attachment
         chat.mcp_services = SimpleNamespace(
             schemas=lambda **_: [{'type': 'function', 'function': {
                 'name': 'mcp__galatea_garden__get_thread',
@@ -705,7 +705,7 @@ max_result_bytes = 500
             return self.message(content='看完了，不发图只文字说说'), 110, 15, 0
 
         chat = Chat(self.cfg, self.store, self.budget, model, tools=Mock(tools=[], capability_event=None), output=lambda _: None)
-        chat.attachment_saver = hub.save_attachment
+        chat.attachment_saver = hub.media.save_attachment
         chat.mcp_services = SimpleNamespace(
             schemas=lambda **_: [{'type': 'function', 'function': {'name': 'mcp__galatea_garden__get_thread', 'description': 'r', 'parameters': {'type': 'object', 'properties': {}}}}],
             permission_for=lambda _: 'allow',

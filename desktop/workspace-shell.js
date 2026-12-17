@@ -1,11 +1,3 @@
-/* ==========================================================================
-   VEIL Unified Workspace Shell (Stage 3 Production)
-   - Three workspace groups (日常 / VEIL BRAIN / 管理) using real DOM nodes
-   - Nocturne curved Level-2 subnav with smooth indicator animation
-   - 4-theme switcher (rose / gold / blue / night) + detach view trigger
-   - Activity control cards + timeline layout + scroll jump helpers
-   - Budget, #446 Inventory & Safety workspaces (strictly safe DOM)
-   ========================================================================== */
 (() => {
   'use strict';
 
@@ -21,6 +13,8 @@
   const BRAIN_TABS = [
     { page: 'brain-home', label: '记忆监控', dotId: 'subnav-health-dot' },
     { page: 'memory', label: '记忆档案' },
+    { page: 'workspace-events', label: '事件故事' },
+    { page: 'brain-health', label: '记忆健康' },
     { page: 'brain-cognition', label: '关系与成长' },
     { page: 'brain-recall', label: '召回与注入' },
   ];
@@ -63,12 +57,7 @@
   let nativeSetPageFn = null;
   let indicatorRaf = 0;
 
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = text;
-    return node;
-  }
+  const el = veilElement;
 
   let helpCount = 0;
   window.veilSettingHelp = (label, ...lines) => {
@@ -122,12 +111,6 @@
     root.dataset.theme = themeId === 'night' ? 'dark' : 'light';
     for (const btn of document.querySelectorAll('[data-visual-theme-pick]')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.visualThemePick === themeId));
-    }
-    const modeSelect = document.getElementById('theme-mode');
-    if (modeSelect && ['rose', 'gold', 'blue', 'night', 'light', 'dark'].includes(modeSelect.value)) {
-      modeSelect.dataset.syncingTheme = 'true';
-      modeSelect.value = themeId === 'night' ? 'dark' : 'light';
-      delete modeSelect.dataset.syncingTheme;
     }
     if (broadcastToMain && window.veilDesktop?.saveTheme) {
       window.veilDesktop.saveTheme(themeId).catch(() => {});
@@ -325,10 +308,11 @@
         await window.peterLeaveGuard?.() === 'cancel') return false;
     nativeSetPageFn(page);
     if (document.body.dataset.currentPage !== page) return false;
+    if (page === 'memory' && !target) window.veilBrain.mountMemoryLibraryAddon(window.workspaceRequest);
     if (page === 'peter') window.peterLoadPage?.();
     if (page === 'life') window.loadLife?.();
     if (page === 'together') window.veilChatArchive.loadTogether();
-    if (page === 'mcp') window.loadMCP?.();
+    if (page === 'mcp') loadMCP();
     const open = { memory: 'openMemory', 'workspace-events': 'openEvent', 'brain-recall': 'openRecallTurn' }[page];
     if (target && open) window.veilBrain?.[open]?.(target);
     if (target && page === 'instructions') window.veilOpenSnapshot?.(target);
@@ -379,10 +363,152 @@
     openRecallTurn: id => go('brain-recall', id),
   };
 
+  let loadMCP;
+  function bindServices() {
+    let mcpView={enabled:false,services:[]},mcpEditing=null,mcpLoading=false,mcpReady=false,mcpSaving=false,mcpSaveQueue=Promise.resolve(),mcpGeneration=0,mcpSignature='',mcpActionError='';
+    $('mcp-add').disabled=true;$('mcp-enabled').disabled=true;
+    function mcpConfig(source=mcpView){
+      return {enabled:source.enabled,services:source.services.map(({id,builtin,adapter,managed,direct_grant,command,args,cwd,enabled,permission})=>builtin?{id,builtin:true,adapter,enabled}:{id,managed,direct_grant,command,args,cwd,enabled,permission})}
+    }
+    async function loadMCP(force=false){
+      if(mcpLoading||mcpSaving||document.hidden)return;
+      const generation=mcpGeneration;
+      mcpLoading=true;if(!mcpReady||force)$('mcp-status').textContent='读取服务状态中…';
+      try{
+        const response=await api(force?'/api/mcp?retry=1':'/api/mcp');const data=await response.json();
+        if(generation!==mcpGeneration)return;
+        if(!response.ok)throw new Error(data.error||'读取失败');
+        const signature=JSON.stringify(data);
+        mcpReady=true;if(force)mcpActionError='';
+        if(signature!==mcpSignature){mcpView=data;mcpSignature=signature;renderMCP()}
+        else $('mcp-status').textContent=mcpActionError||mcpView.error||`${mcpView.services.length} 个服务`;
+      }
+      catch(error){if(generation===mcpGeneration)$('mcp-status').textContent=(!mcpReady||force)?error.message:'上次刷新失败，显示的是旧状态'}
+      finally{mcpLoading=false}
+    }
+    function saveMCP(change){
+      const task=mcpSaveQueue.then(()=>saveMCPNow(change));mcpSaveQueue=task.catch(()=>{});return task;
+    }
+    async function saveMCPNow(change){
+      if(!mcpReady){$('mcp-status').textContent='等配置读完';return false}
+      mcpSaving=true;mcpGeneration++;
+      $('mcp-status').textContent='正在保存…';
+      try{
+        for(let attempt=0;attempt<3;attempt++){
+          const currentResponse=await api('/api/mcp');const current=await currentResponse.json();
+          if(!currentResponse.ok)throw new Error(current.error||'读取失败');
+          const next=change(mcpConfig(current));
+          const response=await api('/api/mcp',{...next,revision:current.revision},30000);const data=await response.json();
+          if(response.status===409)continue;
+          if(!response.ok)throw new Error(data.error||'保存失败');
+          mcpView=data;mcpSignature=JSON.stringify(data);mcpActionError='';renderMCP();return true;
+        }
+        throw new Error('别处正在改配置');
+      }
+      catch(error){mcpActionError=error.message;$('mcp-status').textContent=error.message;return false}
+      finally{mcpSaving=false;mcpGeneration++}
+    }
+    function renderMCP(){
+      $('mcp-add').disabled=!mcpReady;$('mcp-enabled').disabled=!mcpReady;
+      $('mcp-enabled').checked=mcpView.enabled;
+      $('mcp-status').textContent=mcpActionError||mcpView.error||`${mcpView.services.length} 个服务`;
+      const list=$('mcp-list');
+      const openIds=new Set([...list.querySelectorAll('details[open]')].map(node=>node.dataset.service));
+      const focusKey=list.contains(document.activeElement)?document.activeElement.dataset.mcpFocus:null;
+      let restoreFocus;
+      list.replaceChildren();
+      if(!mcpView.services.length){const p=document.createElement('p');p.className='muted';p.textContent='还没有 MCP 服务';list.append(p)}
+      for(const service of mcpView.services){
+        const card=document.createElement('article');card.className='surface mcp-card';
+        const heading=document.createElement('div');heading.className='mcp-service-row';
+        const title=document.createElement('h3');title.textContent=service.id;
+        const status=document.createElement('span');status.className='state-pill';status.dataset.status=service.status;
+        status.textContent=service.status==='error'?'连接失败':service.status==='connecting'?'连接中':service.status==='connected'?(service.builtin?'已启用':'已连接'):service.enabled&&!mcpView.enabled?'总开关关闭':'已停用';
+        const travel=service.managed==='nowhere';
+        const tools=Array.isArray(service.tools)?service.tools:[];
+        const switchLabel=document.createElement('label');switchLabel.className='mcp-switch';
+        const toggle=document.createElement('input');toggle.type='checkbox';toggle.setAttribute('role','switch');toggle.checked=service.enabled;
+        toggle.setAttribute('aria-label',travel?`${service.id}（启用需直接调用授权，停用即撤销）`:`${service.id} 服务`);
+        toggle.dataset.mcpFocus=`switch:${service.id}`;
+        if(focusKey===toggle.dataset.mcpFocus)restoreFocus=toggle;
+        const track=document.createElement('span');track.className='mcp-switch-track';track.setAttribute('aria-hidden','true');
+        switchLabel.append(toggle,track);heading.append(title,status,switchLabel);card.append(heading);
+        toggle.onchange=async()=>{
+          const enabled=toggle.checked;
+          if(travel&&enabled&&!window.veilMobile&&!confirm(('让 '+characterName()+' 直接调用乌有乡工具，改他自己的地点和旅程。继续？'))){toggle.checked=service.enabled;return}
+          toggle.disabled=true;
+          try{
+            if(!await saveMCP(current=>({...current,services:current.services.map(item=>item.id===service.id?{...item,enabled,...(travel&&(!window.veilMobile||!enabled)?{direct_grant:enabled}:{})}:item)})))toggle.checked=service.enabled;
+          }finally{toggle.disabled=false}
+        };
+        if(service.error){const error=document.createElement('p');error.className='mcp-error';error.textContent=service.error;card.append(error)}
+        const details=document.createElement('details');details.className='mcp-service-details';details.dataset.service=service.id;details.open=openIds.has(service.id);
+        const summary=document.createElement('summary');summary.textContent='详情';summary.dataset.mcpFocus=`details:${service.id}`;
+        if(focusKey===summary.dataset.mcpFocus)restoreFocus=summary;
+        const info=document.createElement('p');
+        info.textContent=travel?`${tools.length} 个工具 · ${service.direct_grant?'已授权直接调用（停用即撤销）':'直接调用授权已撤销'}`:service.builtin?`${tools.length} 个工具 · VEIL 内置集成`:`${tools.length} 个工具 · ${service.permission==='ask'?'每次询问':'直接调用'}`;
+        details.append(summary,info);
+        if(travel){
+          const project=document.createElement('p');
+          project.className='mcp-tools';
+          project.textContent='旋复 / 乌有乡 · CC BY-NC 4.0（含 VEIL 兼容修正） · https://github.com/yuyixuanfu/nowhere · https://creativecommons.org/licenses/by-nc/4.0/';
+          details.append(project)
+        }
+        if(tools.length){const toolList=document.createElement('p');toolList.className='mcp-tools';toolList.textContent=tools.join('、');details.append(toolList)}
+        const actions=document.createElement('div');actions.className='tool-row';
+        if(travel&&service.observer_url&&!window.veilMobile){
+          const observe=document.createElement('button');
+          observe.type='button';
+          observe.textContent='查看旅程地图';
+          observe.onclick=()=>window.veilDesktop.openNowhere(service.observer_url);
+          actions.append(observe)
+        }
+        if(!service.builtin&&!service.managed){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑';edit.onclick=()=>openMCPForm(service);
+          const remove=document.createElement('button');
+          remove.type='button';
+          remove.textContent='移除';
+          remove.onclick=()=>{
+            if(confirm(`移除 MCP 服务 ${service.id}？`))saveMCP(current=>({...current,services:current.services.filter(item=>item.id!==service.id)}))
+          };
+          actions.append(edit,remove)
+        }
+        if(window.veilMobile?.appendMCPView?.(service,actions)||actions.childElementCount)details.append(actions);
+        card.append(details);list.append(card);
+      }
+      restoreFocus?.focus({preventScroll:true});
+      if(mcpView.services.some(service=>service.status==='connecting'))setTimeout(()=>{if(!document.hidden&&document.body.dataset.currentPage==='mcp')loadMCP()},700);
+    }
+    function openMCPForm(service=null){
+      mcpEditing=service?.id||null;$('mcp-form').hidden=false;$('mcp-form-heading').textContent=service?'编辑本地服务':'添加本地服务';
+      $('mcp-id').value=service?.id||'';$('mcp-id').readOnly=Boolean(service);
+      $('mcp-command').value=service?.command||'';$('mcp-args').value=(service?.args||[]).join('\n');$('mcp-cwd').value=service?.cwd||'';
+      $('mcp-permission').value=service?.permission||'ask';syncVeilSelect($('mcp-permission'));$('mcp-id').focus();
+    }
+    $('mcp-add').onclick=()=>{if(mcpReady)openMCPForm()};$('mcp-cancel').onclick=()=>{$('mcp-form').hidden=true};$('mcp-refresh').onclick=()=>loadMCP(true);
+    $('mcp-enabled').onchange=async()=>{const checked=$('mcp-enabled').checked;if(!await saveMCP(current=>({...current,enabled:checked})))$('mcp-enabled').checked=mcpView.enabled};
+    $('mcp-form').onsubmit=async event=>{
+      event.preventDefault();if(!mcpReady)return;
+      const service={id:$('mcp-id').value.trim(),command:$('mcp-command').value.trim(),args:$('mcp-args').value.split(/\r?\n/).filter(Boolean),cwd:$('mcp-cwd').value.trim()||null,enabled:true,permission:$('mcp-permission').value};
+      const editingId=mcpEditing;
+      if(await saveMCP(current=>{
+        const services=editingId?current.services.map(item=>item.id===editingId?{...service,enabled:item.enabled}:item):[...current.services,service];
+        return {...current,services}
+      })){
+        $('mcp-form').hidden=true;
+        mcpEditing=null
+      }
+    };
+    if(detachedPage==='mcp')loadMCP();
+    setInterval(()=>{if(!document.hidden&&document.body.dataset.currentPage==='mcp'&&!mcpLoading&&$('mcp-form').hidden)loadMCP()},3000);
+
+    return loadMCP;
+  }
+
   if (typeof window.workspaceRequest === 'function' && typeof window.veilSetPage === 'function') {
+    loadMCP = bindServices();
     window.veilWorkspace.init({ request: window.workspaceRequest, setPage: window.veilSetPage });
     if (window.veilMobile && document.body.dataset.currentPage === 'together') go('together');
-    window.veilBrain?.mountMemoryLibraryAddon?.(window.workspaceRequest);
+    if (detachedPage === 'memory') window.veilBrain.mountMemoryLibraryAddon(window.workspaceRequest);
     if (CUSTOM_PAGES.has(detachedPage)) {
       document.body.classList.add('detached-window');
       document.getElementById('detached-header').hidden = false;

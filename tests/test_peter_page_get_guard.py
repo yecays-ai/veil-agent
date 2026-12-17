@@ -5,7 +5,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.server.web_agent import make_handler
 
@@ -13,7 +13,10 @@ from veil.server.web_agent import make_handler
 class PeterPageGetGuardTests(unittest.TestCase):
     def test_profile_read_requires_existing_loopback_and_token_guard(self):
         read_page = Mock(return_value={'persona': {'text': 'fictional profile'}, 'learned': {}})
-        hub = SimpleNamespace(peter_page=read_page)
+        hub = SimpleNamespace(chat=object())
+        provider = patch('veil.persona.persona_versions.peter_page', read_page)
+        provider.start()
+        self.addCleanup(provider.stop)
         with ThreadingHTTPServer(('127.0.0.1', 0), make_handler(hub, 'fixture-token')) as server:
             port = server.server_address[1]
             worker = threading.Thread(target=server.serve_forever, daemon=True)

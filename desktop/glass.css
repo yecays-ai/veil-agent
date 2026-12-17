@@ -53,14 +53,13 @@ body:not(.detached-window) .topbar{border-bottom:1px solid var(--glass-line)}
 body:not(.detached-window) .composer #box{background:transparent}
 
 /* 气泡跟着背景走一点，但不做成玻璃：内容区要能读 */
-/* Ticket 418: text sent with a sticker keeps a bubble, so it has to follow the same glass colour as other bubbles. */
+/* text sent with a sticker keeps a bubble, so it has to follow the same glass colour as other bubbles. */
 .msg.sticker-msg .msg-sticker-caption{background:color-mix(in srgb, rgb(var(--bubble-rgb)) 78%, transparent)}
 .msg.user.sticker-msg .msg-sticker-caption{background:color-mix(in srgb, rgb(var(--user-rgb)) 82%, transparent)}
 
 /* 弹层、菜单这类临时浮层同样一份玻璃 */
 .composer-tray,
 .veil-select-menu,
-.menu-card,
 #message-actions{
   background-image: linear-gradient(180deg, var(--glass-a), var(--glass-b));
   -webkit-backdrop-filter: var(--glass-blur);
