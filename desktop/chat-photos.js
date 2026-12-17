@@ -130,18 +130,13 @@ async function sendOneImage(image,caption){
     const media=await uploadImage(image);
     const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
     let result={};try{result=await r.json()}catch(e){}
-    if(!r.ok){
-      if(result.error==='invalid media')image.media=null;
-      if((r.status===409&&result.error==='busy')||result.error==='invalid media'
-        ||result.error==='storage'||result.error==='media_storage'){
-        image.requestPayload=null;
-      }
-      throw Object.assign(new Error(result.error||'send'),{result,status:r.status,image,requestId});
-    }
-    if(image.cancel)image.cancel.disabled=false;
+    if(!r.ok)throw Object.assign(new Error(result.error||'send'),{result,status:r.status});
     return result;
   }catch(e){
-    if(!e.status&&!image.media)image.requestPayload=null;
+    if(findMessageBubble(requestId))return {};
+    if(e.result?.error==='invalid media')image.media=null;
+    if((e.status===409&&e.result?.error==='busy')||['invalid media','storage','media_storage'].includes(e.result?.error)
+      ||(!e.status&&!image.media))image.requestPayload=null;
     throw Object.assign(e,{image:e.image||image,requestId:e.requestId||requestId});
   }
 }

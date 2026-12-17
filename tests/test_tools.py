@@ -405,6 +405,10 @@ class ToolPolicyTests(unittest.TestCase):
 
 class ToolLoopTests(unittest.TestCase):
     def setUp(self):
+        # These tests isolate chat/tool dispatch; calendar workers have their own tests.
+        calendar = patch('veil.life.life_records.LifeRecords.auto_record_enabled', return_value=False)
+        calendar.start()
+        self.addCleanup(calendar.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -602,7 +606,7 @@ max_result_bytes = 200
                     self._respond_with_proportional_usage(responses), tools=tools, output=lambda _: None)
         return chat, tools
 
-    def test_repeated_read_result_is_compacted(self):
+    def test_repeated_read_result_still_reaches_the_model(self):
         call = self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')
         responses = [self.message([call]), self.message([call]), self.message(content='Done.')]
         chat, tools = self._tool_loop(responses, ('one contents', '成功', 'one.txt'))
@@ -610,8 +614,8 @@ max_result_bytes = 200
         self.assertEqual(tools.invoke.call_count, 2)
         third = chat.model.call_args_list[2].args[0]
         tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
-        self.assertTrue(any('Same result as step 0' in text for text in tool_text))
-        self.assertEqual(sum('one contents' in text for text in tool_text), 1)
+        self.assertFalse(any('Same result as step 0' in text for text in tool_text))
+        self.assertEqual(sum('one contents' in text for text in tool_text), 2)
 
     def test_dynamic_and_side_effect_results_are_not_compacted(self):
         peek = self.tool_call('web_fetch', '{"url":"https://example.invalid"}', 'peek')
@@ -676,7 +680,7 @@ max_result_bytes = 200
         self.assertEqual(tools.invoke.call_count, 2)
         second = chat.model.call_args_list[2].args[0]
         tool_text = [message.get('content') or '' for message in second if message.get('role') == 'tool']
-        self.assertTrue(any('Same failure as step 0' in text for text in tool_text))
+        self.assertFalse(any('Same failure as step 0' in text for text in tool_text))
 
     def test_first_self_preview_shows_tools_and_capability_notice(self):
         tools = SimpleNamespace(
@@ -1263,6 +1267,26 @@ max_result_bytes = 200
             chat.send('write it')
         tools.invoke.assert_not_called()
 
+    def test_context_overflow_keeps_a_ready_bubble_without_starting_adjacent_work(self):
+        first = self.message([
+            self.tool_call('write_file', '{"path":"new.txt","content":"hello"}', 'write'),
+            self.tool_call('send_message', '{"text":"I am here."}', 'say'),
+        ], reasoning='x' * 14000)
+        model = Mock(return_value=(first, 100, 20, 0))
+        tools = Mock()
+        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
+        tools.capability_event = None
+        outputs = []
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=outputs.append)
+        self.assertEqual(chat.send('write it'), 'I am here.')
+        tools.invoke.assert_not_called()
+        self.assertEqual(model.call_count, 1)
+        rows = self.store.read('test/tools.jsonl')
+        self.assertEqual([row['state'] for row in rows if row.get('tool')=='write_file'], ['被拒绝'])
+        self.assertEqual([row['state'] for row in rows if row.get('tool')=='send_message'], ['进行中', '成功'])
+        saved = self.store.read('test/chat.jsonl')
+        self.assertEqual([row['content'] for row in saved if row.get('role')=='assistant'], ['I am here.'])
+
     def test_measured_prompt_baseline_keeps_room_for_next_tool_record(self):
         first = self.message([self.tool_call('write_file',
             '{"path":"lab/new.md","content":"hello"}', 'write')], reasoning='x' * 8000)
@@ -1310,7 +1334,7 @@ max_result_bytes = 200
     def test_truncated_preview_does_not_claim_omitted_screenshot_was_seen(self):
         from veil.life.lab_preview import LabPreviewResult
         self.cfg.tools['max_steps'] = 2
-        preview = LabPreviewResult('Screenshot captured: yes.\n' + 'secret ' * 15000,
+        preview = LabPreviewResult('Page loaded: yes.\n' + 'details ' * 15000,
                                    'data:image/png;base64,aGVsbG8=')
         first = self.message([self.tool_call('read_text_file', '{"path":"preview"}', 'preview')])
         final = self.message(content='The preview text was read.')
@@ -1328,7 +1352,7 @@ max_result_bytes = 200
         self.assertTrue(any(row['role'] == 'system' and 'Tool steps are finished' in row['content']
                             for row in request))
         self.assertIn('Screenshot was not sent to the model', forwarded)
-        self.assertNotIn('Screenshot captured: yes.', forwarded)
+        self.assertIn('Page loaded: yes.', forwarded)
         self.assertRegex(forwarded, '结果已截断|工具结果已缩短')
 
     def test_eight_large_results_mask_older_results_and_keep_latest_before_send(self):
@@ -1357,7 +1381,7 @@ max_result_bytes = 200
         reply = chat.send('查八个来源')
 
         self.assertEqual(reply, 'I checked eight sources.')
-        self.assertEqual(chat.send_message_count, 1)
+        self.assertEqual(len(chat.sent_message_ids), 1)
         send_request = requests[8]
         read_results = [m['content'] for m in send_request
                         if m.get('role') == 'tool' and m.get('tool_call_id', '').startswith('read-')]
@@ -1525,7 +1549,7 @@ max_result_bytes = 200
         reply = chat.send('查完后告诉我')
 
         self.assertEqual(reply, 'The result is ready.')
-        self.assertEqual(chat.send_message_count, 1)
+        self.assertEqual(len(chat.sent_message_ids), 1)
         send = next(row for row in chat.investigation.read()['evidence']
                     if row['tool'] == 'send_message')
         self.assertEqual(send['state'], '成功')

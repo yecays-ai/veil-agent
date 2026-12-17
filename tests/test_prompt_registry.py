@@ -125,7 +125,7 @@ class PlaceholderTests(unittest.TestCase):
                 rows = [{'role': 'user', 'time': stamp - timedelta(hours=13),
                          'content': 'hello', 'message_id': 'm1'}]
                 rows[0]['time'] = rows[0]['time'].isoformat()
-                text = life_state.gap_text(rows, stamp.isoformat(), minimum=0)
+                text = life_state.gap_text(rows, stamp.isoformat())
                 self.assertIn('Edited guidance for the next request.', text)
                 self.assertNotIn('Her silence may mean busy, asleep, or upset.', text)
             finally:
@@ -488,7 +488,7 @@ class ToolRowTests(unittest.TestCase):
             try:
                 prompts._tools = ToolText(tmp)
                 self.assertIsNone(instructions.save('tool.windows_list', 'Changed.'))
-                self.assertEqual(prompts.tool_text('windows_list', 'default'), 'Changed.')
+                self.assertEqual(prompts.tool_overrides().get('windows_list'), 'Changed.')
                 with self.assertRaises(Exception):
                     instructions.save('tool.', 'x')
             finally:

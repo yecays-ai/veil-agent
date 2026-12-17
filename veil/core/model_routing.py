@@ -205,13 +205,12 @@ def _pricing_summary(provider):
 class ModelRouter:
     """Durable cooldowns, candidate verification, bounded failover, and paused-task resume."""
 
-    def __init__(self, store, character_id, *, clock=None, sleep=None):
+    def __init__(self, store, character_id, *, clock=None):
         self.store = store
         self.character_id = character_id
         self.path = store.root / character_id / 'model-routing.json'
         self.lock = threading.RLock()
         self.clock = clock
-        self._sleep = sleep or time.sleep
         self.turn = threading.local()
 
     def send_with_input_limit(self, chat, text, *, autonomy=False, input_ceiling=None,
@@ -491,7 +490,7 @@ class ModelRouter:
             return True
         return bool(for_select and models.env_path.exists())
 
-    def invoke_tool(self, chat, args, *, role='peter', messages=None, tools=None, has_images=False):
+    def invoke_tool(self, chat, args, *, role='peter', messages=None, tools=None):
         if not isinstance(args, dict) or args.get('action') not in ('inspect', 'select', 'reset'):
             return 'model_routing requires action: inspect, select, or reset.', '被拒绝', 'model_routing'
         action = args['action']

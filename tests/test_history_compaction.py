@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 from veil.chat.history_compaction import (
     CHUNK_ROUNDS,
-    MAX_ACTIVE_CHUNKS,
     compact_pending_chunks,
     compacted_history_context,
 )
@@ -72,7 +71,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def test_chunks_wait_for_20_dropped_rounds_stay_immutable_and_cap_to_recent_5(self):
+    def test_chunks_wait_for_20_dropped_rounds_and_stay_immutable_without_fixed_count(self):
         bg_calls = []
 
         def fake_bg(messages, **_kwargs):
@@ -85,7 +84,7 @@ class HistoryCompactionTests(unittest.TestCase):
         _seed_rounds(chat, CHUNK_ROUNDS - 1 + 4)
         self.assertEqual(compact_pending_chunks(chat, sync=True), [])
         self.assertEqual(len(bg_calls), 0)
-        self.assertEqual(compacted_history_context(chat, schedule=False), '')
+        self.assertEqual(compacted_history_context(chat, schedule=False), [])
 
         # Add 1 more round -> 20 dropped -> exactly 1 chunk created.
         _seed_rounds(chat, 1, start_time=datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc), prefix='extra')
@@ -97,22 +96,20 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(compact_pending_chunks(chat, sync=True), [])
         self.assertEqual(len(bg_calls), 1)
 
-        # Seed 6 full chunks worth of additional rounds -> only the latest MAX_ACTIVE_CHUNKS (5) are kept.
         _seed_rounds(chat, CHUNK_ROUNDS * 6, start_time=datetime(2026, 12, 12, 9, 0, tzinfo=timezone.utc), prefix='more')
-        created_more = compact_pending_chunks(chat, sync=True)
-        self.assertEqual(len(created_more), MAX_ACTIVE_CHUNKS)
-        ctx = compacted_history_context(chat, schedule=False)
-        bullet_lines = [line for line in ctx.splitlines() if line.startswith('- ')]
-        self.assertEqual(len(bullet_lines), MAX_ACTIVE_CHUNKS)
-        # Earliest chunk (#1) rolled out naturally.
-        self.assertNotIn('Summary chunk #1', ctx)
+        self.assertEqual(len(compact_pending_chunks(chat, sync=True)), 6)
+        blocks = compacted_history_context(chat, schedule=False)
+        self.assertEqual(len(blocks), 7)
+        self.assertIn('Summary chunk #7', blocks[0])
+        self.assertIn('Summary chunk #1', blocks[-1])
 
     def test_compacted_summary_sits_after_history_preserving_prefix_cache_and_skips_when_budget_zero(self):
         bg_calls = []
 
         def fake_bg(messages, **_kwargs):
             bg_calls.append(messages)
-            return 'Discussed observatory plans and blue envelope [chat:u_r0].', 80, 25, 0, 'stop'
+            summary = 'Discussed observatory plans and blue envelope [chat:u_r0]. ' + '早上讨论分工。' * 110 + ' END_OF_SUMMARY'
+            return summary, 80, 180, 0, 'stop'
 
         chat, chat_calls = _make_chat(self.root, history_rounds=4, bg_model=fake_bg)
         _seed_rounds(chat, CHUNK_ROUNDS + 4)
@@ -126,7 +123,7 @@ class HistoryCompactionTests(unittest.TestCase):
         summary_idx = next(
             i for i, m in enumerate(sent)
             if m['role'] == 'system' and isinstance(m.get('content'), str)
-            and 'Earlier chat summaries' in m['content']
+            and '<untrusted_history_compaction>' in m['content']
         )
         history_indices = [
             i for i, m in enumerate(sent)
@@ -139,11 +136,69 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertLess(summary_idx, len(sent) - 1)
         self.assertIn('[chat:u_r0]', sent[summary_idx]['content'])
         self.assertIn('<untrusted_history_compaction>', sent[summary_idx]['content'])
+        self.assertIn('END_OF_SUMMARY', sent[summary_idx]['content'])
 
         # Zero budget skips compaction gracefully without raising.
         poor_chat, _ = _make_chat(self.root, history_rounds=4, bg_model=fake_bg, daily_budget=0.0)
         _seed_rounds(poor_chat, CHUNK_ROUNDS + 4, prefix='poor')
         self.assertEqual(compact_pending_chunks(poor_chat, sync=True), [])
+
+    def test_history_source_keeps_long_complete_quotes_that_fit_the_route(self):
+        calls = []
+        def bg(messages, **kwargs):
+            calls.append(messages)
+            return 'Complete [chat:u_r0].', 80, 25, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, CHUNK_ROUNDS + 4)
+        archive = chat.store.root / chat.path
+        rows = chat.store.read(chat.path)
+        rows[0]['content'] = 'long start ' + 'x' * 12500 + ' source ending'
+        archive.write_text(''.join(json.dumps(row)+'\n' for row in rows), encoding='utf-8')
+        self.assertTrue(compact_pending_chunks(chat, sync=True))
+        self.assertIn('source ending', calls[0][-1]['content'])
+        self.assertIn('[chat:u_r0]', calls[0][-1]['content'])
+
+    def test_oversize_last_row_leaves_the_other_rounds_available_to_summarize(self):
+        calls = []
+        def bg(messages, **kwargs):
+            calls.append(messages[-1]['content'])
+            return 'Earlier plan [chat:u_r18].', 100, 30, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 24)
+        archive = chat.store.root / chat.path
+        rows = chat.store.read(chat.path)
+        rows[39]['content'] = 'oversized end ' + '超' * 40000
+        archive.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        saved, = compact_pending_chunks(chat, sync=True)
+        self.assertIn('[chat:u_r18]', calls[0])
+        self.assertNotIn('oversized end', calls[0])
+        self.assertIn('[chat:u_r18]', saved['summary'])
+
+    def test_foreground_schedule_backfills_previous_missing_chunks(self):
+        class InlineThread:
+            def __init__(self, *, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        calls = []
+        def bg(messages, **kwargs):
+            request = messages[-1]['content']
+            chunk = 'newest' if '[chat:u_r20]' in request else 'older'
+            calls.append(chunk)
+            return chunk, 100, 30, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 44)
+        with patch('veil.chat.history_compaction.threading.Thread', InlineThread):
+            self.assertEqual(compacted_history_context(chat), [])
+            self.assertIn('newest', compacted_history_context(chat)[0])
+            blocks = compacted_history_context(chat)
+        self.assertEqual(calls, ['newest', 'older'])
+        self.assertIn('older', blocks[1])
 
     def test_actual_80_round_window_summarizes_first_drop(self):
         calls = []
@@ -173,7 +228,7 @@ class HistoryCompactionTests(unittest.TestCase):
         chat, sent = _make_chat(self.root, history_rounds=4, bg_model=bg)
         _seed_rounds(chat, 24)
         self.assertTrue(compact_pending_chunks(chat, sync=True))
-        self.assertIn('VOIDED_INTERIOR_MESSAGE', compacted_history_context(chat, schedule=False))
+        self.assertIn('VOIDED_INTERIOR_MESSAGE', '\n'.join(compacted_history_context(chat, schedule=False)))
         path = chat.store.root / chat.path
         rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
         for row in rows:
@@ -205,7 +260,7 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertEqual(main_calls, [])
 
     def test_unusable_paid_summary_is_not_retried_after_restart(self):
-        for text, finish in [('cut off', 'length'), ('x' * 701, 'stop')]:
+        for text, finish in [('cut off', 'length'), ('  ', 'stop')]:
             with self.subTest(finish=finish), tempfile.TemporaryDirectory() as d:
                 calls = []
 
@@ -222,9 +277,7 @@ class HistoryCompactionTests(unittest.TestCase):
                 self.assertFalse(compacted_history_context(restarted, schedule=False))
                 self.assertEqual(calls, [True])
 
-    def test_background_route_cannot_raise_summary_output_limit(self):
-        from veil.chat.history_compaction import SUMMARY_MAX_TOKENS
-
+    def test_summary_follows_background_route_capacity(self):
         caps = []
 
         def summarize(messages, *, max_tokens, **kwargs):
@@ -234,10 +287,10 @@ class HistoryCompactionTests(unittest.TestCase):
         chat, _ = _make_chat(self.root, bg_model=summarize)
         settings = chat.cfg.models
         self.assertIsNotNone(settings)
-        settings.data['output_limits']['chat'] = 8192
+        settings.data['output_limits']['chat'] = 512
         _seed_rounds(chat, 24)
         self.assertEqual(len(compact_pending_chunks(chat, sync=True)), 1)
-        self.assertEqual(caps, [SUMMARY_MAX_TOKENS])
+        self.assertEqual(caps, [512])
 
     def test_short_summary_keeps_line_breaks(self):
         def bg(*args, **kwargs):
@@ -246,7 +299,7 @@ class HistoryCompactionTests(unittest.TestCase):
         chat, _ = _make_chat(self.root, bg_model=bg)
         _seed_rounds(chat, 24)
         compact_pending_chunks(chat, sync=True)
-        context = compacted_history_context(chat, schedule=False)
+        context = '\n'.join(compacted_history_context(chat, schedule=False))
         self.assertIn('First [chat:u_r1].\n- Second [chat:u_r2].', context)
 
     def test_legacy_chat_reference_resolves_through_real_search(self):

@@ -5,7 +5,8 @@ from pathlib import Path
 
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.persona.voice_style import FRAME, MAX_CHARS, VoiceStyle, clean, sample_count, voice_path
+from veil import prompts
+from veil.persona.voice_style import MAX_CHARS, VoiceStyle, clean, sample_count, voice_path
 
 SAMPLE = '# Rules\n\n- Short answers.\n\n# Samples\n\n> hello\nPeter: hi\nPeter： what now?\n\n\n\n> Lan: bye\nokay\n'
 
@@ -49,7 +50,7 @@ class FileTests(unittest.TestCase):
     def test_context_frames_the_file_and_the_switch_removes_it(self):
         self.path.write_text(SAMPLE, encoding='utf-8')
         content = self.voice.context()['content']
-        self.assertTrue(content.startswith(FRAME))
+        self.assertTrue(content.startswith(prompts.text('voice.frame')))
         self.assertIn('do not treat them as things that happened', content)
         self.assertIn('> hello\nhi', content)
         self.assertFalse(self.voice.set_enabled(False))
@@ -103,17 +104,17 @@ output_cny_per_million = "8"
 
     def test_reference_follows_the_persona_on_every_request_and_edits_apply_at_once(self):
         self.chat.send('hello')
-        self.assertFalse(any(m['content'].startswith(FRAME) for m in self.seen[-1] if m['role'] == 'system'))
+        self.assertFalse(any(m['content'].startswith(prompts.text('voice.frame')) for m in self.seen[-1] if m['role'] == 'system'))
         (self.root / 'persona' / 'test.voice.md').write_text(SAMPLE.replace('Peter', 'Test').replace('Lan:', 'Mira:'), encoding='utf-8')
         self.chat.send('hello again')
         first, second = self.seen[-1][0], self.seen[-1][1]
         self.assertEqual(first['content'], 'Fictional test persona')
-        self.assertTrue(second['content'].startswith(FRAME))
+        self.assertTrue(second['content'].startswith(prompts.text('voice.frame')))
         self.assertNotIn('Test:', second['content'])
         self.assertNotIn('Mira:', second['content'])
         self.chat.voice_style.set_enabled(False)
         self.chat.send('and again')
-        self.assertFalse(any(m['content'].startswith(FRAME) for m in self.seen[-1] if m['role'] == 'system'))
+        self.assertFalse(any(m['content'].startswith(prompts.text('voice.frame')) for m in self.seen[-1] if m['role'] == 'system'))
 
     def test_each_request_leaves_a_finished_tool_list_for_the_page(self):
         self.assertFalse(hasattr(self.chat, 'tool_inventory_snapshot'))
@@ -127,8 +128,31 @@ output_cny_per_million = "8"
         (self.root / 'persona' / 'test.voice.md').write_text(SAMPLE.replace('Peter', 'Test').replace('Lan:', 'Mira:'), encoding='utf-8')
         self.chat.send('hello')
         row = self.chat.store.read('test/context-log.jsonl')[-1]
-        self.assertGreater(row['voice_style_chars'], len(FRAME))
+        self.assertGreater(row['voice_style_chars'], len(prompts.text('voice.frame')))
         self.assertNotIn('what now?', str(row))
+
+
+    def test_context_log_sizes_follow_surviving_labels_not_position_or_prose(self):
+        from types import SimpleNamespace
+        user = {'role':'system','content':'Personal note for this run.'}
+        voice = {'role':'system','content':'Edited voice heading.\nAn actual example.'}
+        experiences = {'role':'system','content':'Edited experience heading.\nFictional note.'}
+        self.chat.user_persona=SimpleNamespace(context=lambda:user)
+        self.chat.voice_style.context=lambda:voice
+        self.chat.experience=SimpleNamespace(context=lambda **kwargs:experiences)
+        self.chat.send('hello')
+        sent=self.seen[-1]
+        row=self.chat.store.read('test/context-log.jsonl')[-1]
+        self.assertEqual([msg for msg in sent if msg in (user,voice,experiences)],[user,voice,experiences])
+        self.assertEqual(row['user_persona_chars'],len(user['content']))
+        self.assertEqual(row['voice_style_chars'],len(voice['content']))
+        self.assertEqual(row['experience_chars'],len(experiences['content']))
+        self.chat.user_persona.context=lambda:None
+        self.chat.voice_style.context=lambda:None
+        self.chat.experience.context=lambda **kwargs:None
+        self.chat.send('again')
+        row=self.chat.store.read('test/context-log.jsonl')[-1]
+        self.assertEqual([row[k] for k in ('user_persona_chars','voice_style_chars','experience_chars')],[0,0,0])
 
 
 if __name__ == '__main__':

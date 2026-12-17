@@ -1268,12 +1268,6 @@ async function finishVoice(){
   }
   finally{voiceSending=false;resetVoiceButton();syncComposing();setBusy(busy)}
 }
-async function sendVoice(media){
-  const text='[voice message]',requestId='voice-send-'+media.id;
-  const r=await api('/api/send',{text,request_id:requestId,media:{id:media.id}});let result={};try{result=await r.json()}catch(e){}
-  if(!r.ok){if(result.error==='invalid media')Object.assign(media,{recording_missing:true,delivery_error:'录音已不存在，请重新录制',transcription_pending:false});const error=new Error(result.error||'send');error.media=Object.assign(media,result.media);throw error}
-  media.delivery_error='';
-}
 async function retryVoice(media,button,wrap){
   button.disabled=true;button.textContent=media.delivery_error?'正在发送…':'正在识别…';
   try{
@@ -1310,8 +1304,9 @@ async function send(text){
   const preview=fromBox&&!attached.length&&!text.startsWith('/');
   const restore=()=>{
     if(!preview)return false;
+    if(findMessageBubble(requestId)){draftRequests.delete(payloadKey);return true}
     const node=takePendingText(requestId);
-    if(!node)return true; // receipt already arrived
+    if(!node)return false;
     scrollIfFollowing(()=>{node.remove();syncMessageReceipt()});
     box.value=box.value?draftText+'\n'+box.value:draftText;
     if(quote&&!pendingQuote){pendingQuote=quote;$('quote-bar').hidden=false}
@@ -1342,17 +1337,18 @@ async function send(text){
           ?'消息没存上，输入已保留'+result.message
           :'请求没成功，输入已保留');
       add('error',errMsg,null,null,null,null,requestId);
-    }else{
-      if(fromBox){
-        if(preview||box.value.trim()===draftText){
-          if(!preview){window.veilInteractions?.markDraftSent();box.value='';resizeBox();reportTyping(false);if(pendingQuote===quote)clearQuote()}
-        }
-        draftRequests.delete(payloadKey);
+      return;
+    }
+    if(fromBox){
+      if(!preview&&box.value.trim()===draftText){
+        window.veilInteractions?.markDraftSent();box.value='';resizeBox();reportTyping(false);
+        if(pendingQuote===quote)clearQuote();
       }
-      if(result.duplicate){
-        if(preview&&findMessageBubble(requestId))takePendingText(requestId)?.remove();
-        add('notice','已提交过，没有重复发送');
-      }
+      draftRequests.delete(payloadKey);
+    }
+    if(result.duplicate){
+      if(preview&&findMessageBubble(requestId))takePendingText(requestId)?.remove();
+      add('notice','已提交过，没有重复发送');
     }
   }catch(e){
     if(restore())return;
@@ -1365,9 +1361,7 @@ async function send(text){
       :'结果未确认，输入已保留';
     add('error',errMsg,null,null,null,null,e.requestId||requestId);
   }
-  finally{
-    sending=false;setBusy(busy)
-  }
+  finally{sending=false;setBusy(busy)}
 }
 $('new-chat').onclick=()=>{
   if(busy||sending||stopping||stopped||revealQueue.length)return;

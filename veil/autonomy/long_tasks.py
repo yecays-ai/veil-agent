@@ -433,14 +433,22 @@ class LongTaskStore:
                 if isinstance(row, dict) and row.get('verified_by') == 'user'
                 and str(row.get('request_id') or '').startswith('legacy-long-task:')}
 
-    def history(self):
+    def history(self, limit=None):
         """Keep the latest snapshot of each archived task, in archive order."""
-        snapshots = {}
-        for row in self.store.read_incremental(f'{self.character_id}/long-task-history.jsonl'):
-            if isinstance(row, dict) and isinstance(task_id := row.get('task_id'), str):
-                snapshots.pop(task_id, None)
-                snapshots[task_id] = row
-        return list(snapshots.values())
+        path = f'{self.character_id}/long-task-history.jsonl'
+        scan = limit
+        while True:
+            rows = self.store.read_incremental(path) if scan is None else self.store.read_tail(path, scan)
+            snapshots = {}
+            for row in rows:
+                if isinstance(row, dict) and isinstance(task_id := row.get('task_id'), str):
+                    snapshots.pop(task_id, None)
+                    snapshots[task_id] = row
+            if scan is None:
+                return list(snapshots.values())
+            if len(snapshots) >= limit or len(rows) < scan:
+                return list(snapshots.values())[-limit:]
+            scan *= 2
 
     def legacy_unknown_actions(self):
         """Project unresolved historical receipts from live and archived tasks."""

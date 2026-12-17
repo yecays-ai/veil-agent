@@ -198,7 +198,7 @@ class RuntimeMonitorTests(unittest.TestCase):
                          ('Edited before retry', 'Edited goal', 'blocked'))
         self.assertTrue(archived[0]['read_only'])
         self.assertNotIn('completed_at', archived[0])
-        prompt = state_brief(tasks.read(), tasks.history(), (), (), now()[:10])
+        prompt = state_brief(tasks.read(), tasks.history(), (), now()[:10])
         self.assertIn('Edited before retry', prompt)
         self.assertIn('blocked', prompt)
         self.assertNotIn('Before', prompt)

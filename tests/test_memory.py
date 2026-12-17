@@ -204,6 +204,7 @@ class MemoryTests(unittest.TestCase):
         self.assertNotIn('Opening memories', context[0]['content'])
         self.assertIn('relevant remembered event', context[0]['content'])
         self.assertEqual(self.memory.last_context_refs, ['fictional'])
+        self.assertEqual(self.memory.last_context_sources[id(context[0])], ('memory.recalled', ('fictional',)))
 
     def test_ordinary_hits_parses_bucket_blocks_and_respects_limit(self):
         raw = '[bucket_id:m1] one\n\n[bucket_id:m2] two\n\n[bucket_id:m3] three'

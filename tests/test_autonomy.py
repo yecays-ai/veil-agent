@@ -128,6 +128,39 @@ daily_budget_cny = "2"
         self.assertNotIn('sleep after that message is unknown', text)
         self.assertIn('on your own 1 time(s)', text)
 
+    def test_background_delivery_restores_the_hub_after_an_exception(self):
+        self.hub.autonomy_interrupted.set()
+        original = self.chat.output
+        with self.assertRaisesRegex(RuntimeError,'fictional send error'):
+            with self.chat.background_turn('fixture-wake', hub=self.hub, should_yield=self.controller.should_yield):
+                self.assertTrue(self.hub.autonomy_busy)
+                self.assertTrue(self.hub.autonomy_interrupted.is_set())
+                raise RuntimeError('fictional send error')
+        self.assertFalse(self.hub.autonomy_busy)
+        self.assertFalse(self.hub.autonomy_interrupted.is_set())
+        self.assertIsNone(self.chat.autonomy_run_id)
+        self.assertIs(self.chat.output,original)
+
+    def test_natural_wait_stays_seeded_and_bounded_without_rerolling(self):
+        from datetime import datetime, timedelta
+        reference = datetime.fromisoformat('2026-12-17T08:00:00+08:00')
+        waits = [self.controller._natural_wait(reference+timedelta(hours=i), 60) for i in range(12)]
+        self.assertEqual(waits[0],self.controller._natural_wait(reference,60))
+        self.assertTrue(all(20 <= wait <= 180 for wait in waits))
+        self.assertGreater(len(set(waits)),1)
+
+    def test_wake_context_trims_the_optional_section_not_matching_lab_text(self):
+        duplicate = 'same recorded sentence in both sections\n'
+        with patch.object(self.controller, '_reads_text', return_value=duplicate), patch.object(
+            self.controller, '_lab_context', return_value='Lab evidence:\n'+duplicate,
+        ):
+            whole = self.controller._context()
+            self.assertEqual(whole.count(duplicate),2)
+            with patch('veil.autonomy.autonomy.MAX_CONTEXT_BYTES',len(whole.encode('utf-8'))-10):
+                fitted = self.controller._context()
+        self.assertEqual(fitted.count(duplicate),1)
+        self.assertIn('Lab evidence:\n'+duplicate,fitted)
+
     def test_wake_rules_come_from_the_instruction_registry(self):
         from veil import prompts
         text = self.controller._context()
@@ -752,12 +785,13 @@ daily_budget_cny = "2"
         self.assertEqual(state, '成功')
         self.assertEqual(restarted.status()['next_wake_reason'], 'Check the new measurements.')
 
-    def test_next_wake_moves_too_soon_to_earliest_and_rejects_over_seven_days(self):
+    def test_next_wake_rejects_too_soon_without_rewriting_and_rejects_over_seven_days(self):
         self.activity.set(True)
         result, state, _ = self.controller.set_next_wake({
             'at': (datetime.now().astimezone() + timedelta(minutes=14)).isoformat(), 'reason': 'Continue research.'})
-        self.assertEqual(state, '成功')
-        self.assertIn('moved to the earliest allowed time', result)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('No alarm was saved', result)
+        self.assertEqual(self.controller._pending_alarms(), [])
         result, state, _ = self.controller.set_next_wake({
             'at': (datetime.now().astimezone() + timedelta(days=8)).isoformat(), 'reason': 'Continue research.'})
         self.assertEqual(state, '被拒绝')

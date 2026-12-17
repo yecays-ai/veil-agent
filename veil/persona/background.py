@@ -16,9 +16,6 @@ from veil import prompts
 LIMITS = {'items': 3, 'characters': 1500, 'chunk': 700, 'chunks_per_paragraph': 2,
           'keywords': 30, 'keyword_characters': 40}
 CONTEXT_LOG_KEEP = 500
-# Import-time copy for tests only; background_context() reads the live text on every request.
-NOTE = prompts.text('background.note')
-
 MARKER = re.compile(r'^\s*[\[【]\s*(?:常驻|core)\s*[\]】]\s*', re.I)
 KEYWORD_LINE = re.compile(r'^[ \t]*(?:关键词|关键字|keywords?)[ \t]*[:：][ \t]*(.*)$', re.I | re.M)
 LATIN = 'A-Za-z0-9À-ɏ'
@@ -310,7 +307,7 @@ def append_context_log(store, character_id, row, keep=CONTEXT_LOG_KEEP):
         os.replace(temporary, path)
 
 
-def request_kind(chat, text, autonomy):
+def request_kind(chat, autonomy):
     if autonomy:
         return 'glance' if getattr(chat, 'glance_mode', False) else 'autonomy'
     return 'chat'

@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil.persona.background import (LIMITS, NOTE, append_context_log, background_context, chunk_paragraph,
+from veil import prompts
+from veil.persona.background import (LIMITS, append_context_log, background_context, chunk_paragraph,
                         select_background, split_background)
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
@@ -105,7 +106,7 @@ class InjectionTests(unittest.TestCase):
         background = next(i for i, c in enumerate(request) if c.startswith('[background]'))
         self.assertGreater(background, history_end)
         self.assertLess(background, request.index('recalled: blue'))
-        self.assertIn(NOTE, request[background])
+        self.assertIn(prompts.text('background.note'), request[background])
         self.assertIn('wheatcakes', request[background])
         self.assertIn('desktop pet', request[background])
         self.assertNotIn('radiator', request[background])

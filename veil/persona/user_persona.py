@@ -7,10 +7,6 @@ from pathlib import Path
 from veil import prompts
 from veil.core.agent_types import identity_text, UserError
 
-# Import-time copy for tests only; context() reads the live text so an edit applies to the next request.
-FRAME = prompts.text('identity.user_frame')
-
-
 class UserPersona:
     def __init__(self, persona_dir, settings, cfg=None):
         self.cfg = cfg

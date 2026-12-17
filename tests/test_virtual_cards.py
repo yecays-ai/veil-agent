@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Chat, Budget, Store, UserError, load_character, send_message_schema
 from veil.life.virtual_cards import VirtualCardError, normalize_amount, normalize_gift, normalize_icon, normalize_note
@@ -93,8 +93,11 @@ output_cny_per_million = "8"
         self.assertIn(f'[VEIL虚拟转账 {row["message_id"]}]', row['content'])
         self.assertIn('Lan', row['content'])
         self.assertIn('Test', row['content'])
+        with self.assertRaises(VirtualCardError):
+            self.chat.create_virtual_card(
+                'user', 'transfer', {'amount': '99', 'note': 'other'}, client_action_id='clientid1')
         again, created_again = self.chat.create_virtual_card(
-            'user', 'transfer', {'amount': '99', 'note': 'other'}, client_action_id='clientid1')
+            'user', 'transfer', {'amount': '12.50', 'note': 'tea'}, client_action_id='clientid1')
         self.assertFalse(created_again)
         self.assertEqual(again['message_id'], row['message_id'])
         self.assertEqual(len(self.rows()), 1)
@@ -107,6 +110,12 @@ output_cny_per_million = "8"
             self.chat.act_on_virtual_card('user', row['message_id'], 'receive')
         with self.assertRaises(VirtualCardError):
             self.chat.act_on_virtual_card('assistant', row['message_id'], 'return')
+        self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
+
+        with patch('veil.system.ledger_recovery.os.replace', side_effect=OSError('commit interrupted')):
+            with self.assertRaises(OSError):
+                self.chat.act_on_virtual_card('assistant', row['message_id'], 'receive')
+        self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0]['virtual_card']['status'], 'pending')
 
         updated, event, content = self.chat.act_on_virtual_card('assistant', row['message_id'], 'receive')
@@ -167,6 +176,32 @@ output_cny_per_million = "8"
         self.assertIn('虚拟卡片不能编辑', str(caught.exception))
         with self.assertRaises(UserError):
             self.chat.edit_message(event['message_id'], '改掉结果')
+
+    def test_autonomy_holds_text_and_cards_in_one_delivery_order(self):
+        self.chat.autonomy_mode = True
+        self.chat.autonomy_run_id = 'wake-cards'
+        self.chat.autonomy_composing_active = lambda: True
+
+        def send(payload, call_id):
+            return self.chat.send_message(json.dumps(payload), 'wake', call_id)[1]
+
+        self.assertEqual(send({'text': 'first'}, 'first'), '已暂缓')
+        receipt, state, _ = self.chat.send_message(
+            json.dumps({'gift': {'content': 'second'}, 'text': 'third'}), 'wake', 'second')
+        self.assertEqual(state, '已暂缓')
+        self.assertIn('not saved or delivered yet', receipt)
+        self.chat.autonomy_composing_active = lambda: False
+        self.assertEqual(send({'gift': {'content': 'fourth'}}, 'fourth'), '已暂缓')
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.outputs, [])
+        self.chat.flush_autonomy_messages()
+        self.chat.flush_autonomy_messages()
+        rows = self.rows()
+        self.assertEqual([r['virtual_card']['content'] if 'virtual_card' in r else r['content']
+                          for r in rows], ['first', 'second', 'third', 'fourth'])
+        self.assertEqual([output.message_id for output in self.outputs], [r['message_id'] for r in rows])
+        self.assertEqual([o.virtual_card['content'] for o in self.outputs if o.virtual_card], ['second', 'fourth'])
+        self.model.assert_not_called()
 
     def test_card_only_send_can_end_the_turn_and_a_declined_gift_is_final(self):
         result, state, _ = self.chat.send_message(json.dumps({

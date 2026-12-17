@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from veil.life.calendar_agreements import ACCEPT, TIME_WORDS, CalendarAgreements
+from veil.life.calendar_agreements import CalendarAgreements
 from veil.life.life_records import LifeRecords
 
 from veil.core.budget import Budget
@@ -26,13 +27,29 @@ class Config:
 
 
 class CalendarAgreementsTest(unittest.TestCase):
-    def test_prefilter_recognizes_chinese_times_and_rejects_negations(self):
-        for text in ('就八点吧','十点见','20:00'):
-            self.assertTrue(TIME_WORDS.search(text),text)
-        for text in ('不行','不好','不可以','不同意','not sure'):
-            self.assertFalse(ACCEPT.search(text),text)
-        for text in ('好，就这么定了','行吧','可以'):
-            self.assertTrue(ACCEPT.search(text),text)
+    def test_auto_save_requires_undo_receipt_and_does_not_undo_a_different_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory))
+            records = LifeRecords(store, 'peter')
+            before = records.write({'kind':'event','title':'Original','date':date.today().isoformat()}, 'user')
+            body = {'id':before['id'],'title':'Automatic'}
+            with patch.object(store, 'append', side_effect=OSError('undo journal offline')):
+                with self.assertRaises(OSError):
+                    records.write(body, 'character', auto=True, undo_id='a' * 24)
+            self.assertEqual(records.read(), [before])
+
+            with patch.object(records, '_save_document', side_effect=OSError('calendar offline')):
+                with self.assertRaises(OSError):
+                    records.write(body, 'character', auto=True, undo_id='b' * 24)
+            other = records.write({'id':before['id'],'title':'Manual'}, 'user')
+            with self.assertRaisesRegex(ValueError, 'record changed'):
+                records.undo_auto('b' * 24)
+            self.assertEqual(records.read(), [other])
+
+            records.write(body, 'character', auto=True, undo_id='c' * 24)
+            reopened = LifeRecords(Store(Path(directory)), 'peter')
+            self.assertEqual(reopened.undo_auto('c' * 24), other)
+            self.assertEqual(reopened.read(), [other])
 
     def test_cancelled_agreement_is_revived_by_a_new_agreement(self):
         root=Path.cwd()/'.task-test-temp'
@@ -45,7 +62,7 @@ class CalendarAgreementsTest(unittest.TestCase):
                 with target.open('a',encoding='utf-8') as handle:
                     handle.write(json.dumps(event,ensure_ascii=False)+'\n')
             store=SimpleNamespace(root=Path(directory),mutex=threading.RLock(),
-                                  read=lambda path:[{'role':'user','content':'明天下午三点取快递'}],
+                                  read_tail=lambda path, limit:[{'role':'user','content':'明天下午三点取快递'}],
                                   append=append)
             records=LifeRecords(store,'peter')
             target=(date.today()+timedelta(days=1)).isoformat()
@@ -58,7 +75,7 @@ class CalendarAgreementsTest(unittest.TestCase):
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=records)
             notices=[]
-            CalendarAgreements(chat,notices.append)._process('明天下午三点取快递','好')
+            CalendarAgreements(chat,notices.append)._process('明天下午三点取快递','好', [])
             rows=records.read()
             self.assertEqual(len(rows),1)
             self.assertEqual(rows[0]['id'],event['id'])
@@ -74,7 +91,7 @@ class CalendarAgreementsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=root) as directory:
             logs=[]
             store=SimpleNamespace(root=Path(directory),mutex=threading.RLock(),
-                                  read=lambda path:[{'role':'user','content':'明天下午三点取快递'}],
+                                  read_tail=lambda path, limit:[{'role':'user','content':'明天下午三点取快递'}],
                                   append=lambda path,event:logs.append((path,event)))
             target=(date.today()+timedelta(days=1)).isoformat()
             model=lambda *args,**kwargs:(json.dumps({'action':'create','date':target,'time':'15:00',
@@ -84,7 +101,7 @@ class CalendarAgreementsTest(unittest.TestCase):
                                  life_records=LifeRecords(store,'peter'))
             notices=[]
             agent=CalendarAgreements(chat,notices.append)
-            agent._process('明天下午三点一起取快递','好，约定了')
+            agent._process('明天下午三点一起取快递','好，约定了', [])
             rows=chat.life_records.read()
             self.assertEqual(len(rows),1)
             self.assertTrue(rows[0]['auto_recorded'])
@@ -101,13 +118,14 @@ class CalendarAgreementsTest(unittest.TestCase):
         root.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=root) as directory:
             logs=[]; first_started=threading.Event(); release=threading.Event(); calls=[]
+            history = [{'role': 'user', 'content': 'Next Friday at 3 PM, package pickup?'}]
             store=SimpleNamespace(root=Path(directory),mutex=threading.RLock(),
-                                  read=lambda path:[{'role':'user','content':'明天下午三点取快递'}],
+                                  read_tail=lambda path, limit: history[-limit:],
                                   append=lambda path,event:logs.append((path,event)))
             target=(date.today()+timedelta(days=1)).isoformat()
             records=LifeRecords(store,'peter')
-            def model(*args,**kwargs):
-                calls.append(1)
+            def model(messages, **kwargs):
+                calls.append(messages[0]['content'])
                 if len(calls)==1:
                     first_started.set(); release.wait(2)
                     decision={'action':'create','date':target,'time':'15:00','title':'Package','remind':False}
@@ -118,12 +136,17 @@ class CalendarAgreementsTest(unittest.TestCase):
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=records)
             agent=CalendarAgreements(chat,lambda notice:None)
-            agent.consider('好，就这么定了','那就说好了')
+            agent.consider('就这么定了','那就定下了')
             self.assertTrue(first_started.wait(1))
+            history[:] = [{'role': 'assistant', 'content': 'The package plan is booked.'}]
             agent.consider('取消刚才的约定','好，取消')
+            history[:] = [{'role': 'user', 'content': 'Unrelated later chat'}]
             worker=agent.worker
             release.set(); worker.join(3)
             self.assertEqual(len(calls),2)
+            self.assertIn('Next Friday at 3 PM', calls[0])
+            self.assertIn('The package plan is booked.', calls[1])
+            self.assertNotIn('Unrelated later chat', calls[1])
             self.assertEqual(records.read()[0]['state'],'cancelled')
 
     def test_auto_update_aborts_if_record_changed_during_model_call(self):
@@ -132,7 +155,7 @@ class CalendarAgreementsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=root) as directory:
             logs=[]
             store=SimpleNamespace(root=Path(directory),mutex=threading.RLock(),
-                                  read=lambda path:[],append=lambda path,event:logs.append((path,event)))
+                                  read_tail=lambda path, limit:[],append=lambda path,event:logs.append((path,event)))
             records=LifeRecords(store,'peter')
             event=records.write({'kind':'event','title':'Movie','date':(date.today()+timedelta(days=1)).isoformat(),
                                  'time':'15:00'},'Lan')
@@ -142,7 +165,67 @@ class CalendarAgreementsTest(unittest.TestCase):
             budget = Budget(Store(Path(directory)))
             chat=SimpleNamespace(cfg=Config(),store=store,path='chat.jsonl',budget=budget,model=model,
                                  life_records=records)
-            CalendarAgreements(chat,lambda notice:None)._process('明天电影改个名字','好')
+            CalendarAgreements(chat,lambda notice:None)._process('明天电影改个名字','好', [])
             current=records.read()[0]
             self.assertEqual(current['time'],'16:00')
             self.assertEqual(current['title'],'Movie')
+
+    def test_real_tail_before_delayed_classification_and_budget_opt_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory))
+            records=LifeRecords(store,'peter')
+            calls=[]; notices=[]
+            first_started=threading.Event(); release=threading.Event()
+            tomorrow=(date.today()+timedelta(days=1)).isoformat()
+            archive=Path(directory)/'chat.jsonl'
+            def replace_history(label):
+                rows=[{'role':'user','content':'outside-six'}]
+                rows.extend({'role':'assistant','content':f'{label}-{i} '+('长'*23000 if i==5 else '')}
+                            for i in range(6))
+                archive.write_text('\n'.join(json.dumps(row,ensure_ascii=False) for row in rows),encoding='utf-8')
+            def model(messages, **kwargs):
+                instruction=messages[0]['content']
+                calls.append(instruction)
+                if len(calls)==1:
+                    first_started.set()
+                    release.wait(3)
+                title=next((name for marker,name in [('Friday packing-5','Pack'),('Saturday shipping-5','Ship')]
+                            if marker in instruction and '就这么定了' in instruction),None)
+                return json.dumps({'action':'create','date':tomorrow,'title':title}
+                                  if title else {'action':'none'}),12,25,0
+            cfg=Config(); cfg.provider['max_input_tokens']=131072
+            chat=SimpleNamespace(cfg=cfg,path=archive.name,store=store,budget=Budget(store),
+                                 model=model,life_records=records)
+            agent=CalendarAgreements(chat,notices.append)
+            replace_history('Friday packing')
+            agent.consider('就这么定了','行')
+            worker=agent.worker
+            try:
+                self.assertTrue(first_started.wait(2))
+                replace_history('Saturday shipping')
+                agent.consider('就这么定了','好呀')
+                replace_history('weather tomorrow at 3 PM')
+                agent.consider('明天三点会下雨吗','有可能下雨')
+                replace_history('unrelated later chat')
+            finally:
+                release.set()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(len(calls),3)
+            for request,label in zip(calls,('Friday packing','Saturday shipping','weather tomorrow at 3 PM')):
+                for i in range(6):
+                    self.assertIn(f'{label}-{i}',request)
+                self.assertNotIn('outside-six',request)
+                self.assertNotIn('unrelated later chat',request)
+            self.assertEqual({row['title'] for row in records.read()},{'Pack','Ship'})
+            self.assertEqual(len(notices),2)
+            records.set_auto_record_enabled(False)
+            agent.consider('就这么定了','好')
+            self.assertIsNone(agent.worker)
+            agent._process('already queued', 'yes', [])
+            self.assertEqual(len(calls),3)
+            records.set_auto_record_enabled(True)
+            chat.budget=Budget(store,0,0)
+            agent._process('就这么定了','好',[{'role':'user','content':'Saturday shipping-5'}])
+            self.assertEqual(len(calls),3)
+            self.assertEqual(len(records.read()),2)

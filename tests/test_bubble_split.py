@@ -87,7 +87,6 @@ output_cny_per_million = "8"
         self.assertEqual(self.chat.sent_messages, ['first', 'second', 'third'])
         self.assertEqual(result[1], '成功')
         self.assertTrue(self.chat.turn_done)
-        self.assertEqual(self.chat.send_message_count, 3)
 
     def test_done_false_or_missing_does_not_end_the_turn(self):
         self.send({'text': 'first\nsecond'})
@@ -141,19 +140,13 @@ output_cny_per_million = "8"
         self.chat.autonomy_run_id = 'long-wake-lines'
         long = [str(i) for i in range(12)]
         self.send({'text': '\n'.join(long)})
-        self.assertEqual(self.chat.sent_messages, long[:9] + ['\n\n'.join(long[9:])])
+        self.assertEqual(self.chat.sent_messages, long)
 
     def test_card_and_text_use_the_same_split_as_plain_text(self):
         result = self.send({'transfer': {'amount': 1}, 'text': 'first\nsecond'})
         self.assertEqual(result[1], '成功')
         self.assertEqual(self.chat.sent_messages[-2:], ['first', 'second'])
         self.assertEqual(len(self.shown), 3)
-
-    def test_split_fits_in_the_send_limit_left(self):
-        self.chat.send_message_count = 8
-        self.send({'text': 'a\nb\nc\nd', 'done': True})
-        self.assertEqual(self.chat.sent_messages, ['a', 'b\n\nc\n\nd'])
-        self.assertTrue(self.chat.turn_done)
 
     def test_bad_done_is_refused_before_anything_is_sent(self):
         result = self.send({'text': 'first\nsecond', 'done': 'true'})
@@ -182,6 +175,18 @@ output_cny_per_million = "8"
         rows = [r['content'] for r in self.chat.store.read(self.chat.path) if r.get('role') == 'assistant']
         self.assertEqual(rows, ['说明', '```\nx = 1\ny = 2\n```', '> 引用一句', '收尾'])
         self.assertEqual(out, reply)
+
+
+
+
+class DeliveredReplyTests(unittest.TestCase):
+    def test_new_paragraph_prevents_rewriting_the_rest_of_the_reply(self):
+        from veil.chat.bubble_split import _filter_delivered_restatement
+
+        delivered = ['First already visible.', 'Second already visible.']
+        self.assertEqual(_filter_delivered_restatement('\n\n'.join(delivered), delivered), '')
+        mixed = 'First already visible.\n\nBut here is why that matters.'
+        self.assertEqual(_filter_delivered_restatement(mixed, delivered), mixed)
 
 
 if __name__ == '__main__':

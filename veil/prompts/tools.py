@@ -87,11 +87,6 @@ class ToolText:
             self._stamp = None  # the directory changed; the next all() re-reads every file
         return {'name': name, 'text': self.text(name, ''), 'bytes': size}
 
-    def status(self, name, default):
-        overridden = name in self.all()
-        text = self.all().get(name) or default
-        return {'text': text, 'overridden': overridden, 'bytes': len(text.encode('utf-8'))}
-
     def reset(self, name):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise UserError('工具名无效。')

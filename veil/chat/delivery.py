@@ -1,10 +1,11 @@
-from veil.core.character_config import identity_fields, semantic_role, user_name
 """Publish messages and cards, and own the tools that defer or skip a reply."""
+from veil.core.character_config import identity_fields, semantic_role, user_name
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import json
 import re
 import signal
+from threading import current_thread, main_thread
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
@@ -48,6 +49,9 @@ def record_read_receipts(chat, message_ids):
 
 @contextmanager
 def saving():
+    if current_thread() is not main_thread():
+        yield
+        return
     # Once a reply is available, finish saving before honoring Ctrl+C.
     interrupted = []
     previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
@@ -108,17 +112,15 @@ class MessageDelivery:
                       extract, text, flags=re.I | re.S).strip()
 
     @contextmanager
-    def background_turn(self, run_id, *, gate=None, is_composing=None, should_yield=None,
+    def background_turn(self, run_id, *, hub=None, should_yield=None,
                         approval=None, on_message=None, glance_steps=None):
         """Bind the delivery policy for one background turn; keep queued bubbles after exit."""
-        deferred = []
         bindings = {
             'autonomy_run_id': run_id,
             'autonomy_message_output': self.output if on_message is None else on_message,
-            'autonomy_deferred_thoughts': deferred,
         }
-        if gate is not None:
-            bindings.update(autonomy_message_lock=gate, autonomy_composing_active=is_composing,
+        if hub is not None:
+            bindings.update(autonomy_message_lock=hub.cond, autonomy_composing_active=hub.is_user_composing,
                             autonomy_should_yield=should_yield)
         if approval is not None:
             # Only explicit deliveries reach the user; thoughts and the final activity note do not.
@@ -128,10 +130,17 @@ class MessageDelivery:
         previous = {key: getattr(self, key) for key in bindings}
         vars(self).update(bindings)
         try:
-            yield deferred
+            if hub is not None:
+                with hub.cond:
+                    hub.autonomy_busy = True
+            yield
         finally:
             vars(self).update(previous)
             self.autonomy_mode = False
+            if hub is not None:
+                with hub.cond:
+                    hub.autonomy_busy = False
+                    hub.autonomy_interrupted.clear()
 
     def is_replaced_reply(self, row):
         return bool(getattr(self, 'regeneration_parent_message_id', None)
@@ -252,11 +261,12 @@ class MessageDelivery:
                 self.delivered_heart = event.get('heart_note')
                 self.sent_messages.append(event['content'])
                 self.sent_message_ids.append(event['message_id'])
-            if 'autonomy_run_id' in event:
+            if 'autonomy_run_id' in event or 'virtual_card' in event:
                 self.history, self.rounds = self.recent()
             output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
                               event['message_id'], event['request_id'], event.get('memory_refs'),
-                              event.get('attachments'), reply_to=event.get('reply_to')))
+                              event.get('attachments'), reply_to=event.get('reply_to'),
+                              virtual_card=event.get('virtual_card')))
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
@@ -292,10 +302,23 @@ class MessageDelivery:
                 self.output(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。',
                                        request_id=event['request_id'], is_error=True))
 
+    @staticmethod
+    def _incoming_rows(rows):
+        unique = []
+        seen = set()
+        for row in rows:
+            mid = row.get('message_id')
+            if mid and mid in seen:
+                continue
+            if mid:
+                seen.add(mid)
+            unique.append(row)
+        return unique
+
     def _steer_events(self, item):
-        return getattr(item, 'user_events', None) or [
+        return self._incoming_rows(getattr(item, 'user_events', None) or [
             {'content': str(item), 'message_id': getattr(item, 'message_id', None),
-             'media': getattr(item, 'media', None), 'source': getattr(item, 'source', None)}]
+             'media': getattr(item, 'media', None), 'source': getattr(item, 'source', None)}])
 
     def accept_steer(self, item, request_id, *, commit=True):
         events = self._steer_events(item)
@@ -309,31 +332,34 @@ class MessageDelivery:
                 context += '\n\n' + item.runtime_context
         return {'role': 'user', 'content': context}
 
+    def _save_incoming_chat_rows(self, rows, request_id, received, history, stamp=None):
+        in_history = {row.get('message_id') for row in history}
+        for row in rows:
+            mid = row.get('message_id') or uuid.uuid4().hex
+            if mid in in_history:
+                continue
+            event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
+                     'message_id': mid, 'source': row.get('source')}
+            # Preserve the admission time already rendered in the request; the next turn reads it back.
+            if event_time := received.get(mid) or stamp:
+                event['time'] = event_time
+            if isinstance(row.get('media'), dict):
+                event['media'] = self._compact_media(row['media'])
+            self.store.append(self.path, event)
+            in_history.add(mid)
+        ids = [row.get('message_id') for row in rows]
+        self.mark_incoming_processing(ids)
+        self.commit_incoming(ids)
+
     def commit_steer(self, item, request_id):
-        events = self._steer_events(item)
         with saving():
-            in_history = {row.get('message_id') for row in self.store.read(self.path)}
             received = {row.get('message_id'): row.get('time')
                         for row in self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
                         if row.get('state') == 'received'}
-            for row in events:
-                event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                         'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
-                if received.get(event['message_id']):
-                    event['time'] = received[event['message_id']]
-                row_media = row.get('media')
-                if isinstance(row_media, dict):
-                    event['media'] = self._compact_media(row_media)
-                if event['message_id'] not in in_history:
-                    self.store.append(self.path, event)
-                    in_history.add(event['message_id'])
-            self.mark_incoming_processing([row.get('message_id') for row in events])
-            self.commit_incoming([row.get('message_id') for row in events if row.get('message_id')])
+            self._save_incoming_chat_rows(self._steer_events(item), request_id, received, self.store.read(self.path))
         complete = getattr(item, 'complete', None)
         if callable(complete):
             complete(True)
-        # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
-        self.send_message_count = 0
 
     def _publish_send_reply(self, reply, request_id, tool_summaries, autonomy,
                             opening_turn, processing_batch, message_ids):
@@ -449,99 +475,31 @@ class MessageDelivery:
                                             or len(rest['file']) > 240))
                     or ('done' in rest and type(rest['done']) is not bool)):
                 return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-            if not self.autonomy_mode and self.send_message_count >= 9:
-                return (identity_text('You may send at most 10 messages since {user_name} last wrote. A card with words is two '
-                        'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
-                        '被拒绝', 'send_message')
-            first = self._commit_assistant_card(card, request_id, tool_call_id, done=False)
-            if first[1] not in ('成功', '已存在'):
+            first = self._deliver_message({}, request_id, tool_call_id, None, card=card)
+            if first[1] not in ('成功', '已存在', '已暂缓'):
                 return first
-            return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
+            return self.send_message(rest, request_id,
                                      f'{tool_call_id}:text' if tool_call_id else tool_call_id)
         if rest:
             if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
                 return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
-        return self._commit_assistant_card(card, request_id, tool_call_id, done=args.get('done') is True)
-
-    def _commit_assistant_card(self, card, request_id, tool_call_id, done=False):
-        from veil.life.virtual_cards import card_text
-
-        autonomy = self.autonomy_mode
-        if not autonomy:
-            if self.send_message_count >= 10:
-                return (identity_text('You may send at most 10 messages since {user_name} last wrote. This card was not sent; its tool call '
-                        'remains in the conversation context so you can continue in a later turn.', self.cfg),
-                        '被拒绝', 'send_message')
-            self.send_message_count += 1
-        gate = self.autonomy_message_lock if autonomy else None
-        with gate if gate is not None else nullcontext():
-            if autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
-                self.autonomy_interrupted = True
-                return 'Autonomous activity yielded before sending this card; nothing was sent.', '被拒绝', 'send_message'
-            if autonomy and callable(self.autonomy_composing_active) and self.autonomy_composing_active():
-                thought = (card.get('note') or card.get('content') or card.get('kind') or 'virtual card').strip()[:300]
-                if thought:
-                    self.autonomy_deferred_thoughts.append(thought)
-                return (identity_text('{user_name} is composing a message right now, so this message was held instead of interrupting her. '
-                        'Your brief thought was kept in your autonomous record for after she finishes.', self.cfg)), '已暂缓', 'send_message'
-            rows = self.store.read(self.path) if autonomy else []
-            run_id = self.autonomy_run_id if autonomy else None
-            if autonomy and (not isinstance(run_id, str) or not run_id or
-                             not isinstance(tool_call_id, str) or not tool_call_id):
-                return 'The current autonomous wake or tool-call identifier is missing; nothing was sent.', '被拒绝', 'send_message'
-            if autonomy:
-                existing = next((row for row in rows
-                                 if row.get('autonomy_run_id') == run_id
-                                 and row.get('autonomy_tool_call_id') == tool_call_id), None)
-                if existing:
-                    self.history, self.rounds = self.recent()
-                    return 'This card was already saved and will not be sent again.', '已存在', 'send_message'
-            message_id = uuid.uuid4().hex
-            content = card_text(card, message_id, user_name(self.cfg), self.cfg.name)
-            event = {'role': 'assistant', 'content': content, 'request_id': request_id,
-                     'origin': 'reply', 'message_id': message_id,
-                     **memory_ref_fields(self),
-                     'virtual_card': card}
-            regeneration_parent = getattr(self, 'regeneration_parent_message_id', None)
-            if isinstance(regeneration_parent, str) and regeneration_parent:
-                event['regeneration_parent_message_id'] = regeneration_parent
-            if autonomy:
-                event.update({'autonomy_run_id': run_id, 'autonomy_tool_call_id': tool_call_id})
-            with saving():
-                self.store.append(self.path, event)
-                self.delivered_heart = event.get('heart_note')
-                self.sent_messages.append(content)
-                self.sent_message_ids.append(message_id)
-                self.history, self.rounds = self.recent()
-                output = self.autonomy_message_output if autonomy else None
-                (output or self.output)(ChatOutput(
-                    f'{self.cfg.name}: {content}', message_id=message_id, request_id=request_id,
-                    memory_refs=getattr(self, 'turn_memory_refs', []), virtual_card=card))
-        result = (identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
-                  'It is an in-chat gesture, not real money or property.', self.cfg))
-        if done and not autonomy:
-            self.turn_done = True
-            self.message_turn_done = True
-            result += ' Your turn ends here.'
-        elif not autonomy and self.send_message_count >= 10:
-            self.turn_done = True
-            self.message_turn_done = True
-            result += (identity_text(' That was your 10th message since {user_name} last wrote, so your turn ends here. '
-                       'Anything unsaid can wait for her next message.', self.cfg))
-        return result, '成功', 'send_message'
+        return self._deliver_message(rest, request_id, tool_call_id, None, card=card)
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
-        from veil.life.virtual_cards import build_card, card_text, client_action_id as normalize_client
+        from veil.life.virtual_cards import VirtualCardError, build_card, card_text, client_action_id as normalize_client
 
+        card = build_card(kind, fields, sender)
         client_action_id = normalize_client(client_action_id)
         if client_action_id:
             existing = next((row for row in reversed(self.store.read(self.path))
                              if row.get('client_action_id') == client_action_id
                              and isinstance(row.get('virtual_card'), dict)), None)
             if existing:
+                prior = identity_fields(existing['virtual_card'])
+                if any(prior.get(key) != value for key, value in card.items() if key != 'status'):
+                    raise VirtualCardError('这次重试的卡片内容变了，请重新发送。', 'This retry has different card content.')
                 return existing, False
-        card = build_card(kind, fields, sender)
         message_id = uuid.uuid4().hex
         content = card_text(card, message_id, user_name(self.cfg), self.cfg.name)
         row = {'role': 'assistant' if semantic_role(sender) == 'character' else 'user', 'content': content,
@@ -574,14 +532,13 @@ class MessageDelivery:
             raise VirtualCardError('现在不能这样处理这张卡片。', 'This card can no longer be changed that way.')
         updated = {**identity_fields(card), 'status': next_status(card, action)}
         content = card_text(updated, message_id, user_name(self.cfg), self.cfg.name)
-        self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content})
         event_id = uuid.uuid4().hex
         payload = event_payload(updated, message_id, action, actor)
         event = {'role': 'assistant' if semantic_role(actor) == 'character' else 'user',
                  'content': event_text(updated, message_id, action, actor, user_name(self.cfg), self.cfg.name),
                  'message_id': event_id, 'origin': 'reply' if semantic_role(actor) == 'character' else 'card',
                  'virtual_card_event': payload}
-        self.store.append(self.path, event)
+        self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content}, append=event)
         try:
             self.history, self.rounds = self.recent()
         except UserError:
@@ -629,14 +586,12 @@ class MessageDelivery:
                        for key, value in args.items())
                 or not isinstance(args.get('done', True), bool)):
             return None
-        # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        room = 10 if self.autonomy_mode else 10 - self.send_message_count
-        parts = split_bubbles(args.get('text'), limit=room)
+        parts = split_bubbles(args.get('text'))
         return parts if len(parts) > 1 else None
 
     def send_message(self, arguments, request_id, tool_call_id=None, split=True):
         try:
-            args = json.loads(arguments)
+            args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
         except (ValueError, TypeError):
             args = None
         if isinstance(args, dict) and isinstance(args.get('text'), str):
@@ -652,7 +607,7 @@ class MessageDelivery:
                     for index, part in enumerate(parts):
                         last = index == len(parts) - 1
                         piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                        outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
+                        outcome = self.send_message(piece, request_id,
                                                     f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
                                                     split=False)
                         if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
@@ -699,19 +654,14 @@ class MessageDelivery:
                                                        or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
                         or ('done' in rest and type(rest['done']) is not bool)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-                if not self.autonomy_mode and self.send_message_count >= 9:
-                    return (identity_text('You may send at most 10 messages since {user_name} last wrote. A sticker with words is two '
-                            'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
-                            '被拒绝', 'send_message')
-                first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
+                first = self.send_message({'sticker': sticker_ref}, request_id,
                                           tool_call_id)
                 if first[1] not in ('成功', '已存在', '已暂缓'):
                     return first
-                return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
+                return self.send_message(rest, request_id,
                                          f'{tool_call_id}:text' if tool_call_id else tool_call_id)
             args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
             del args['sticker']
-            arguments = json.dumps(args, ensure_ascii=False)
         if not set(args).issubset(allowed):
             unknown = sorted(set(args) - allowed)
             return f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.', '被拒绝', 'send_message'
@@ -738,18 +688,12 @@ class MessageDelivery:
         if 'file' in args and (not isinstance(args['file'], str) or
                                not args['file'].strip() or len(args['file']) > 240):
             return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
-        return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload,
+        return self._deliver_message(args, request_id, tool_call_id, capture_payload,
                                      reply_to=quote['message_id'] if quote else None)
 
-    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None):
+    def _deliver_message(self, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
-        if not autonomy and not print_receipt:
-            if self.send_message_count >= 10:
-                return (identity_text('You may send at most 10 messages since {user_name} last wrote. This message was not sent; its tool call '
-                        'remains in the conversation context so you can continue in a later turn.', self.cfg),
-                        '被拒绝', 'send_message')
-            self.send_message_count += 1
         gate = self.autonomy_message_lock if autonomy else None
         with gate if gate is not None else nullcontext():
             if not print_receipt and autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
@@ -769,8 +713,7 @@ class MessageDelivery:
                 if existing:
                     self.history, self.rounds = self.recent()
                     return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
-                queued = ('The message is queued until the user finishes composing; do not send it again.',
-                          '已暂缓', 'send_message')
+                queued = ('Message queued in memory; not saved or delivered yet.', '已暂缓', 'send_message')
                 if pending and key in pending:
                     return queued
             voice_requested = args.get('voice') is True
@@ -829,6 +772,9 @@ class MessageDelivery:
             regeneration_parent = getattr(self, 'regeneration_parent_message_id', None)
             if isinstance(regeneration_parent, str) and regeneration_parent:
                 event['regeneration_parent_message_id'] = regeneration_parent
+            if card is not None:
+                from veil.life.virtual_cards import card_text
+                event.update(virtual_card=card, content=card_text(card, message_id, user_name(self.cfg), self.cfg.name))
             if media:
                 event['media'] = media
             if attachment:
@@ -864,16 +810,13 @@ class MessageDelivery:
             return (f'Voice generation failed: {voice_failure} The message was sent as text instead.',
                     '成功', 'send_message（语音失败，已发文字）')
         result = 'Sent as a voice message.' if media else 'Sent.'
-        if args.get('done') is True and not autonomy:
+        if card is not None:
+            result = identity_text(f'Sent a virtual {card["type"]} to {{user_name}}. message_id={message_id}. '
+                                   'It is an in-chat gesture, not real money or property.', self.cfg)
+        if args.get('done') is True and (not autonomy or self.glance_mode):
             self.turn_done = True
             self.message_turn_done = True
             result += ' Your turn ends here.'
-        elif not autonomy and not print_receipt and self.send_message_count >= 10:
-            # Ticket 142: the 10th message closes the turn instead of letting later sends bounce.
-            self.turn_done = True
-            self.message_turn_done = True
-            result += (identity_text(' That was your 10th message since {user_name} last wrote, so your turn ends here. '
-                       'Anything unsaid can wait for her next message.', self.cfg))
         return result, '成功', 'send_message'
 
     def reply_later(self, arguments):

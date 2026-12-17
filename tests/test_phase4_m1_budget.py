@@ -145,14 +145,15 @@ class Phase4M1BudgetTests(unittest.TestCase):
                 self.store = store
                 self.budget = budget
                 self.path = 'peter/chat.jsonl'
-                self.life_records = type('LR', (), {'read': lambda _s: [], 'auto_record_enabled': lambda _s: False})()
+                self.life_records = type('LR', (), {'read': lambda _s: [], 'auto_record_enabled': lambda _s: True})()
 
             def model(self, *_a, **_kw):
                 raise RequestNotSent('no key')
 
         chat = FakeChat(self.cfg, self.store, self.budget)
         cal = CalendarAgreements(chat, lambda *_a: None)
-        cal._process('hi', 'hello')
+        cal._process('hi', 'hello', [])
+        self.assertEqual(self.store.read('peter/calendar-agreements.jsonl')[-1]['error'], 'RequestNotSent')
         day, _, pending = self.budget.totals()
         self.assertEqual((day, pending), (Decimal('0'), Decimal('0')))
 

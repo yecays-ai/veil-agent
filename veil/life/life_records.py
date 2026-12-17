@@ -187,7 +187,7 @@ class LifeRecords:
             handle.write(json.dumps(document,ensure_ascii=False,indent=2)+'\n')
             handle.flush(); os.fsync(handle.fileno())
         os.replace(temp,self.path)
-    def write(self, body, actor, *, auto=False, expected_revision=None):
+    def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
         actor=semantic_role(actor)
         with self.store.mutex:
             rows=self.read()
@@ -209,12 +209,12 @@ class LifeRecords:
             current=datetime.fromisoformat(now())
             today=current.date().isoformat()
             yesterday=(current.date()-timedelta(days=1)).isoformat()
-            hinted=(prior is not None and prior.get('repeat')=='daily' and body.get('date') in (None,today)
-                    and (self._daily_reminder_contains(yesterday,prior['id'])
-                         or self._daily_hint_contains(yesterday,prior['id'])))
+            target_day=body.get('date')
             cross_day=(actor=='character' and prior and prior.get('repeat')=='daily'
                        and body.get('state')=='completed' and set(body)<= {'id','state','date'}
-                       and current.hour<6 and (body.get('date')==yesterday or hinted))
+                       and current.hour<6 and (target_day==yesterday or target_day in (None,today)
+                           and (self._daily_reminder_contains(yesterday,prior['id'])
+                                or self._daily_hint_contains(yesterday,prior['id']))))
             if cross_day:
                 stamp=now()
                 if self._logged_today(prior['id'],yesterday)!='completed':
@@ -284,6 +284,10 @@ class LifeRecords:
                 row['replies'] = prior['replies']
             if prior: rows[rows.index(original)]=row
             else: rows.append(row)
+            if undo_id is not None:
+                # A missing receipt must never leave behind a calendar change.
+                self.store.append(f'{self.path.parent.name}/calendar-agreements.jsonl',
+                                  {'at':stamp,'undo_id':undo_id,'before':original,'after':row})
             self._save(rows)
             # The log is compared with what it already says for today, not only with the record's previous state:
             # a tick saved while the log could not be written is caught up on the next save, and a note that just
@@ -364,9 +368,6 @@ class LifeRecords:
         return {**event,**{k:row.get(k) for k in ('title','date','time','created_by','remind_before')},
                 'revision':row.get('updated_at')}
 
-    def reminder_still_current(self, event):
-        return self.current_due_reminder(event) is not None
-
     def complete_due_reminder(self, event):
         if not isinstance(event,dict): return
         self.reminders_path.parent.mkdir(parents=True,exist_ok=True)
@@ -376,75 +377,48 @@ class LifeRecords:
             handle.flush(); os.fsync(handle.fileno())
 
     def claim_daily_reminder(self, at=None):
-        current=at or datetime.fromisoformat(now())
-        day=(current.date()-timedelta(days=1) if current.hour<6 else current.date())
-        start=datetime.combine(day,datetime.min.time(),tzinfo=current.tzinfo)+timedelta(hours=23,minutes=30)
-        if current<start or current>=start+timedelta(hours=6,minutes=30): return None
-        key=day.isoformat()
+        return self._claim_daily(self.daily_reminder_path, at or datetime.fromisoformat(now()), 30)
+
+    def claim_daily_hint(self):
+        event=self._claim_daily(self.path.with_name('calendar-daily-hints.jsonl'), datetime.fromisoformat(now()), 50)
+        if event:
+            from veil import prompts
+            return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。'+prompts.text('life.daily_hint.delivery')
+
+    def _claim_daily(self, path, current, start_minute):
+        if not (current.hour<6 or current.hour==23 and current.minute>=start_minute): return None
+        day=(current.date()-timedelta(days=current.hour<6)).isoformat()
         with self.store.mutex:
-            if self.daily_reminder_path.exists():
-                for line in self.daily_reminder_path.read_bytes().splitlines():
-                    try: entry=json.loads(line)
-                    except (ValueError,UnicodeError): continue
-                    if isinstance(entry,dict) and entry.get('day')==key: return None
-            checks=self.daily_checks()['days'].get(key,{})
-            pending=[r for r in self.read() if r.get('kind')=='note' and r.get('repeat')=='daily'
-                     and r.get('created_at','')[:10]<=key
-                     and checks.get(r['id'],{}).get('state')!='completed']
+            if any(self._daily_claims(self.daily_reminder_path, day)): return None
+            if path!=self.daily_reminder_path and any(self._daily_claims(path,day)): return None
+            rows=self.read()
+            checks=self.daily_checks(rows)['days'].get(day,{})
+            pending=[r for r in rows if r.get('kind')=='note' and r.get('repeat')=='daily'
+                     and r.get('created_at','')[:10]<=day and checks.get(r['id'],{}).get('state')!='completed']
             if not pending: return None
-            event={'day':key,'pending':[r['title'] for r in pending],
+            event={'day':day,'pending':[r['title'] for r in pending],
                    'ids':[r['id'] for r in pending],'at':current.isoformat()}
-            self.daily_reminder_path.parent.mkdir(parents=True,exist_ok=True)
-            with self.daily_reminder_path.open('a',encoding='utf-8') as handle:
-                handle.write(json.dumps(event,ensure_ascii=False)+'\n')
+            path.parent.mkdir(parents=True,exist_ok=True)
+            with path.open('a',encoding='utf-8') as handle:
+                row=event if path==self.daily_reminder_path else {k:event[k] for k in ('day','ids','at')}
+                handle.write(json.dumps(row,ensure_ascii=False)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
             return event
 
-    def claim_daily_hint(self):
-        current=datetime.fromisoformat(now())
-        if not (current.hour==23 and current.minute>=50 or current.hour<6): return None
-        day=(current.date()-timedelta(days=1) if current.hour<6 else current.date()).isoformat()
-        path=self.path.with_name('calendar-daily-hints.jsonl')
-        with self.store.mutex:
-            if path.exists():
-                for line in path.read_bytes().splitlines():
-                    try: entry=json.loads(line)
-                    except (ValueError,UnicodeError): continue
-                    if isinstance(entry,dict) and entry.get('day')==day: return None
-            if self.daily_reminder_path.exists() and self._daily_reminder_claimed(day): return None
-            checks=self.daily_checks()['days'].get(day,{})
-            pending=[r for r in self.read() if r.get('kind')=='note' and r.get('repeat')=='daily'
-                     and r.get('created_at','')[:10]<=day and checks.get(r['id'],{}).get('state')!='completed']
-            if not pending: return None
-            path.parent.mkdir(parents=True,exist_ok=True)
-            with path.open('a',encoding='utf-8') as handle:
-                handle.write(json.dumps({'day':day,'ids':[r['id'] for r in pending],'at':now()},ensure_ascii=False)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
-            return f'{day} 的每日待办还有 '+', '.join(r['title'] for r in pending)+'。如果自然，就在本轮回复末尾轻轻提一句；不要单独发消息。'
-
-    def _daily_reminder_claimed(self, day):
-        for line in self.daily_reminder_path.read_bytes().splitlines():
-            try: entry=json.loads(line)
-            except (ValueError,UnicodeError): continue
-            if isinstance(entry,dict) and entry.get('day')==day: return True
-        return False
-
-    def _daily_reminder_contains(self, day, key):
-        if not self.daily_reminder_path.exists(): return False
-        for line in self.daily_reminder_path.read_bytes().splitlines():
-            try: row=json.loads(line)
-            except (ValueError,UnicodeError): continue
-            if isinstance(row,dict) and row.get('day')==day and key in row.get('ids',[]): return True
-        return False
-
-    def _daily_hint_contains(self, day, key):
-        path=self.path.with_name('calendar-daily-hints.jsonl')
-        if not path.exists(): return False
+    @staticmethod
+    def _daily_claims(path, day):
+        if not path.exists(): return
         for line in path.read_bytes().splitlines():
             try: row=json.loads(line)
             except (ValueError,UnicodeError): continue
-            if isinstance(row,dict) and row.get('day')==day and key in row.get('ids',[]): return True
-        return False
+            if isinstance(row,dict) and row.get('day')==day: yield row
+
+    def _daily_reminder_contains(self, day, key):
+        return any(key in row.get('ids',[]) for row in self._daily_claims(self.daily_reminder_path,day))
+
+    def _daily_hint_contains(self, day, key):
+        path=self.path.with_name('calendar-daily-hints.jsonl')
+        return any(key in row.get('ids',[]) for row in self._daily_claims(path,day))
 
     def undo_auto(self, undo_id):
         if not isinstance(undo_id,str) or not re.fullmatch(r'[0-9a-f]{24}',undo_id):
@@ -463,7 +437,7 @@ class LifeRecords:
                 raise ValueError('undo expired')
             after=entry['after']; before=entry['before']; rows=self.read()
             current=next((r for r in rows if r.get('id')==after.get('id')),None)
-            if not current or current.get('revision',0)!=after.get('revision',0):
+            if current != identity_fields(after):
                 raise ValueError('record changed since automatic update')
             if before: rows[rows.index(current)]=before
             else: rows.remove(current)
@@ -531,12 +505,12 @@ class LifeRecords:
                                              'at':row['completed_at'],'by':row.get('updated_by')},ensure_ascii=False)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
             os.replace(temp,self.checks_path)
-    def daily_checks(self):
+    def daily_checks(self, rows=None):
         """{'started': day or None, 'days': {day: {id: {'state','at','by','title'}}}} — last entry per day wins.
         Before the log started, completions found in the records' own history are added as evidence."""
         with self.store.mutex:
             lines=self.checks_path.read_bytes().splitlines() if self.checks_path.exists() else []
-            rows=self.read()
+            rows=self.read() if rows is None else rows
         started=None; days={}
         for line in lines:
             try: item=json.loads(line.decode('utf-8'))
@@ -662,9 +636,12 @@ class LifeRecords:
 def desktop_records(chat):
     """Project shared records and long tasks for the desktop life view."""
     records = chat.life_records
-    rows = [effective(row) for row in records.read()
-            if isinstance(row, dict) and row.get('kind') != 'diary']
-    missed = records.missed_reminders()
+    with records.store.mutex:
+        document = records._document()
+        stored = [identity_fields(row) for row in document['records'] if isinstance(row, dict)]
+        rows = [effective(row) for row in stored if row.get('kind') != 'diary']
+        missed, checks, moods = records.missed_reminders(), records.daily_checks(stored), records.moods()
+        auto_record, periods = records.auto_record_enabled(), document.get('periods', [])
     rows = [{**row, 'reminder_missed': missed[(row.get('id'), row.get('updated_at'))]}
             if (row.get('id'), row.get('updated_at')) in missed else row for row in rows]
     task = chat.long_tasks.read()
@@ -685,8 +662,8 @@ def desktop_records(chat):
             row['completed_at'] = row['updated_at']
         rows.append(row)
     rows, folded = fold_completed(rows)
-    return {'records': rows, 'folded': folded, 'auto_record_enabled': records.auto_record_enabled(),
-            'moods': records.moods(), 'daily_checks': records.daily_checks(), 'periods': records.periods()}
+    return {'records': rows, 'folded': folded, 'auto_record_enabled': auto_record,
+            'moods': moods, 'daily_checks': checks, 'periods': periods}
 
 
 def _desktop_active_task(task, *, read_only, record_id=None):

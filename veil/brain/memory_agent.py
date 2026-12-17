@@ -912,7 +912,7 @@ class Memory(RecallDelivery):
         return lines
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False,
-                wake_context=None, defer=False):
+                defer=False):
         """This turn's automatic memories. `wake` selects related context for an autonomous activity.
 
         Ticket 419: retrieval, dedup and cooldown run here; how many memories are sent and how much
@@ -925,6 +925,7 @@ class Memory(RecallDelivery):
         from veil.brain.recall.recall_rotation import rotate as rotated, same_event
         self._turn_notice_local.seen = set()
         self.last_context_refs = []
+        self.last_context_sources = {}
         self.last_context_kinds = {}
         self.last_recall_skipped = {'cooldown': 0, 'same_event': 0, 'stage_cap': 0, 'budget': 0}
         self.last_recall_marks = None
@@ -1268,12 +1269,9 @@ class Memory(RecallDelivery):
                                 [item['text'] for item in opening_items])
         pending['selected'] = opening_items + recall_items
         memory_used = recall_budget.tokens_for_messages(messages, calibration)
-        refs = ([item['id'] for item in opening_items] + [item['id'] for item in recall_items])
         self._previous_injected_refs = list(self.last_injected_refs)
-        self.last_context_refs = list(dict.fromkeys(refs))
-        self.last_context_kinds = {item['id']: item.get('kind', 'search')
-                                   for item in opening_items + recall_items}
-        self.last_injected_refs = [item['id'] for item in recall_items]
+        (self.last_context_sources, self.last_context_refs, self.last_context_kinds, self.last_injected_refs
+         ) = recall_budget.label_context(messages, opening_items, recall_items, include_opening, emit_empty)
         existing_surfaced = set(getattr(self, 'surfaced_ids', []) or [])
         newly_surfaced = [k for k in self.last_context_refs
                           if isinstance(k, str) and k and k not in existing_surfaced]

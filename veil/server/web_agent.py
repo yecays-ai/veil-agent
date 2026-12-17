@@ -140,14 +140,13 @@ def valid_media_row(row):
 
 
 class ChatInput(str):
-    def __new__(cls, text, media, complete=None, message_id=None, user_events=None, force_reply=False,
+    def __new__(cls, text, media, complete=None, message_id=None, user_events=None,
                 persisted=False, source=None):
         value = super().__new__(cls, text)
         value.media = media
         value.complete = complete or (lambda _committed: None)
         value.message_id = message_id
         value.user_events = user_events
-        value.force_reply = force_reply
         value.persisted, value.source = persisted, source
         return value
 
@@ -193,7 +192,7 @@ class Hub(ScreenPopMixin):
         self.composing_client_seqs = {}
         self.composing = False
         self.composing_at = None
-        self.emitted_error_requests = set()
+        self.emitted_error_requests = OrderedDict()
         self.autonomy = None
         self.glance = None
         self.last_client_seen = None
@@ -1310,6 +1309,7 @@ class Hub(ScreenPopMixin):
         calendar_undo_id = getattr(text, 'calendar_undo_id', None)
         calendar_can_remind = getattr(text, 'calendar_can_remind', False)
         receipt = getattr(text, 'receipt', None)
+        reset = getattr(text, 'reset', False)
         text = str(text)
         prefix = f'{self.name}: '
         if receipt in ('message_processing', 'message_read') and isinstance(message_id, str):
@@ -1319,7 +1319,7 @@ class Hub(ScreenPopMixin):
             self.push('trace', text, trace=trace,
                       **({'request_id': request_id} if isinstance(request_id, str) else {}),
                       **({'elapsed': elapsed} if isinstance(elapsed, (int, float)) else {}))
-        elif text.startswith('新对话已开始；'):
+        elif reset:
             self.push('reset', text)
         elif text.startswith(prefix):
             voice = self.register_voice_media(media)
@@ -1333,14 +1333,14 @@ class Hub(ScreenPopMixin):
                       **({'memory_refs': memory_refs} if isinstance(memory_refs, list) and memory_refs else {}),
                       **({'virtual_card': virtual_card} if isinstance(virtual_card, dict) else {}),
                       **({'virtual_card_event': virtual_card_event} if isinstance(virtual_card_event, dict) else {}))
-        elif (is_error or text.startswith(('请求失败', '当前输入及必要上下文',
-                                            '这条输入加上人设和记忆太长', '工具说明和本轮上下文超过长度上限',
-                                            '模型返回空内容'))):
+        elif is_error:
             with self.cond:
                 if request_id and request_id in self.emitted_error_requests:
                     return
                 if request_id:
-                    self.emitted_error_requests.add(request_id)
+                    self.emitted_error_requests[request_id] = None
+                    if len(self.emitted_error_requests) > MAX_LIVE_EVENTS:
+                        self.emitted_error_requests.popitem(last=False)
             self.push('error', text,
                       **({'request_id': request_id} if request_id else {}))
         elif not (text.startswith('接上了 ') and '输入 /cost 查花费' in text):
@@ -1614,7 +1614,7 @@ class Hub(ScreenPopMixin):
                         self.finish_media_submission(committed, text, media, request_id)
                     if not media:
                         self.push('user', text, request_id=request_id, message_id=request_id)
-                    self.emitted_error_requests.discard(request_id)
+                    self.emitted_error_requests.pop(request_id, None)
                     self.submissions[request_id] = text_digest
                     if len(self.submissions) > MAX_SUBMISSIONS:
                         self.submissions.popitem(last=False)
@@ -1919,9 +1919,6 @@ class Hub(ScreenPopMixin):
             self.inbox.not_full.notify()
         return self._chat_batch(first, provisional=not wait)
 
-    def claim_prepared_input(self):
-        return self.claim_steer()
-
     def events_after(self, after):
         """Events with id greater than `after`; a cursor older than the kept window gets the whole window."""
         with self.cond:
@@ -1988,7 +1985,6 @@ def serve_chat(chat, hub, acceptance=False):
     chat.sticker_library = hub.sticker_library
     chat.claim_steer = hub.claim_steer
     chat.steer_pending = hub.steer_pending
-    chat.claim_prepared_input = hub.claim_prepared_input
     if getattr(chat.cfg, 'models', None) is not None:
         background = chat.cfg.models.startup_choice('background')
         hub.background_running = background[0] if background else None

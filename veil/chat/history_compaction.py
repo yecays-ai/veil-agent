@@ -15,10 +15,6 @@ from veil.life.life_state import local_time_label
 
 CHUNK_LOG = 'chat-chunks.jsonl'
 CHUNK_ROUNDS = 20
-MAX_ACTIVE_CHUNKS = 5
-MAX_CHUNK_INPUT_CHARS = 12000
-MAX_SUMMARY_CHARS = 700
-SUMMARY_MAX_TOKENS = 280
 RETRY_AFTER_SECONDS = 60
 _CHAT_REF = re.compile(r'\[chat:([^\]\s]+)\]')
 
@@ -60,29 +56,37 @@ def _time_span(chunk_groups):
     return f'{start_label}–{end_label}'
 
 
-def _format_chunk_input(chat, chunk_groups):
+def _chunk_messages(chat, cfg, chunk_groups, system):
     reader = user_name(chat.cfg)
-    char = chat.cfg.name
     lines = []
-    refs = set()
-    total = 0
     for group in chunk_groups:
         for row in group:
-            who = reader if row.get('role') == 'user' else char
+            who = reader if row.get('role') == 'user' else chat.cfg.name
             mid = chat._message_id(row)
-            ref = f'[chat:{mid}] ' if isinstance(mid, str) and mid else ''
             text = ' '.join(str(row.get('content') or '').split())
-            if not text:
-                continue
-            line = f'{who}: {ref}{text[:400]}'
-            if total + len(line) > MAX_CHUNK_INPUT_CHARS:
-                lines.append('…')
-                return '\n'.join(lines), refs
-            if ref:
-                refs.add(mid)
-            lines.append(line)
-            total += len(line) + 1
-    return '\n'.join(lines), refs
+            if text:
+                ref = f'[chat:{mid}] ' if mid else ''
+                lines.append((f'{who}: {ref}{text}', mid))
+    def fit(selected):
+        messages = [{'role': 'system', 'content': system},
+                    {'role': 'user', 'content': '\n'.join(line for line, _ in selected)}]
+        try:
+            chat.budget.fit_background(cfg, messages, 'history_compaction')
+        except BudgetExceeded:
+            return None
+        return messages
+
+    if not lines:
+        return [], set()
+    selected = lines
+    messages = fit(selected)
+    if messages is None:
+        selected = []
+        for line in reversed(lines):
+            if candidate := fit([line, *selected]):
+                messages = candidate
+                selected.insert(0, line)
+    return messages or [], {mid for _, mid in selected if mid}
 
 
 def _saved_chunks(chat):
@@ -102,7 +106,7 @@ def _eligible_chunks(chat):
     groups = _conversation_groups(chat)
     conv_key = f'conversation:{chat.session_start}'
     result = []
-    for idx in range(max(0, chunk_count - MAX_ACTIVE_CHUNKS), chunk_count):
+    for idx in range(chunk_count):
         raw_groups = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
         if len(raw_groups) != CHUNK_ROUNDS:
             continue
@@ -117,11 +121,7 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
     background = getattr(chat, 'background_model', None)
     if not callable(background):
         return None
-    transcript, refs = _format_chunk_input(chat, chunk_groups)
-    if not transcript:
-        return None
     system = identity_text(prompts.text('chat.history_compaction'), chat.cfg)
-    messages = [{'role': 'system', 'content': system}, {'role': 'user', 'content': transcript}]
     record = {
         'chunk_id': chunk_id,
         'conversation': chunk_id.rsplit(':', 2)[0],
@@ -130,7 +130,10 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         'created_at': now(),
     }
     try:
-        cfg = request_config(chat.cfg, 'background', SUMMARY_MAX_TOKENS, ceiling=True)
+        cfg = request_config(chat.cfg, 'background', chat.cfg.max_output_tokens)
+        messages, refs = _chunk_messages(chat, cfg, chunk_groups, system)
+        if not messages:
+            return None
         reply, _, _, _, finish, *_ = chat.budget.request_model(
             cfg, background, messages, category='history_compaction', accounting='history-compaction',
             role='background', detail=True)
@@ -144,7 +147,7 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
         summary = '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
         summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary).strip()
-        if not summary or len(summary) > MAX_SUMMARY_CHARS or finish == 'length':
+        if not summary or finish == 'length':
             summary = ''
             record['skipped'] = 'unusable-summary'
     # A paid attempt that didn't produce a usable summary is terminal for this source revision.
@@ -155,10 +158,8 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
 
 def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
     """Fill an eligible block; no network wait or second chat-log scan in the foreground."""
-    eligible = _eligible_chunks(chat) if eligible is None else eligible
-    if not eligible:
-        return []
     saved = _saved_chunks(chat) if saved is None else saved
+    eligible = _eligible_chunks(chat) if eligible is None else eligible
     missing = [(idx, cid, grp) for idx, cid, grp in eligible if cid not in saved]
     if not missing:
         return []
@@ -196,21 +197,14 @@ def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
 
 
 def compacted_history_context(chat, *, schedule=True):
-    """Return bounded summaries of rolled-out 20-round chunks for the volatile tail."""
-    eligible = _eligible_chunks(chat)
-    if not eligible:
-        return ''
+    """Newest-first historical blocks, individually disposable by the context fitter."""
+    if (chat.history_window or {}).get('dropped_rounds', 0) < CHUNK_ROUNDS:
+        return []
     saved = _saved_chunks(chat)
+    eligible = _eligible_chunks(chat)
     if schedule and any(cid not in saved for _, cid, _ in eligible):
         compact_pending_chunks(chat, eligible=eligible, saved=saved)
-    lines = []
-    for _, cid, _ in eligible:
-        rec = saved.get(cid)
-        if not rec or not rec['summary']:
-            continue
-        span = rec.get('span') or ''
-        prefix = f'- {span}: ' if span else '- '
-        lines.append(prefix + rec['summary'].removeprefix('- '))
-    if not lines:
-        return ''
-    return 'Earlier chat summaries (historical reference only; use search_chat_history for exact quotes):\n' + '\n'.join(lines)
+    return [
+        (f"- {rec['span']}: " if rec.get('span') else '- ') + rec['summary'].removeprefix('- ')
+        for _, cid, _ in reversed(eligible) if (rec := saved.get(cid)) and rec['summary']
+    ]

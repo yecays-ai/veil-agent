@@ -20,14 +20,7 @@ f6ba72405a98 feedback:runtime veil/brain/memory_native.py:797 The save result is
 b1441e1b4b44 feedback:runtime veil/brain/memory_native.py:828 target_id must be a memory you were shown: an automatic recall or a breath_searc
 d4cca9895e89 feedback:runtime veil/brain/memory_native.py:859 . If what happened then still matters, put it back. If leaving it out is right, 
 e3cc8b638e2b feedback:runtime veil/brain/memory_native.py:876 The rewrite could not be verified. Check this memory before continuing; its prev
-cfe98342767c feedback:runtime veil/chat/delivery.py:459 You may send at most 10 messages since {user_name} last wrote. A card with words
-2125a923bf4f feedback:runtime veil/chat/delivery.py:478 You may send at most 10 messages since {user_name} last wrote. This card was not
-42e2b840e69c feedback:runtime veil/chat/delivery.py:491 {user_name} is composing a message right now, so this message was held instead o
-3fc28b0a767d feedback:runtime veil/chat/delivery.py:535  That was your 10th message since {user_name} last wrote, so your turn ends here
-e6f1b3b18571 feedback:runtime veil/chat/delivery.py:709 You may send at most 10 messages since {user_name} last wrote. A sticker with wo
-dbf73d3cae82 feedback:runtime veil/chat/delivery.py:755 You may send at most 10 messages since {user_name} last wrote. This message was 
 92403f59f44d feedback:runtime veil/chat/delivery.py:788 The Lab file was rejected or could not be copied safely; nothing was sent. Use a
-182c2bc0ba9a feedback:runtime veil/chat/tool_turn.py:468 Your last response hit the output token limit. NONE of the tool calls in that re
 8be52f7c7a17 feedback:runtime veil/chat/tool_turn.py:500 Your reply reached the output limit. Continue from the exact end of your previou
 b717589fc2e2 feedback:runtime veil/chat/tool_turn.py:545 {user_name} pressed Request Reply. This one request must produce actual message 
 821c779790f1 feedback:runtime veil/chat/tool_turn.py:972  The reply text you wrote alongside the tool call was not sent to {user_name}. I

@@ -357,7 +357,7 @@ class DesktopComposerContract(unittest.TestCase):
         const voice = script.slice(script.indexOf('async function startVoice('),
                                    script.indexOf('async function uploadVoice('));
         const finish = script.slice(script.indexOf('async function finishVoice('),
-                                    script.indexOf('async function sendVoice('));
+                                    script.indexOf('async function retryVoice('));
         const stream = { getTracks: () => [{ stop() {} }] };
         const controls = {};
         Object.assign(mainCtx, {

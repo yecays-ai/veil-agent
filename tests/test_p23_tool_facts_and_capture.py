@@ -517,14 +517,14 @@ max_result_bytes = 500
         chat_one.send('hello')
         self.assertEqual(model_one.call_count, 1)
 
-        # 3. Partial overlap deduplicates only already-delivered paragraph while keeping new lines.
+        # 3. Partial overlap is a new reply and must not be rewritten.
         model_dup = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"text":"先发第一句","done":false}', 's1')]), 100, 20, 0),
             (self.message(content='先发第一句\n\n再补充一句刚刚想到的'), 120, 20, 0),
         ])
         chat_dup = Chat(self.cfg, self.store, self.budget, model_dup, output=lambda _: None)
         final_dup = chat_dup.send('还有呢')
-        self.assertEqual(final_dup, '再补充一句刚刚想到的')
+        self.assertEqual(final_dup, '先发第一句\n\n再补充一句刚刚想到的')
 
         model_multi = Mock(side_effect=[
             (self.message([self.tool_call('send_message', '{"text":"第一句\\n\\n第二句","done":false}', 'multi')]), 100, 20, 0),
@@ -554,7 +554,7 @@ max_result_bytes = 500
         ])
         chat_steer = Chat(self.cfg, self.store, self.budget, model_steer, output=lambda _: None)
         chat_steer.steer_pending = lambda: steered[0]
-        chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句')
+        chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句') if model_steer.call_count and steered[0] else None
         self.assertEqual(chat_steer.send('第一句'), '收到你刚补的那句了')
         self.assertEqual(model_steer.call_count, 2)
         self.assertFalse(any(row.get('content') == '先回你这句' for row in self.store.read('test/chat.jsonl')))
@@ -566,7 +566,7 @@ max_result_bytes = 500
         ])
         chat_repeat = Chat(self.cfg, self.store, self.budget, model_repeat, output=lambda _: None)
         chat_repeat.steer_pending = lambda: steered_repeat[0]
-        chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答')
+        chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答') if model_repeat.call_count and steered_repeat[0] else None
         self.assertEqual(chat_repeat.send('可以吗'), '可以')
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant'][-2:], ['收到你刚补的那句了', '可以'])
 
