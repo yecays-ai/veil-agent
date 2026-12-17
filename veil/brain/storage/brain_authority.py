@@ -302,7 +302,6 @@ class BrainAuthority:
             with self.mutex:
                 connection = self._connect()
                 try:
-                    brain_events.ensure_schema(connection)
                     memory_id = event.get('memory_id')
                     result = None
                     locked = False
