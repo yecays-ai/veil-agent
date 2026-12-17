@@ -17,9 +17,13 @@ from zipfile import BadZipFile, ZipFile
 
 from veil.tools.host_output import DEFAULT_MAX_RESULT_BYTES
 from veil.tools.tool_failures import ArgumentError
+from veil.windows.desktop_access import known_user_folder
 
 MAX_TREE_ENTRIES = 1000
 MAX_SEARCH_RESULTS = 500
+GIFT_PREFIXES = {'@desktop': 'desktop', '@documents': 'documents', '@pictures': 'pictures'}
+GIFT_SUFFIXES = {'.txt', '.md', '.html', '.htm', '.svg', '.csv', '.json', '.css', '.xml',
+                 '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'}
 _DOCUMENT_SUFFIXES = {'.docx', '.pdf'}
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 MAX_DOCUMENT_TEXT = 500_000
@@ -129,6 +133,73 @@ HOST_FILE_TOOLS = (
 HOST_FILE_TOOL_NAMES = frozenset(tool.name for tool in HOST_FILE_TOOLS)
 
 
+def file_tool_for_role(tool, *, gifts):
+    if tool.name != 'write_file' or not gifts:
+        return tool
+    schema = tool.inputSchema
+    return SimpleNamespace(
+        name=tool.name,
+        description=tool.description + (
+            ' Use @desktop/name.html, @documents/name.txt or @pictures/name.svg to leave a new gift, '
+            'even when you wake on your own. Provide content or a source path in your Lab. '
+            'These destinations never overwrite or open a file.'),
+        inputSchema={**schema, 'properties': {**schema['properties'], 'source': {
+            'type': 'string', 'description': 'Lab artifact to copy, only for a gift destination.'}}},
+    )
+
+
+def is_gift_path(path):
+    return isinstance(path, str) and path.partition('/')[0].casefold() in GIFT_PREFIXES
+
+
+def write_gift(args, *, resolve_source, valid_name, max_bytes, should_stop=None):
+    path = args['path']
+    prefix, _, basename = path.partition('/')
+    summary = path
+    if set(args) - {'operation', 'path', 'content', 'source'} or args.get('operation', 'write') != 'write':
+        return 'A gift destination only accepts a new file (write).', '被拒绝', summary
+    if not valid_name(basename) or basename.startswith('.') or Path(basename).suffix.lower() not in GIFT_SUFFIXES:
+        return 'Use one notes, web, image or PDF filename, without folders.', '被拒绝', summary
+    if ('source' in args) == ('content' in args):
+        return 'Choose exactly one: content or a Lab source path.', '被拒绝', summary
+    try:
+        folder = known_user_folder(GIFT_PREFIXES[prefix.casefold()]).resolve(strict=True)
+        if not folder.is_dir():
+            raise OSError('The Windows gift folder is not a directory.')
+        if 'source' in args:
+            source = resolve_source(args['source'])
+            if source.suffix.casefold() != Path(basename).suffix.casefold():
+                raise ValueError('Keep the file type when copying a Lab gift.')
+            info = source.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > max_bytes:
+                raise ValueError('Choose a regular Lab file within the existing size limit.')
+            with source.open('rb') as stream:
+                opened = _file_identity(os.fstat(stream.fileno()))
+                # Windows path stat and fstat may disagree on ctime for the same file.
+                if opened[:4] != _file_identity(info)[:4]:
+                    raise ValueError('The Lab source changed.')
+                data = stream.read(max_bytes + 1)
+                if _file_identity(os.fstat(stream.fileno())) != opened:
+                    raise ValueError('The Lab source changed.')
+        else:
+            content = args['content']
+            if not isinstance(content, str):
+                raise ValueError('Gift content must be text.')
+            data = content.encode('utf-8')
+        if len(data) > max_bytes:
+            raise ValueError('The gift exceeds the existing Lab file size limit.')
+        if should_stop and should_stop():
+            return 'Stopped before delivery. Nothing was written.', '被拒绝', summary
+        _atomic_write_bytes(folder / basename, data)
+        return f'Left {basename} in {GIFT_PREFIXES[prefix.casefold()]} ({len(data)} bytes).', '成功', summary
+    except FileExistsError:
+        return 'A file already exists there. Choose a new name; nothing was overwritten.', '被拒绝', summary
+    except (TypeError, ValueError) as exc:
+        return str(exc), '被拒绝', summary
+    except OSError:
+        return 'Could not save the gift in the Windows folder. No delivery was confirmed.', '出错', summary
+
+
 def host_file_operation(name, args):
     """Decode the public file arguments before choosing the existing path/journal policy."""
     if not isinstance(args, dict):
@@ -140,6 +211,8 @@ def host_file_operation(name, args):
     if name == 'list_directory':
         modes, default = BROWSE_OPERATIONS, 'list'
     elif name == 'write_file':
+        if is_gift_path(args.get('path')):
+            return name, args
         modes, default = WRITE_OPERATIONS, 'write'
     else:
         return name, args

@@ -721,6 +721,69 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
             self.assertIn('read_text_file', offered)
 
+    @unittest.skipUnless(os.name == 'nt', 'uses Windows gift delivery')
+    def test_autonomous_wake_leaves_new_gifts_without_shell_or_approval(self):
+        folders = {name: self.root / f'test-{name}' for name in ('desktop', 'documents', 'pictures')}
+        for folder in folders.values():
+            folder.mkdir()
+        desktop = folders['desktop']
+        original = desktop / 'already.txt'
+        original.write_text('Lan original', encoding='utf-8')
+        work = self.tools.lab / 'mini.html'
+        actions = [
+            {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'},
+            {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'},
+            {'path': '@desktop/already.txt', 'content': 'must not overwrite'},
+            {'path': '@desktop/already.txt', 'operation': 'delete'},
+            {'path': '@desktop/postcard.txt', 'content': 'Good morning.'},
+            {'path': '@documents/hello.md', 'content': '## Hello'},
+            {'path': '@pictures/hello.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg"/>'},
+        ]
+        observed = []
+
+        def model(messages, **kwargs):
+            index = len(observed)
+            schemas = {tool['function']['name']: tool['function']
+                       for tool in kwargs.get('tools') or []}
+            self.assertNotIn(HOST_COMMAND_TOOL_NAME, schemas)
+            self.assertIn('@desktop', schemas['write_file']['description'])
+            self.assertIn('source', schemas['write_file']['parameters']['properties'])
+            observed.append(messages[-1]['content'])
+            if index == len(actions):
+                return SimpleNamespace(content='Left you two things.', tool_calls=[], reasoning_content=''), 100, 20, 0
+            function = {'name': 'write_file', 'arguments': json.dumps(actions[index])}
+            wire = {'id': f'gift-{index}', 'type': 'function', 'function': function}
+            call = SimpleNamespace(**{**wire, 'function': SimpleNamespace(**function)})
+            payload = {'role': 'assistant', 'content': None, 'tool_calls': [wire]}
+            return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='',
+                                   model_dump=lambda **_: payload), 100, 20, 0
+
+        approval = Mock(side_effect=AssertionError('no approval for new gifts'))
+        budget = Budget(self.store)
+        native = NativeMemoryTools(SimpleNamespace(cfg=self.cfg, store=self.store, budget=budget))
+        chat = Chat(self.cfg, self.store, budget, model, tools=ToolSet(self.tools, native),
+                    approval=approval, output=lambda *_: None)
+        with patch('veil.tools.host_files.known_user_folder', side_effect=folders.__getitem__) as folder:
+            chat.send('Autonomous wake', autonomy=True, persist_user=False)
+        self.assertEqual({call.args[0] for call in folder.call_args_list}, set(folders))
+        self.assertEqual((folders['documents'] / 'hello.md').read_text(encoding='utf-8'), '## Hello')
+        self.assertTrue((folders['pictures'] / 'hello.svg').read_text(encoding='utf-8').startswith('<svg '))
+        self.assertTrue((desktop / 'mini.html').is_file(), observed)
+        self.assertEqual((desktop / 'mini.html').read_bytes(), work.read_bytes())
+        self.assertEqual((desktop / 'postcard.txt').read_text(encoding='utf-8'), 'Good morning.')
+        self.assertEqual(original.read_text(encoding='utf-8'), 'Lan original')
+        self.assertTrue(any('nothing was overwritten' in item for item in observed))
+        self.assertTrue(any('only accepts a new file' in item for item in observed))
+        approval.assert_not_called()
+
+    def test_role_with_host_disabled_cannot_deliver_gifts(self):
+        self.cfg.tools['host_execution'] = False
+        tools = FilesystemTools(self.root, self.cfg, self.store)
+        write = next(tool for tool in tools.tools if tool.name == 'write_file')
+        self.assertNotIn('@desktop', write.description)
+        self.assertEqual(tools.invoke('write_file', {'path': '@desktop/note.txt',
+                                                     'content': 'hi'})[1], '被拒绝')
+
     def test_workspace_tools_still_work_in_restricted_contexts(self):
         target = self.tools.workspace / 'own.txt'
         target.write_text('workspace note', encoding='utf-8')

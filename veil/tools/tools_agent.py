@@ -23,10 +23,13 @@ from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS,
 from veil.tools.host_files import (
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
+    file_tool_for_role,
     host_file_operation,
+    is_gift_path,
     invoke_host_file_tool,
     keep_previous_version,
     resolve_host_path,
+    write_gift,
 )
 from veil.windows.windows_observer import WINDOWS_OBSERVATION_TOOL_NAMES, WindowsObservationTools
 from veil.windows.windows_interaction import (
@@ -310,7 +313,7 @@ class FilesystemTools:
             except Exception:
                 self._add_startup_notice('Web tools are unavailable; their service did not start.')
         self.host_ready = True
-        self.tools.extend(tool for tool in HOST_TOOL_SCHEMAS
+        self.tools.extend(file_tool_for_role(tool, gifts=self.gifts_enabled) for tool in HOST_TOOL_SCHEMAS
                           if tool.name != HOST_COMMAND_TOOL_NAME or self.host_execution_enabled)
         self._open_lab(settings)
         if self.lab:
@@ -598,6 +601,12 @@ class FilesystemTools:
             except (KeyError, TypeError, ValueError):
                 return 'grant_append requires a valid workspace journal path.', '被拒绝', name
             return self._invoke_append(name, target, summary, args, approval, should_stop=should_stop)
+        if name == 'write_file' and isinstance(args, dict) and is_gift_path(args.get('path')):
+            if not self.gifts_enabled:
+                return 'Windows gift delivery is not available for this role.', '被拒绝', name
+            return write_gift(args, resolve_source=self._gift_source,
+                              valid_name=lambda value: not lab_name_problem(value),
+                              max_bytes=self.lab_max_write_bytes, should_stop=should_stop)
         if name in HOST_FILE_TOOL_NAMES:
             try:
                 name, args = host_file_operation(name, args)
@@ -619,6 +628,18 @@ class FilesystemTools:
                     return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
             return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
         return 'This tool is not supported.', '被拒绝', name
+
+    @property
+    def gifts_enabled(self):
+        return os.name == 'nt' and self.host_execution_enabled
+
+    def _gift_source(self, path):
+        if not self.lab or not isinstance(path, str):
+            raise ValueError('The source must be inside your Lab.')
+        target = self._checked_own_path(path)
+        if not target.is_relative_to(self.lab) or self._is_journal(target):
+            raise ValueError('The source must be inside your Lab.')
+        return target
 
     @staticmethod
     def _workspace_file_path(workspace, raw, *, follow_leaf=True):
@@ -1034,6 +1055,8 @@ class FilesystemTools:
                     paths = [resolve_host_path(self.workspace, value) for value in args.get('paths', ())]
                     return ', '.join(_host_path_summary(self.workspace, p) for p in paths) or name
                 raw_path = args.get('path', '.' if name in ('list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files') else None)
+                if is_gift_path(raw_path):
+                    return raw_path
                 if isinstance(raw_path, str):
                     return _host_path_summary(self.workspace, resolve_host_path(self.workspace, raw_path))
             except Exception:
