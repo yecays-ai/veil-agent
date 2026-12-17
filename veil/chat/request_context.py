@@ -543,7 +543,7 @@ def model_tool_result(name, result, state):
     if name == 'subagent' or isinstance(result, SubagentResult):
         return wrap_untrusted_tool_data(
             'subagent', prompts.text('safety.untrusted_subagent'), result)
-    if name in ('run_command', 'long_task_status'):
+    if name in ('run_command', 'long_task_status', 'run_lab_python'):
         return wrap_untrusted_tool_data(
             'lab_python', prompts.text('safety.untrusted_lab_python'), result)
     if state != '成功':

@@ -23,6 +23,7 @@ from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS,
 from veil.tools.host_files import (
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
+    file_tool_for_role,
     host_file_operation,
     invoke_host_file_tool,
     keep_previous_version,
@@ -38,6 +39,7 @@ from veil.windows.windows_interaction import (
 )
 from veil.windows.screen_pop import SCREEN_POP_TOOL, SCREEN_POP_TOOL_NAMES, normalize_screen_pop_args, screen_state
 from veil.tools import tool_failures
+from veil.tools.windows_file_scope import WindowsFileScope, windows_path
 
 
 VERSION = 1
@@ -50,7 +52,7 @@ ALLOW = {
 ASK = {'grant_append'}
 DENY = {'move_file'}
 OWN_WORK = {'move_lab_file', 'lab_file_digest'}
-LAB_ONLY = {'preview_lab_page', 'open_lab_game'}
+LAB_ONLY = {'preview_lab_page', 'open_lab_game', 'run_lab_python'}
 # Memory tools (ticket 007) are offered by memory_native.ToolSet, never by the filesystem server.
 # Ticket 427: letters, plan, pulse, I, anchor and release are gone from Ombre's toolbox.
 NATIVE = {'hold', 'breath_search', 'trace',
@@ -228,7 +230,7 @@ class FilesystemTools:
             raise UserError('角色数据目录被重定向，文件工具已停止。')
         self.cap_path = role_path / 'capabilities.json'
         self.lab = None
-        self.lab_preview = None
+        self.lab_preview, self.lab_python = None, None
         self.host_jobs = None
         self.browser_tools = BrowserTools(cfg)
         integration_cfg = SimpleNamespace(**vars(cfg))
@@ -310,14 +312,25 @@ class FilesystemTools:
             except Exception:
                 self._add_startup_notice('Web tools are unavailable; their service did not start.')
         self.host_ready = True
-        self.tools.extend(tool for tool in HOST_TOOL_SCHEMAS
-                          if tool.name != HOST_COMMAND_TOOL_NAME or self.host_execution_enabled)
         self._open_lab(settings)
+        self.windows_scope = WindowsFileScope(
+            Path(store.root) / cfg.id, reads=os.name == 'nt' and settings.get('desktop_file_read') is True,
+            writes=os.name == 'nt' and self.host_execution_enabled, valid_name=lambda name: not lab_name_problem(name),
+            read_lab=self._read_gift_source, max_write_bytes=self.lab_max_write_bytes,
+        )
+        self.tools.extend(file_tool_for_role(tool, gifts=self.windows_scope.writes, folder_reads=self.windows_scope.reads)
+                          for tool in HOST_TOOL_SCHEMAS
+                          if tool.name != HOST_COMMAND_TOOL_NAME or self.host_execution_enabled)
         if self.lab:
             from veil.life.lab_preview import LabPreview
             self.lab_preview = LabPreview(self.workspace, platform_enabled=os.name == 'nt',
                                           legacy_lab_name=self.lab.name)
             self.tools.extend(self.lab_preview.tools)
+            if settings.get('python_sandbox') is True:
+                from veil.life.lab_python import LabPython
+                self.lab_python = LabPython(self.workspace, self.lab, self._checked_own_path,
+                                            self.workspace_operation_lock)
+                self._refresh_lab_python()
             self.game_manager = None
             self.game_tool_schema = SimpleNamespace(name='open_lab_game',
                 description=("Open a playable HTML game from your workspace in the user's browser and return its "
@@ -517,7 +530,19 @@ class FilesystemTools:
                    if (self.cfg.tools or {}).get('persistent_append_file') else ''))
         return description
 
+    def _refresh_lab_python(self):
+        lab_python = getattr(self, 'lab_python', None)
+        if lab_python is None:
+            return
+        from veil.life.lab_python import TOOL
+        if lab_python.ready():
+            if TOOL not in self.tools:
+                self.tools.append(TOOL)
+        elif TOOL in self.tools:
+            self.tools.remove(TOOL)
+
     def begin_request(self):
+        self._refresh_lab_python()
         for name in ('xiaohongshu_tools', 'lab_preview', 'windows_tools'):
             if service := getattr(self, name, None):
                 service.begin_request()
@@ -540,6 +565,11 @@ class FilesystemTools:
             if current_subagent_id():
                 return browser.invoke(name, args, approval, should_stop=should_stop, background=True)
             return browser.invoke(name, args, approval, should_stop=should_stop)
+        if name == 'run_lab_python':
+            lab_python = getattr(self, 'lab_python', None)
+            if lab_python is None:
+                return 'Offline Python is not enabled for this role.', '被拒绝', name
+            return lab_python.invoke(args, should_stop=should_stop)
         if name == 'preview_lab_page':
             if self.lab_preview is None:
                 return 'Lab page preview is unavailable because this character has no safe Lab folder.', '被拒绝', 'Lab preview'
@@ -603,6 +633,8 @@ class FilesystemTools:
                 name, args = host_file_operation(name, args)
             except ValueError as exc:
                 return str(exc), '被拒绝', name
+            if windows_path(args.get('path')):
+                return self._invoke_windows_file(name, args, max_bytes, should_stop)
             path_for = self._file_path if host else self._workspace_file_path
             if name in ('write_file', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
@@ -619,6 +651,23 @@ class FilesystemTools:
                     return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
             return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
         return 'This tool is not supported.', '被拒绝', name
+
+    def _invoke_windows_file(self, name, args, max_bytes, should_stop):
+        path = args['path']
+        try:
+            if name in {'write_file', 'delete_file', 'append_file', 'edit_file', 'create_directory'}:
+                with self.store.mutex:
+                    return self.windows_scope.write(name, args, should_stop)
+            return self.windows_scope.read(name, args, max_bytes, should_stop)
+        except (TypeError, ValueError) as exc:
+            return str(exc), '被拒绝', path
+        except OSError:
+            return 'The Windows folder operation did not confirm a result.', '出错', path
+
+    def _read_gift_source(self, path, max_bytes):
+        if not self.lab or not isinstance(path, str) or not self._checked_own_path(path).is_relative_to(self.lab):
+            raise ValueError('The source must be inside your Lab.')
+        return self.read_workspace_input(path, max_bytes)
 
     @staticmethod
     def _workspace_file_path(workspace, raw, *, follow_leaf=True):
@@ -1034,6 +1083,8 @@ class FilesystemTools:
                     paths = [resolve_host_path(self.workspace, value) for value in args.get('paths', ())]
                     return ', '.join(_host_path_summary(self.workspace, p) for p in paths) or name
                 raw_path = args.get('path', '.' if name in ('list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files') else None)
+                if windows_path(raw_path):
+                    return raw_path
                 if isinstance(raw_path, str):
                     return _host_path_summary(self.workspace, resolve_host_path(self.workspace, raw_path))
             except Exception:

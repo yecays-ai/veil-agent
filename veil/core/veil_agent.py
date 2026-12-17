@@ -530,7 +530,7 @@ class Chat(MessageDelivery):
             kept, hidden = [], []
             for schema in schemas:
                 name = schema['function']['name']
-                group = effective_group(name, self.tool_groups)
+                group = effective_group(name, self.tool_groups, autonomy=self.autonomy_mode)
                 if group is not None and group not in self.expanded_groups and name not in pinned:
                     if group not in hidden:
                         hidden.append(group)
@@ -1909,7 +1909,7 @@ class Chat(MessageDelivery):
                         result, state = blocked, '被拒绝'
                     else:
                         should_stop = lambda: (self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-                        if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page'):
+                        if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page', 'run_lab_python'):
                             result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
                             activity_detail = getattr(result, 'activity_detail', None)
                         else:

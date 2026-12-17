@@ -37,7 +37,7 @@ GROUP_TOOL_NAMES = {
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
     'lab': frozenset({'lab_file_digest', 'open_lab_game', 'preview_lab_page', 'move_lab_file',
-                      'grant_append', 'subagent', 'mcp_local'}),
+                      'grant_append', 'subagent', 'mcp_local', 'run_lab_python'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
     'garden_forum': frozenset('mcp__galatea_garden__' + name for name in (
@@ -115,9 +115,9 @@ def group_of(name):
     return _service_group(name) or 'other'
 
 
-def effective_group(name, configured):
+def effective_group(name, configured, *, autonomy=False):
     """The group that hides `name` for a role configured with these groups, or None when it is always offered."""
-    group = group_of(name)
+    group = None if autonomy and name == 'run_lab_python' else group_of(name)
     if group is None or not configured:
         return None
     if group in configured:

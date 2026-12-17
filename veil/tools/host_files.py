@@ -20,6 +20,9 @@ from veil.tools.tool_failures import ArgumentError
 
 MAX_TREE_ENTRIES = 1000
 MAX_SEARCH_RESULTS = 500
+GIFT_PREFIXES = {'@desktop': 'desktop', '@documents': 'documents', '@pictures': 'pictures'}
+GIFT_SUFFIXES = {'.txt', '.md', '.html', '.htm', '.svg', '.csv', '.json', '.css', '.xml',
+                 '.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'}
 _DOCUMENT_SUFFIXES = {'.docx', '.pdf'}
 MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 MAX_DOCUMENT_TEXT = 500_000
@@ -129,6 +132,27 @@ HOST_FILE_TOOLS = (
 HOST_FILE_TOOL_NAMES = frozenset(tool.name for tool in HOST_FILE_TOOLS)
 
 
+def file_tool_for_role(tool, *, gifts, folder_reads):
+    if folder_reads and tool.name in {'list_directory', 'read_text_file', 'read_image'}:
+        return SimpleNamespace(name=tool.name, inputSchema=tool.inputSchema,
+                               description=tool.description + ' You can use @desktop/, @documents/, '
+                               '@pictures/ and @downloads/ to read allowed Windows folders. '
+                               'For those folders, sizes includes visible descendants.')
+    if tool.name != 'write_file' or not gifts:
+        return tool
+    schema = tool.inputSchema
+    return SimpleNamespace(
+        name=tool.name,
+        description=tool.description + (
+            ' Use @desktop/name.html, @documents/name.txt or @pictures/name.svg for your work, even '
+            'when you wake on your own. Give content or a Lab source. Only your recorded files can '
+            'be replaced (replace=true) or recoverably removed (delete).'),
+        inputSchema={**schema, 'properties': {**schema['properties'], 'source': {
+            'type': 'string', 'description': 'Lab work to copy; only for these Windows folders.'},
+            'replace': {'type': 'boolean', 'description': 'For an existing file you created in these folders.'}}},
+    )
+
+
 def host_file_operation(name, args):
     """Decode the public file arguments before choosing the existing path/journal policy."""
     if not isinstance(args, dict):
@@ -148,7 +172,11 @@ def host_file_operation(name, args):
         raise ArgumentError('Choose operation: ' + ', '.join(modes) + '.')
     effect = modes[mode]
     payload = {key: value for key, value in args.items() if key != 'operation'}
-    if unknown := payload.keys() - _ALLOWED_FILE_TOOL_KEYS[effect]:
+    allowed = _ALLOWED_FILE_TOOL_KEYS[effect]
+    if effect == 'write_file' and isinstance(path := payload.get('path'), str):
+        if path.partition('/')[0].casefold() in GIFT_PREFIXES:
+            allowed = allowed | {'source', 'replace'}
+    if unknown := payload.keys() - allowed:
         raise ArgumentError(f'Arguments not supported for {mode}: {", ".join(sorted(unknown))}.')
     return effect, payload
 
@@ -317,7 +345,7 @@ def _extract_document_text(raw, suffix):
     return text
 
 
-def _read_single_text(target, head=None, tail=None):
+def _read_single_text(target, head=None, tail=None, *, text_limit=None):
     if not target.exists():
         raise FileNotFoundError(f'File not found: {target}')
     if target.is_dir():
@@ -330,7 +358,10 @@ def _read_single_text(target, head=None, tail=None):
             raise ValueError(f'Path is not a regular file: {target}')
         suffix = target.suffix.lower()
         is_document = suffix in _DOCUMENT_SUFFIXES
-        raw = handle.read(MAX_DOCUMENT_BYTES + 1) if is_document else handle.read()
+        limit = MAX_DOCUMENT_BYTES if is_document else text_limit
+        raw = handle.read() if limit is None else handle.read(limit + 1)
+    if not is_document and text_limit is not None and len(raw) > text_limit:
+        raise ValueError('Windows text file exceeds the read limit.')
     if is_document:
         if len(raw) > MAX_DOCUMENT_BYTES:
             raise ValueError('Document exceeds the 5 MB extraction limit.')
@@ -399,7 +430,26 @@ def _read_single_image(target):
     return HostImageResult(text, uri)
 
 
-def _list_dir(target, *, with_sizes=False, sort_by='name'):
+def _visible_size(path, visible, should_stop):
+    total = 0
+    for folder, dirs, files in os.walk(path):
+        if should_stop and should_stop():
+            raise ValueError('Stopped the Windows folder size scan.')
+        base = Path(folder)
+        if not _walk_entry(base, visible):
+            dirs[:] = []
+            continue
+        dirs[:] = [name for name in dirs if _walk_entry(base / name, visible)]
+        for name in files:
+            if should_stop and should_stop():
+                raise ValueError('Stopped the Windows folder size scan.')
+            entry = base / name
+            if _walk_entry(entry, visible):
+                total += entry.lstat().st_size
+    return total
+
+
+def _list_dir(target, *, with_sizes=False, sort_by='name', visible=None, should_stop=None):
     if not target.exists():
         raise FileNotFoundError(f'Directory not found: {target}')
     if not target.is_dir():
@@ -407,9 +457,14 @@ def _list_dir(target, *, with_sizes=False, sort_by='name'):
     entries = []
     with os.scandir(target) as it:
         for entry in it:
+            if visible and not _walk_entry(Path(entry.path), visible):
+                continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
-                size = 0 if is_dir else entry.stat(follow_symlinks=False).st_size
+                if is_dir:
+                    size = _visible_size(Path(entry.path), visible, should_stop) if with_sizes and visible else 0
+                else:
+                    size = entry.stat(follow_symlinks=False).st_size
             except OSError:
                 is_dir = False
                 size = 0
@@ -421,8 +476,8 @@ def _list_dir(target, *, with_sizes=False, sort_by='name'):
     if not entries:
         return '(empty directory)'
     if with_sizes:
-        return '\n'.join(f'{"[DIR]" if is_dir else "[FILE]"} {name} ({size} bytes)' if not is_dir else f'[DIR] {name}'
-                         for name, is_dir, size in entries)
+        return '\n'.join(f'{"[DIR]" if is_dir else "[FILE]"} {name} ({size} bytes)'
+                         if not is_dir or visible else f'[DIR] {name}' for name, is_dir, size in entries)
     return '\n'.join(f'{"[DIR]" if is_dir else "[FILE]"} {name}' for name, is_dir, _ in entries)
 
 
@@ -441,7 +496,7 @@ def _walk_entry(path, visible):
                 getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)) and visible(path)
 
 
-def _build_tree(root, exclude_patterns, visible):
+def _build_tree(root, exclude_patterns, visible, *, scoped=False):
     if not root.exists():
         raise FileNotFoundError(f'Directory not found: {root}')
     if not root.is_dir():
@@ -456,7 +511,8 @@ def _build_tree(root, exclude_patterns, visible):
             if count[0] >= MAX_TREE_ENTRIES:
                 break
             rel = Path(entry.path).relative_to(root).as_posix()
-            if _matches_any(rel, entry.name, exclude_patterns):
+            if (_matches_any(rel, entry.name, exclude_patterns)
+                    or scoped and not _walk_entry(Path(entry.path), visible)):
                 continue
             count[0] += 1
             try:
@@ -472,7 +528,7 @@ def _build_tree(root, exclude_patterns, visible):
     return json.dumps(walk(root), ensure_ascii=False, indent=2)
 
 
-def _search_files(root, pattern, exclude_patterns, visible):
+def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False):
     if not root.exists():
         raise FileNotFoundError(f'Directory not found: {root}')
     if not root.is_dir():
@@ -494,6 +550,8 @@ def _search_files(root, pattern, exclude_patterns, visible):
                 continue
             if _walk_entry(Path(current) / d, visible):
                 kept_dirs.append(d)
+            elif scoped:
+                continue
             if fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat):
                 matches.append(str(Path(current) / d))
                 if len(matches) >= MAX_SEARCH_RESULTS:
@@ -502,6 +560,8 @@ def _search_files(root, pattern, exclude_patterns, visible):
         for f in sorted(filenames, key=str.casefold):
             rel = (rel_dir / f).as_posix() if str(rel_dir) != '.' else f
             if _matches_any(rel, f, exclude_patterns):
+                continue
+            if scoped and not _walk_entry(Path(current) / f, visible):
                 continue
             if fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(rel, pat) or (
                 pat.startswith('**/') and fnmatch.fnmatch(f, pat[3:])
@@ -640,7 +700,7 @@ def _handle_delete(target, summary, version_hook):
 
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
-                          version_hook=None, resolve_path=resolve_host_path):
+                          version_hook=None, resolve_path=resolve_host_path, scoped=False, should_stop=None):
     """Execute any general host file or image tool directly on real paths without approval prompts."""
     if not isinstance(args, dict):
         return 'Arguments must be a JSON object.', '被拒绝', name
@@ -660,23 +720,25 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
     try:
         if name == 'list_directory':
             target = resolve_path(workspace, args.get('path', '.'))
-            return _truncate_result(_list_dir(target), max_result_bytes), '成功', _path_summary(workspace, target)
+            return _truncate_result(_list_dir(target, visible=visible if scoped else None), max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'list_directory_with_sizes':
             target = resolve_path(workspace, args.get('path', '.'))
             sort_by = args.get('sortBy', 'name')
             if sort_by not in ('name', 'size'):
                 return 'sortBy must be "name" or "size".', '被拒绝', _path_summary(workspace, target)
-            return _truncate_result(_list_dir(target, with_sizes=True, sort_by=sort_by), max_result_bytes), '成功', _path_summary(workspace, target)
+            return _truncate_result(_list_dir(target, with_sizes=True, sort_by=sort_by,
+                                              visible=visible if scoped else None,
+                                              should_stop=should_stop), max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'directory_tree':
             target = resolve_path(workspace, args.get('path', '.'))
-            text = _build_tree(target, args.get('excludePatterns'), visible)
+            text = _build_tree(target, args.get('excludePatterns'), visible, scoped=scoped)
             return _truncate_result(text, max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'search_files':
             target = resolve_path(workspace, args.get('path', '.'))
-            text = _search_files(target, args.get('pattern'), args.get('excludePatterns'), visible)
+            text = _search_files(target, args.get('pattern'), args.get('excludePatterns'), visible, scoped=scoped)
             return _truncate_result(text, max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'get_file_info':
@@ -688,7 +750,8 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             offset = args.get('offset', 0)
             if type(offset) is not int or offset < 0:
                 raise ValueError('offset must be a non-negative integer.')
-            text = _read_single_text(target, head=args.get('head'), tail=args.get('tail'))
+            text = _read_single_text(target, head=args.get('head'), tail=args.get('tail'),
+                                     text_limit=512 * 1024 if scoped else None)
             page = _truncate_result(text, max_result_bytes, offset=offset)
             return page, '成功', _path_summary(workspace, target)
 
