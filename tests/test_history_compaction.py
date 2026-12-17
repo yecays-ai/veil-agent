@@ -159,6 +159,47 @@ class HistoryCompactionTests(unittest.TestCase):
         self.assertIn('source ending', calls[0][-1]['content'])
         self.assertIn('[chat:u_r0]', calls[0][-1]['content'])
 
+    def test_oversize_last_row_leaves_the_other_rounds_available_to_summarize(self):
+        calls = []
+        def bg(messages, **kwargs):
+            calls.append(messages[-1]['content'])
+            return 'Earlier plan [chat:u_r18].', 100, 30, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 24)
+        archive = chat.store.root / chat.path
+        rows = chat.store.read(chat.path)
+        rows[39]['content'] = 'oversized end ' + '超' * 40000
+        archive.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        saved, = compact_pending_chunks(chat, sync=True)
+        self.assertIn('[chat:u_r18]', calls[0])
+        self.assertNotIn('oversized end', calls[0])
+        self.assertIn('[chat:u_r18]', saved['summary'])
+
+    def test_foreground_schedule_backfills_previous_missing_chunks(self):
+        class InlineThread:
+            def __init__(self, *, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        calls = []
+        def bg(messages, **kwargs):
+            request = messages[-1]['content']
+            chunk = 'newest' if '[chat:u_r20]' in request else 'older'
+            calls.append(chunk)
+            return chunk, 100, 30, 0, 'stop'
+
+        chat, _ = _make_chat(self.root, bg_model=bg)
+        _seed_rounds(chat, 44)
+        with patch('veil.chat.history_compaction.threading.Thread', InlineThread):
+            self.assertEqual(compacted_history_context(chat), [])
+            self.assertIn('newest', compacted_history_context(chat)[0])
+            blocks = compacted_history_context(chat)
+        self.assertEqual(calls, ['newest', 'older'])
+        self.assertIn('older', blocks[1])
+
     def test_actual_80_round_window_summarizes_first_drop(self):
         calls = []
 

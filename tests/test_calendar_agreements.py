@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from veil.life.calendar_agreements import CalendarAgreements
 from veil.life.life_records import LifeRecords
@@ -26,6 +27,30 @@ class Config:
 
 
 class CalendarAgreementsTest(unittest.TestCase):
+    def test_auto_save_requires_undo_receipt_and_does_not_undo_a_different_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory))
+            records = LifeRecords(store, 'peter')
+            before = records.write({'kind':'event','title':'Original','date':date.today().isoformat()}, 'user')
+            body = {'id':before['id'],'title':'Automatic'}
+            with patch.object(store, 'append', side_effect=OSError('undo journal offline')):
+                with self.assertRaises(OSError):
+                    records.write(body, 'character', auto=True, undo_id='a' * 24)
+            self.assertEqual(records.read(), [before])
+
+            with patch.object(records, '_save_document', side_effect=OSError('calendar offline')):
+                with self.assertRaises(OSError):
+                    records.write(body, 'character', auto=True, undo_id='b' * 24)
+            other = records.write({'id':before['id'],'title':'Manual'}, 'user')
+            with self.assertRaisesRegex(ValueError, 'record changed'):
+                records.undo_auto('b' * 24)
+            self.assertEqual(records.read(), [other])
+
+            records.write(body, 'character', auto=True, undo_id='c' * 24)
+            reopened = LifeRecords(Store(Path(directory)), 'peter')
+            self.assertEqual(reopened.undo_auto('c' * 24), other)
+            self.assertEqual(reopened.read(), [other])
+
     def test_cancelled_agreement_is_revived_by_a_new_agreement(self):
         root=Path.cwd()/'.task-test-temp'
         root.mkdir(exist_ok=True)

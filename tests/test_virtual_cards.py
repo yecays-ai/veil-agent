@@ -186,7 +186,10 @@ output_cny_per_million = "8"
             return self.chat.send_message(json.dumps(payload), 'wake', call_id)[1]
 
         self.assertEqual(send({'text': 'first'}, 'first'), '已暂缓')
-        self.assertEqual(send({'gift': {'content': 'second'}, 'text': 'third'}, 'second'), '已暂缓')
+        receipt, state, _ = self.chat.send_message(
+            json.dumps({'gift': {'content': 'second'}, 'text': 'third'}), 'wake', 'second')
+        self.assertEqual(state, '已暂缓')
+        self.assertIn('not saved or delivered yet', receipt)
         self.chat.autonomy_composing_active = lambda: False
         self.assertEqual(send({'gift': {'content': 'fourth'}}, 'fourth'), '已暂缓')
         self.assertEqual(self.rows(), [])

@@ -187,7 +187,7 @@ class LifeRecords:
             handle.write(json.dumps(document,ensure_ascii=False,indent=2)+'\n')
             handle.flush(); os.fsync(handle.fileno())
         os.replace(temp,self.path)
-    def write(self, body, actor, *, auto=False, expected_revision=None):
+    def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
         actor=semantic_role(actor)
         with self.store.mutex:
             rows=self.read()
@@ -284,6 +284,10 @@ class LifeRecords:
                 row['replies'] = prior['replies']
             if prior: rows[rows.index(original)]=row
             else: rows.append(row)
+            if undo_id is not None:
+                # A missing receipt must never leave behind a calendar change.
+                self.store.append(f'{self.path.parent.name}/calendar-agreements.jsonl',
+                                  {'at':stamp,'undo_id':undo_id,'before':original,'after':row})
             self._save(rows)
             # The log is compared with what it already says for today, not only with the record's previous state:
             # a tick saved while the log could not be written is caught up on the next save, and a note that just
@@ -433,7 +437,7 @@ class LifeRecords:
                 raise ValueError('undo expired')
             after=entry['after']; before=entry['before']; rows=self.read()
             current=next((r for r in rows if r.get('id')==after.get('id')),None)
-            if not current or current.get('revision',0)!=after.get('revision',0):
+            if current != identity_fields(after):
                 raise ValueError('record changed since automatic update')
             if before: rows[rows.index(current)]=before
             else: rows.remove(current)

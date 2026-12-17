@@ -713,8 +713,8 @@ class MessageDelivery:
                 if existing:
                     self.history, self.rounds = self.recent()
                     return 'This message was already saved and will not be sent again.', '已存在', 'send_message'
-                queued = ('The message is queued until the user finishes composing; do not send it again.',
-                          '已暂缓', 'send_message')
+                queued = ('Held in memory while the user is composing; not saved or delivered yet. '
+                          'Do not submit it again in this wake.', '已暂缓', 'send_message')
                 if pending and key in pending:
                     return queued
             voice_requested = args.get('voice') is True

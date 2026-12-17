@@ -67,17 +67,26 @@ def _chunk_messages(chat, cfg, chunk_groups, system):
             if text:
                 ref = f'[chat:{mid}] ' if mid else ''
                 lines.append((f'{who}: {ref}{text}', mid))
-    selected = lines
-    while selected:
+    def fit(selected):
         messages = [{'role': 'system', 'content': system},
                     {'role': 'user', 'content': '\n'.join(line for line, _ in selected)}]
         try:
             chat.budget.fit_background(cfg, messages, 'history_compaction')
         except BudgetExceeded:
-            selected = selected[1:]
-        else:
-            return messages, {mid for _, mid in selected if mid}
-    return [], set()
+            return None
+        return messages
+
+    if not lines:
+        return [], set()
+    selected = lines
+    messages = fit(selected)
+    if messages is None:
+        selected = []
+        for line in reversed(lines):
+            if candidate := fit([line, *selected]):
+                messages = candidate
+                selected.insert(0, line)
+    return messages or [], {mid for _, mid in selected if mid}
 
 
 def _saved_chunks(chat):
@@ -88,7 +97,7 @@ def _saved_chunks(chat):
     return saved
 
 
-def _eligible_chunks(chat, saved=None):
+def _eligible_chunks(chat):
     # recent() already determines the real stepped rolling window (80 -> 61 at turn 81).
     dropped = (getattr(chat, 'history_window', None) or {}).get('dropped_rounds', 0)
     chunk_count = dropped // CHUNK_ROUNDS
@@ -96,12 +105,8 @@ def _eligible_chunks(chat, saved=None):
         return []
     groups = _conversation_groups(chat)
     conv_key = f'conversation:{chat.session_start}'
-    indexes = range(chunk_count) if saved is None else sorted({
-        chunk_count - 1, *(rec['chunk_index'] for rec in saved.values()
-                         if rec.get('conversation') == conv_key
-                         and type(rec.get('chunk_index')) is int and 0 <= rec['chunk_index'] < chunk_count)})
     result = []
-    for idx in indexes:
+    for idx in range(chunk_count):
         raw_groups = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
         if len(raw_groups) != CHUNK_ROUNDS:
             continue
@@ -154,7 +159,7 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
 def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
     """Fill an eligible block; no network wait or second chat-log scan in the foreground."""
     saved = _saved_chunks(chat) if saved is None else saved
-    eligible = _eligible_chunks(chat, None if sync else saved) if eligible is None else eligible
+    eligible = _eligible_chunks(chat) if eligible is None else eligible
     missing = [(idx, cid, grp) for idx, cid, grp in eligible if cid not in saved]
     if not missing:
         return []
@@ -196,7 +201,7 @@ def compacted_history_context(chat, *, schedule=True):
     if (chat.history_window or {}).get('dropped_rounds', 0) < CHUNK_ROUNDS:
         return []
     saved = _saved_chunks(chat)
-    eligible = _eligible_chunks(chat, saved)
+    eligible = _eligible_chunks(chat)
     if schedule and any(cid not in saved for _, cid, _ in eligible):
         compact_pending_chunks(chat, eligible=eligible, saved=saved)
     return [

@@ -1,5 +1,6 @@
 """Conservative appointment capture from one completed chat turn."""
 import json
+import logging
 import re
 import threading
 import secrets
@@ -66,8 +67,8 @@ class CalendarAgreements:
             if not chat.life_records.auto_record_enabled(): return
             action=decision.get('action')
             if action=='none': return
+            undo_id=secrets.token_hex(12)
             if action=='create':
-                before=None
                 day=decision.get('date'); title=decision.get('title'); when=decision.get('time','')
                 if (not isinstance(day,str) or not today<=date.fromisoformat(day)<=end or
                         not isinstance(title,str) or not title.strip() or len(title)>240 or
@@ -77,16 +78,14 @@ class CalendarAgreements:
                             and r.get('title','').casefold()==title.casefold()),None)
                 if match is not None and match.get('state')!='cancelled': return
                 if match is not None:
-                    before=match
                     body={'id':match['id'],'state':'active'}
                     if 'remind' in decision: body['remind']=decision['remind']
                     row=chat.life_records.write(body,'character',auto=True,
-                                                expected_revision=match.get('revision',0))
+                                                expected_revision=match.get('revision',0),undo_id=undo_id)
                     notice='已记到日历：'+day+' '+(when+' ' if when else '')+title
                 else:
-                    before=None
                     row=chat.life_records.write({'kind':'event','title':title,'date':day,'time':when,
-                                                 'remind':decision.get('remind',False)},'character',auto=True)
+                                                 'remind':decision.get('remind',False)},'character',auto=True,undo_id=undo_id)
                     notice='已记到日历：'+day+' '+(when+' ' if when else '')+title
             elif action in ('update','cancel'):
                 matches=[r for r in existing if r.get('id')==decision.get('id')]
@@ -100,12 +99,9 @@ class CalendarAgreements:
                     if len(body)==1: return
                     if 'date' in body and not today<=date.fromisoformat(body['date'])<=end: return
                 row=chat.life_records.write(body,'character',auto=True,
-                                             expected_revision=before.get('revision',0))
+                                             expected_revision=before.get('revision',0),undo_id=undo_id)
                 notice=('已标为取消：' if action=='cancel' else '已改日历：')+row['title']
             else: return
-            undo_id=secrets.token_hex(12)
-            chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
-                              {'at':now(),'undo_id':undo_id,'before':before,'after':row})
             chat.pending_calendar_context=notice
             from veil.core.agent_types import LifeNotice
             line=LifeNotice(notice,row['id'])
@@ -113,5 +109,8 @@ class CalendarAgreements:
             line.calendar_can_remind=bool(row.get('time') and not row.get('remind') and row.get('state')=='active')
             self.output(line)
         except Exception as exc:
-            chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
-                              {'at':now(),'error':type(exc).__name__})
+            try:
+                chat.store.append(f'{chat.cfg.id}/calendar-agreements.jsonl',
+                                  {'at':now(),'error':type(exc).__name__})
+            except (OSError, UserError):
+                logging.exception('Could not record calendar processing failure')
