@@ -162,7 +162,7 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
                             field: text, 'result': '失败',
                         })
                     before = store.read('fake/autonomy.jsonl')
-                    evidence = em._capture_evidence(stage, persist=False)
+                    evidence = em._capture_evidence(stage)
                     self.assertEqual([item['message_id'] for item in evidence], [
                         '2026-11-25T09:00:00+08:00', '2026-11-25T06:30:00+08:00'])
                     self.assertEqual([item['at'][11:16] for item in evidence], ['09:10', '09:40'])
@@ -176,8 +176,7 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
                     self.assertEqual(len(limited), 1)
                     self.assertLessEqual(len(limited[0]['text']), 12)
                     self.assertTrue(limited[0]['text'].startswith('失败 '))
-                    saved = em._read_ledger('stage-evidence', event_id=stage['event_id'])[-1]
-                    self.assertEqual((saved['event_id'], saved['stage_id']), (stage['event_id'], stage['stage_id']))
+                    self.assertEqual(em._read_ledger('stage-evidence', event_id=stage['event_id']), [])
                     em.settings.update(evidence_items=8, evidence_chars=100)
 
     def test_unreadable_autonomy_evidence_keeps_chat_and_logs_without_content(self):
@@ -217,7 +216,7 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
         em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 500}
         stage = {'stage_id': 'st-b', 'event_id': 'evt-b', 'at': '2026-11-25T10:00:00+08:00',
                  'source': {}}
-        evidence = em._capture_evidence(stage, persist=False)
+        evidence = em._capture_evidence(stage)
         ids = {item.get('message_id') for item in evidence}
         self.assertIn('before', ids)
         self.assertNotIn('after', ids)
@@ -236,8 +235,15 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
         em.cfg = SimpleNamespace(id=role)
         stage = {'stage_id': 'st-c', 'event_id': 'evt-c', 'at': '2026-11-25T10:00:00+08:00',
                  'source': {'message_ids': ['late']}}
-        quotes = em._explicit_user_quotes(stage)
-        self.assertEqual([quote['message_id'] for quote in quotes], ['late'])
+        self.assertEqual(em._explicit_user_quotes(stage)[0]['text'], 'said hours later')
+        for index in range(45):
+            store.append(f'{role}/chat.jsonl', {'message_id': f'new-{index}', 'role': 'user',
+                                               'content': 'unrelated history'})
+        self.assertEqual(em._explicit_user_quotes(stage)[0]['message_id'], 'late')
+        em.store = Store(store.root)
+        self.assertEqual(em._explicit_user_quotes(stage), [
+            {'message_id': 'late', 'speaker': 'user', 'text': 'said hours later'}])
+
 
 
 class TestRetryPendingRecovery(unittest.TestCase):

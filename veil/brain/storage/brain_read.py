@@ -222,16 +222,6 @@ class BrainRead:
                  'delete_pending': bool(row['delete_pending']),
                  'versions': row['versions']} for row in rows]
 
-    def archived(self, limit=100):
-        rows = self.connection.execute(
-            "SELECT m.id, m.title, m.created, m.body, s.merged_into "
-            "FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
-            "WHERE m.bucket='archive' AND m.is_tombstone=0 AND m.is_deleted=0 "
-            'ORDER BY m.created DESC LIMIT ?', (limit,)).fetchall()
-        return [{'memory_id': row['id'], 'title': row['title'] or row['id'],
-                 'created': row['created'], 'body': row['body'] or '',
-                 'merged_into': row['merged_into']} for row in rows]
-
     def all_vectors(self, ids=None):
         import array
         args = () if ids is None else tuple(dict.fromkeys(ids))

@@ -403,7 +403,7 @@ class RecallJudgeTests(unittest.TestCase):
 
     def test_cold_event_cannot_reenter_by_vector_on_chat_or_wake(self):
         memory = self.memory()
-        ledger = memory._event_ledger()
+        ledger = memory._event_ledger([])
         memory._event_ledger = lambda _rows: {**ledger, 'cold': frozenset({'cactus'})}
         for wake in (False, True):
             refs, _ = self.recall(memory, wake=wake)

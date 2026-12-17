@@ -149,7 +149,7 @@ class EventSourceRecallTests(unittest.TestCase):
              'source_memory_ids': ['ok', '', 7, None, {'x': 1}, ['y']]},
         ]
         memory = self.memory(rows=rows, events=events)
-        ledger = memory._event_ledger()
+        ledger = memory._event_ledger(events)
         self.assertEqual({'ok': 'E5'}, {k: v for k, v in ledger['unique'].items() if k == 'ok'})
         self.assertNotIn('a', ledger['unique'])          # a string is not split into characters
         self.assertNotIn('b', ledger['unique'])

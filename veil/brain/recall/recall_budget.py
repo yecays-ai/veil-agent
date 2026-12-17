@@ -57,7 +57,7 @@ def label_context(messages, opening, recall, include_opening, emit_empty):
     sources = {id(msg): (label, tuple(item['id'] for item in items))
                for msg, (items, label) in zip(messages, groups)}
     kinds = {item['id']: item.get('kind', 'search') for item in opening + recall}
-    return sources, list(kinds), kinds, [item['id'] for item in recall]
+    return sources, list(kinds), kinds
 
 
 def tokens_for_messages(messages, calibration):

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from veil.core.agent_types import UserError
+from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet, dates_in
 from veil.core.veil_agent import Budget, Character, Store
@@ -117,13 +118,14 @@ class RewriteTests(Fixture):
         self.assertIn('归档 1 条', summary)
         self.assertTrue(self.memory.is_archived(self.b))
         self.assertNotIn(self.b, self.tools.invoke('breath_search', {'query': 'fog'}, None)[0])
-        archived = self.native.panel_archived()
+        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store, memory=self.memory))
+        archived = library(hub, {'status': ['archived']})['items']
         self.assertEqual([row['memory_id'] for row in archived], [self.b])
         self.assertEqual(archived[0]['merged_into'], self.a)
         ok, message = self.native.panel_unarchive(self.b)
         self.assertTrue(ok, message)
         self.assertIn(self.b, self.tools.invoke('breath_search', {'query': 'fog'}, None)[0])
-        self.assertEqual(self.native.panel_archived(), [])
+        self.assertEqual(library(hub, {'status': ['archived']})['items'], [])
 
     def test_dropping_a_date_is_asked_once_and_sending_it_again_confirms(self):
         before = self.memory.content_for(self.a, refresh=True)

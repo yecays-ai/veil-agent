@@ -291,7 +291,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.story(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'tiles domino letter fell')
         self.assertEqual(len(refs), 2)                          # ticket 369: both stages that were hits come
-        self.assertEqual(memory.last_recall_skipped['same_event'], 0)
         self.assertIn('The letter', text)
         self.assertIn('Domino night', text)
 
@@ -300,7 +299,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.story(recall={'association_enabled': False})
         text, refs = self.recall(memory, 'tiles domino letter fell')
         self.assertEqual(len(refs), 2)
-        self.assertEqual(memory.last_recall_skipped['stage_cap'], 0)
         self.assertIn('Domino night', text)
 
     def test_continuation_chain_keeps_every_hit_stage(self):
@@ -316,8 +314,6 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.memory(rows=rows, recall={'association_enabled': False})
         text, refs = self.recall(memory, 'kite flying attempt')
         self.assertEqual(len(refs), 3)
-        self.assertEqual(memory.last_recall_skipped['stage_cap'], 0)
-        self.assertEqual(memory.last_recall_skipped['same_event'], 0)
 
     def test_experience_stages_gives_the_other_stages_both_ways_and_skips_deleted_ones(self):
         """Ticket 368: the tidying asks for the same chain the recall directory uses."""

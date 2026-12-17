@@ -27,10 +27,7 @@ class RecallDelivery:
         req_id = str(request_id or '').strip()
         need_save = False
         with self.mutex:
-            pending_map = getattr(self, '_pending_deliveries', None)
-            if not isinstance(pending_map, dict):
-                pending_map = {}
-                self._pending_deliveries = pending_map
+            pending_map = self._pending_deliveries
             pending_entry = None
             if req_id:
                 if req_id in pending_map:
@@ -62,19 +59,14 @@ class RecallDelivery:
             if isinstance(pending_entry, dict):
                 marks = pending_entry.get('recall_marks')
                 newly_surfaced = list(pending_entry.get('newly_surfaced') or [])
-                prev_injected = list(pending_entry.get('previous_injected_refs') or [])
-                was_persisted = bool(pending_entry.get('persisted', False))
-                if self._pending_delivery is pending_entry:
-                    self._pending_delivery = None
+                was_persisted = False
                 if str(getattr(self, '_pending_recall_request_id', '') or '').strip() == req_id:
                     self._pending_recall_request_id = ''
                 self.last_recall_marks = None
             else:
                 marks, self.last_recall_marks = self.last_recall_marks, None
                 newly_surfaced = list(getattr(self, '_last_newly_surfaced', []) or [])
-                prev_injected = list(getattr(self, '_previous_injected_refs', []) or [])
                 was_persisted = True
-                self._pending_delivery = None
                 self._pending_recall_request_id = ''
             self._last_newly_surfaced = []
 
@@ -93,7 +85,6 @@ class RecallDelivery:
                 if isinstance(lifecycle, dict):
                     lifecycle['delivered'] = False
                     lifecycle['rolled_back'] = True
-            self.last_injected_refs = prev_injected
             if marks:
                 for key, previous in marks.items():
                     if previous is None:
@@ -106,79 +97,37 @@ class RecallDelivery:
             self._save_rotation()
         return True
 
-    def confirm_delivery(self, request_id='', session_key='', regenerated=False, activation=True):
+    def confirm_delivery(self, request_id=''):
         """P6-S5: mark the matching finish_recall() payload as actually delivered to the user.
 
         Verifies request_id ownership per concurrent request, persists rotation state
-        only after confirmed delivery, and notifies delivery listeners.
+        only after confirmed delivery.
         """
         req_id = str(request_id or '').strip()
         with self.mutex:
-            pending_map = getattr(self, '_pending_deliveries', None)
-            if not isinstance(pending_map, dict):
-                pending_map = {}
-                self._pending_deliveries = pending_map
-            pending = None
-            if req_id:
-                pending = pending_map.pop(req_id, None)
-                if pending is None and '' in pending_map:
-                    pending = pending_map.pop('')
-                if pending is None:
-                    if pending_map:
-                        debug = getattr(self, 'last_recall_debug', None)
-                        if isinstance(debug, dict):
-                            lifecycle = debug.get('lifecycle')
-                            if isinstance(lifecycle, dict):
-                                lifecycle['delivery_mismatch'] = {
-                                    'expected': list(pending_map.keys())[-1], 'got': req_id}
-                    return None
-            else:
-                if '' in pending_map:
-                    pending = pending_map.pop('')
-                elif pending_map:
-                    pending = pending_map.pop(list(pending_map.keys())[-1])
-                else:
-                    pending = getattr(self, '_pending_delivery', None)
-                    if not isinstance(pending, dict):
-                        return None
-            if self._pending_delivery is pending:
-                self._pending_delivery = None
-            bound_req = str(pending.get('request_id') or '').strip()
-            if str(getattr(self, '_pending_recall_request_id', '') or '').strip() == (req_id or bound_req):
+            pending_map = self._pending_deliveries
+            key = req_id if req_id and req_id in pending_map else ''
+            if not req_id and pending_map and '' not in pending_map:
+                key = next(reversed(pending_map))
+            pending = pending_map.pop(key, None)
+            if pending is None:
+                lifecycle = getattr(self, 'last_recall_debug', {}).get('lifecycle')
+                if req_id and pending_map and isinstance(lifecycle, dict):
+                    lifecycle['delivery_mismatch'] = {'expected': next(reversed(pending_map)), 'got': req_id}
+                return
+            if self._pending_recall_request_id in (req_id, key):
                 self._pending_recall_request_id = ''
-            pending['persisted'] = True
             # Keep last-turn rollback marks for explicit post-delivery regenerate/undo compatibility.
             self.last_recall_marks = pending.get('recall_marks')
             self._last_newly_surfaced = list(pending.get('newly_surfaced') or [])
-            event = {
-                'request_id': req_id or bound_req,
-                'turn': pending.get('turn', self.rotation.turn),
-                'time': self.budget.clock() if getattr(self, 'budget', None) else '',
-                'injected_ids': list(pending.get('injected_ids') or []),
-                'opening_ids': list(pending.get('opening_ids') or []),
-                'relevant_ids': list(pending.get('relevant_ids') or []),
-                'association_ids': list(pending.get('association_ids') or []),
-                'carried_ids': list(pending.get('carried_ids') or []),
-                'delivered': True,
-                'session_key': str(session_key or ''),
-                'regenerated': bool(regenerated),
-            }
-            self.last_delivered_recall = event
             debug = getattr(self, 'last_recall_debug', None)
             if isinstance(debug, dict):
                 lifecycle = debug.get('lifecycle')
                 if isinstance(lifecycle, dict):
                     lifecycle['delivered'] = True
                     lifecycle['rolled_back'] = False
-            listeners = list(getattr(self, 'delivery_listeners', None) or [])
         # Persist rotation only after confirmed delivery.
         self._save_rotation()
-        for listener in listeners:
-            try:
-                listener(dict(event))
-            except Exception:
-                pass
-        return event
 
     def _save_rotation(self):
         try:

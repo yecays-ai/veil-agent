@@ -757,11 +757,7 @@ class EventMemory(EventStory):
             # P6-S2 review: a stage whose bundle failed had its evidence and quotes rolled back with
             # that transaction. Recovering it must go through the same bundle path and commit the
             # stage together with its evidence; marking it committed alone would lose the chain.
-            try:
-                collected = self._capture_evidence(clean, persist=False)
-            except Exception:
-                collected = []
-            explicit_quotes = self._explicit_user_quotes(clean)
+            collected, explicit_quotes, _ = self._story_evidence_for_stage(clean)
             stamp = _when(clean.get('saved_at')) or _when(clean.get('at')) or datetime.now().astimezone()
             ledger_rows, quote_rows = self._stage_evidence_ledger(
                 clean, event_id, collected, explicit_quotes, stamp)
@@ -1213,7 +1209,7 @@ class EventMemory(EventStory):
         if not has_pending_recovery(self.pending_stages(), self.events(), lambda: self._read_ledger('event-revision'), check_duplicates=check_dupes):
             return 0
         now = datetime.now().astimezone()
-        state = self._dream_state(strict=True)
+        state = self._dream_state()
         if state is _DREAM_UNREADABLE:
             return 0  # A failed read cannot prove there is no lease; skip this tick.
         lease = _when(state.get('lease_until'))
@@ -1240,21 +1236,15 @@ class EventMemory(EventStory):
                                         'fixed': fixed, 'error': error})
         return fixed
 
-    def _dream_state(self, strict=False):
+    def _dream_state(self):
         from veil.brain.storage.brain_read import BrainRead
 
         try:
             with BrainRead(self._db_path) as reader:
-                row = reader.connection.execute(
-                    "SELECT payload_json FROM event_state WHERE key='event-dream'").fetchone()
-                state = json.loads(row[0]) if row else {}
-            return state if isinstance(state, dict) else (_DREAM_UNREADABLE if strict else {})
+                state = brain_events.read_state(reader.connection, 'event-dream')
+            return state if isinstance(state, dict) else _DREAM_UNREADABLE
         except (OSError, ValueError, sqlite3.Error):
-            return _DREAM_UNREADABLE if strict else {}
-
-    def dream_state(self):
-        state = self._dream_state()
-        return {} if state is _DREAM_UNREADABLE else state
+            return _DREAM_UNREADABLE
 
     @_serialized
     def auto_correct(self):
@@ -1334,7 +1324,7 @@ class EventMemory(EventStory):
         ids = source.get('message_ids') if isinstance(source, dict) else None
         return not ids or kind != 'chat' or (row.get('message_id') or row.get('id')) in ids
 
-    def _capture_evidence(self, stage, *, persist=True):
+    def _capture_evidence(self, stage):
         now = _when(stage.get('at')) or _when(stage.get('saved_at')) or datetime.now().astimezone()
         by_kind = {'chat': [], 'tool': [], 'autonomy': []}
         for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
@@ -1371,21 +1361,4 @@ class EventMemory(EventStory):
             if key not in seen_keys:
                 seen_keys.add(key)
                 picked.append(item)
-        # Also record explicit chat message_ids from stage.source (e.g., day_end running hours after chat).
-        src = stage.get('source') if isinstance(stage.get('source'), dict) else {}
-        for mid in (src.get('message_ids') or []):
-            if len(picked) >= limit:
-                break
-            if not isinstance(mid, str) or not mid:
-                continue
-            if any(item.get('kind') == 'chat' and item.get('message_id') == mid for item in picked):
-                continue
-            picked.append({'kind': 'chat', 'at': stage.get('at') or now.isoformat(),
-                           'saved_at': datetime.now().astimezone().isoformat(),
-                           'message_id': mid, 'text': ''})
-        picked.sort(key=lambda x: x['at'])
-        if persist:
-            for item in picked:
-                row = {**item, 'stage_id': stage['stage_id'], 'event_id': stage['event_id']}
-                self.append_ledger('stage-evidence', row)
-        return picked
+        return sorted(picked, key=lambda x: x['at'])

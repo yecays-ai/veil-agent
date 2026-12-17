@@ -134,6 +134,8 @@ class Memory(RecallDelivery):
         self._reconcile_pending_writes()
         self.messages = queue.Queue()
         self._turn_notice_local = threading.local()
+        self._pending_deliveries = {}
+        self._pending_recall_request_id = ''
         self.last_context_refs = []
         # Ticket 183: IDs Peter was shown (automatic recall or his own search), newest last.
         self.surfaced_ids = {}
@@ -149,12 +151,9 @@ class Memory(RecallDelivery):
         self.rotation = Cooldown(saved[-1] if saved else None)
         self.rng = random.Random()
         self.last_context_kinds = {}
-        self.last_recall_skipped = {'cooldown': 0, 'same_event': 0, 'stage_cap': 0, 'budget': 0}
         self.last_recall_marks = None
         # Ticket 419: the memories the previous turn actually injected (for an immediate follow-up)
         # and the budget report of the last finished recall.
-        self.last_injected_refs = []
-        self._previous_injected_refs = []
         self.last_memory_budget = None
         self._pending_recall = None
         self.bucket_details_cache = {}
@@ -361,10 +360,7 @@ class Memory(RecallDelivery):
             return reader.tombstoned(memory_id) or bool(row and (row.get('is_deleted') or row.get('is_tombstone')))
         return self._brain_read(_read, default=False)
 
-    def _read_event_rows(self):
-        return self._brain_read(lambda reader: reader.recall_events(), default=[])
-
-    def _event_ledger(self, rows=None):
+    def _event_ledger(self, rows):
         """Ticket 407/424: ownership read from the event ledger, rebuilt whenever the file changes.
 
         `unique` maps a memory to the single event that owns it, and an event's own `memory_id` always
@@ -375,7 +371,6 @@ class Memory(RecallDelivery):
         The ledger is a long-lived data boundary: `source_memory_ids` is accepted only as a list of
         non-empty strings, other shapes are ignored row-locally so one bad row cannot disable recall.
         A failed read is never cached as an empty ledger — it fails closed for this turn and is retried."""
-        rows = self._read_event_rows() if rows is None else rows
         claims, own, latest = {}, {}, {}
         for row in rows:
             if not isinstance(row, dict):
@@ -552,8 +547,7 @@ class Memory(RecallDelivery):
         """Ticket 391: memories removed only because this request was too long.
 
         Ticket 419: also marks that the final assembled request had to cut an already-budgeted
-        memory (``final_trim``), removes it from the injected refs so the next turn cannot carry a
-        memory that was never sent, and keeps ``budget_dropped`` in step with ``dropped``."""
+        memory and updates the request labels and budget diagnostics."""
         gone = [key for key in keys if isinstance(key, str)]
         debug = getattr(self, 'last_recall_debug', None)
         if isinstance(debug, dict):
@@ -564,16 +558,6 @@ class Memory(RecallDelivery):
         self.last_context_refs = [key for key in self.last_context_refs if key not in dropped]
         self.last_context_kinds = {key: value for key, value in self.last_context_kinds.items()
                                    if key not in dropped}
-        self.last_injected_refs = [key for key in self.last_injected_refs if key not in dropped]
-        # P6-S6-1: the final assembled request no longer contains these blocks, so the confirmed
-        # delivery payload must not count them as delivered either. Only this turn's pending entry
-        # is edited; a future turn builds a new one.
-        with self.mutex:
-            pending = getattr(self, '_pending_delivery', None)
-            if isinstance(pending, dict):
-                for key in ('injected_ids', 'opening_ids', 'association_ids', 'carried_ids'):
-                    pending[key] = [mid for mid in (pending.get(key) or []) if mid not in dropped]
-
     def _association_switch_path(self):
         return f'{self.cfg.id}/recall-association.json'
 
@@ -637,16 +621,12 @@ class Memory(RecallDelivery):
         if not req_id:
             return
         with self.mutex:
+            old_key = self._pending_recall_request_id
             self._pending_recall_request_id = req_id
-            pending = getattr(self, '_pending_delivery', None)
-            if isinstance(pending, dict):
-                old_key = str(pending.get('request_id') or '').strip()
-                pending['request_id'] = req_id
-                pending_map = getattr(self, '_pending_deliveries', None)
-                if isinstance(pending_map, dict):
-                    if old_key != req_id and pending_map.get(old_key) is pending:
-                        pending_map.pop(old_key, None)
-                    pending_map[req_id] = pending
+            if old_key != req_id:
+                pending = self._pending_deliveries.pop(old_key, None)
+                if pending is not None:
+                    self._pending_deliveries[req_id] = pending
 
     def save_recall_debug(self, request_id):
         """Append one read-only diagnostics row for this turn; IDs and reasons only, never text."""
@@ -794,9 +774,6 @@ class Memory(RecallDelivery):
         except Exception:
             pass
 
-    def _recall_meta(self, keys):
-        return self._brain_read(lambda reader: self._recall_metadata(reader.memories(keys)), default={})
-
     @staticmethod
     def _recall_metadata(rows):
         metas = {}
@@ -939,11 +916,9 @@ class Memory(RecallDelivery):
         self.last_context_refs = []
         self.last_context_sources = {}
         self.last_context_kinds = {}
-        self.last_recall_skipped = {'cooldown': 0, 'same_event': 0, 'stage_cap': 0, 'budget': 0}
         self.last_recall_marks = None
         self.last_memory_budget = None
         self._pending_recall = None
-        self._pending_delivery = None
         self._pending_recall_request_id = ''
         # Ticket 391: one read-only record of where each candidate went. IDs and reasons only, never text.
         self.last_recall_debug = {'query_chars': len(query or ''), 'query_hash': hashlib.sha256(
@@ -1087,7 +1062,6 @@ class Memory(RecallDelivery):
         for key, body in candidates:
             reason = duplicate(key, kept)
             if reason:
-                self.last_recall_skipped[reason] += 1
                 self.last_recall_debug['dropped'].append({'id': key, 'reason': reason})
                 continue
             kept.append((key, body))
@@ -1267,9 +1241,8 @@ class Memory(RecallDelivery):
                                 [item['text'] for item in opening_items])
         pending['selected'] = opening_items + recall_items
         memory_used = recall_budget.tokens_for_messages(messages, calibration)
-        self._previous_injected_refs = list(self.last_injected_refs)
-        (self.last_context_sources, self.last_context_refs, self.last_context_kinds, self.last_injected_refs
-         ) = recall_budget.label_context(messages, opening_items, recall_items, include_opening, emit_empty)
+        self.last_context_sources, self.last_context_refs, self.last_context_kinds = recall_budget.label_context(
+            messages, opening_items, recall_items, include_opening, emit_empty)
         existing_surfaced = set(getattr(self, 'surfaced_ids', []) or [])
         newly_surfaced = [k for k in self.last_context_refs
                           if isinstance(k, str) and k and k not in existing_surfaced]
@@ -1282,30 +1255,10 @@ class Memory(RecallDelivery):
             self.rotation.mark(self.last_context_refs)
             self._last_newly_surfaced = list(newly_surfaced)
             self._pending_recall_request_id = req_id
-            pending_entry = {
-                'request_id': req_id,
-                'turn': self.rotation.turn,
-                'injected_ids': [item['id'] for item in recall_items],
-                'opening_ids': [item['id'] for item in opening_items],
-                'relevant_ids': [item['id'] for item in recall_items
-                                 if item.get('kind') in ('search', 'context', 'relevant', 'rotation')],
-                'association_ids': [],
-                'carried_ids': [item['id'] for item in recall_items if item.get('source') == 'followup'],
-                'recall_marks': recall_marks,
-                'newly_surfaced': list(newly_surfaced),
-                'previous_injected_refs': list(self._previous_injected_refs),
-                'persisted': False,
-            }
-            self._pending_delivery = pending_entry
-            pending_map = getattr(self, '_pending_deliveries', None)
-            if not isinstance(pending_map, dict):
-                pending_map = {}
-                self._pending_deliveries = pending_map
-            pending_map[req_id] = pending_entry
+            pending_map = self._pending_deliveries
+            pending_map[req_id] = {'recall_marks': recall_marks, 'newly_surfaced': newly_surfaced}
             while len(pending_map) > 32:
                 pending_map.pop(next(iter(pending_map)))
-        if dropped:
-            self.last_recall_skipped['budget'] = len(dropped)
         debug['injected'] = [item['id'] for item in recall_items]
         debug['opening'] = [item['id'] for item in opening_items]
         debug['dropped'] = list(debug.get('dropped') or []) + dropped

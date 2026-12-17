@@ -975,8 +975,16 @@ class BrowseByDateTests(unittest.TestCase):
 
 
 class RecoveryRegressionTests(Fixture):
+    def test_draft_coverage_only_reads_the_target_event(self):
+        events = self.feature.events = Mock()
+        events.stages.return_value = [{'source': {'message_ids': ['u1']}}]
+        self.assertEqual(self.feature._message_coverage(['u1'], None), 0.0)
+        events.stages.assert_not_called()
+        self.assertEqual(self.feature._message_coverage(['u1', 'u2'], 'target'), 0.5)
+        events.stages.assert_called_once_with('target')
+
     def test_a_normal_entry_draft_is_recovered_instead_of_failing_the_length_review(self):
-        # ENTRY_CHARS = 0 means "no fixed cap"; comparing every draft against 0 rejected all of them.
+        # A normal historical draft has no arbitrary character cap.
         item = {'kind': 'entry', 'title': 'The brass lamp', 'entry_index': 0,
                 'draft': 'She polished the brass lamp until the table shook.',
                 'source_key': 'k1', 'message_ids': ['u1'], 'covers': ['10:00', '10:02']}

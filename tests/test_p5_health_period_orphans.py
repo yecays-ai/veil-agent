@@ -74,6 +74,20 @@ class HealthPeriodOrphanTests(unittest.TestCase):
     def check(self, report, cid):
         return next(row for row in report['checks'] if row['id'] == cid)
 
+    def test_tombstone_count_handles_empty_populated_and_missing_table(self):
+        self.assertEqual(self.run_scan()['stats']['tombstones'], 0)
+        db = sqlite3.connect(self.db)
+        try:
+            db.executemany('INSERT INTO tombstones VALUES(?, ?)',
+                           [(f'gone-{i}', '2026-11-20') for i in range(300)])
+            db.commit()
+            self.assertEqual(self.run_scan()['stats']['tombstones'], 300)
+            db.execute('DROP TABLE tombstones')
+            db.commit()
+            self.assertEqual(self.run_scan()['stats']['tombstones'], 0)
+        finally:
+            db.close()
+
     def test_isolated_records_are_reported_separately_from_dangling_refs(self):
         self.add_memory('m_iso', '2026-11-20T10:00:00+08:00', '一条没有事件、来源与引述的记忆。')
         self.add_memory('m_link', '2026-11-20T11:00:00+08:00', '一条带事件的记忆。')

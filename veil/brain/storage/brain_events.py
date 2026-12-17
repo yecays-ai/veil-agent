@@ -136,16 +136,8 @@ def write_state(connection, key, value, *, commit=True):
 
 
 def read_state(connection, key):
-    try:
-        row = connection.execute('SELECT payload_json FROM event_state WHERE key=?', (str(key),)).fetchone()
-    except sqlite3.Error:
-        return None
-    if row is None:
-        return None
-    try:
-        return json.loads(row[0])
-    except ValueError:
-        return None
+    row = connection.execute('SELECT payload_json FROM event_state WHERE key=?', (str(key),)).fetchone()
+    return json.loads(row[0]) if row is not None else {}
 
 
 def upsert_event(connection, row, *, commit=True, ensure=True):

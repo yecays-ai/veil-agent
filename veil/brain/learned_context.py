@@ -946,42 +946,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 'items': [dict(i) for i in items if isinstance(i, dict)],
             }
 
-    # ---------- migration ----------
-
-    def migrate_storage(self, dry_run=True):
-        """Idempotent, lossless migration to 4-section independent budgets.
-
-        Never deletes, truncates, or rewrites original text, IDs, sources, or history.
-        """
-        with self.lock:
-            data = self._empty(self._legacy_text()) if dry_run and not self.path.exists() else self._load()
-            budgets = self.section_budget_status(data)
-            rel_block = data.get('relationship') or {}
-            needs_upgrade = 'vetoed' not in rel_block
-            plan = {
-                'dry_run': bool(dry_run),
-                'path': str(self.path),
-                'needs_upgrade': needs_upgrade,
-                'budgets': budgets,
-                'backup_path': '',
-                'applied': False,
-            }
-            if dry_run or not needs_upgrade:
-                return plan
-            backup_path = self.path.with_name(
-                f'{self.path.stem}.pre-s3-migrate-{uuid.uuid4().hex[:8]}.bak.json'
-            )
-            try:
-                atomic_write_bytes(backup_path, self.path.read_bytes())
-            except OSError as exc:
-                raise UserError(f'创建迁移备份失败：{exc}') from exc
-            before = copy.deepcopy(data)
-            rel_block.setdefault('vetoed', [])
-            self._commit_with_version('migrate_s3_budgets', before, data)
-            plan['backup_path'] = str(backup_path)
-            plan['applied'] = True
-            return plan
-
     def _validate_items(self, items):
         seen = set()
         for index, item in enumerate(items):

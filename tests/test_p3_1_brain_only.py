@@ -88,12 +88,14 @@ class BrainOnlyTests(unittest.TestCase):
         memory_id = self.memory.call('hold', {'content': 'core promise', 'title': 'Core',
                                               'pinned': True,
                                               'why_remembered': 'core'}).split('→')[1]
-        meta = self.memory._recall_meta([memory_id])[memory_id]
+        meta = self.memory._recall_snapshot(
+            [(memory_id, '')], [], {'directory': False, 'dedup': False})[1][memory_id]
         self.assertEqual(meta['pinned'], 'true')
         self.assertEqual(meta['importance'], 10)
         self.memory.call('trace', {'bucket_id': memory_id, 'pinned': False, 'importance': 3,
                                    'edit_reason': 'not core anymore'})
-        meta = self.memory._recall_meta([memory_id])[memory_id]
+        meta = self.memory._recall_snapshot(
+            [(memory_id, '')], [], {'directory': False, 'dedup': False})[1][memory_id]
         self.assertEqual(meta['pinned'], '')
         self.assertEqual(meta['importance'], 3)
         raw = self.memory.raw_content_for(memory_id)
@@ -229,14 +231,14 @@ class BrainOnlyTests(unittest.TestCase):
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'Old', 'story': 'old story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
-        self.assertEqual(self.memory._event_stories(self.memory._read_event_rows())['e-test']['story'], 'old story')
-        self.assertIn('m-source', self.memory._event_ledger()['owners'])
+        self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'old story')
+        self.assertIn('m-source', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
         events._save_event_row('events', {
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})
-        self.assertEqual(self.memory._event_stories(self.memory._read_event_rows())['e-test']['story'], 'new story')
-        self.assertIn('m-source-2', self.memory._event_ledger()['owners'])
+        self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'new story')
+        self.assertIn('m-source-2', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
 
     def test_autonomous_delete_request_does_not_depend_on_tags(self):
         memory_id = self.memory.call('hold', {'content': 'delete me', 'title': 'Delete'}).split('→')[1]
