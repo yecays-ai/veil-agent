@@ -145,8 +145,20 @@ class P4P5BrainRoutesTest(TestCase):
             self.assertNotEqual('m1', listed['items'][0]['memory_id'])
             self.assertEqual(1, revision.call_count)
 
-        status, exact = request('id=m1&q=decoy&offset=30')
+        queries = []
+        open_ro = brain_p4_api._ro_connect
+
+        def traced(path):
+            conn = open_ro(path)
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
+            status, exact = request('id=m1&q=decoy&offset=30')
         self.assertEqual(200, status)
+        body_queries = [sql for sql in queries if 'SELECT m.id' in sql and 'm.body,' in sql]
+        self.assertEqual(1, len(body_queries))
+        self.assertIn("AND m.id='m1'", body_queries[0])
         self.assertEqual('m1', exact['items'][0]['memory_id'])
         self.assertTrue(exact['items'][0]['archived'])
         self.assertEqual('experience', exact['items'][0]['source_channel'])

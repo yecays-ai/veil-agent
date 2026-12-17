@@ -132,33 +132,38 @@ def library(hub, query_params):
     try:
         conn.execute('BEGIN DEFERRED')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        live = ' FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.is_tombstone=0 AND m.is_deleted=0'
+        target = (exact_id,) if exact_id else ()
         rows = conn.execute(
             'SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, '
             'm.importance, m.pinned, m.why_remembered, m.body, m.body_sha256, '
             'm.vector_state, m.is_tombstone, m.is_deleted, '
-            's.locked, s.links_json, s.sources_json, s.merged_into, s.lan_edited, s.peter_after_lan '
-            'FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id '
-            'WHERE m.is_tombstone=0 AND m.is_deleted=0'
+            's.locked, s.links_json, s.sources_json, s.merged_into, s.lan_edited, s.peter_after_lan'
+            + live + (' AND m.id=?' if exact_id else ''), target
         ).fetchall()
+        # Cross-page links need titles, not the bodies, sources or versions of other cards.
+        link_rows = conn.execute('SELECT m.id, m.title, m.name, s.links_json' + live).fetchall() if exact_id else rows
 
         ver_meta = {}
         if 'versions' in tables:
             for vr in conn.execute(
-                'SELECT memory_id, COUNT(*) AS cnt, MAX(time) AS last_ver_time FROM versions GROUP BY memory_id'
+                'SELECT memory_id, COUNT(*) AS cnt, MAX(time) AS last_ver_time FROM versions'
+                + (' WHERE memory_id=?' if exact_id else '') + ' GROUP BY memory_id', target
             ):
                 ver_meta[vr['memory_id']] = (vr['cnt'], vr['last_ver_time'])
 
         pending_del = set()
         if 'delete_requests' in tables:
-            for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"):
+            for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"
+                                   + (' AND memory_id=?' if exact_id else ''), target):
                 pending_del.add(dr['memory_id'])
 
-        event_by_mem, stage_reasons = library_events(conn, tables) if 'events' in tables else ({}, {})
+        event_by_mem, stage_reasons = library_events(conn, tables, exact_id) if 'events' in tables else ({}, {})
 
-        titles = {r['id']: (r['title'] or r['name'] or r['id']) for r in rows}
+        titles = {r['id']: (r['title'] or r['name'] or r['id']) for r in link_rows}
         continued_by = {}
         parsed_links = {}
-        for r in rows:
+        for r in link_rows:
             mid = r['id']
             links = _json_load(r['links_json'], [])
             if not isinstance(links, list):
@@ -171,8 +176,6 @@ def library(hub, query_params):
         for r in rows:
             mid = r['id']
             title = r['title'] or r['name'] or mid
-            if exact_id and mid != exact_id:
-                continue
             archived = r['bucket'] == 'archive'
             locked = bool(r['locked'])
             vstate = r['vector_state'] or 'ready'
@@ -278,7 +281,7 @@ def library(hub, query_params):
         page = items if exact_id else items[offset:offset + limit]
         return {
             'items': [project(match) for match in page],
-            'total': len(rows),
+            'total': len(link_rows),
             'filtered': len(items),
             'offset': 0 if exact_id else offset,
             'limit': 1 if exact_id else limit,

@@ -31,21 +31,27 @@ def record_wall_time(value):
     return None
 
 
-def library_events(connection, tables):
+def library_events(connection, tables, memory_id=None):
     """Read the active event and its first genuine committed reason for each card."""
     index = {}
-    for event_id, title, memory_id in connection.execute(
+    where = ' AND memory_id=?' if memory_id else ''
+    for event_id, title, linked_mid in connection.execute(
             "SELECT event_id, title, memory_id FROM events WHERE memory_id IS NOT NULL "
-            "AND (status IS NULL OR status != 'merged') ORDER BY last_at DESC, event_id"):
-        index.setdefault(memory_id, {'event_id': event_id, 'title': title or event_id})
+            "AND (status IS NULL OR status != 'merged')" + where + " ORDER BY last_at DESC, event_id",
+            (memory_id,) if memory_id else ()):
+        index.setdefault(linked_mid, {'event_id': event_id, 'title': title or event_id})
     reasons = {}
     if ('event_stages' not in tables or not {'state', 'ord', 'payload_json'} <= {
             row[1] for row in connection.execute('PRAGMA table_info(event_stages)')}):
         return index, reasons
     selected = {row['event_id'] for row in index.values()}
+    if not selected:
+        return index, reasons
     labels = {'经历整理', '经历整理：按后来的变化重写'}
+    event_filter = ' AND event_id=?' if memory_id else ''
     for event_id, payload in connection.execute(
-            "SELECT event_id, payload_json FROM event_stages WHERE state='committed' ORDER BY ord, stage_id"):
+            "SELECT event_id, payload_json FROM event_stages WHERE state='committed'"
+            + event_filter + " ORDER BY ord, stage_id", tuple(selected) if memory_id else ()):
         if event_id not in selected or event_id in reasons:
             continue
         try:
