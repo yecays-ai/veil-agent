@@ -37,7 +37,6 @@ from veil.windows.windows_discovery import (
     is_blocked_window_exe,
     is_file_dialog_control,
     is_unsafe_text_input,
-    sensitive_control_label,
 )
 from veil.windows.windows_observer import (
     MAX_RESULT_BYTES,
@@ -47,7 +46,6 @@ from veil.windows.windows_observer import (
     ObservationPaused,
     ProtectedWindow,
     WindowsToolResult,
-    _text,
 )
 
 

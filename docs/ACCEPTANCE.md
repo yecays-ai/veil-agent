@@ -8,7 +8,7 @@
 
 - #638 开工前：84,310 行 / 4,570,942 字节
 - #647 已部署主线：83,130 行 / 4,419,433 字节
-- 双审计修订：83,133 行 / 4,417,652 字节
+- 双审计修订：83,131 行 / 4,417,610 字节
 
 |文件|#647 主线（行/字节）|双审计修订（行/字节）|
 |---|---:|---:|
@@ -16,7 +16,7 @@
 |veil/server/web_agent.py|1,154 / 56,518|1,155 / 56,552|
 |desktop/chat.js|1,502 / 81,290|1,502 / 81,290|
 |veil/brain/cognitive_consolidation.py|1,704 / 81,246|1,704 / 81,211|
-|veil/windows/windows_interaction.py|1,856 / 105,535|1,259 / 74,020|
+|veil/windows/windows_interaction.py|1,856 / 105,535|1,257 / 73,978|
 |veil/system/diagnostics.py|1,832 / 94,705|1,677 / 86,761|
 |veil/brain/memory_agent.py|1,456 / 77,510|1,456 / 77,502|
 |veil/brain/experience_memory.py|1,532 / 85,168|1,532 / 85,168|
