@@ -1267,6 +1267,26 @@ max_result_bytes = 200
             chat.send('write it')
         tools.invoke.assert_not_called()
 
+    def test_context_overflow_keeps_a_ready_bubble_without_starting_adjacent_work(self):
+        first = self.message([
+            self.tool_call('write_file', '{"path":"new.txt","content":"hello"}', 'write'),
+            self.tool_call('send_message', '{"text":"I am here."}', 'say'),
+        ], reasoning='x' * 14000)
+        model = Mock(return_value=(first, 100, 20, 0))
+        tools = Mock()
+        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
+        tools.capability_event = None
+        outputs = []
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=outputs.append)
+        self.assertEqual(chat.send('write it'), 'I am here.')
+        tools.invoke.assert_not_called()
+        self.assertEqual(model.call_count, 1)
+        rows = self.store.read('test/tools.jsonl')
+        self.assertEqual([row['state'] for row in rows if row.get('tool')=='write_file'], ['被拒绝'])
+        self.assertEqual([row['state'] for row in rows if row.get('tool')=='send_message'], ['进行中', '成功'])
+        saved = self.store.read('test/chat.jsonl')
+        self.assertEqual([row['content'] for row in saved if row.get('role')=='assistant'], ['I am here.'])
+
     def test_measured_prompt_baseline_keeps_room_for_next_tool_record(self):
         first = self.message([self.tool_call('write_file',
             '{"path":"lab/new.md","content":"hello"}', 'write')], reasoning='x' * 8000)

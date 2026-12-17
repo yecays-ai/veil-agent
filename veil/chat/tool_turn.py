@@ -725,117 +725,15 @@ class ToolTurn:
             raise
 
     def _handle_tool_context_overflow(self, step, message):
-        from veil.tools.tools_agent import display_call
         chat = self.chat
         refusal = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'
         chat.tool_stop_reason = refusal
         if not self.autonomy:
             chat.investigation.interrupt('context_limit', self.request_id, self.checkpoint_resuming)
             self.checkpoint_interrupted = True
-        for call in message.tool_calls:
-            canonical_name = chat._resolve_tool_name(call.function.name, self.offered)
-            if canonical_name == 'send_message':
-                continue
-            args = {}
-            try:
-                args = json.loads(call.function.arguments or '{}')
-                summary = chat.tools.preview_summary(call.function.name, args)
-            except (ValueError, TypeError, AttributeError):
-                summary = None
-            summary = summary if isinstance(summary, str) else call.function.name
-            detail = '本轮工具结果仍超过输入长度上限；此工具未执行。'
-            chat._trace(display_call(chat.cfg, call.function.name, summary, '被拒绝', detail), 'tool')
-            self.summaries.append({'tool': call.function.name, 'path': summary, 'state': '被拒绝'})
-            self.log_tool(call.function.name, summary, '被拒绝',
-                     call_id=f'{self.request_id}:{step}:{getattr(call, "id", None) or "context"}',
-                     detail=detail)
-            if not self.autonomy:
-                checkpoint_name = canonical_name or call.function.name
-                mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
-                            else call.function.name if call.function.name.startswith('mcp__') else None)
-                mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-                chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name,
-                                          args if isinstance(args, dict) else {}, '被拒绝', summary, detail,
-                                          self.checkpoint_resuming, mcp_side_effect, checkpoint_name)
-        sent_in_this_step = False
-        for call_index, call in enumerate(message.tool_calls):
-            if chat._resolve_tool_name(call.function.name, self.offered) != 'send_message':
-                continue
-            sent_before = len(chat.sent_messages)
-            call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or call_index}'
-            if self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
-                chat.autonomy_step_limited = True
-                detail = (f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step '
-                          'limit for this run; this message was not sent.')
-                chat._trace(display_call(chat.cfg, call.function.name, call.function.name,
-                                         '被拒绝', detail), 'tool')
-                self.summaries.append({'tool': call.function.name,
-                                  'path': call.function.name, 'state': '被拒绝'})
-                self.log_tool(call.function.name, call.function.name, '被拒绝',
-                         call_id=call_id, detail=detail)
-                break
-            if self.autonomy:
-                self.autonomy_tool_steps += 1
-            try:
-                args = json.loads(call.function.arguments or '{}')
-                summary = call.function.name
-            except (ValueError, TypeError):
-                args, summary = {}, call.function.name
-            checkpoint_name = chat._resolve_tool_name(call.function.name, self.offered) or call.function.name
-            mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
-                        else call.function.name if call.function.name.startswith('mcp__') else None)
-            mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-            side_effect = bool(mcp_side_effect if mcp_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
-            replay_side_effect = replay_has_side_effect(checkpoint_name, mcp_side_effect)
-            if self.autonomy and side_effect and chat.tools and isinstance(args, dict) and not mcp_name:
-                summary = chat.tools.preview_summary(checkpoint_name, args)
-            target = chat.long_tasks.checkpoint_target(checkpoint_name, args, summary)
-            replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
-                                             replay_side_effect, target)
-            if replay_block:
-                execution = _ToolExecution(replay_block, '被拒绝', summary)
-            else:
-                self.log_tool(call.function.name, summary, '进行中', call_id=call_id,
-                              arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect,
-                              task_id=self.replay_task_id,
-                              target_hash=stable_hash(chat.long_tasks._normalized_target(target)) if self.autonomy and target != checkpoint_name else None)
-                if not self.autonomy:
-                    chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
-                                              '结果未知', summary,
-                                              'Tool execution started; its outcome was not recorded.',
-                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
-                try:
-                    execution = chat._execute_tool_call(
-                        call, self.request_id,
-                        f'{step}:{getattr(call, "id", None) or call_index}', self.autonomy, self.offered)
-                except BaseException as exc:
-                    if not self.autonomy:
-                        chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
-                                                  '结果未知', summary,
-                                                  chat._internal_note(call.function.name, exc, args),
-                                                  self.checkpoint_resuming,
-                                                  replay_side_effect, checkpoint_name)
-                    raise
-                if not self.autonomy:
-                    chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
-                                              execution.state, execution.summary, execution.result,
-                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
-            if execution.state == '成功' and chat.sent_messages:
-                self.mixed_sent_messages.extend(chat.sent_messages[sent_before:])
-                sent_in_this_step = True
-            chat._record_tool_result(
-                call, execution, execution.state, execution.result, self.summaries,
-                lambda name, path, state, **metadata:
-                self.log_tool(name, path, state, call_id=call_id, detail=execution.result,
-                         arguments_hash=tool_arguments_hash(call.function.arguments), side_effect=side_effect, **metadata))
-        if sent_in_this_step or self.mixed_sent_messages:
-            chat.budget.release_not_sent(self.next_reservation)
-            chat.reply_displayed = True
-            self.final = self.mixed_sent_messages[-1]
-            return False
-        raise RequestFailed(refusal)
+        return self._execute_tool_calls(step, message, None, overflow=refusal)
 
-    def _execute_tool_calls(self, step, message, next_offered):
+    def _execute_tool_calls(self, step, message, next_offered, *, overflow=None):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         chat = self.chat
         batch_new_info = False
@@ -850,15 +748,16 @@ class ToolTurn:
                                     for call in message.tool_calls))
         for call_index, call in enumerate(message.tool_calls):
             sent_before = len(chat.sent_messages)
-            if self.autonomy and self.autonomy_tool_steps >= self.autonomy_tool_limit:
+            canonical_name = chat._resolve_tool_name(call.function.name, self.offered)
+            refused = bool(overflow and canonical_name != 'send_message')
+            if self.autonomy and not refused and self.autonomy_tool_steps >= self.autonomy_tool_limit:
                 chat.autonomy_step_limited = True
                 self.final = f'Autonomous activity reached the {self.autonomy_tool_limit}-tool-step limit for this run.'
                 chat.budget.release_not_sent(self.next_reservation)
                 break
-            if self.autonomy:
+            if self.autonomy and not refused:
                 self.autonomy_tool_steps += 1
             call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or call_index}'
-            canonical_name = chat._resolve_tool_name(call.function.name, self.offered)
             if canonical_name != 'send_message':
                 step_all_send_message = False
             if canonical_name not in ('send_message', 'screen_pop'):
@@ -892,8 +791,8 @@ class ToolTurn:
             # Sticker saves match by exact arguments, not a shared tool summary.
             target = chat.long_tasks.checkpoint_target(
                 checkpoint_name, args, checkpoint_name if checkpoint_name == 'stickers' else summary)
-            replay_block = self.replay_guard(call.function.name, args, checkpoint_name,
-                                             replay_side_effect, target)
+            replay_block = overflow if refused else self.replay_guard(
+                call.function.name, args, checkpoint_name, replay_side_effect, target)
             if replay_block:
                 execution = _ToolExecution(replay_block, '被拒绝', summary)
             else:
@@ -921,7 +820,7 @@ class ToolTurn:
                                                   '结果未知', summary, note,
                                                   self.checkpoint_resuming, replay_side_effect, checkpoint_name)
                     raise
-            if record_investigation and not replay_block:
+            if record_investigation and (not replay_block or refused):
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
                                           self.checkpoint_resuming, replay_side_effect, checkpoint_name)
@@ -975,12 +874,15 @@ class ToolTurn:
                     "\n\nThe reply text you wrote alongside the tool call was not sent to {user_name}. "
                     "In your final reply, answer {user_name}'s original question in full.", chat.cfg)
                 unsent_reply = False
-            display_detail, result_state = self.context.append_tool_result(
-                call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note)
-            self.sync_trim_note()
+            if overflow:
+                display_detail, result_state = execution.result, execution.state
+            else:
+                display_detail, result_state = self.context.append_tool_result(
+                    call, execution, canonical_name or call.function.name, next_offered, reply_note=reply_note)
+                self.sync_trim_note()
             if compact:
                 result_state = duplicate_state
-            elif not duplicate_result and not same_failure:
+            elif not overflow and not duplicate_result and not same_failure:
                 if result_state not in ('已截断', '结果过长'):
                     self.loop_result_history.setdefault(result_key, []).append(
                         {'hash': result_hash, 'step': step, 'message': self.loop_messages[-1]})
@@ -1027,6 +929,13 @@ class ToolTurn:
                 chat.budget.release_not_sent(self.next_reservation)
                 self.final = 'Autonomous activity yielded after this step to let chat or a control action proceed.'
                 break
+        if overflow:
+            chat.budget.release_not_sent(self.next_reservation)
+            if not self.mixed_sent_messages:
+                raise RequestFailed(overflow)
+            chat.reply_displayed = True
+            self.final = self.mixed_sent_messages[-1]
+            return False
         batch_rows = self.summaries[batch_summary_start:]
         if (self.autonomy and chat.glance_mode and step_all_glance_delivery and batch_rows
                 and all(item.get('state') == '成功' for item in batch_rows)
