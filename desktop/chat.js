@@ -1343,17 +1343,18 @@ async function send(text){
           ?'消息没存上，输入已保留'+result.message
           :'请求没成功，输入已保留');
       add('error',errMsg,null,null,null,null,requestId);
-    }else{
-      if(fromBox){
-        if(preview||box.value.trim()===draftText){
-          if(!preview){window.veilInteractions?.markDraftSent();box.value='';resizeBox();reportTyping(false);if(pendingQuote===quote)clearQuote()}
-        }
-        draftRequests.delete(payloadKey);
+      return;
+    }
+    if(fromBox){
+      if(!preview&&box.value.trim()===draftText){
+        window.veilInteractions?.markDraftSent();box.value='';resizeBox();reportTyping(false);
+        if(pendingQuote===quote)clearQuote();
       }
-      if(result.duplicate){
-        if(preview&&findMessageBubble(requestId))takePendingText(requestId)?.remove();
-        add('notice','已提交过，没有重复发送');
-      }
+      draftRequests.delete(payloadKey);
+    }
+    if(result.duplicate){
+      if(preview&&findMessageBubble(requestId))takePendingText(requestId)?.remove();
+      add('notice','已提交过，没有重复发送');
     }
   }catch(e){
     if(restore())return;
@@ -1366,9 +1367,7 @@ async function send(text){
       :'结果未确认，输入已保留';
     add('error',errMsg,null,null,null,null,e.requestId||requestId);
   }
-  finally{
-    sending=false;setBusy(busy)
-  }
+  finally{sending=false;setBusy(busy)}
 }
 $('new-chat').onclick=()=>{
   if(busy||sending||stopping||stopped||revealQueue.length)return;
