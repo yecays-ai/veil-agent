@@ -405,6 +405,10 @@ class ToolPolicyTests(unittest.TestCase):
 
 class ToolLoopTests(unittest.TestCase):
     def setUp(self):
+        # These tests isolate chat/tool dispatch; calendar workers have their own tests.
+        calendar = patch('veil.life.life_records.LifeRecords.auto_record_enabled', return_value=False)
+        calendar.start()
+        self.addCleanup(calendar.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -1357,7 +1361,7 @@ max_result_bytes = 200
         reply = chat.send('查八个来源')
 
         self.assertEqual(reply, 'I checked eight sources.')
-        self.assertEqual(chat.send_message_count, 1)
+        self.assertEqual(len(chat.sent_message_ids), 1)
         send_request = requests[8]
         read_results = [m['content'] for m in send_request
                         if m.get('role') == 'tool' and m.get('tool_call_id', '').startswith('read-')]
@@ -1525,7 +1529,7 @@ max_result_bytes = 200
         reply = chat.send('查完后告诉我')
 
         self.assertEqual(reply, 'The result is ready.')
-        self.assertEqual(chat.send_message_count, 1)
+        self.assertEqual(len(chat.sent_message_ids), 1)
         send = next(row for row in chat.investigation.read()['evidence']
                     if row['tool'] == 'send_message')
         self.assertEqual(send['state'], '成功')

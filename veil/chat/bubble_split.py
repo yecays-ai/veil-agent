@@ -43,23 +43,12 @@ def _line_bubbles(text):
     return bubbles
 
 
-def split_bubbles(text, limit=None):
-    """Return one bubble per line of text.
-
-    Ordinary replies pass no limit, so Peter's own line breaks are kept exactly. A tool call that
-    still has a send-count budget passes ``limit``, and the extra bubbles are joined into the last
-    one instead of being dropped.
-    """
+def split_bubbles(text):
+    """Keep Peter's own line breaks, for both ordinary replies and tool calls."""
     if not isinstance(text, str):
         return [text]
-    if limit is not None and limit < 2:
-        return [text]
     bubbles = _line_bubbles(text)
-    if len(bubbles) < 2:
-        return [text]
-    if limit is not None and len(bubbles) > limit:
-        return [*bubbles[:limit - 1], '\n\n'.join(bubbles[limit - 1:])]
-    return bubbles
+    return bubbles if len(bubbles) >= 2 else [text]
 
 
 _STICKER_MARKER_RE = re.compile(r'^\[(?:表情包：|贴纸 )[^\]]+\]$')

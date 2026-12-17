@@ -382,7 +382,6 @@ class Chat(MessageDelivery):
         self.persona_lock = threading.RLock()
         self.sent_messages = []
         self.sent_message_ids = []
-        self.send_message_count = 0
         self.reply_displayed = False
         self.force_reply = False
         self.reply_later_batch = None
@@ -1612,7 +1611,6 @@ class Chat(MessageDelivery):
         self.last_transient_image_rejected = False
         self.sent_messages = []
         self.sent_message_ids = []
-        self.send_message_count = 0
         self.reply_displayed = False
         self.turn_done = False
         self.message_turn_done = False

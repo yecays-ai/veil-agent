@@ -333,8 +333,6 @@ class MessageDelivery:
         complete = getattr(item, 'complete', None)
         if callable(complete):
             complete(True)
-        # Ticket 142: Lan wrote again, so Peter has a fresh 10 messages to answer her.
-        self.send_message_count = 0
 
     def _publish_send_reply(self, reply, request_id, tool_summaries, autonomy,
                             opening_turn, processing_batch, message_ids):
@@ -450,10 +448,6 @@ class MessageDelivery:
                                             or len(rest['file']) > 240))
                     or ('done' in rest and type(rest['done']) is not bool)):
                 return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-            if not self.autonomy_mode and self.send_message_count >= 9:
-                return (identity_text('You may send at most 10 messages since {user_name} last wrote. A card with words is two '
-                        'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
-                        '被拒绝', 'send_message')
             first = self._deliver_message({}, '', request_id, tool_call_id, None, card=card)
             if first[1] not in ('成功', '已存在', '已暂缓'):
                 return first
@@ -565,9 +559,7 @@ class MessageDelivery:
                        for key, value in args.items())
                 or not isinstance(args.get('done', True), bool)):
             return None
-        # Never plan more bubbles than the send limit still allows, or the tail would be dropped.
-        room = 10 if self.autonomy_mode else 10 - self.send_message_count
-        parts = split_bubbles(args.get('text'), limit=room)
+        parts = split_bubbles(args.get('text'))
         return parts if len(parts) > 1 else None
 
     def send_message(self, arguments, request_id, tool_call_id=None, split=True):
@@ -635,10 +627,6 @@ class MessageDelivery:
                                                        or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
                         or ('done' in rest and type(rest['done']) is not bool)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-                if not self.autonomy_mode and self.send_message_count >= 9:
-                    return (identity_text('You may send at most 10 messages since {user_name} last wrote. A sticker with words is two '
-                            'messages, so nothing was sent; its tool call remains in the conversation context.', self.cfg),
-                            '被拒绝', 'send_message')
                 first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
                                           tool_call_id)
                 if first[1] not in ('成功', '已存在', '已暂缓'):
@@ -680,12 +668,6 @@ class MessageDelivery:
     def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
-        if not autonomy and not print_receipt:
-            if self.send_message_count >= 10:
-                return (identity_text('You may send at most 10 messages since {user_name} last wrote. This message was not sent; its tool call '
-                        'remains in the conversation context so you can continue in a later turn.', self.cfg),
-                        '被拒绝', 'send_message')
-            self.send_message_count += 1
         gate = self.autonomy_message_lock if autonomy else None
         with gate if gate is not None else nullcontext():
             if not print_receipt and autonomy and self.autonomy_should_yield and self.autonomy_should_yield():
@@ -810,12 +792,6 @@ class MessageDelivery:
             self.turn_done = True
             self.message_turn_done = True
             result += ' Your turn ends here.'
-        elif not autonomy and not print_receipt and self.send_message_count >= 10:
-            # Ticket 142: the 10th message closes the turn instead of letting later sends bounce.
-            self.turn_done = True
-            self.message_turn_done = True
-            result += (identity_text(' That was your 10th message since {user_name} last wrote, so your turn ends here. '
-                       'Anything unsaid can wait for her next message.', self.cfg))
         return result, '成功', 'send_message'
 
     def reply_later(self, arguments):

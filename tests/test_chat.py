@@ -132,6 +132,10 @@ class ToolArgumentTests(unittest.TestCase):
 
 class ChatTests(unittest.TestCase):
     def setUp(self):
+        # These tests isolate chat/tool dispatch; calendar workers have their own tests.
+        calendar = patch('veil.life.life_records.LifeRecords.auto_record_enabled', return_value=False)
+        calendar.start()
+        self.addCleanup(calendar.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -479,9 +483,6 @@ output_cny_per_million = "8"
         before = len(rows)
         bad, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人', 'text': 'x', 'done': 'yes'}), 'request-bad')
         self.assertEqual(state, '被拒绝')
-        chat.send_message_count = 9
-        full, state, _ = chat.send_message(json.dumps({'sticker': '丑猫/打人', 'text': 'x'}), 'request-full')
-        self.assertEqual(state, '被拒绝')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), before)  # nothing half-sent
 
     def test_stickers_tool_is_offered_only_with_a_library(self):
@@ -641,7 +642,7 @@ output_cny_per_million = "8"
         self.assertIn('anywhere in your own workspace', snapshot)
 
     def test_pure_send_message_calls_show_and_save_only_their_individual_bubbles(self):
-        for count in (1, 2, 3, 10):
+        for count in (1, 2, 3, 12):
             with self.subTest(send_message_count=count):
                 outputs = []
                 texts = [f'fictional bubble {index}' for index in range(count)]

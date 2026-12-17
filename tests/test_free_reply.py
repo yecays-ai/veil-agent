@@ -110,29 +110,13 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual([r for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'], [])
 
-    def test_eleventh_message_is_rejected(self):
+    def test_explicit_continue_beyond_ten_messages_until_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.autonomy_mode = False
-        chat.send_message_count = 10
-        result, state, _ = chat.send_message(json.dumps({'text': 'eleven'}), 'request')
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('at most 10', result)
-
-    def test_tenth_message_ends_the_turn(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.autonomy_mode = False
-        chat.send_message_count = 9
-        result, state, _ = chat.send_message(json.dumps({'text': 'ten'}), 'request')
-        self.assertEqual(state, '成功')
-        self.assertTrue(chat.turn_done)
-        self.assertIn('10th message', result)
-
-    def test_lan_steering_in_gives_a_fresh_message_allowance(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.send_message_count = 7
-        chat.accept_steer(SimpleNamespace(user_events=[{'content': 'hey', 'message_id': 'm1', 'persisted': True}],
-                                          complete=None, runtime_context=None), 'request')
-        self.assertEqual(chat.send_message_count, 0)
+        for i in range(12):
+            _, state, _ = chat.send_message(json.dumps({'text': str(i), 'done': i == 11}), 'request')
+            self.assertEqual(state, '成功')
+            self.assertEqual(chat.turn_done, i == 11)
+        self.assertEqual([row['content'] for row in self.store.read(chat.path)], list(map(str, range(12))))
 
     def test_stay_silent_marks_latest_message_read_without_assistant_bubble(self):
         call = SimpleNamespace(id='quiet', function=SimpleNamespace(name='stay_silent', arguments='{}'))
