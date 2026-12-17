@@ -10,6 +10,7 @@ from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
 from veil.system.diagnostics import (classify_denial, config_findings, links, module_states, overview,
@@ -245,6 +246,58 @@ class ReportTests(Base):
         self.assertEqual(code, 0)
         self.assertIn('VEIL 诊断报告', buffer.getvalue())
         self.assertIn('HTTP 503', buffer.getvalue())
+
+    def test_overview_reuses_persisted_evidence_and_live_probes(self):
+        when = iso(2)
+        write_rows(diagnostics.provider_path(self.root, self.role), [
+            {'time': when, 'request_id': 'fixture-request', 'status': 503, 'type': 'offline-fixture'}])
+        mcp = SimpleNamespace(view=Mock(return_value={'enabled': True, 'services': [
+            {'id': 'test-local', 'status': 'error', 'enabled': True}]}),
+            errors={'test-local': 'fixture disconnected'}, error_times={'test-local': when})
+        experience = SimpleNamespace(status=Mock(return_value={'enabled': True, 'available': True, 'recovery': {}}))
+        live = SimpleNamespace(ready=True, chat=SimpleNamespace(mcp_services=mcp, experience=experience))
+        with patch.object(diagnostics, '_rows', wraps=diagnostics._rows) as read:
+            data = overview(self.root, self.role, hub=live)
+        paths = [call.args[0] for call in read.call_args_list]
+        for source in (diagnostics.tools_path, diagnostics.provider_path, diagnostics.context_path,
+                       diagnostics.autonomy_path, diagnostics.memory_diag_path, diagnostics.experience_path):
+            self.assertEqual(paths.count(source(self.root, self.role)), 1, source.__name__)
+        mcp.view.assert_called_once()
+        experience.status.assert_called_once()
+        self.assertEqual({row['id']: row['state'] for row in data['modules']}['mcp'], 'error')
+        self.assertTrue(any(row['kind'] == 'mcp_error' for row in data['issues']))
+        self.assertTrue(any(row['request_id'] == 'fixture-request' for row in data['issues']))
+
+    def test_offline_cli_keeps_version_and_config_but_refreshes_observable_facts(self):
+        write_json(diagnostics.snapshot_path(self.root, self.role), {
+            'generated_at': 'old-live-snapshot',
+            'service': {'commit': 'fixture-version', 'role': self.role, 'ready': True, 'uptime_seconds': 123},
+            'config': [{'id': 'prior-config', 'level': 'info', 'title': 'old configuration'}],
+            'modules': [{'id': 'desktop', 'state': 'connected'}],
+        })
+        write_rows(diagnostics.provider_path(self.root, self.role), [
+            {'time': iso(1), 'request_id': 'request-since-snapshot', 'status': 503, 'type': 'relay-down'}])
+        args = ['--data-root', str(self.root), '--role', self.role]
+        with patch.object(diagnostics, '_live_module_facts', wraps=diagnostics._live_module_facts) as live:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(diagnostics.main([*args, '--json']), 0)
+            data = json.loads(out.getvalue())
+            self.assertEqual(data['snapshot_at'], 'old-live-snapshot')
+            self.assertEqual(data['service']['commit'], 'fixture-version')
+            self.assertNotIn('ready', data['service'])
+            self.assertEqual(data['config'][0]['id'], 'prior-config')
+            states = {row['id']: row['state'] for row in data['modules']}
+            self.assertEqual(states['desktop'], 'unknown')
+            self.assertEqual(states['model'], 'error')
+            self.assertTrue(any(row['request_id'] == 'request-since-snapshot' for row in data['issues']))
+            text = io.StringIO()
+            with redirect_stdout(text):
+                self.assertEqual(diagnostics.main(args), 0)
+            self.assertIn('离线读取，实时状态未知', text.getvalue())
+            self.assertIn('request-since-snapshot', text.getvalue())
+            self.assertNotIn('已运行', text.getvalue())
+            self.assertTrue(all(call.args == (None,) for call in live.call_args_list))
 
     def test_snapshot_is_written_once_and_then_reused(self):
         first = diagnostics.snapshot_if_stale(self.root, self.role, {'generated_at': 'x'})

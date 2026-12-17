@@ -17,7 +17,7 @@ from veil.core.agent_types import BudgetExceeded, RequestFailed, RequestNotSent,
 from veil.core.budget import Budget
 from veil.core.character_config import load_character
 from veil.core.veil_agent import ActivityState, Chat, make_model, run_chat
-from veil.chat.delivery import paused_task_due
+from veil.chat import delivery
 from veil.tools import user_notices
 from veil.server.web_agent import ChatAction, Hub
 from veil.system import ledger_recovery
@@ -115,6 +115,10 @@ def _tool_call(call_id, name, arguments):
         'type': 'function',
         'function': {'name': name, 'arguments': json.dumps(arguments, ensure_ascii=False)},
     }
+
+
+def resume_claimed(chat, task, output, *, runner=None):
+    chat.paused_tasks.resume(chat, task, output, runner, delivery.resume_problem, delivery.resume_receipt)
 
 
 class FakeProviderHarness:
@@ -944,7 +948,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         normal_output, normal_approval = restarted.output, restarted.approval
         reopened_hub.set_composing(True)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            paused_task_due(restarted, due, reopened_hub.output, runner=reopened)
+            resume_claimed(restarted, due, reopened_hub.output, runner=reopened)
         self.assertFalse(reopened_hub.autonomy_busy)
         reopened_hub._flush_autonomy_messages()
         self.assertFalse(any(row.get('content') == 'A real resumed bubble.'
@@ -1023,8 +1027,10 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(due['request_id'], origin_req)
 
         outputs = []
+        scheduled = iter((ChatAction('paused_task_resume', due), '/quit'))
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            paused_task_due(restarted, due, outputs.append)
+            run_chat(restarted, input_fn=lambda _: next(scheduled), output=outputs.append,
+                     drop=lambda: False, start_notes=False)
 
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'completed')
         # Completed write_file from step 0 was NOT re-executed on resume!
@@ -1061,7 +1067,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIsNotNone(claimed)
         restarted.paused_tasks.cancel_paused_task('user_stop')
         calls_before_cancel = len(harness.calls)
-        paused_task_due(restarted, claimed, lambda *_: None)
+        resume_claimed(restarted, claimed, lambda *_: None)
         self.assertEqual(len(harness.calls), calls_before_cancel)
 
     def test_resumed_autonomy_charges_the_same_wake(self):
@@ -1089,7 +1095,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(Decimal(task['autonomy_base_budget']), 0)
         self.assertEqual(task['autonomy_run_id'], wake_id)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            paused_task_due(chat, task, lambda *_: None)
+            resume_claimed(chat, task, lambda *_: None)
         self.assertEqual(len(harness.calls), 1)
         self.assertTrue(any(row.get('wake_id') == wake_id for row in store.read('costs.jsonl')))
         self.assertGreater(budget.wake_cost(chat.cfg.id, wake_id), Decimal('0.01'))
@@ -1124,7 +1130,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(action, 'paused_task_resume')
         attempts = len(harness.calls)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            paused_task_due(restarted, due, hub.output)
+            resume_claimed(restarted, due, hub.output)
         self.assertEqual(len(harness.calls), attempts)
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'cancelled')
 
@@ -1165,7 +1171,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'batch_id': 'original', 'state': 'replied',
             'at': (datetime.fromisoformat(task['created_at']) + timedelta(seconds=1)).isoformat()})
         with patch.object(chat, 'send') as send:
-            paused_task_due(chat, claimed, lambda *_: None)
+            resume_claimed(chat, claimed, lambda *_: None)
         send.assert_not_called()
         self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'cancelled')
 
@@ -1266,7 +1272,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             return send(*args, **kwargs)
 
         with patch.object(restarted, 'send', side_effect=stop_after_selecting_resume):
-            paused_task_due(restarted, claimed, lambda *_: None)
+            resume_claimed(restarted, claimed, lambda *_: None)
         self.assertEqual(harness.calls, [])
         second = restarted.paused_tasks.claim_due_paused_task(restarted)
         self.assertEqual(second['request_id'], 'second')
@@ -1486,7 +1492,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         due = router.claim_due_paused_task(chat)
         out = []
         with patch.object(chat, 'send', side_effect=TooLong('本轮已无法继续容纳所需上下文。')):
-            paused_task_due(chat, due, out.append)
+            resume_claimed(chat, due, out.append)
         task = router.paused_task()
         self.assertEqual(task['status'], 'exhausted')
         self.assertEqual(task['failed_candidates'], [])

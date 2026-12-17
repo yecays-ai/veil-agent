@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import uuid
 
-from veil.core.agent_types import identity_text, UserError, format_cny, now
+from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, format_cny, now
 from veil.core.model_routing import RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact
 from veil.system import ledger_recovery
 from veil.tools.tool_access import SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
@@ -620,7 +620,7 @@ class PausedTasks:
             if task_id == self._claimed_task_id:
                 self._claimed_task_id = None
             if not task or task['status'] != 'resuming':
-                return False
+                return task
             failures = getattr(failure, 'failed_candidates', ()) if failure is not None else ()
             retry = failure is None or bool(failures and _can_auto_resume(failures))
             task['status'] = ('completed' if completed else 'exhausted'
@@ -632,13 +632,7 @@ class PausedTasks:
             if not completed and task['status'] == 'waiting':
                 task['resume_after'] = (self.router._now() + timedelta(seconds=RATE_LIMIT_COOLDOWN_BASE_SECONDS)).isoformat()
             self.router._save(state)
-            return True
-
-    def release_resuming_paused_task(self, task_id=None, *, failure=None):
-        return self._finish_claim(task_id, False, failure)
-
-    def complete_paused_task(self, task_id=None):
-        return self._finish_claim(task_id, True)
+            return task
 
     def claim_due_paused_task(self, chat):
         """Claim a waiting paused task when cooldown expired and an authorized candidate is ready.
@@ -701,6 +695,59 @@ class PausedTasks:
             self.router._save(state)
             self._claimed_task_id = task['id']
             return dict(task)
+
+    def resume(self, chat, task, output, runner, validate_input, publish_receipt):
+        task_id = task.get('id')
+        if chat.user_stop.is_set() or self.is_paused_task_cancelled(task_id):
+            self.cancel_paused_task('user_stop', task_id=task_id)
+            return
+        autonomous = task.get('autonomy')
+        if not autonomous and (reason := validate_input(chat, task)):
+            self.cancel_paused_task(reason, task_id=task_id)
+            return
+        text = task.get('input_text') or task.get('goal') or 'continue'
+        send = {'persist_user': False, 'retry_of_request_id': task.get('request_id') or None,
+                'paused_task_id': task_id, 'extra_context': self.resume_context(task)}
+        try:
+            if autonomous:
+                self._resume_wake(chat, task, text, send, output, runner)
+            else:
+                reply = chat.send(text, force_reply=True, **send)
+        except (TooLong, RequestFailed, UserError) as exc:
+            terminal = self._finish_claim(task_id, False, exc)
+            if terminal and (terminal['status'] == 'exhausted' or
+                             terminal['status'] == 'cancelled' and terminal.get('cancel_reason') != 'user_stop'
+                             and not chat.user_stop.is_set()):
+                publish_receipt(chat, task, output, terminal=terminal)
+        except BaseException:
+            self._finish_claim(task_id, False)
+            raise
+        else:
+            self._finish_claim(task_id, True)
+            if not autonomous:
+                publish_receipt(chat, task, output, reply)
+
+    @staticmethod
+    def _resume_wake(chat, task, text, send, output, runner):
+        run_id = task.get('autonomy_run_id')
+        if not run_id:
+            raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
+        with chat.background_turn(run_id, on_message=output, hub=runner.hub if runner else None,
+                                  should_yield=runner.should_yield if runner else None):
+            pending = getattr(chat, 'pending_approvals', None)
+            grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
+            old_cap = getattr(chat, 'autonomy_run_budget', None)
+            base_cap = task.get('autonomy_base_budget')
+            try:
+                with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
+                    chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
+                    chat.send(text, autonomy=True, **send)
+            finally:
+                chat.autonomy_run_budget = old_cap
+            attempts = [row for row in chat.last_tool_summaries if row.get('path') == 'send_message'
+                        and chat.canonical_tool_name(row.get('tool', '')) == 'send_message']
+            if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
+                raise UserError('续跑尝试发送消息，但都没有送达。')
 
     def resume_context(self, task):
         completed = task.get('completed_results') or []

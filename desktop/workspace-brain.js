@@ -164,60 +164,20 @@
   // =========================================================================
   // 1. P4 Memory Overview (brain-home)
   // =========================================================================
-  function growthPanel(req, initial) {
-    // 3. Memory Growth Analysis & One-Click Report
-    const chartCard = el('article', 'veil-card');
-    const chartHead = el('div', 'veil-card-head');
-    chartHead.append(el('h3', '', '记忆增长分析'));
-    const rangeSeg = el('div', 'seg-tabs');
-    const rangeBtns = [
-      { key: 'today', label: '今日' },
-      { key: '7d', label: '近 7 天' },
-      { key: '30d', label: '近 30 天' },
-      { key: 'custom', label: '自定义' },
-    ];
-    let currentView = 'added_updated';
-    let currentGrowth = initial;
-    let selectedChartDate = '';
-
-    const customWrap = el('div', 'inline-controls');
-    customWrap.hidden = true;
-    const fromInp = el('input', 'veil-input');
-    fromInp.type = 'date';
-    const toInp = el('input', 'veil-input');
-    toInp.type = 'date';
-    const applyCustom = btn('应用', 'sm');
-    customWrap.append(fromInp, el('span', '', '至'), toInp, applyCustom);
-
-    const viewSeg = el('div', 'seg-tabs');
-    const viewDefs = [
-      { key: 'added_updated', label: '新增与修订' },
-      { key: 'cumulative', label: '累计与净增长' },
-      { key: 'events', label: '事件新建与更新' },
-      { key: 'types', label: '类型分布' },
-    ];
-
-    const legendBox = el('div', 'chart-legend');
-    const chartFrame = el('div', 'growth-chart-frame');
-    const axisY = el('div', 'growth-axis-y');
-    const plotArea = el('div', 'growth-plot');
-    const axisX = el('div', 'growth-axis-x');
-    chartFrame.append(axisY, plotArea, axisX);
-
+  function growthDayDetails(req, onSelection) {
     const dayDrillBox = el('div', 'veil-subpanel');
     dayDrillBox.hidden = true;
 
-    let dayChangeSeq = 0;
-    const loadDayChanges = async dateStr => {
-      const seq = ++dayChangeSeq;
-      selectedChartDate = dateStr;
-      drawGrowthChart();
+    let date = '', sequence = 0;
+    const clear = () => { sequence += 1; date = ''; dayDrillBox.hidden = true; };
+    async function load(dateStr) {
+      const seq = ++sequence;
+      date = dateStr;
+      onSelection();
       dayDrillBox.hidden = false;
       dayDrillBox.replaceChildren(el('p', 'muted', `正在加载 ${dateStr} 的实际记忆变更…`));
-      const periodSeq = growthSeq;
       const res = await reqJson(req, `/api/brain/day-changes?date=${encodeURIComponent(dateStr)}`);
-      if (seq !== dayChangeSeq) return;
-      if (periodSeq !== growthSeq || selectedChartDate !== dateStr) return;
+      if (seq !== sequence) return;
       if (!res.ok || !res.data) {
         dayDrillBox.replaceChildren(el('p', 'muted', '无法加载当日变更明细。'));
         return;
@@ -226,9 +186,8 @@
       head.append(el('strong', '', `${dateStr} 实际变更明细（${res.data.changes.length} 条）`));
       const closeBtn = btn('收起', 'sm');
       closeBtn.addEventListener('click', () => {
-        selectedChartDate = '';
-        dayDrillBox.hidden = true;
-        drawGrowthChart();
+        clear();
+        onSelection();
       });
       head.append(closeBtn);
       const list = el('div', 'stack-sm');
@@ -253,7 +212,17 @@
         list.append(det);
       }
       dayDrillBox.replaceChildren(head, list);
-    };
+    }
+    return {node: dayDrillBox, load, clear, get date() { return date; }};
+  }
+
+  function growthChart(onDate) {
+    const legendBox = el('div', 'chart-legend');
+    const chartFrame = el('div', 'growth-chart-frame');
+    const axisY = el('div', 'growth-axis-y');
+    const plotArea = el('div', 'growth-plot');
+    const axisX = el('div', 'growth-axis-x');
+    chartFrame.append(axisY, plotArea, axisX);
 
     const mkLegendItem = (dotCls, text) => {
       const item = el('span', 'legend-item');
@@ -261,7 +230,7 @@
       return item;
     };
 
-    const drawGrowthChart = () => {
+    function draw(currentGrowth, currentView, selectedChartDate) {
       legendBox.replaceChildren();
       axisY.replaceChildren();
       plotArea.replaceChildren();
@@ -358,7 +327,7 @@
           const g = document.createElementNS(svgNS, 'g');
           g.setAttribute('class', 'growth-point-group');
           g.setAttribute('aria-selected', String(pt.date === selectedChartDate));
-          g.addEventListener('click', () => loadDayChanges(pt.date));
+          g.addEventListener('click', () => onDate(pt.date));
 
           const dot = document.createElementNS(svgNS, 'circle');
           dot.setAttribute('class', 'growth-point-dot');
@@ -418,9 +387,9 @@
         col.setAttribute('aria-selected', String(pt.date === selectedChartDate));
         col.dataset.date = pt.date;
         col.title = `点击查看 ${pt.date} 变更明细`;
-        col.addEventListener('click', () => loadDayChanges(pt.date));
+        col.addEventListener('click', () => onDate(pt.date));
         col.addEventListener('keydown', e => {
-          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); loadDayChanges(pt.date); }
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDate(pt.date); }
         });
 
         const v1 = currentView === 'events' ? (pt.events_created || 0) : (pt.added || 0);
@@ -446,72 +415,11 @@
         axisX.append(el('span', '', (idx % labelStep === 0 || idx === days.length - 1) ? pt.label : ''));
       });
       plotArea.append(barsWrap);
-    };
-
-    let growthSeq = 0;
-    const clearGrowth = () => {
-      growthSeq += 1;
-      currentGrowth = null;
-      selectedChartDate = '';
-      dayDrillBox.hidden = true;
-      lastReportMarkdown = '';
-      previewReportBtn.hidden = true;
-      reportStatus.textContent = '';
-      for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = true;
-      drawGrowthChart();
-    };
-    const reloadGrowth = async (rangeKey, fDate = '', tDate = '') => {
-      clearGrowth();
-      const seq = growthSeq;
-      for (const b of rangeSeg.children) {
-        b.setAttribute('aria-pressed', String(b.dataset.range === rangeKey));
-      }
-      customWrap.hidden = rangeKey !== 'custom';
-      const qs = new URLSearchParams({ range: rangeKey });
-      if (fDate) qs.set('from_date', fDate);
-      if (tDate) qs.set('to_date', tDate);
-      const res = await reqJson(req, `/api/brain/growth?${qs.toString()}`);
-      if (seq !== growthSeq) return;
-      currentGrowth = res.ok ? res.data : null;
-      if (currentGrowth?.summary) {
-        for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = false;
-      }
-      drawGrowthChart();
-    };
-
-    for (const rb of rangeBtns) {
-      const b = el('button', '', rb.label);
-      b.type = 'button';
-      b.dataset.range = rb.key;
-      b.setAttribute('aria-pressed', String(rb.key === '7d'));
-      b.addEventListener('click', () => {
-        if (rb.key === 'custom') {
-          clearGrowth();
-          customWrap.hidden = false;
-          for (const ch of rangeSeg.children) ch.setAttribute('aria-pressed', String(ch.dataset.range === 'custom'));
-        } else {
-          reloadGrowth(rb.key);
-        }
-      });
-      rangeSeg.append(b);
     }
-    applyCustom.addEventListener('click', () => reloadGrowth('custom', fromInp.value, toInp.value));
-    chartHead.append(rangeSeg);
+    return {nodes: [legendBox, chartFrame], draw};
+  }
 
-    for (const vd of viewDefs) {
-      const b = el('button', '', vd.label);
-      b.type = 'button';
-      b.dataset.view = vd.key;
-      b.setAttribute('aria-pressed', String(vd.key === currentView));
-      b.addEventListener('click', () => {
-        currentView = vd.key;
-        for (const ch of viewSeg.children) ch.setAttribute('aria-pressed', String(ch.dataset.view === currentView));
-        drawGrowthChart();
-      });
-      viewSeg.append(b);
-    }
-
-    // One-click Growth & Change Report controls
+  function growthReport(req, initialSummary) {
     const reportBar = el('div', 'inline-controls');
     const chkContent = el('input');
     chkContent.type = 'checkbox';
@@ -529,13 +437,20 @@
     previewReportBtn.hidden = true;
     const exportBtn = btn('导出报告', 'sm');
     const reportStatus = el('span', 'muted');
-    let lastReportMarkdown = '';
-
-    for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = !currentGrowth?.summary;
+    let lastReportMarkdown = '', period, sequence = 0;
+    function setPeriod(summary) {
+      period = summary;
+      sequence += 1;
+      lastReportMarkdown = '';
+      previewReportBtn.hidden = true;
+      reportStatus.textContent = '';
+      for (const b of [copySummaryBtn, copyFullBtn, exportBtn]) b.disabled = !summary;
+    }
+    setPeriod(initialSummary);
     const fetchAndCopyReport = async (fmt, download = false) => {
-      const s = currentGrowth?.summary;
+      const s = period;
       if (!s?.from_date || !s?.to_date) return;
-      const seq = growthSeq;
+      const seq = ++sequence;
       const qs = new URLSearchParams({
         from_date: s.from_date || '',
         to_date: s.to_date || '',
@@ -545,7 +460,7 @@
       });
       reportStatus.textContent = '生成中…';
       const res = await reqJson(req, `/api/brain/growth-report?${qs.toString()}`);
-      if (seq !== growthSeq) return;
+      if (seq !== sequence) return;
       if (!res.ok || !res.data?.markdown) {
         reportStatus.textContent = '生成失败';
         return;
@@ -557,7 +472,7 @@
         reportStatus.textContent = '已导出报告';
       } else {
         const copied = await copyText(res.data.markdown);
-        if (seq !== growthSeq) return;
+        if (seq !== sequence) return;
         reportStatus.textContent = copied
           ? (fmt === 'summary' ? '已复制摘要报告 ✓' : '已复制完整报告 ✓')
           : '已生成（点击预览报告查看）';
@@ -580,9 +495,89 @@
     exportBtn.addEventListener('click', () => fetchAndCopyReport('full', true));
     reportBar.append(lblContent, lblHealth, copySummaryBtn, copyFullBtn, previewReportBtn, exportBtn, reportStatus);
 
-    drawGrowthChart();
-    chartCard.append(chartHead, customWrap, viewSeg, legendBox, chartFrame, dayDrillBox, reportBar);
+    return {node: reportBar, setPeriod};
+  }
 
+  function growthTabs(attribute, selected, items, onSelect) {
+    const tabs = el('div', 'seg-tabs');
+    for (const [key, label] of items) {
+      const button = el('button', '', label);
+      button.type = 'button';
+      button.dataset[attribute] = key;
+      button.setAttribute('aria-pressed', String(key === selected));
+      button.addEventListener('click', () => {
+        for (const tab of tabs.children) tab.setAttribute('aria-pressed', String(tab === button));
+        onSelect(key);
+      });
+      tabs.append(button);
+    }
+    return tabs;
+  }
+
+  function growthPanel(req, initial) {
+    const chartCard = el('article', 'veil-card');
+    const chartHead = el('div', 'veil-card-head');
+    chartHead.append(el('h3', '', '记忆增长分析'));
+    let currentView = 'added_updated';
+    let currentGrowth = initial;
+
+    const customWrap = el('div', 'inline-controls');
+    customWrap.hidden = true;
+    const fromInp = el('input', 'veil-input');
+    fromInp.type = 'date';
+    const toInp = el('input', 'veil-input');
+    toInp.type = 'date';
+    const applyCustom = btn('应用', 'sm');
+    customWrap.append(fromInp, el('span', '', '至'), toInp, applyCustom);
+
+    const dayDetails = growthDayDetails(req, drawGrowthChart);
+    const chart = growthChart(dayDetails.load);
+    const report = growthReport(req, currentGrowth?.summary);
+    function drawGrowthChart() {
+      chart.draw(currentGrowth, currentView, dayDetails.date);
+    }
+
+    let growthSeq = 0;
+    const clearGrowth = () => {
+      growthSeq += 1;
+      currentGrowth = null;
+      dayDetails.clear();
+      report.setPeriod(null);
+      drawGrowthChart();
+    };
+    const reloadGrowth = async (rangeKey, fDate = '', tDate = '') => {
+      clearGrowth();
+      const seq = growthSeq;
+      customWrap.hidden = rangeKey !== 'custom';
+      const qs = new URLSearchParams({ range: rangeKey });
+      if (fDate) qs.set('from_date', fDate);
+      if (tDate) qs.set('to_date', tDate);
+      const res = await reqJson(req, `/api/brain/growth?${qs.toString()}`);
+      if (seq !== growthSeq) return;
+      currentGrowth = res.ok ? res.data : null;
+      report.setPeriod(currentGrowth?.summary);
+      drawGrowthChart();
+    };
+
+    const rangeSeg = growthTabs('range', '7d', [
+      ['today', '今日'], ['7d', '近 7 天'], ['30d', '近 30 天'], ['custom', '自定义'],
+    ], key => {
+      if (key !== 'custom') return reloadGrowth(key);
+      clearGrowth();
+      customWrap.hidden = false;
+    });
+    applyCustom.addEventListener('click', () => reloadGrowth('custom', fromInp.value, toInp.value));
+    chartHead.append(rangeSeg);
+
+    const viewSeg = growthTabs('view', currentView, [
+      ['added_updated', '新增与修订'], ['cumulative', '累计与净增长'], ['events', '事件新建与更新'], ['types', '类型分布'],
+    ], key => {
+      currentView = key;
+      drawGrowthChart();
+    });
+
+    drawGrowthChart();
+    chartCard.append(chartHead, customWrap, viewSeg, ...chart.nodes, dayDetails.node, report.node);
     return chartCard;
   }
 

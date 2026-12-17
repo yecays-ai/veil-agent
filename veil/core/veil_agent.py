@@ -50,7 +50,7 @@ from veil.chat.chat_search import (
     interrupted_tool_action_context, nowhere_activity_metadata,
     safe_tool_activity_detail,
 )
-from veil.chat.delivery import MessageDelivery, paused_task_due, saving
+from veil.chat.delivery import MessageDelivery, saving
 from veil.chat.tool_turn import ToolTurn, request_text_reply
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
 from veil.core.model_settings import SettingsError, connection_pool, output_capacity, read_request_key
@@ -2182,7 +2182,7 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                 chat_delivery.reply_later_due(chat, raw_text.payload, output)
                 continue
             if action == 'paused_task_resume':
-                paused_task_due(chat, raw_text.payload, output, runner=autonomy)
+                chat.paused_tasks.resume(chat, raw_text.payload, output, autonomy, chat_delivery.resume_problem, chat_delivery.resume_receipt)
                 continue
             if action == 'calendar_reminder_due':
                 user_notices.calendar_due(chat, raw_text.payload, output)

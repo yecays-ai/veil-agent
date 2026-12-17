@@ -1,7 +1,6 @@
 """Publish messages and cards, and own the tools that defer or skip a reply."""
 from veil.core.character_config import identity_fields, semantic_role, user_name
 from contextlib import contextmanager, nullcontext
-from decimal import Decimal
 from datetime import datetime, timedelta
 import json
 import re
@@ -983,83 +982,23 @@ def resume_input_is_current(chat, task):
     return bool(rows) and {key for key in original_ids if key} <= rows.keys()
 
 
-def _announce_paused_task_terminal(chat, tasks, task_id, output):
-    """Tell the user once when automatic resume ended without delivering the reply."""
-    try:
-        current = tasks.paused_task(task_id)
-    except UserError:
-        return
-    if not isinstance(current, dict) or current.get('status') not in ('exhausted', 'cancelled'):
-        return
-    if current['status'] == 'cancelled' and (current.get('cancel_reason') == 'user_stop' or chat.user_stop.is_set()):
-        return
-    prefix = '自动续跑失败' if current['status'] == 'exhausted' else '自动续跑已停止'
-    reason = str(current.get('failure_reason') or current.get('cancel_reason') or '').strip()
-    output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''),
-                      request_id=current.get('request_id') or None, is_error=True))
+def resume_problem(chat, task):
+    if reply_delivered_since(chat, task):
+        return 'reply_delivered'
+    if not resume_input_is_current(chat, task):
+        return 'input_removed'
+    return None
 
-def paused_task_due(chat, task, output, *, runner=None):
-    """Resume a paused task after cooldown recovery without replaying completed/unknown tools."""
-    tasks = getattr(chat, 'paused_tasks', None)
-    if tasks is None or not isinstance(task, dict):
+
+def resume_receipt(chat, task, output, reply=None, *, terminal=None):
+    if terminal is None:
+        settle_chat_reply(chat, failed_chat_batch(chat, task.get('request_id')))
+        chat.emit_reply_bubbles(output, reply)
         return
-    task_id = task.get('id')
-    if chat.user_stop.is_set() or tasks.is_paused_task_cancelled(task_id):
-        tasks.cancel_paused_task('user_stop', task_id=task_id)
-        return
-    if not task.get('autonomy') and reply_delivered_since(chat, task):
-        tasks.cancel_paused_task('reply_delivered', task_id=task_id)
-        return
-    if not task.get('autonomy') and not resume_input_is_current(chat, task):
-        tasks.cancel_paused_task('input_removed', task_id=task_id)
-        return
-    extra = tasks.resume_context(task)
-    run_id = task.get('autonomy_run_id')
-    try:
-        if task.get('autonomy'):
-            if not run_id:
-                raise UserError('这条旧续跑记录没有原自主活动编号，本次没有重放。')
-            with chat.background_turn(
-                    run_id, on_message=output, hub=runner.hub if runner else None,
-                    should_yield=runner.should_yield if runner else None):
-                pending = getattr(chat, 'pending_approvals', None)
-                grant = pending.autonomy_grant_for_wake(run_id) if pending is not None else Decimal(0)
-                old_cap = getattr(chat, 'autonomy_run_budget', None)
-                base_cap = task.get('autonomy_base_budget')
-                try:
-                    with chat.budget.autonomous(chat.cfg.id, wake_id=run_id), chat.budget.granted(grant):
-                        chat.autonomy_run_budget = Decimal(base_cap) + grant if base_cap is not None else None
-                        chat.send(
-                            task.get('input_text') or task.get('goal') or 'continue',
-                            autonomy=True, persist_user=False,
-                            retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                            extra_context=extra,
-                        )
-                finally:
-                    chat.autonomy_run_budget = old_cap
-                attempts = [row for row in chat.last_tool_summaries
-                            if chat.canonical_tool_name(row.get('tool', '')) == 'send_message' and row.get('path') == 'send_message']
-                if attempts and all(row.get('state') in ('被拒绝', '出错') for row in attempts) and not chat.sent_messages:
-                    raise UserError('续跑尝试发送消息，但都没有送达。')
-        else:
-            reply = chat.send(
-                task.get('input_text') or task.get('goal') or 'continue',
-                persist_user=False, force_reply=True,
-                retry_of_request_id=task.get('request_id') or None, paused_task_id=task_id,
-                extra_context=extra,
-            )
-    except (TooLong, RequestFailed, UserError) as exc:
-        # Keep the reason with the task, not in the conversation.
-        tasks.release_resuming_paused_task(task_id, failure=exc)
-        _announce_paused_task_terminal(chat, tasks, task_id, output)
-    except BaseException:
-        tasks.release_resuming_paused_task(task_id)
-        raise
-    else:
-        tasks.complete_paused_task(task_id)
-        if not task.get('autonomy'):
-            settle_chat_reply(chat, failed_chat_batch(chat, task.get('request_id')))
-            chat.emit_reply_bubbles(output, reply)
+    prefix = '自动续跑失败' if terminal['status'] == 'exhausted' else '自动续跑已停止'
+    reason = str(terminal.get('failure_reason') or terminal.get('cancel_reason') or '').strip()
+    output(ChatOutput(prefix + '，这条消息没有完成。' + (f'原因：{reason}' if reason else ''),
+                      request_id=terminal.get('request_id') or None, is_error=True))
 
 
 def interrupted_wake(chat, reply, output, text, event_id):
