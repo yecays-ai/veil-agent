@@ -747,7 +747,7 @@ class InitialRequest:
             and any(tool.get('function', {}).get('name') == profile_edit_name for tool in (self.tool_schema or []))
         )
 
-        self.rows = user_events if isinstance(user_events, list) and user_events else [
+        self.rows = chat._incoming_rows(user_events) if isinstance(user_events, list) and user_events else [
             {'content': text, 'message_id': message_id, 'media': media}]
         self.quote_targets = self.add_quote_targets(self.auxiliary_context, self.rows) if self.tool_schema else None
         self.relationship_capture = self.capture_relationship([row.get('message_id') for row in self.rows
@@ -772,7 +772,7 @@ class InitialRequest:
         self.runtime_required.append(self.time_ledger)
         self.labels[id(self.time_ledger)] = 'time_ledger'
 
-        user_content = chat._user_content(text, media, user_events)
+        user_content = chat._user_content(text, media, self.rows if user_events else None)
         self.valid_transient = [uri for uri in (transient_images or ())
                            if isinstance(uri, str) and uri.startswith('data:image/')]
         self.has_user_uploaded_photo = (
@@ -1017,11 +1017,12 @@ class InitialRequest:
     def refresh_input(self, sent_messages, item, processing_batch):
         chat = self.chat
         self.current_text += '\n' + str(item)
-        new_ids = [row.get('message_id') for row in (getattr(item, 'user_events', None) or [])
+        new_rows = chat._incoming_rows(getattr(item, 'user_events', None) or [])
+        new_ids = [row.get('message_id') for row in new_rows
                    if row.get('message_id') and row.get('message_id') not in self.mids]
         self.mids.extend(new_ids)
         if new_ids and self.tool_schema:
-            self.rows = [*self.rows, *item.user_events]
+            self.rows = chat._incoming_rows([*self.rows, *new_rows])
             sent_messages[:] = [m for m in sent_messages if m is not self.quote_targets]
             self.quote_targets = self.add_quote_targets(sent_messages, self.rows, len(sent_messages)-1)
         if new_ids and self.can_capture_relationship:

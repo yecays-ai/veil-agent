@@ -37,7 +37,7 @@ from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STAT
                                    APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL, render_tool_identity)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
-from veil.persona.voice_style import FRAME as VOICE_FRAME, VoiceStyle
+from veil.persona.voice_style import VoiceStyle
 from veil.persona.background import append_context_log, context_chars, request_kind
 
 from veil.server import settings_notices
@@ -785,8 +785,8 @@ class Chat(MessageDelivery):
         # life_records directly. Ombre's plan buckets were migrated and their tool is gone.
         try:
             parts.append(state_brief(self.long_tasks.read(),
-                                    self.long_tasks.history()[-MAX_FINISHED:],
-                                    self.life_records.read(), (), stamp[:10], moods=self.life_records.moods(),
+                                    self.long_tasks.history(MAX_FINISHED),
+                                    self.life_records.read(), stamp[:10], moods=self.life_records.moods(),
                                     reference=stamp, cfg=self.cfg))
         except (OSError, ValueError, UnicodeError, UserError, KeyError, TypeError):
             pass
@@ -1093,50 +1093,26 @@ class Chat(MessageDelivery):
         self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', event)
         return event['message_id']
 
-    def mark_incoming_processing(self, message_ids):
-        ids = [mid for mid in message_ids if isinstance(mid, str) and mid]
-        if not ids:
-            return
-        for mid in ids:
+    def _write_incoming_state(self, message_ids, state, **detail):
+        for mid in dict.fromkeys(mid for mid in message_ids if isinstance(mid, str) and mid):
             self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {
-                'message_id': mid, 'state': 'processing', 'time': now()
+                'message_id': mid, 'state': state, 'time': now(), **detail,
             })
+
+    def mark_incoming_processing(self, message_ids):
+        self._write_incoming_state(message_ids, 'processing')
 
     def commit_incoming(self, message_ids):
-        ids = [mid for mid in message_ids if isinstance(mid, str) and mid]
-        if not ids:
-            return
-        for mid in ids:
-            self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {
-                'message_id': mid, 'state': 'committed', 'time': now()
-            })
+        self._write_incoming_state(message_ids, 'committed')
 
     def fail_incoming(self, message_ids, reason='failed'):
-        ids = [mid for mid in message_ids if isinstance(mid, str) and mid]
-        if not ids:
-            return
-        for mid in ids:
-            self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {
-                'message_id': mid, 'state': 'failed', 'reason': str(reason), 'time': now()
-            })
+        self._write_incoming_state(message_ids, 'failed', reason=str(reason))
 
     def cancel_incoming(self, message_ids, reason='cancelled'):
-        ids = [mid for mid in message_ids if isinstance(mid, str) and mid]
-        if not ids:
-            return
-        for mid in ids:
-            self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {
-                'message_id': mid, 'state': 'cancelled', 'reason': str(reason), 'time': now()
-            })
+        self._write_incoming_state(message_ids, 'cancelled', reason=str(reason))
 
     def mark_incoming_uncertain(self, message_ids, reason='uncertain'):
-        ids = [mid for mid in message_ids if isinstance(mid, str) and mid]
-        if not ids:
-            return
-        for mid in ids:
-            self.store.append(f'{self.cfg.id}/incoming-submissions.jsonl', {
-                'message_id': mid, 'state': 'uncertain', 'reason': str(reason), 'time': now()
-            })
+        self._write_incoming_state(message_ids, 'uncertain', reason=str(reason))
 
     def recover_uncommitted_incoming(self):
         rows = self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
@@ -1215,20 +1191,25 @@ class Chat(MessageDelivery):
 
     _user_content = user_message_content
 
-    def _log_context(self, text, autonomy, request_id, head, profile_context, stable, history, recalled,
-                     background_details, runtime_context, tool_schema, user, estimate,
-                     *, context_modules=()):
-        # Ticket 121: one line per request with sizes, ids and keywords only, never the text itself.
-        window = getattr(self, 'history_window', {}) or {}
+    def _log_context(self, kind, request_id, context, stable):
+        # Ticket 121: preflight stores only the sources and sizes remaining after fitting.
+        window = self.history_window or {}
+        history, tool_schema = context.history, context.tool_schema
+        counts = {}
+        for message in context.messages:
+            label = context.labels.get(id(message), '')
+            counts[label] = counts.get(label, 0) + context_chars([message])
+        runtime_context = [m for m in (*context.auxiliary_context, *context.runtime_required)
+                           if any(m is kept for kept in context.messages)]
         row = {
-            'time': now(), 'kind': request_kind(self, text, autonomy), 'request_id': request_id,
-            'autonomy_run_id': str(getattr(self, 'autonomy_run_id', '') or '') if autonomy else '',
+            'time': now(), 'kind': kind, 'request_id': request_id,
+            'autonomy_run_id': str(self.autonomy_run_id or '') if kind != 'chat' else '',
             'sent': not self.tool_mode, 'usage_status': 'preflight',
             'model': self.cfg.provider.get('model'),
             'model_input_limit': self.cfg.provider.get('max_input_tokens'),
-            'persona_chars': len(self.cfg.persona), 'about_lan_chars': len(profile_context or ''),
-            'voice_style_chars': sum(len(m.get('content', '')) for m in head[1:2]
-                                     if m.get('content', '').startswith(VOICE_FRAME[:12])),
+            'persona_chars': counts.get('identity.persona', 0), 'about_lan_chars': counts.get('memory.learned', 0),
+            'user_persona_chars': counts.get('identity.user', 0),
+            'voice_style_chars': counts.get('voice.frame', 0),
             'stable_chars': len(stable), 'history_rounds': sum(m.get('role') == 'user' for m in history),
             'history_total_rounds': window.get('total_rounds'),
             'history_dropped_rounds': window.get('dropped_rounds', 0),
@@ -1236,14 +1217,14 @@ class Chat(MessageDelivery):
             'history_dropped_since': window.get('dropped_since') or '',
             'trim_note': self.trim_note or '',
             'history_chars': context_chars(history), 'memory_ids': list(self.turn_memory_refs),
-            'memory_chars': context_chars(recalled), 'background': background_details,
-            'experience_chars': context_chars(head[-1:]) if head[-1].get('content', '').startswith(
-                '[What you remember of the last few days]') else 0,
+            'memory_chars': context_chars(context.recalled_memories), 'background': context.background_details,
+            'experience_chars': counts.get('memory.experience', 0),
             'runtime_chars': context_chars(runtime_context),
-            'context_modules': list(context_modules),
+            'context_modules': [{'label': context.labels.get(id(m), ''), 'chars': context_chars([m])}
+                                for m in runtime_context],
             'tool_schema_bytes': len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')),
             'tool_schema_top': schema_top(tool_schema),
-            'user_chars': context_chars([user]), 'estimated_input_tokens': estimate,
+            'user_chars': context_chars([context.user]), 'estimated_input_tokens': context.bound(),
         }
         try:
             append_context_log(self.store, self.cfg.id, row)
@@ -1532,15 +1513,10 @@ class Chat(MessageDelivery):
             if processing_batch and context.mids:
                 self.publish_message_receipt('message_processing', context.mids[-1])
             self.refresh_tool_inventory()
-            runtime_context = [*context.auxiliary_context, *context.runtime_required]
-            self._log_context(
-                text, autonomy, request_id, context.head, context.profile_context, stable, context.history,
-                context.recalled_memories, context.background_details, runtime_context, context.tool_schema,
-                context.user, context.bound(),
-                context_modules=[{'label': context.labels.get(id(message), ''), 'chars': context_chars([message])}
-                                 for message in runtime_context])
+            kind = request_kind(self, autonomy)
+            self._log_context(kind, request_id, context, stable)
             from veil.system.request_snapshots import TurnSnapshots
-            snapshots = TurnSnapshots(self, context, request_id, request_kind(self, text, autonomy))
+            snapshots = TurnSnapshots(self, context, request_id, kind)
             tool_summaries = []
             if self.tool_mode:
                 snapshots.step(1, context.messages, context.tool_schema, sent=False)
@@ -1708,20 +1684,7 @@ class Chat(MessageDelivery):
             if not autonomy and persist_user:
                 rows = context.rows
                 processing_batch = next((row.get('message_id') for row in rows if row.get('message_id')), uuid.uuid4().hex)
-                in_history = {row.get('message_id') for row in self.history_events}
-                for row in rows:
-                    event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                             'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
-                    # The row keeps the exact time this turn rendered, so the next request reads the
-                    # same minute back from the log instead of recomputing it (cached prefix stays valid).
-                    event['time'] = incoming_times.get(event['message_id']) or stamp
-                    row_media = row.get('media')
-                    if isinstance(row_media, dict):
-                        event['media'] = self._compact_media(row_media)
-                    if event['message_id'] not in in_history:
-                        self.store.append(self.path, event)
-                self.mark_incoming_processing([row.get('message_id') for row in rows])
-                self.commit_incoming([row.get('message_id') for row in rows])
+                self._save_incoming_chat_rows(rows, request_id, incoming_times, self.history_events, stamp)
                 self.store.append(f'{self.cfg.id}/message-processing.jsonl', {
                     'batch_id': processing_batch, 'message_ids': [row.get('message_id') for row in rows],
                     'state': 'pending', 'at': now()})

@@ -156,6 +156,42 @@ class LifeRecordsTest(unittest.TestCase):
                         self.assertEqual(event['ids'],[todo['id']])
                     self.assertIsNone(records.claim_daily_reminder())
 
+    def test_recent_long_tasks_count_distinct_latest_tasks_without_losing_archive(self):
+        from veil.autonomy.long_tasks import LongTaskStore
+        from veil.system.ledger_recovery import Store
+
+        with tempfile.TemporaryDirectory() as directory:
+            store=Store(Path(directory))
+            tasks=LongTaskStore(store,'test')
+            path='test/long-task-history.jsonl'
+            for key,title in [('a','old'),('b','second'),('c','third'),('d','first copy'),('d','latest copy')]:
+                store.append(path,{'task_id':key,'title':title})
+            with patch.object(store,'read_tail',wraps=store.read_tail) as tail:
+                self.assertEqual([row['title'] for row in tasks.history(3)],['second','third','latest copy'])
+                self.assertGreater(tail.call_count,0)
+            self.assertEqual([row['task_id'] for row in tasks.history()],['a','b','c','d'])
+
+    def test_life_page_reuses_one_document_for_records_periods_and_old_ticks(self):
+        from veil.life.life_records import desktop_records
+
+        with tempfile.TemporaryDirectory() as directory:
+            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
+            records=LifeRecords(store,'peter')
+            with patch('veil.life.life_records.now',return_value='2026-11-23T10:00:00+08:00'):
+                todo=records.write({'kind':'note','title':'Diary','repeat':'daily'},'Lan')
+            with patch('veil.life.life_records.now',return_value='2026-11-24T14:00:00+08:00'):
+                records.write({'id':todo['id'],'state':'completed'},'Lan')
+                records.edit_period({'previous':None,'start':'2026-11-24','end':None})
+            # Emulate an installation with record history but no separate old check log.
+            records.checks_path.unlink(missing_ok=True)
+            chat=SimpleNamespace(life_records=records,long_tasks=SimpleNamespace(read=lambda:None,history=lambda:[]))
+            with patch.object(records,'_document',wraps=records._document) as doc:
+                page=desktop_records(chat)
+            self.assertEqual(doc.call_count,1)
+            self.assertEqual(page['records'][0]['id'],todo['id'])
+            self.assertEqual(page['periods'][0]['start'],'2026-11-24')
+            self.assertTrue(page['daily_checks']['days']['2026-11-24'][todo['id']]['reconstructed'])
+
     def test_automatic_change_can_be_undone_only_while_unedited(self):
         temp_root=Path.cwd() / '.task-test-temp'
         temp_root.mkdir(exist_ok=True)

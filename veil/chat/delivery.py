@@ -293,10 +293,23 @@ class MessageDelivery:
                 self.output(ChatOutput('一条自主消息未能确认送达，请在聊天记录里核对。',
                                        request_id=event['request_id'], is_error=True))
 
+    @staticmethod
+    def _incoming_rows(rows):
+        unique = []
+        seen = set()
+        for row in rows:
+            mid = row.get('message_id')
+            if mid and mid in seen:
+                continue
+            if mid:
+                seen.add(mid)
+            unique.append(row)
+        return unique
+
     def _steer_events(self, item):
-        return getattr(item, 'user_events', None) or [
+        return self._incoming_rows(getattr(item, 'user_events', None) or [
             {'content': str(item), 'message_id': getattr(item, 'message_id', None),
-             'media': getattr(item, 'media', None), 'source': getattr(item, 'source', None)}]
+             'media': getattr(item, 'media', None), 'source': getattr(item, 'source', None)}])
 
     def accept_steer(self, item, request_id, *, commit=True):
         events = self._steer_events(item)
@@ -310,26 +323,31 @@ class MessageDelivery:
                 context += '\n\n' + item.runtime_context
         return {'role': 'user', 'content': context}
 
+    def _save_incoming_chat_rows(self, rows, request_id, received, history, stamp=None):
+        in_history = {row.get('message_id') for row in history}
+        for row in rows:
+            mid = row.get('message_id') or uuid.uuid4().hex
+            if mid in in_history:
+                continue
+            event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
+                     'message_id': mid, 'source': row.get('source')}
+            # Preserve the admission time already rendered in the request; the next turn reads it back.
+            if event_time := received.get(mid) or stamp:
+                event['time'] = event_time
+            if isinstance(row.get('media'), dict):
+                event['media'] = self._compact_media(row['media'])
+            self.store.append(self.path, event)
+            in_history.add(mid)
+        ids = [row.get('message_id') for row in rows]
+        self.mark_incoming_processing(ids)
+        self.commit_incoming(ids)
+
     def commit_steer(self, item, request_id):
-        events = self._steer_events(item)
         with saving():
-            in_history = {row.get('message_id') for row in self.store.read(self.path)}
             received = {row.get('message_id'): row.get('time')
                         for row in self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
                         if row.get('state') == 'received'}
-            for row in events:
-                event = {'role': 'user', 'content': row['content'], 'request_id': request_id,
-                         'message_id': row.get('message_id') or uuid.uuid4().hex, 'source': row.get('source')}
-                if received.get(event['message_id']):
-                    event['time'] = received[event['message_id']]
-                row_media = row.get('media')
-                if isinstance(row_media, dict):
-                    event['media'] = self._compact_media(row_media)
-                if event['message_id'] not in in_history:
-                    self.store.append(self.path, event)
-                    in_history.add(event['message_id'])
-            self.mark_incoming_processing([row.get('message_id') for row in events])
-            self.commit_incoming([row.get('message_id') for row in events if row.get('message_id')])
+            self._save_incoming_chat_rows(self._steer_events(item), request_id, received, self.store.read(self.path))
         complete = getattr(item, 'complete', None)
         if callable(complete):
             complete(True)
@@ -448,15 +466,15 @@ class MessageDelivery:
                                             or len(rest['file']) > 240))
                     or ('done' in rest and type(rest['done']) is not bool)):
                 return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-            first = self._deliver_message({}, '', request_id, tool_call_id, None, card=card)
+            first = self._deliver_message({}, request_id, tool_call_id, None, card=card)
             if first[1] not in ('成功', '已存在', '已暂缓'):
                 return first
-            return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
+            return self.send_message(rest, request_id,
                                      f'{tool_call_id}:text' if tool_call_id else tool_call_id)
         if rest:
             if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
                 return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
-        return self._deliver_message(rest, '', request_id, tool_call_id, None, card=card)
+        return self._deliver_message(rest, request_id, tool_call_id, None, card=card)
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
@@ -564,7 +582,7 @@ class MessageDelivery:
 
     def send_message(self, arguments, request_id, tool_call_id=None, split=True):
         try:
-            args = json.loads(arguments)
+            args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
         except (ValueError, TypeError):
             args = None
         if isinstance(args, dict) and isinstance(args.get('text'), str):
@@ -580,7 +598,7 @@ class MessageDelivery:
                     for index, part in enumerate(parts):
                         last = index == len(parts) - 1
                         piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                        outcome = self.send_message(json.dumps(piece, ensure_ascii=False), request_id,
+                        outcome = self.send_message(piece, request_id,
                                                     f'{tool_call_id}:{index}' if tool_call_id else tool_call_id,
                                                     split=False)
                         if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
@@ -627,15 +645,14 @@ class MessageDelivery:
                                                        or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
                         or ('done' in rest and type(rest['done']) is not bool)):
                     return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-                first = self.send_message(json.dumps({'sticker': sticker_ref}, ensure_ascii=False), request_id,
+                first = self.send_message({'sticker': sticker_ref}, request_id,
                                           tool_call_id)
                 if first[1] not in ('成功', '已存在', '已暂缓'):
                     return first
-                return self.send_message(json.dumps(rest, ensure_ascii=False), request_id,
+                return self.send_message(rest, request_id,
                                          f'{tool_call_id}:text' if tool_call_id else tool_call_id)
             args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
             del args['sticker']
-            arguments = json.dumps(args, ensure_ascii=False)
         if not set(args).issubset(allowed):
             unknown = sorted(set(args) - allowed)
             return f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.', '被拒绝', 'send_message'
@@ -662,10 +679,10 @@ class MessageDelivery:
         if 'file' in args and (not isinstance(args['file'], str) or
                                not args['file'].strip() or len(args['file']) > 240):
             return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
-        return self._deliver_message(args, arguments, request_id, tool_call_id, capture_payload,
+        return self._deliver_message(args, request_id, tool_call_id, capture_payload,
                                      reply_to=quote['message_id'] if quote else None)
 
-    def _deliver_message(self, args, arguments, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None):
+    def _deliver_message(self, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None):
         text = args.get('text', '')
         autonomy = self.autonomy_mode
         gate = self.autonomy_message_lock if autonomy else None

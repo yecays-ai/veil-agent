@@ -53,8 +53,8 @@ def state_data(*args, **kwargs):
 
 
 class GapTextTests(unittest.TestCase):
-    def test_ten_minutes_adds_nothing(self):
-        self.assertEqual(gap_text(chat_rows('2026-11-12T08:50:00+08:00'), NOW), '')
+    def test_ten_minutes_reaches_the_wake_fact(self):
+        self.assertIn('about 10 minutes', gap_text(chat_rows('2026-11-12T08:50:00+08:00'), NOW))
 
     def test_three_hours(self):
         text = gap_text(chat_rows('2026-11-12T06:00:00+08:00'), NOW)
@@ -86,11 +86,10 @@ class GapTextTests(unittest.TestCase):
         self.assertIn('on your own 5 time(s)', text)
         self.assertIn('She has not replied since then', text)
 
-    def test_current_message_is_excluded(self):
+    def test_future_message_is_excluded(self):
         rows = chat_rows('2026-11-10T08:30:00+08:00') + [
-            {'time': NOW, 'role': 'user', 'content': '我回来了', 'message_id': 'now'}]
-        self.assertEqual(gap_text(rows, NOW), '')
-        self.assertIn('about 2 days', gap_text(rows, NOW, ['now']))
+            {'time': '2026-11-12T09:01:00+08:00', 'role': 'user', 'content': 'future', 'message_id': 'future'}]
+        self.assertIn('about 2 days', gap_text(rows, NOW))
 
     def test_no_previous_message_or_bad_time(self):
         self.assertEqual(gap_text([], NOW), '')
@@ -143,26 +142,26 @@ class GapTextTests(unittest.TestCase):
 
 class StateDataTests(unittest.TestCase):
     def test_active_task_is_in_progress_with_next_step(self):
-        data = state_data(task('active'), (), LIFE, (), '2026-11-12')
+        data = state_data(task('active'), (), LIFE, '2026-11-12')
         self.assertEqual(data['in_progress'][0]['title'], '整理实验室旧文件')
         self.assertEqual(data['in_progress'][0]['next_step'], '先列出 2025 年的文件')
         self.assertNotIn('not_in_progress_paused_or_blocked', data)
 
     def test_paused_task_is_not_in_progress(self):
-        data = state_data(task('paused'), (), (), (), '2026-11-12')
+        data = state_data(task('paused'), (), (), '2026-11-12')
         self.assertNotIn('in_progress', data)
         self.assertEqual(data['not_in_progress_paused_or_blocked'][0]['status'], 'paused')
 
     def test_completed_task_and_history_are_finished(self):
         history = [task('completed', '旧任务甲', 'old1')]
-        data = state_data(task('completed'), history, (), (), '2026-11-12')
+        data = state_data(task('completed'), history, (), '2026-11-12')
         self.assertNotIn('in_progress', data)
         titles = [item['title'] for item in data['recently_finished_history']]
         self.assertEqual(set(titles), {'整理实验室旧文件', '旧任务甲'})
         self.assertTrue(all(item['status'] == 'completed' for item in data['recently_finished_history']))
 
     def test_life_records_today(self):
-        data = state_data(None, (), LIFE, (), '2026-11-12')
+        data = state_data(None, (), LIFE, '2026-11-12')
         self.assertEqual([e['title'] for e in data['calendar_events_today_and_next_3_days']], ['下午和 Lan 一起看电影'])
         # n1 unchecked, n3 is daily and was ticked yesterday so it is unchecked again; n2 done; n4 is Lan's and,
         # since ticket 385 (one shared calendar), he sees it too.
@@ -176,8 +175,8 @@ class StateDataTests(unittest.TestCase):
         events = [{'id': f'x{i}', 'kind': 'event', 'title': f'事{i}', 'date': f'2026-11-1{2 + i % 4}',
                    'time': f'{9 + i:02d}:00', 'state': 'active', 'created_by': 'Lan'} for i in range(8)]
         events.append({'id': 'late', 'kind': 'event', 'title': '四天后', 'date': '2026-11-16', 'state': 'active'})
-        data = state_data(None, (), events, (), '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
-        text = state_brief(None, (), events, (), '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
+        data = state_data(None, (), events, '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
+        text = state_brief(None, (), events, '2026-11-12', moods={'2026-11-12': {'Lan': {'emoji': '🥰'}}})
         shown = data['calendar_events_today_and_next_3_days']
         self.assertEqual(len(shown), 6)
         self.assertEqual([(e['date'], e['time']) for e in shown], sorted((e['date'], e['time']) for e in shown))
@@ -191,13 +190,13 @@ class StateDataTests(unittest.TestCase):
         plans = [{'title': '学吉他', 'state': 'active', 'date': '2026-11-01'},
                  {'title': '读完三体', 'state': 'completed', 'updated_at': '2026-11-09T10:00:00+08:00'},
                  {'title': '去海边', 'state': 'paused', 'date': '2026-10-01'}]
-        data = state_data(None, (), (), plans, '2026-11-12')
+        data = state_data(None, (), [dict(row,kind='plan') for row in plans], '2026-11-12')
         self.assertEqual([p['title'] for p in data['in_progress']], ['学吉他'])
         self.assertEqual([p['title'] for p in data['recently_finished_history']], ['读完三体'])
         self.assertEqual([p['title'] for p in data['not_in_progress_paused_or_blocked']], ['去海边'])
 
     def test_nothing_saved_adds_nothing(self):
-        self.assertIsNone(state_data(None, (), (), (), '2026-11-12'))
+        self.assertIsNone(state_data(None, (), (), '2026-11-12'))
 
 
 class StateBriefTests(unittest.TestCase):
@@ -206,7 +205,7 @@ class StateBriefTests(unittest.TestCase):
     def test_active_task_is_now_with_its_next_step(self):
         active = task('active')
         active['waiting_for'] = 'Lan 确认保留哪一版'
-        text = state_brief(active, (), (), (), '2026-11-12')
+        text = state_brief(active, (), (), '2026-11-12')
         self.assertIn('now: 整理实验室旧文件 (next: 先列出 2025 年的文件)', text)
         self.assertIn('(waiting for: Lan 确认保留哪一版)', text)
         self.assertIn('Only NOW is current; HOLD and DONE are history.', text)
@@ -218,7 +217,7 @@ class StateBriefTests(unittest.TestCase):
         plans = [{'title': '整理照片', 'state': 'completed', 'updated_at': '2026-11-11T10:00:00+08:00'}]
         rows = [dict(item) for item in LIFE]
         rows[0]['created_by'] = 'Lan'
-        text = state_brief(paused, (), rows, plans, '2026-11-12')
+        text = state_brief(paused, (), [*rows, dict(plans[0],kind='plan')], '2026-11-12')
         self.assertIn('整理实验室旧文件 [blocked, 2026-11-10]', text)
         self.assertIn('下午和 Lan 一起看电影 [Lan]', text)
         self.assertIn('每天读一页书 [daily]', text)
@@ -236,18 +235,18 @@ class StateBriefTests(unittest.TestCase):
         self.assertNotIn('next week', text)
 
     def test_records_are_readable_lines(self):
-        text = state_brief(None, (), LIFE, (), '2026-11-12')
+        text = state_brief(None, (), LIFE, '2026-11-12')
         self.assertIn('now: nothing active', text)
         self.assertIn('next: ', text)
         self.assertIn('open to-dos (3)', text)
         self.assertIn('给多肉浇水', text)
 
     def test_nothing_saved_adds_nothing(self):
-        self.assertEqual(state_brief(None, (), (), (), '2026-11-12'), '')
+        self.assertEqual(state_brief(None, (), (), '2026-11-12'), '')
 
     def test_today_mood_includes_relative_time_anchor_and_tolerates_missing_at(self):
         text = state_brief(
-            None, (), (), (), '2026-11-12',
+            None, (), (), '2026-11-12',
             moods={'2026-11-12': {'Lan': {'emoji': '🌧️', 'at': '2026-11-12T14:20:00+08:00'},
                                   'Peter': {'emoji': '🙂'}}},
             reference='2026-11-12T15:00:00+08:00',
@@ -274,7 +273,7 @@ class StateBriefTests(unittest.TestCase):
             {'id': 'n2', 'kind': 'note', 'title': '无时间旧待办', 'date': '2026-11-12',
              'state': 'completed'},
         ]
-        text = state_brief(None, (), rows, (), '2026-11-12', reference='2026-11-12T15:00:00+08:00')
+        text = state_brief(None, (), rows, '2026-11-12', reference='2026-11-12T15:00:00+08:00')
         self.assertIn('11-12 19:30 看电影 [Lan] (updated today 11:05)', text)
         self.assertIn('11-13 旧日程 [Lan]', text)
         self.assertIn('checked today by Lan: 买牛奶 (today 14:20)', text)

@@ -16,10 +16,6 @@ from veil.core.agent_types import UserError
 MAX_CHARS = 8000   # the file is sent on every request; a longer one is refused on save and cut on read
 SWITCH = 'voice-style.json'
 SPEAKERS = ('user', 'assistant')
-# Import-time copy for tests only; context() reads the live text so an edit applies to the next request.
-FRAME = prompts.text('voice.frame')
-
-
 def voice_path(persona_path):
     persona_path = Path(persona_path)
     return persona_path.with_name(persona_path.stem + '.voice.md')

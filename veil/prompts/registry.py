@@ -289,7 +289,7 @@ ENTRIES = (
     # 工单 405：她多久没说话的这段原来写死在 life_state.py 里，界面上看不到；
     # 其中 life.time_guidance 正是「不必提、可能在忙」这几句的来源。
     _text('life.time_gap', 'runtime', '距她上次说话的时间（数据句）',
-          '自主活动醒来提示的开头；超过一小时才带', max_bytes=800,
+          '自主活动醒来提示的开头；存在可见的上次消息时带入', max_bytes=800,
           note='花括号是程序算的时长和她最后说话的时间。',
           placeholders=('duration', 'when')),
     _text('life.time_gap.proactive', 'runtime', '这之后他主动找过她几次',
@@ -298,6 +298,8 @@ ENTRIES = (
     _text('life.time_guidance', 'runtime', '她沉默时他怎么理解',
           '同上，紧跟在时间数据后面', max_bytes=1200,
           note='只说明她这段时间没有回复；要不要提、要不要抱怨、要不要等由他自己判断。'),
+    _text('life.daily_hint.delivery', 'runtime', '每日待办怎样轻轻提一句',
+          '普通聊天实际认领到一条晚间待办提示时；不单独发消息', max_bytes=600),
     _marker('runtime.time_ledger', 'runtime', '时间与花费账本',
             '每轮最后一条 system 消息；当地时间和生活状态，每轮都变', 'time_ledger'),
     _marker('runtime.history', 'runtime', '聊天历史',

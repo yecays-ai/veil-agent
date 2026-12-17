@@ -209,12 +209,12 @@ class LifeRecords:
             current=datetime.fromisoformat(now())
             today=current.date().isoformat()
             yesterday=(current.date()-timedelta(days=1)).isoformat()
-            hinted=(prior is not None and prior.get('repeat')=='daily' and body.get('date') in (None,today)
-                    and (self._daily_reminder_contains(yesterday,prior['id'])
-                         or self._daily_hint_contains(yesterday,prior['id'])))
+            target_day=body.get('date')
             cross_day=(actor=='character' and prior and prior.get('repeat')=='daily'
                        and body.get('state')=='completed' and set(body)<= {'id','state','date'}
-                       and current.hour<6 and (body.get('date')==yesterday or hinted))
+                       and current.hour<6 and (target_day==yesterday or target_day in (None,today)
+                           and (self._daily_reminder_contains(yesterday,prior['id'])
+                                or self._daily_hint_contains(yesterday,prior['id']))))
             if cross_day:
                 stamp=now()
                 if self._logged_today(prior['id'],yesterday)!='completed':
@@ -378,7 +378,8 @@ class LifeRecords:
     def claim_daily_hint(self):
         event=self._claim_daily(self.path.with_name('calendar-daily-hints.jsonl'), datetime.fromisoformat(now()), 50)
         if event:
-            return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。如果自然，就在本轮回复末尾轻轻提一句；不要单独发消息。'
+            from veil import prompts
+            return f"{event['day']} 的每日待办还有 "+', '.join(event['pending'])+'。'+prompts.text('life.daily_hint.delivery')
 
     def _claim_daily(self, path, current, start_minute):
         if not (current.hour<6 or current.hour==23 and current.minute>=start_minute): return None
@@ -386,8 +387,9 @@ class LifeRecords:
         with self.store.mutex:
             if any(self._daily_claims(self.daily_reminder_path, day)): return None
             if path!=self.daily_reminder_path and any(self._daily_claims(path,day)): return None
-            checks=self.daily_checks()['days'].get(day,{})
-            pending=[r for r in self.read() if r.get('kind')=='note' and r.get('repeat')=='daily'
+            rows=self.read()
+            checks=self.daily_checks(rows)['days'].get(day,{})
+            pending=[r for r in rows if r.get('kind')=='note' and r.get('repeat')=='daily'
                      and r.get('created_at','')[:10]<=day and checks.get(r['id'],{}).get('state')!='completed']
             if not pending: return None
             event={'day':day,'pending':[r['title'] for r in pending],
@@ -499,12 +501,12 @@ class LifeRecords:
                                              'at':row['completed_at'],'by':row.get('updated_by')},ensure_ascii=False)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
             os.replace(temp,self.checks_path)
-    def daily_checks(self):
+    def daily_checks(self, rows=None):
         """{'started': day or None, 'days': {day: {id: {'state','at','by','title'}}}} — last entry per day wins.
         Before the log started, completions found in the records' own history are added as evidence."""
         with self.store.mutex:
             lines=self.checks_path.read_bytes().splitlines() if self.checks_path.exists() else []
-            rows=self.read()
+            rows=self.read() if rows is None else rows
         started=None; days={}
         for line in lines:
             try: item=json.loads(line.decode('utf-8'))
@@ -630,9 +632,12 @@ class LifeRecords:
 def desktop_records(chat):
     """Project shared records and long tasks for the desktop life view."""
     records = chat.life_records
-    rows = [effective(row) for row in records.read()
-            if isinstance(row, dict) and row.get('kind') != 'diary']
-    missed = records.missed_reminders()
+    with records.store.mutex:
+        document = records._document()
+        stored = [identity_fields(row) for row in document['records'] if isinstance(row, dict)]
+        rows = [effective(row) for row in stored if row.get('kind') != 'diary']
+        missed, checks, moods = records.missed_reminders(), records.daily_checks(stored), records.moods()
+        auto_record, periods = records.auto_record_enabled(), document.get('periods', [])
     rows = [{**row, 'reminder_missed': missed[(row.get('id'), row.get('updated_at'))]}
             if (row.get('id'), row.get('updated_at')) in missed else row for row in rows]
     task = chat.long_tasks.read()
@@ -653,8 +658,8 @@ def desktop_records(chat):
             row['completed_at'] = row['updated_at']
         rows.append(row)
     rows, folded = fold_completed(rows)
-    return {'records': rows, 'folded': folded, 'auto_record_enabled': records.auto_record_enabled(),
-            'moods': records.moods(), 'daily_checks': records.daily_checks(), 'periods': records.periods()}
+    return {'records': rows, 'folded': folded, 'auto_record_enabled': auto_record,
+            'moods': moods, 'daily_checks': checks, 'periods': periods}
 
 
 def _desktop_active_task(task, *, read_only, record_id=None):

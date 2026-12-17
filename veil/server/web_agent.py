@@ -1919,9 +1919,6 @@ class Hub(ScreenPopMixin):
             self.inbox.not_full.notify()
         return self._chat_batch(first, provisional=not wait)
 
-    def claim_prepared_input(self):
-        return self.claim_steer()
-
     def events_after(self, after):
         """Events with id greater than `after`; a cursor older than the kept window gets the whole window."""
         with self.cond:
@@ -1988,7 +1985,6 @@ def serve_chat(chat, hub, acceptance=False):
     chat.sticker_library = hub.sticker_library
     chat.claim_steer = hub.claim_steer
     chat.steer_pending = hub.steer_pending
-    chat.claim_prepared_input = hub.claim_prepared_input
     if getattr(chat.cfg, 'models', None) is not None:
         background = chat.cfg.models.startup_choice('background')
         hub.background_running = background[0] if background else None

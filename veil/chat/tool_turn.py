@@ -272,7 +272,7 @@ class ToolTurn:
         if step >= self.max_steps and not self.force_text_only_reply:
             return False
         if step == 0 and not self.autonomy:
-            claim = getattr(chat, 'claim_prepared_input', None)
+            claim = chat.claim_steer
             while callable(claim) and (prepared := claim()) is not None:
                 self.take_steer(prepared)
         if step > 0:
@@ -413,8 +413,7 @@ class ToolTurn:
             # Even the last step must not publish a draft written before a supplement.
             # On that step only claim user input; control actions keep their place.
             can_continue = step + 1 < self.max_steps
-            claim = chat.claim_steer if can_continue else getattr(chat, 'claim_prepared_input', None)
-            steered = claim() if callable(claim) else None
+            steered = chat.claim_steer() if callable(chat.claim_steer) else None
             if steered is not None:
                 self.take_steer(steered)
                 if not can_continue:
@@ -777,6 +776,8 @@ class ToolTurn:
                            else call.function.name)
             except (ValueError, TypeError, AttributeError):
                 summary = call.function.name
+            if not isinstance(summary, str):
+                summary = call.function.name
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
@@ -1045,7 +1046,7 @@ def request_text_reply(chat, context, snapshots, request_id, *, autonomy, proces
     calibration, image_tokens = context.calibration, context.image_tokens
     valid_transient = context.valid_transient
     has_user_uploaded_photo = context.has_user_uploaded_photo
-    claim = getattr(chat, 'claim_prepared_input', None) if not autonomy else None
+    claim = chat.claim_steer if not autonomy else None
     reservation = request_id
     step = sent_bytes = 0
 

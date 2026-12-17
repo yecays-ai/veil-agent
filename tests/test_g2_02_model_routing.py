@@ -458,7 +458,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertFalse(chat.tool_mode)
         hub = Hub('Test', ActivityState(store.root / 'test/state.json'), media_root=store.root / 'test/media')
         hub.chat = chat
-        chat.claim_prepared_input = hub.claim_prepared_input
+        chat.claim_steer = hub.claim_steer
         with patch.object(hub, '_wait_for_complete_expression'), patch('openai.OpenAI', side_effect=harness.openai_factory):
             self.assertEqual(chat.send('Hello.', message_id='first'), 'Updated reply.')
         first, second = harness.calls

@@ -935,7 +935,7 @@ class AutonomyController:
         stamp = datetime.now().astimezone()
         rows = self.chat.store.read(self.chat.path)
         from veil.life.life_state import gap_text
-        elapsed = gap_text(rows, stamp.isoformat(), minimum=0, cfg=self.chat.cfg) or 'No previous visible user message is recorded.'
+        elapsed = gap_text(rows, stamp.isoformat(), cfg=self.chat.cfg) or 'No previous visible user message is recorded.'
         previous = activity_view(self.rows[-1]) if self.rows else None
         auto_day, auto_pending = self.chat.budget.category_totals(self.chat.cfg.id)
         remaining = max(self.daily_budget - auto_day - auto_pending, 0)

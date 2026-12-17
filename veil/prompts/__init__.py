@@ -38,10 +38,6 @@ def tool_overrides():
     return tools().all()
 
 
-def tool_text(name, default):
-    return tools().text(name, default)
-
-
 def save_tool(name, text):
     return tools().save(name, text)
 

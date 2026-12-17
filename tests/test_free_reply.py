@@ -549,8 +549,8 @@ class LanWroteMeanwhileTests(unittest.TestCase):
         shown = []
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=shown.append)
         queue = [_Said(text) for text in waiting]
-        chat.steer_pending = lambda: bool(queue)
-        chat.claim_steer = lambda: queue.pop(0) if queue else None
+        chat.steer_pending = lambda: bool(prompts and queue)
+        chat.claim_steer = lambda: queue.pop(0) if prompts and queue else None
         return chat, prompts
 
     def assistant_rows(self):

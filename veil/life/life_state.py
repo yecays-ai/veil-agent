@@ -9,12 +9,7 @@ from datetime import date as calendar_date, datetime
 
 from veil import prompts
 
-# Ticket 352 + 350 audit: gaps under an hour are one conversation (the chat log splits into
-# sessions at 60 minutes), so no time note is added for them.
-GAP_NOTE_MINUTES = 60
-# Ticket 597: the chat window draws a separator after 15 minutes (desktop/chat.js GROUP_GAP);
-# the model history uses the same boundary so both sides see one timeline. gap_text keeps
-# GAP_NOTE_MINUTES (60): an hour is one conversation.
+# Ticket 597: model history and the chat window share this timeline separator.
 TIME_SEPARATOR_MINUTES = 15
 MAX_OPEN_TODOS = 6
 MAX_EVENTS = 6
@@ -45,15 +40,14 @@ def _rough(minutes):
     return f'about {round(hours / 24)} days'
 
 
-def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES, cfg=None):
-    """Time since Lan's last message before this one, or '' when it was under an hour ago.
+def gap_text(rows, stamp, cfg=None):
+    """Elapsed time since the last visible user message at wake.
 
     `rows` are chat-log events (oldest first) carrying the `time` Store.append wrote. Peter's own
     proactive messages (autonomous wakes) are counted separately so they never reset Lan's time."""
     current = _time(stamp)
     if current is None:
         return ''
-    excluded = {item for item in exclude_ids if item}
     last_lan = None
     proactive = {}
     for index in range(len(rows) - 1, -1, -1):
@@ -63,7 +57,7 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES, cfg=None):
         row_time = _time(row.get('time'))
         if row_time is not None and row_time > current:
             continue
-        if row.get('role') == 'user' and not row.get('recalled') and row.get('message_id') not in excluded:
+        if row.get('role') == 'user' and not row.get('recalled'):
             last_lan = _time(row.get('time'))
             if last_lan is not None:
                 break
@@ -75,8 +69,6 @@ def gap_text(rows, stamp, exclude_ids=(), minimum=GAP_NOTE_MINUTES, cfg=None):
     if last_lan is None:
         return ''
     minutes = (current - last_lan).total_seconds() / 60
-    if minutes < minimum:
-        return ''
     local_last = last_lan.astimezone(current.tzinfo)
     days = (current.date() - local_last.date()).days
     day_word = 'today' if days == 0 else 'yesterday' if days == 1 else f'{days} calendar days ago'
@@ -121,7 +113,7 @@ def time_separator(previous, current):
     crossed_day = local_after.date() != local_before.date()
     if minutes < TIME_SEPARATOR_MINUTES and not crossed_day:
         return ''
-    if crossed_day and minutes < GAP_NOTE_MINUTES:
+    if crossed_day and minutes < 60:
         return f'— next day ({_rough(minutes)} later) · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
     return f'— {_rough(minutes)} later · {local_after.strftime("%a %Y-%m-%d %H:%M")} —'
 
@@ -188,7 +180,7 @@ def _is_recent_day(stamp_text, day_str, reference=None):
     return 0 <= (ref_day - local.date()).days <= 1
 
 
-def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None):
+def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None):
     """The current task / plans / life records as one dict, plus mood timestamps and reference."""
     from veil.life.life_records import effective, weekly_due
     from veil.core.character_config import identity_fields, semantic_role
@@ -216,9 +208,7 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
     rows = [effective(identity_fields(r), today) for r in life_rows
             if isinstance(r, dict) and isinstance(r.get('title'), str)
             and r.get('kind') in ('event', 'note', 'plan')]
-    plan_rows = [*[r for r in rows if r['kind'] == 'plan'],
-                 *[r for r in plans if isinstance(r, dict) and isinstance(r.get('title'), str)]]
-    for plan in plan_rows:
+    for plan in (row for row in rows if row['kind'] == 'plan'):
         entry = _item(plan['title'], plan.get('state'), plan.get('updated_at') or plan.get('date'), kind='plan')
         if plan.get('state') == 'active':
             in_progress.append(entry)
@@ -286,10 +276,10 @@ def _state_data_with_meta(task=None, task_history=(), life_rows=(), plans=(), to
     return data, hidden_events, today_mood_times, today_stamp
 
 
-def state_brief(task=None, task_history=(), life_rows=(), plans=(), today='', moods=None, reference=None, cfg=None):
+def state_brief(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None, cfg=None):
     """The same stored state as a few compact lines for the request tail (no JSON field names)."""
     data, hidden_events, mood_times, today_stamp = _state_data_with_meta(
-        task, task_history, life_rows, plans, today, moods, reference=reference)
+        task, task_history, life_rows, today, moods, reference=reference)
     if data is None:
         return ''
     lines = []

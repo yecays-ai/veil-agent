@@ -554,7 +554,7 @@ max_result_bytes = 500
         ])
         chat_steer = Chat(self.cfg, self.store, self.budget, model_steer, output=lambda _: None)
         chat_steer.steer_pending = lambda: steered[0]
-        chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句')
+        chat_steer.claim_steer = lambda: (steered.__setitem__(0, False) or '等等还有一句') if model_steer.call_count and steered[0] else None
         self.assertEqual(chat_steer.send('第一句'), '收到你刚补的那句了')
         self.assertEqual(model_steer.call_count, 2)
         self.assertFalse(any(row.get('content') == '先回你这句' for row in self.store.read('test/chat.jsonl')))
@@ -566,7 +566,7 @@ max_result_bytes = 500
         ])
         chat_repeat = Chat(self.cfg, self.store, self.budget, model_repeat, output=lambda _: None)
         chat_repeat.steer_pending = lambda: steered_repeat[0]
-        chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答')
+        chat_repeat.claim_steer = lambda: (steered_repeat.__setitem__(0, False) or '请再说一次刚才的回答') if model_repeat.call_count and steered_repeat[0] else None
         self.assertEqual(chat_repeat.send('可以吗'), '可以')
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant'][-2:], ['收到你刚补的那句了', '可以'])
 

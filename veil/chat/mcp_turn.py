@@ -87,7 +87,7 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
             notice = self._deliver_message(
-                {'text': '🖨️ 已提交一次打印。'}, '', request_id, tool_call_id,
+                {'text': '🖨️ 已提交一次打印。'}, request_id, tool_call_id,
                 None, print_receipt=args.get('proof'))
             recorded = notice[1] in ('成功', '已存在')
         except (OSError, ValueError, UserError):

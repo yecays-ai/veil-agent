@@ -27,7 +27,6 @@ class ConversationConsistencyTests(unittest.TestCase):
                   media_root=self.store.root / 'test/media')
         hub.chat = chat
         chat.claim_steer = hub.claim_steer
-        chat.claim_prepared_input = hub.claim_prepared_input
         chat.steer_pending = hub.steer_pending
         self.addCleanup(patch.stopall)
         patch.object(hub, '_wait_for_complete_expression').start()
@@ -90,6 +89,26 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertLess(sum('Old round' in str(m.get('content')) for m in second),
                         sum('Old round' in str(m.get('content')) for m in first))
         self.assertFalse(any(row['content']=='Obsolete draft' for row in self.store.read('test/chat.jsonl')))
+
+    def test_both_submission_paths_persist_only_one_row_per_id(self):
+        prompts = []
+        chat, hub, _ = self.make_chat(lambda messages, **kw:
+            (prompts.append(copy.deepcopy(messages)) or _text_message('done'), 10, 2, 0))
+        hub.submit('First line', 'first')
+        initial=hub._chat_batch(hub.inbox.get_nowait())
+        first=initial.user_events[0]
+        self.assertEqual(chat.send(str(initial), user_events=[first, dict(first)]), 'done')
+        self.assertEqual(timeline_texts(prompts[0][-1]['content']), 'First line')
+        hub.submit('Second line', 'second')
+        steer=hub._chat_batch(hub.inbox.get_nowait())
+        steer.user_events.append(dict(steer.user_events[0]))
+        chat.accept_steer(steer, 'owner-request')
+        users=[row for row in self.store.read('test/chat.jsonl') if row['role']=='user']
+        self.assertEqual([row['message_id'] for row in users], ['first','second'])
+        receipts=self.store.read('test/incoming-submissions.jsonl')
+        for mid in ('first','second'):
+            self.assertEqual([row['state'] for row in receipts if row.get('message_id')==mid],
+                             ['received','processing','committed'])
 
     def test_picture_received_before_dispatch_keeps_native_image_and_text_order(self):
         self.cfg.provider['input_modalities'] = ['text', 'image']
@@ -311,14 +330,14 @@ class ConversationConsistencyTests(unittest.TestCase):
 
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('obsolete'), 10, 2, 0))
-        chat.claim_prepared_input = lambda: None
         chat.steer_pending = lambda: True
 
         def stop_in_wait():
             chat.user_stop.set()
             return None
 
-        chat.claim_steer = stop_in_wait
+        attempts=iter((False,True))
+        chat.claim_steer = lambda: stop_in_wait() if next(attempts,True) else None
         with self.assertRaises(RequestFailed):
             chat.send('hello')
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
@@ -327,7 +346,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('ok'), 10, 2, 0))
         action = ChatAction('request_reply', {})
         hub.inbox.put(action)
-        self.assertIsNone(hub.claim_prepared_input())
+        self.assertIsNone(hub.claim_steer())
         self.assertIs(hub.inbox.get_nowait(), action)
         hub.request_reply()
         hub.request_reply()
