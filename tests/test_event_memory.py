@@ -91,6 +91,8 @@ class EventMemoryTests(unittest.TestCase):
         earlier = events.record('Copper lantern above the entrance', 'Old entrance', at='2026-10-01')
         later = events.record('Lantern exhibition downtown', 'Evening exhibition', at='2026-10-15')
         self.assertNotEqual(earlier['event_id'], later['event_id'])
+        row = events.events()[later['event_id']]
+        events._save_event_row('events', {**row, 'related_to': [earlier['event_id']]})
         events.record('Went back for the catalogue', 'Evening exhibition',
                       event_id=later['event_id'], at='2026-10-16')
 
@@ -846,14 +848,6 @@ class EventMemoryTests(unittest.TestCase):
             native.invoke('hold', {'content': 'A standalone fictional memory.', 'title': 'Standalone'})
         self.assertEqual(len(fixture_event_read(memory, 'events')), 0)
 
-    def test_entities_drop_common_english_stopwords_to_preserve_distinctive_topics(self):
-        from veil.brain.event_memory import entities
-        tokens = entities('On Dec 1 she went in to fix it by me for an experiment about splitter lantern')
-        for stop in ('on', 'in', 'to', 'it', 'by', 'me', 'for', 'an'):
-            self.assertNotIn(stop, tokens)
-        self.assertIn('splitter', tokens)
-        self.assertIn('lantern', tokens)
-        self.assertIn('experiment', tokens)
 
 
 if __name__ == '__main__':

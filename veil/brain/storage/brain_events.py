@@ -107,18 +107,24 @@ def ledger_imported(connection, source_file, sha256=None):
     return sha256 is None or row[0] == sha256
 
 
-def read_ledger(connection, kind, limit=None):
-    sql = 'SELECT payload_json FROM event_ledger WHERE kind=? ORDER BY ledger_seq,id'
-    params = [kind]
-    try:
-        if limit is not None:
-            sql = ('SELECT payload_json FROM event_ledger WHERE kind=? ORDER BY ledger_seq DESC,id DESC LIMIT ?')
-            params.append(int(limit))
-            rows = list(reversed([json.loads(item[0]) for item in connection.execute(sql, params)]))
-            return rows
-        return [json.loads(item[0]) for item in connection.execute(sql, params)]
-    except sqlite3.Error:
-        return []
+def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
+    terms, params = ['kind=?'], [kind]
+    if event_id is not None:
+        terms.append('event_id=?')
+        params.append(event_id)
+    if stage_ids is not None:
+        if not stage_ids:
+            return []
+        terms.append('stage_id IN (%s)' % ','.join('?' for _ in stage_ids))
+        params.extend(stage_ids)
+    sql = 'SELECT payload_json FROM event_ledger WHERE ' + ' AND '.join(terms)
+    if limit is None:
+        sql += ' ORDER BY ledger_seq,id'
+    else:
+        sql += ' ORDER BY ledger_seq DESC,id DESC LIMIT ?'
+        params.append(int(limit))
+    rows = [json.loads(row[0]) for row in connection.execute(sql, params)]
+    return rows if limit is None else list(reversed(rows))
 
 
 def ledger_count(connection, kind):
@@ -216,16 +222,18 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
         connection.commit()
 
 
-def read_rows(connection, table):
+def read_rows(connection, table, event_id=None):
     """JSONL-shaped rows, merging the lossless payload with the extracted columns."""
     rows = []
+    where = ' WHERE event_id=?' if event_id is not None else ''
+    args = (event_id,) if event_id is not None else ()
     if table == 'events':
-        for item in connection.execute('SELECT payload_json FROM events ORDER BY event_id'):
+        for item in connection.execute('SELECT payload_json FROM events' + where + ' ORDER BY event_id', args):
             payload = json.loads(item[0]) if item[0] else {}
             rows.append(payload)
     elif table == 'event-stages':
         for item in connection.execute('SELECT text, facts_json, at, state, stage_id, event_id, '
-                                       'payload_json FROM event_stages ORDER BY ord, stage_id'):
+                                       'payload_json FROM event_stages' + where + ' ORDER BY ord, stage_id', args):
             payload = json.loads(item[6]) if item[6] else {}
             payload.update({'stage_id': item[4], 'event_id': item[5], 'at': item[2],
                             'state': item[3], 'text': item[0],

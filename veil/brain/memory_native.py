@@ -72,23 +72,11 @@ class NativeMemoryTools:
         self.search_results = {}
         self.description = DESCRIPTION
         self.autonomy_mode = False
-        # Ticket 363: VEIL's own notes on each memory (locks, links, sources, merges) and the save Peter
-        # was last shown related memories or dropped dates for; sending that same save again confirms it.
-        self.sidecar = Sidecar(memory.store, memory.cfg.id, memory.budget.clock)
         self.pending_confirm = []
-        # Ticket 407: one event, one memory. Off unless [memory.events] enabled = true.
-        self.events = None
-        event_settings = (getattr(memory.cfg, 'memory', None) or {}).get('events')
-        if isinstance(event_settings, dict) and event_settings.get('enabled'):
-            from veil.brain.event_memory import EventMemory
-            from veil.brain.experience_memory import experience_cap
-            experience = (getattr(memory.cfg, 'memory', None) or {}).get('experience') or {}
-            daily_cap = experience.get('daily_budget_cny') if isinstance(experience, dict) else None
-            self.events = EventMemory(memory, event_settings, model=self.model, sidecar=self.sidecar,
-                                      budget=memory.budget, cost_category='experience_memory',
-                                      daily_cap=lambda: experience_cap(
-                                          memory.store, f'{memory.cfg.id}/experience-memory.json', daily_cap))
-            self.events.locked = self.sidecar.locked
+        self.events = memory.event_memory(self.model)
+        self.sidecar = (self.events.sidecar if self.events is not None else
+                        Sidecar(memory.store, memory.cfg.id, memory.budget.clock))
+        if self.events is not None:
             # Startup recovery: finish a stage/event write interrupted last run even when the chat-tidy
             # feature is not configured at all. Lock checks must already be bound.
             try:
@@ -223,7 +211,6 @@ class NativeMemoryTools:
         self.memory.bucket_details_cache.pop(memory_id, None)
         if not self.memory.refresh_visibility(memory_id):
             return False, '记忆服务回答了，但这条还没回到记忆里；稍后刷新再看。'
-        self.sidecar.unarchived(memory_id)
         return True, '已恢复，它会重新被想起。'
 
     def panel_archive(self, memory_id):
@@ -354,9 +341,7 @@ class NativeMemoryTools:
             failure = self._delete(memory_id, summary)
             if failure:
                 return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
-            if self.memory.state['entries'].get(memory_id, {}).get('erased'):
-                return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
-            return identity_text('{user_name} approved and the memory was deleted.', self.memory.cfg), '成功', f'{summary}（已删除）'
+            return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
         replacement = args.get('content')
         patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
         body_edit = patch and old_str != new_str or (
@@ -457,13 +442,12 @@ class NativeMemoryTools:
 
     def _save_delete_request(self, row):
         from contextlib import closing
-        import sqlite3
 
         from veil.brain.storage.brain_lock import write_lock
-        from veil.brain.storage.brain_writer import save_delete_request
+        from veil.brain.storage.brain_writer import connect_write, save_delete_request
 
         with write_lock(self.memory.store, self.memory.cfg.id):
-            with closing(sqlite3.connect(self.memory.brain_authority.db_path, timeout=30)) as connection:
+            with closing(connect_write(self.memory.brain_authority.db_path)) as connection:
                 save_delete_request(connection, row)
 
     def _queue_delete(self, memory_id, summary, reason):
@@ -540,13 +524,14 @@ class NativeMemoryTools:
         return notes
 
     def _delete(self, memory_id, title):
-        entry = self.memory.state['entries'].setdefault(memory_id, {'title': title})
-        entry.update(hidden=True, deleted=True, delete_pending=True)
-        self.memory.persist()
         try:
             self.memory.erase(memory_id)
         except Exception:
-            return 'The deletion was not confirmed; this memory remains unavailable. Check its state before retrying with /delete.'
+            try:
+                self.memory._mark_delete_retry(memory_id)
+            except Exception:
+                pass
+            return 'The deletion was not confirmed. Check its state before retrying with /delete.'
         return None
 
     SEARCH_RESULTS_LIMIT = 20
@@ -881,10 +866,6 @@ class NativeMemoryTools:
             return False
         self.memory.bucket_details_cache.pop(memory_id, None)
         self.search_results.pop(memory_id, None)
-        try:
-            self.sidecar.merged_into(memory_id, into)
-        except Exception:
-            pass
         return True
 
     def _search(self, args):

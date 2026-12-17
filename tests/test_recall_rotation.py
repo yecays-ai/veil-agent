@@ -324,7 +324,7 @@ class RecallRotationTests(unittest.TestCase):
         memory = self.story(recall={'association_enabled': False})
         self.assertEqual(sorted(memory.experience_stages('story_a')), ['story_b', 'story_c'])
         self.assertEqual(sorted(memory.experience_stages('story_c')), ['story_a', 'story_b'])
-        memory.state['entries']['story_b'] = {'title': 'The letter', 'time': 'x', 'deleted': True, 'text': ''}
+        memory._mark_delete_retry('story_b')
         self.assertNotIn('story_b', memory.experience_stages('story_a'))
         self.assertEqual(memory.experience_stages('nobody'), [])
 
@@ -352,7 +352,7 @@ class RecallRotationTests(unittest.TestCase):
 
     def test_a_stage_deleted_on_the_memory_page_is_not_listed(self):
         memory = self.story(recall={'association_enabled': False})
-        memory.state['entries']['story_b'] = {'title': 'The letter', 'time': 'x', 'deleted': True, 'text': ''}
+        memory._mark_delete_retry('story_b')
         text, _ = self.recall(memory, 'domino stacked')
         self.assertNotIn('The letter', text)
         self.assertIn('Waking up to the spiral', text)     # the other stage is still there

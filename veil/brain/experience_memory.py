@@ -117,14 +117,11 @@ class ExperienceMemory:
         self._stop = threading.Event()
         self._thread = None
         self.sidecar = Sidecar(store, cfg.id, budget.clock)
-        self.events = None
-        event_settings = (getattr(cfg, 'memory', None) or {}).get('events')
-        if isinstance(event_settings, dict) and event_settings.get('enabled'):
-            from veil.brain.event_memory import EventMemory
-            self.events = EventMemory(memory, event_settings, model=self.model,
-                                      sidecar=self.sidecar, budget=budget, cost_category=COST_CATEGORY,
-                                      daily_cap=self._daily_cap)
-            self.events.locked = self.sidecar.locked
+        event_settings = (cfg.memory or {}).get('events')
+        self.events = (memory.event_memory(model) if isinstance(event_settings, dict)
+                       and event_settings.get('enabled') else None)
+        if self.events is not None:
+            self.sidecar = self.events.sidecar
         if getattr(self.budget, 'reconcile_unsettled', None):
             self.budget.reconcile_unsettled({COST_ACCOUNTING})
 

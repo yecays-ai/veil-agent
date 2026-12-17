@@ -17,6 +17,13 @@ def connect_readonly(db_path, *, timeout=5.0, row_factory=sqlite3.Row):
     return connection
 
 
+def recall_visible(row):
+    """Shared lifecycle rule; explicit lookup additionally restricts hidden/type."""
+    return bool(row and not row.get('is_deleted') and not row.get('is_tombstone')
+                and not row.get('delete_pending') and row.get('bucket') in ('dynamic', 'permanent')
+                and row.get('type') != 'archived')
+
+
 def record_wall_time(value):
     if not isinstance(value, str) or not value.strip():
         return None
@@ -80,7 +87,22 @@ class BrainRead:
 
     def pending_delete_requests(self):
         return [_json(row[0], {}) for row in self.connection.execute(
-            "SELECT raw_json FROM delete_requests WHERE status='pending' ORDER BY created_at")]
+            "SELECT raw_json FROM delete_requests WHERE status='pending' AND request_id NOT LIKE 'confirmed:%' ORDER BY created_at")]
+
+    def hidden_lifecycle_ids(self):
+        return {row[0] for row in self.connection.execute(
+            "SELECT memory_id FROM delete_requests WHERE status='pending' UNION "
+            "SELECT memory_id FROM tombstones UNION "
+            "SELECT id FROM memories WHERE is_deleted OR is_tombstone OR type='archived'")}
+
+    def tombstoned(self, memory_id):
+        return self.connection.execute(
+            'SELECT 1 FROM tombstones WHERE memory_id=?', (memory_id,)).fetchone() is not None
+
+    def confirmed_delete_pending(self, memory_id):
+        return self.connection.execute(
+            "SELECT 1 FROM delete_requests WHERE request_id=? AND status='pending'",
+            ('confirmed:' + memory_id,)).fetchone() is not None
 
     def is_pending_delete(self, memory_id):
         try:
@@ -97,6 +119,16 @@ class BrainRead:
         item = dict(row)
         item['delete_pending'] = self.is_pending_delete(memory_id)
         return item
+
+    def memories(self, ids):
+        ids = tuple(dict.fromkeys(ids))
+        if not ids:
+            return {}
+        marks = ','.join('?' for _ in ids)
+        query = ("SELECT m.*, EXISTS(SELECT 1 FROM delete_requests d "
+                 "WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
+                 f"FROM memories m WHERE m.id IN ({marks})")
+        return {row['id']: dict(row) for row in self.connection.execute(query, ids)}
 
     def content(self, memory_id):
         row = self.memory(memory_id)
@@ -143,7 +175,10 @@ class BrainRead:
         return [row[0] for row in self.connection.execute(
             'SELECT id FROM memories WHERE pinned=1 AND is_deleted=0 AND is_tombstone=0')]
 
-    def panel_entries(self, limit=100):
+    def panel_entries(self, limit=100, *, active_only=False):
+        extra = (" AND m.bucket IN ('dynamic','permanent') AND m.type!='archived' "
+                 "AND NOT EXISTS(SELECT 1 FROM delete_requests d "
+                 "WHERE d.memory_id=m.id AND d.status='pending')") if active_only else ''
         rows = self.connection.execute(
             'SELECT m.id, m.title, m.name, m.created, m.importance, m.bucket, m.type, '
             'm.is_hidden, m.is_tombstone, m.is_deleted, s.locked, s.merged_into, '
@@ -151,7 +186,7 @@ class BrainRead:
             "AND d.status='pending') AS delete_pending, "
             '(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions '
             'FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id '
-            'WHERE m.is_tombstone=0 AND m.is_deleted=0 ORDER BY m.created DESC LIMIT ?',
+            'WHERE m.is_tombstone=0 AND m.is_deleted=0' + extra + ' ORDER BY m.created DESC LIMIT ?',
             (limit,)).fetchall()
         return [{'memory_id': row['id'], 'title': row['title'] or row['name'] or row['id'],
                  'time': row['created'], 'importance': row['importance'], 'bucket': row['bucket'],
@@ -170,16 +205,20 @@ class BrainRead:
                  'created': row['created'], 'body': row['body'] or '',
                  'merged_into': row['merged_into']} for row in rows]
 
-    def all_vectors(self):
+    def all_vectors(self, ids=None):
         import array
+        args = () if ids is None else tuple(dict.fromkeys(ids))
+        query = 'SELECT memory_id,vector FROM vectors'
+        if ids is not None:
+            if not args:
+                return {}
+            query += ' WHERE memory_id IN (%s)' % ','.join('?' for _ in args)
         vectors = {}
-        for memory_id, dim, blob in self.connection.execute(
-                'SELECT memory_id,dim,vector FROM vectors'):
-            if not blob:
-                continue
-            values = array.array('f')
-            values.frombytes(blob)
-            vectors[memory_id] = values.tolist()
+        for memory_id, blob in self.connection.execute(query, args):
+            if blob:
+                values = array.array('f')
+                values.frombytes(blob)
+                vectors[memory_id] = values.tolist()
         return vectors
 
     def embedding_model(self):

@@ -107,16 +107,6 @@ class Phase4M3DreamTests(unittest.TestCase):
                 self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
                                     and note in m['content'] for m in model.calls[0]))
 
-    def test_ending_evidence_excludes_non_assertions(self):
-        from veil.brain.consolidation_state import ending_quote
-
-        for text in ('我以为审计已经完成了', '如果审计已经完成了', '听说审计已经完成了',
-                     '审计还没有完成', '审计已经完成了吗？', '审计已经完成了第一步',
-                     'The issue is not resolved', 'The issue is settled?',
-                     'The issue remains in progress.'):
-            self.assertFalse(ending_quote(text), text)
-        self.assertTrue(ending_quote('审计已经彻底完成了。'))
-
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']

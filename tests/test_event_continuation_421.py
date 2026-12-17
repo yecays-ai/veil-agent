@@ -22,11 +22,20 @@ from unittest.mock import Mock, patch
 
 from test_native_memory import fixture_event_append, fixture_event_read
 from veil.core.agent_types import BudgetExceeded, UserError
-from veil.brain.event_memory import EventMemory, entities
+from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Character, Store
+def entities(text):
+    """The fake model compares candidate words, not program-side grouping."""
+    import re
+    return set(re.findall('[a-z]{4,}', text.casefold())) - {
+        'then', 'said', 'that', 'after', 'before', 'been', 'were', 'their', 'when',
+        'later', 'about', 'first', 'still', 'with', 'here', 'this', 'from',
+    }
+
+
 class RouterModel:
     """One fake model for both the tidy and the event layer: group by shared entities, write a story
     from the stages it was given, and answer the tidy with the queued entry JSON."""

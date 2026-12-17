@@ -102,7 +102,11 @@ class Fixture(unittest.TestCase):
         self.clock = [f'{DAY1}T09:00:00+08:00']
         self.budget = Budget(self.store, clock=lambda: self.clock[0])
         self.cfg = Character('fake', 'Peter', 'fictional persona', 20, 1024, dict(PROVIDER), 'fake', user_name='Lan')
+        from veil.brain.storage.brain_authority_init import initialize
+        initialize(self.store.root / 'fake' / 'brain.db')
         self.ombre = FakeOmbre()
+        self.ombre.event_memory = lambda model: self._event_stub(model)
+
         self.ombre.version_counts = {}
         self.requests, self.replies, self.kwargs = [], [], []
 
@@ -115,6 +119,16 @@ class Fixture(unittest.TestCase):
             return reply, 2000, 200, 0
         self.model = model
         self.feature = self.make()
+
+    def _event_stub(self, model):
+        from veil.brain.event_memory import EventMemory
+        from veil.brain.experience_memory import experience_cap
+        from veil.brain.memory_sidecar import Sidecar
+        self.ombre.store, self.ombre.cfg = self.store, self.cfg
+        sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
+        return EventMemory(self.ombre, model=model, sidecar=sidecar, budget=self.budget,
+                           cost_category='experience_memory',
+                           daily_cap=lambda: experience_cap(self.store, 'fake/experience-memory.json', None))
 
     def make(self, **overrides):
         return ExperienceMemory(self.cfg, self.store, self.budget, self.model, 'fake/chat.jsonl', self.ombre,

@@ -15,6 +15,11 @@ from veil.tools.tools_agent import permitted_tools
 from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, build_self_description, memory_mode, pending_deletion_context
 
 
+def fixture_memory_ids(memory):
+    return memory._brain_read(lambda r: {row[0]: True for row in r.connection.execute(
+        'SELECT id FROM memories WHERE is_deleted=0 AND is_tombstone=0')}, default={})
+
+
 def fixture_event_append(memory, name, row):
     from veil.brain.event_memory import EventMemory
     events = EventMemory(memory)
@@ -70,7 +75,7 @@ def _seed_brain_md(memory, key, raw, bucket='dynamic'):
              raw, veil_brain.sha256_text(raw), fm_lines, json.dumps(fm_extra, ensure_ascii=False),
              fm_extra.get('created', ''), int(meta.get('importance') or 5), pinned_val,
              mtype, is_hidden, 0, is_deleted, '{}'))
-        conn.commit()
+        brain_writer.refresh_digest(conn)
     finally:
         conn.close()
     memory.bucket_details_cache.pop(key, None)
@@ -148,7 +153,6 @@ class NativeMemoryTests(unittest.TestCase):
                                       ('letters', 'letter', ''), ('_sources', 'source', '')]:
             raw = f'---\nid: {key}\ntitle: {key}\n{metadata}---\nprivate'
             _seed_brain_md(self.memory, key, raw, bucket=folder)
-        self.memory.state['entries']['visible'] = {'hidden': True}
         self.assertEqual({item['memory_id'] for item in json.loads(native.invoke('memory_catalog', {})[0])['items']},
                          {'visible', 'secret'})
         for key in ('visible', 'secret'):
@@ -307,7 +311,7 @@ class NativeMemoryTests(unittest.TestCase):
         with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fail')):
             result, state, _ = self.tools.invoke('hold', {'title': 't', 'content': 'c'})
         self.assertEqual(state, '出错')
-        self.assertEqual(self.memory.state['entries'], {})
+        self.assertEqual(fixture_memory_ids(self.memory), {})
 
     def test_unconfirmed_save_is_not_claimed(self):
         with patch.object(self.memory.brain_authority, 'call', return_value='没有返回保存编号'):
@@ -317,7 +321,7 @@ class NativeMemoryTests(unittest.TestCase):
 
     def test_search_hides_deleted_memories_and_truncates(self):
         self.tools.invoke('hold', {'title': 'a', 'content': 'lamp memory'})
-        key = next(iter(self.memory.state['entries']))
+        key = next(iter(fixture_memory_ids(self.memory)))
         text, state, _ = self.tools.invoke('breath_search', {'query': 'lamp'})
         self.assertIn('lamp memory', text)
         self.assertIn(f'Memory ID: {key}', text)
@@ -372,20 +376,20 @@ class NativeMemoryTests(unittest.TestCase):
 
     def test_delete_still_works_on_memories_peter_saved(self):
         self.tools.invoke('hold', {'title': 'Blue lamp', 'content': 'A gift lamp.'})
-        key = next(iter(self.memory.state['entries']))
+        key = next(iter(fixture_memory_ids(self.memory)))
         self.assertIn('确认请输入', self.memory.command(f'/delete {key}'))
         self.assertIn('已删除', self.memory.command(f'/delete {key} 确认'))
         self.assertEqual(self.memory.visible([(key, 'lamp')]), [])
 
     def test_deleted_memory_is_not_searchable_or_updatable_by_peter(self):
         self.tools.invoke('hold', {'title': 'Blue lamp', 'content': 'A gift lamp.'})
-        key = next(iter(self.memory.state['entries']))
+        key = next(iter(fixture_memory_ids(self.memory)))
         self.memory.command(f'/delete {key}')
         self.memory.command(f'/delete {key} 确认')
         self.assertNotIn(key, self.tools.invoke('breath_search', {'query': 'lamp'})[0])
         text, state, _ = self.tools.invoke('hold', {'title': 'Blue lamp', 'content': 'More.', 'target_id': key})
         self.assertNotEqual(state, '成功')
-        self.assertTrue(self.memory.state['entries'][key]['deleted'])
+        self.assertTrue(self.memory.deleted_for(key))
 
     def test_only_the_native_memory_tools_are_offered_and_delete_is_not_one_of_them(self):
         self.assertEqual({t['function']['name'] for t in permitted_tools(self.tools.tools)},
@@ -462,12 +466,11 @@ class MemoryToolGuardTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
 
         _seed_brain_md(self.memory, 'mem001', self.raw)
-        self.memory.state['entries'].setdefault('mem001', {})['hidden'] = True
         restored, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(state, '成功')
         self.assertIn('FICTIONAL_HIDDEN_HISTORY', restored)
 
-        self.memory.state['entries']['mem001']['delete_pending'] = True
+        self.memory._mark_delete_retry('mem001')
         hidden, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(state, '被拒绝')
         self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
@@ -497,7 +500,7 @@ class MemoryToolGuardTests(unittest.TestCase):
                                                'delete_reason': 'approved'}, lambda _: 'y')
         self.assertEqual(state, '成功')
         self.assertIn('用户 approved', result)
-        self.assertTrue(self.memory.state['entries']['mem001']['deleted'])
+        self.assertTrue(self.memory.deleted_for('mem001'))
 
     def test_memory_title_cannot_authorize_deletion(self):
         _seed_brain_md(self.memory, 'mem001', self.raw.replace('title: Old title', 'title: safe to delete'))
@@ -671,7 +674,7 @@ class MemoryToolGuardTests(unittest.TestCase):
 
         result, state, _ = self.call('hold', {'title': 'Closed', 'content': 'FICTIONAL_NO_SEND'})
         self.assertEqual(state, '成功')
-        self.assertEqual(len(self.memory.state['entries']), 1)
+        self.assertEqual(len(fixture_memory_ids(self.memory)), 1)
 
     def test_connection_before_dispatch_is_not_left_pending(self):
         with patch.object(self.memory.brain_authority, 'call', side_effect=MemoryToolError('connection')):
@@ -852,7 +855,7 @@ class SearchThenSaveTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, model, self.memory, self.tools, output=output.append)
         self.assertEqual(chat.send('你能删除、编辑、合并重复的记忆吗？每条有长度限制吗？'), '好，我都记下了。')
         self.assertEqual(len(requests), 4)
-        self.assertEqual(len(self.memory.state['entries']), 2)
+        self.assertEqual(len(fixture_memory_ids(self.memory)), 2)
         self.assertFalse(any('被拒绝' in line for line in output))
         request_bytes = len(json.dumps(requests[2], ensure_ascii=False).encode('utf-8'))
         self.assertGreater(request_bytes, 24000)
@@ -865,7 +868,7 @@ class SearchThenSaveTests(unittest.TestCase):
                     self.memory, self.tools, output=output.append)
         with self.assertRaisesRegex(RequestFailed, '长度上限'):
             chat.send('hi')
-        self.assertEqual(self.memory.state['entries'], {})
+        self.assertEqual(fixture_memory_ids(self.memory), {})
 
 
 class EnglishSearchThenSaveTests(SearchThenSaveTests):

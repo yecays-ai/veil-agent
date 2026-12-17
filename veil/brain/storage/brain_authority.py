@@ -54,7 +54,7 @@ class BrainAuthority:
         self._pending_retry_seconds = 60.0
 
     def _connect(self):
-        connection = sqlite3.connect(str(self.db_path), timeout=30)
+        connection = brain_writer.connect_write(self.db_path)
         brain_writer.ensure_schema(connection)
         return connection
 
@@ -481,12 +481,6 @@ class BrainAuthority:
             event['first_at'], event['last_at'] = times[0], times[-1]
         event['belief_history'] = brain_events.belief_history(
             sorted(stages, key=lambda row: row.get('at') or row.get('saved_at') or ''))
-
-
-def _split(value):
-    if isinstance(value, str):
-        return [part.strip() for part in value.split(',') if part.strip()]
-    return list(value or [])
 
 
 def attach_authority(cfg, store):

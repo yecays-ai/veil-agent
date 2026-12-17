@@ -90,7 +90,7 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         detail = events.detail(event_id)
         self.assertTrue(detail and detail.get('story'))
         memory_id = rows[event_id]['memory_id']
-        self.assertIn(memory_id, self.memory.state['entries'])
+        self.assertIn(memory_id, self.memory.command('/memory'))
         connection = sqlite3.connect(str(self.db))
         try:
             quote = connection.execute(

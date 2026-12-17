@@ -101,11 +101,60 @@ def ensure_schema(connection):
         raise
 
 
+class _TrackedWrite(sqlite3.Connection):
+    """SQL authorization reports modified tables without rewalking untouched rows."""
+
+    def watch(self):
+        self.touched = set()
+
+        def capture(action, table, arg, database, _origin):
+            if database == 'main':
+                if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
+                              sqlite3.SQLITE_CREATE_TABLE, sqlite3.SQLITE_DROP_TABLE):
+                    self.touched.add(table)
+            if action == sqlite3.SQLITE_ALTER_TABLE and table == 'main':
+                self.touched.add(arg)
+            return sqlite3.SQLITE_OK
+
+        self.set_authorizer(capture)
+
+
+def connect_write(path, *, timeout=30):
+    """Open the authority DB, validating a legacy digest before a format upgrade."""
+    from veil.brain.storage.veil_brain import DIGEST_TABLES, canonical_digest, table_fingerprints
+
+    db = sqlite3.connect(path, timeout=timeout, factory=_TrackedWrite, cached_statements=0)
+    try:
+        row = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+        stored = row[0] if row else None
+        if not stored or not stored.startswith('{'):
+            if stored != canonical_digest(db):
+                raise sqlite3.DatabaseError('Brain integrity fingerprint does not match the legacy baseline')
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute("UPDATE meta SET value=? WHERE key='digest'",
+                           (json.dumps(table_fingerprints(db, DIGEST_TABLES), sort_keys=True),))
+        db.watch()
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
 def apply_digest(connection):
     """Update the canonical digest inside the caller's current transaction."""
-    from veil.brain.storage.veil_brain import canonical_digest
-    connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)",
-                       (canonical_digest(connection),))
+    from veil.brain.storage.veil_brain import DIGEST_TABLES, canonical_digest, table_fingerprints
+
+    if isinstance(connection, _TrackedWrite):
+        stored = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0]
+        hashes = json.loads(stored)
+        hashes.update(table_fingerprints(connection, connection.touched.intersection(DIGEST_TABLES)))
+        value = json.dumps(hashes, sort_keys=True)
+    else:
+        # Explicit offline maintenance/legacy fixtures still establish a full baseline.
+        value = canonical_digest(connection)
+    connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)", (value,))
+
 
 
 def refresh_digest(connection):
@@ -486,11 +535,11 @@ def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None
         _journal(connection, 'state', memory_id, {'locked': locked,
                                                    'archived': archived, 'deleted': deleted,
                                                    'reason_hash': _sha(reason)[:16]}, 'saved')
+        apply_digest(connection)
         connection.commit()
     except Exception as exc:
         _rolled_back(connection, exc)
         raise
-    refresh_digest(connection)
     return {'status': 'saved', 'memory_id': memory_id}
 
 
@@ -631,7 +680,7 @@ def apply_restore_tombstones(connection, markers):
             connection.execute(
                 'INSERT OR IGNORE INTO tombstones(memory_id,deleted_at,reason_hash) VALUES(?,?,?)',
                 (memory_id, deleted_at, reason_hash))
-    refresh_digest(connection)
+        apply_digest(connection)
 
 
 def hard_delete(connection, memory_id, reason=''):
@@ -646,12 +695,13 @@ def hard_delete(connection, memory_id, reason=''):
         _erase_memory(connection, memory_id, tables)
         connection.execute('INSERT OR REPLACE INTO tombstones(memory_id,deleted_at,reason_hash) '
                            'VALUES(?,?,?)', (memory_id, now(), _sha(reason)[:16]))
+        connection.execute("DELETE FROM delete_requests WHERE request_id=?", ('confirmed:' + memory_id,))
         _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')
+        apply_digest(connection)
         connection.commit()
     except Exception as exc:
         _rolled_back(connection, exc)
         raise
-    refresh_digest(connection)
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 

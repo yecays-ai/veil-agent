@@ -37,7 +37,7 @@ from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     MAX_REFLECTION_OPERATIONS, POLICY_VERSION,
-    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, ending_quote, inputs_summary_for,
+    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
@@ -679,7 +679,7 @@ class CognitiveConsolidator:
                     'distinct_days': int(act.get('distinct_days') or 0),
                     'chat_refs': sorted(chat_refs)[:6],
                     'source_chat_id': stage_chat.get((ev or {}).get('source_stage'), (0, None))[1],
-                    'ending_evidence': {ref: quote} if ending_quote(quote) and not _contains_secret(quote) else {},
+                    'ending_evidence': {ref: quote} if isinstance(quote, str) and quote.strip() and not _contains_secret(quote) else {},
                     'fingerprint': fp,
                 })
             return memories
@@ -1278,18 +1278,18 @@ class CognitiveConsolidator:
                 'message': '',
                 'item_id': '',
             }
-            msg, st_label = '', '被拒绝'
+            msg, st_label, detail = '', '被拒绝', {}
             if self.profile is None:
                 retryable_refs.update(valid_refs)
             elif section == 'relationship':
-                msg, st_label = dream_profile.apply_relationship(
+                msg, st_label, detail = dream_profile.apply_relationship(
                     self.profile, upd,
                     sources=s3_sources if upd['claim_status'] == 'evidence_backed' else (),
                     status=req_status)
             else:
                 # Content-deterministic idempotency key survives partial crashes & batch shifts.
                 idem_key = f"cons:{section}:{kind}:{_sha([_norm_text(text), _norm_text(replace_old)])[:16]}"
-                msg, st_label, _ = self.profile.rewrite_dream_section(
+                msg, st_label, detail = self.profile.rewrite_dream_section(
                     section, replace_old, text, status=req_status, sources=s3_sources,
                     idempotency_key=idem_key,
                 )
@@ -1302,7 +1302,7 @@ class CognitiveConsolidator:
                 else:
                     state['totals']['cognition_written'] += 1
                 if section == 'relationship':
-                    rel_state = self._find_relationship_state(text)
+                    rel_state = detail.get('item') or {}
                     entry['item_id'] = rel_state.get('id', '')
                     eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
                     if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
@@ -1312,20 +1312,19 @@ class CognitiveConsolidator:
                 else:
                     entry['effective_status'] = 'effective_learned'
             elif self.profile is not None:
-                lower = str(msg or '').lower()
-                if any(tok in lower for tok in ('locked', 'vetoed', 'corrected', 'saved by lan', 'written by lan',
-                                               'approve', 'higher-priority', 'removed by lan')):
+                code = detail.get('code')
+                if code == 'blocked_sovereignty':
                     entry['governance_outcome'] = 'blocked_sovereignty'
                     entry['effective_status'] = 'blocked_sovereignty'
                     state['totals']['cognition_blocked'] += 1
-                elif any(tok in lower for tok in ('limit is', '超出', ' is full:', 'would reach')):
+                elif code == 'rejected_budget':
                     entry['governance_outcome'] = 'rejected_budget'
                     entry['effective_status'] = 'rejected_budget'
                     retryable_refs.update(valid_refs)
                 else:
                     entry['governance_outcome'] = 'rejected'
                     entry['effective_status'] = 'rejected'
-                    if kind == 'rewrite' and lower.startswith('section changed since the request;'):
+                    if kind == 'rewrite' and code == 'conflict_stale':
                         # Keep the sent material for the next normal Dream. A rewrite can
                         # cite an event, chat, or anchor instead of a new memory's own ref.
                         retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
@@ -1335,16 +1334,7 @@ class CognitiveConsolidator:
         return summary, retryable_refs
 
     def _dream_events(self):
-        """The role's event layer (no model: Dream moves and closes, it never pays for a second story)."""
-        settings = (getattr(self.cfg, 'memory', None) or {}).get('events')
-        if self.memory is None or not isinstance(settings, dict) or not settings.get('enabled'):
-            return None
-        from veil.brain.event_memory import EventMemory
-        from veil.brain.memory_sidecar import Sidecar
-        sidecar = Sidecar(self.memory.store, self.cfg.id, self._now)
-        events = EventMemory(self.memory, settings, model=None, sidecar=sidecar, budget=self.budget)
-        events.locked = sidecar.locked
-        return events
+        return self.memory.event_memory() if self.memory is not None else None
 
     @staticmethod
     def _revise_event(events, mem, op):
@@ -1408,7 +1398,7 @@ class CognitiveConsolidator:
             cited = next((m for m in batch['mem_by_id'].values()
                           if 'event:' + m.get('event_id', '') == op['event_ref']
                           and m.get('ending_evidence', {}).get(ref) == quote), None)
-            if not ending_quote(quote) or cited is None:
+            if cited is None:
                 summary['rejected_ungrounded'] += 1
                 continue
 
@@ -1424,29 +1414,6 @@ class CognitiveConsolidator:
                 cited['event_id'], '梦境整理：' + op['reason'], if_current=is_current))
             summary['event_closures'].append(entry)
 
-    def _find_relationship_state(self, text):
-        if self.profile is None:
-            return {}
-        try:
-            items = self.profile.relationship_items()
-        except Exception:
-            return {}
-        norm = _norm_text(text)
-        for item in reversed(items):
-            if isinstance(item, dict) and _norm_text(item.get('text')) == norm:
-                return item
-        return {}
-
-    def _read_profile_raw_checked(self):
-        """Return (data, readable). Unreadable profile data must fail closed for injection."""
-        if self.profile is None or not hasattr(self.profile, 'read'):
-            return None, True
-        try:
-            return self.profile.read(), True
-        except Exception:
-            return None, False
-
-    # ------------------------------------------------------------------ execution engine
     def _due_check(self, state, values, *, trigger, force):
         if not values['enabled'] and trigger != 'manual':
             return False, 'disabled'

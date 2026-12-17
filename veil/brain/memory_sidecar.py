@@ -15,10 +15,10 @@ class Sidecar:
         self.db = store.root / role_id / 'brain.db'
 
     def _add(self, memory_id, kind, **fields):
-        from veil.brain.storage.brain_writer import save_sidecar
+        from veil.brain.storage.brain_writer import connect_write, save_sidecar
 
         with write_lock(self.store, self.role_id):
-            with closing(sqlite3.connect(self.db, timeout=30)) as connection:
+            with closing(connect_write(self.db)) as connection:
                 save_sidecar(connection, {'memory_id': memory_id, 'kind': kind, **fields})
 
     def all(self, strict=False):

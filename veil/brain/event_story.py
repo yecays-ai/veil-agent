@@ -90,9 +90,9 @@ def format_timeline_evidence(proof):
 
 
 class EventStory:
-    def _story(self, event_id, extra=None):
+    def _story(self, event_id, extra=None, *, rows=None):
         lines = []
-        for stage in self.stages(event_id) + ([extra] if extra else []):
+        for stage in (self.stages(event_id) if rows is None else rows) + ([extra] if extra else []):
             when = _when(stage.get('at'))
             if stage.get('at_known') is False:
                 stamp = '（日期未知）'
@@ -106,7 +106,6 @@ class EventStory:
 
     def _write_story(self, stages, fallback, event=None):
         """Keep the current revision as input even when reviewing all stages."""
-        self._model_budget_blocked = False
         event = event or {}
         existing = event.get('story') or ''
         if not stages or self.model is None:
@@ -119,7 +118,7 @@ class EventStory:
         rows = [{**row, '_story_topic': event.get('title')} for row in (fresh or stages)]
         historical = {row['stage_id']: [] for row in rows if '_evidence' not in row and row.get('stage_id')}
         if historical:
-            for item in self._read_ledger('stage-evidence'):
+            for item in self._read_ledger('stage-evidence', stage_ids=list(historical)):
                 if item.get('stage_id') in historical:
                     historical[item['stage_id']].append(item)
         for row in rows:
@@ -337,19 +336,6 @@ class EventStory:
 
     def _belief_history(self, event_id, extra=None):
         return brain_events.belief_history(self.stages(event_id) + ([extra] if extra else []))
-
-    def _related_events(self, event_id):
-        event = self.events().get(event_id) or {}
-        mine = set(event.get('entities') or [])
-        scored = []
-        for other in self.events().values():
-            if other.get('event_id') == event_id or other.get('status') == 'merged' or not self._visible(other):
-                continue
-            shared = len(mine & set(other.get('entities') or []))
-            if shared:
-                scored.append((shared, other['event_id']))
-        scored.sort(reverse=True)
-        return [key for _, key in scored[:3]]
 
     def _projection(self, story):
         text = ' '.join((story or '').split())

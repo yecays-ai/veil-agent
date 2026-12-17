@@ -7,7 +7,7 @@ import re
 from sqlite3 import Error as SQLiteError
 
 from veil.brain.memory_tool_protocol import MemoryToolResult, render_memory_read_page
-from veil.brain.storage.brain_read import BrainRead
+from veil.brain.storage.brain_read import BrainRead, recall_visible
 from veil.brain.storage.veil_brain import parse_frontmatter
 
 CATALOG_PAGE = 5
@@ -46,9 +46,7 @@ class MemoryLookup:
 
     @staticmethod
     def _public_memory(row):
-        return (row and not row.get('is_hidden') and not row.get('delete_pending')
-                and not row.get('is_deleted') and not row.get('is_tombstone')
-                and row['bucket'] in ('dynamic', 'permanent')
+        return (recall_visible(row) and not row.get('is_hidden')
                 and (row.get('type') or row['bucket']).casefold() in ('dynamic', 'permanent', 'feel'))
 
     @staticmethod
