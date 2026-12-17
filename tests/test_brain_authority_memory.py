@@ -77,7 +77,6 @@ class MemoryAuthorityTests(unittest.TestCase):
 
     def test_archive_page_reads_brain_not_stale_vault(self):
         """P2-B: after the switch the vault archive is an old Ombre copy; the page must read Brain."""
-        from veil.brain.memory_native import NativeMemoryTools
         connection = sqlite3.connect(str(self.db))
         try:
             created = brain_writer.create_memory(
