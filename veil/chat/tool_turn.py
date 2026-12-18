@@ -299,7 +299,7 @@ class ToolTurn:
             chat.autonomy_step_limited = True
         if self.tools_enabled and self.run_cap is not None and chat.autonomy_cost_limited:
             autonomy_limit_reached = True
-        if self.tools_enabled and self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+        if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
             chat.autonomy_interrupted = True
             self.final = 'Autonomous activity stopped before this tool step.'
             pending_reservation = self.request_id if step == 0 else self.next_reservation
@@ -435,7 +435,7 @@ class ToolTurn:
             if chat.user_stop.is_set():
                 self.final = self.end_turn_here()
                 return False
-        if self.tools_enabled and self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+        if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
             chat.autonomy_interrupted = True
             self.final = 'Autonomous activity yielded after the model request to let chat or a control action proceed.'
             return False

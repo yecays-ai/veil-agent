@@ -49,7 +49,7 @@ def _ours(row, info):
 
 
 def windows_path(path):
-    return isinstance(path, str) and path.partition('/')[0].casefold() in _READ_FOLDERS
+    return isinstance(path, str) and path.replace('\\', '/').partition('/')[0].casefold() in _READ_FOLDERS
 
 
 class WindowsFileScope:
@@ -90,7 +90,7 @@ class WindowsFileScope:
     def read(self, name, args, max_bytes, should_stop):
         if not self.reads:
             return 'Windows folder reading is not enabled for this role.', '被拒绝', name
-        raw = args.get('path')
+        raw = args['path'].replace('\\', '/')
         base, target = self._target(raw)
         if name == 'read_text_file' and target.suffix.casefold() not in _READ_SUFFIXES:
             return 'That file type is not part of Windows folder reading.', '被拒绝', raw
@@ -116,7 +116,7 @@ class WindowsFileScope:
         return result, state, raw
 
     def write(self, name, args, should_stop):
-        raw = args['path']
+        raw = args['path'].replace('\\', '/')
         if not self.writes:
             return 'Windows file delivery is not enabled for this role.', '被拒绝', raw
         if name not in ('write_file', 'delete_file'):

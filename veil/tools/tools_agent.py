@@ -25,6 +25,7 @@ from veil.tools.host_files import (
     GIFT_PREFIXES,
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
+    _truncate_result,
     file_tool_for_role,
     host_file_operation,
     invoke_host_file_tool,
@@ -76,6 +77,11 @@ def permitted_tools(server_tools, *, host_execution=True):
         if not host_execution and tool.name in HOST_FILE_TOOL_NAMES:
             description = (description.replace('any host path (absolute or relative to workspace)', 'a workspace path')
                            .replace('any host path', 'a workspace path').replace('any host folder', 'a workspace folder'))
+            properties = parameters.get('properties', {}) if isinstance(parameters, dict) else {}
+            path = properties.get('path', {})
+            if 'Absolute path or relative to workspace.' in path.get('description', ''):
+                parameters = {**parameters, 'properties': {**properties, 'path': {**path, 'description':
+                    path['description'].replace('Absolute path or relative to workspace.', 'Path relative to workspace.')}}}
         result.append({'type': 'function', 'function': {
             'name': tool.name,
             'description': description,
@@ -610,6 +616,9 @@ class FilesystemTools:
             if windows_path(args.get('path')):
                 return self._invoke_windows_file(name, args, max_bytes, should_stop)
             path_for = self._file_path if host else self._workspace_file_path
+            paths = args.get('paths')
+            if name == 'read_multiple_files' and isinstance(paths, list) and any(map(windows_path, paths)):
+                return self._read_scoped_batch(paths, max_bytes, path_for, should_stop)
             if name in ('write_file', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
                     candidate = path_for(self.workspace, args['path'])
@@ -629,6 +638,22 @@ class FilesystemTools:
                     return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
             return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
         return 'This tool is not supported.', '被拒绝', name
+
+    def _read_scoped_batch(self, paths, max_bytes, path_for, should_stop):
+        blocks, summaries, states = [], [], set()
+        for path in paths:
+            args = {'path': path}
+            if windows_path(path):
+                result, state, summary = self._invoke_windows_file('read_text_file', args, max_bytes, should_stop)
+            else:
+                result, state, summary = self._invoke_host_file('read_text_file', args, max_bytes, path_for,
+                                                               should_stop=should_stop)
+            blocks.append(f'{path} ({state}):\n{result}')
+            states.add(state)
+            if state == '成功':
+                summaries.append(summary)
+        state = '成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错'
+        return _truncate_result('\n---\n'.join(blocks), max_bytes), state, ', '.join(summaries) or 'read_multiple_files'
 
     def _invoke_windows_file(self, name, args, max_bytes, should_stop):
         path = args['path']

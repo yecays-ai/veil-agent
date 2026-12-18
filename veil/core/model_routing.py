@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 import json
+import logging
 import re
 import threading
 import time
@@ -291,7 +292,13 @@ class ModelRouter:
             latencies.append(max(0, round(float(latency_seconds) * 1000)))
             entry['recent_latencies_ms'] = latencies[-MAX_RECENT_LATENCIES:]
             state['candidates'][model_id] = entry
-            save_routing_state(self.path, state)
+            try:
+                save_routing_state(self.path, state)
+            except OSError as exc:
+                # A routing statistic cannot discard an already received, settled response.
+                # Leave the existing cooldown file intact; failures and budget checks remain strict.
+                logging.getLogger(__name__).warning('Could not save route success statistics: %s',
+                                                    type(exc).__name__)
 
     def record_failure(self, model_id, kind, exc, *, set_cooldown=True, retry_after=None):
         if not model_id:

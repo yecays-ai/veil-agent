@@ -14,7 +14,9 @@ from veil.chat.chat_search import lab_files_changed
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.tools import approvals
-from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.core.agent_types import (
+    BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
+)
 from veil.paths import atomic_write_bytes
 from veil.core.facts import (
     UNCONFIRMED_STATES, activity_view, autonomy_tool_refs,
@@ -747,8 +749,12 @@ class AutonomyController:
                 self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
             with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
-                answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
-                self._mark_missed_reported()
+                if self.should_yield():
+                    self.chat.autonomy_interrupted = True
+                    answer = ''
+                else:
+                    answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
+                    self._mark_missed_reported()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
             run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
             if isinstance(run_snap, dict):
@@ -791,7 +797,7 @@ class AutonomyController:
             budget_exhausted = True
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
                 self._request_budget_approval()
-        except (RequestFailed, TooLong) as exc:
+        except (EmptyReplyError, RequestFailed, RequestNotSent, TooLong) as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             record['decision'] = '本次自主请求未完成。'

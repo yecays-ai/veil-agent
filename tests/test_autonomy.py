@@ -61,6 +61,72 @@ daily_budget_cny = "2"
         model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
         return Chat(cfg, self.store, self.budget, model, output=self.hub.output), model
 
+    def test_local_provider_refusal_ends_only_the_wake(self):
+        from veil.core.agent_types import RequestNotSent
+
+        self.activity.set(True)
+        self.model.side_effect = RequestNotSent('Fixture provider is not configured.')
+        self.controller.run()
+
+        row = self.controller.rows[-1]
+        self.assertEqual(row['result'], '\u5931\u8d25')
+        self.assertIn('provider is not configured', row['result_reason'])
+        self.assertTrue(self.activity.enabled())
+        self.assertFalse(self.controller.active)
+        self.assertEqual(self.budget.totals()[2], Decimal(0))
+        self.assertEqual(self.budget.wake_cost('test', row['started_at']), Decimal(0))
+
+        self.model.side_effect = None
+        self.model.return_value = ('Expected foreground answer.', 100, 30, 20)
+        reply = self.chat.send('Still here?')
+        self.assertEqual(reply, 'Expected foreground answer.')
+
+    def test_empty_provider_text_ends_only_the_wake(self):
+        cfg = replace(self.cfg, tools={'enabled': False})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.model.return_value = ('', 100, 30, 20)
+        self.controller.run()
+
+        self.assertEqual(self.controller.rows[-1]['result'], '\u5931\u8d25')
+        self.assertTrue(self.activity.enabled())
+        self.assertFalse(self.controller.active)
+        self.model.return_value = ('Expected foreground answer.', 100, 30, 20)
+        self.assertEqual(self.chat.send('Still here?'), 'Expected foreground answer.')
+
+    def test_text_only_wake_does_not_dispatch_after_an_explicit_interruption(self):
+        cfg = replace(self.cfg, tools={'enabled': False})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.hub.autonomy_interrupted.set()
+
+        with patch.object(self.controller, "_recall_query", side_effect=AssertionError("wake already stopped")):
+            self.controller.run()
+
+        self.model.assert_not_called()
+        self.assertTrue(self.activity.enabled())
+        self.assertEqual(self.controller.rows[-1]['result'], '\u88ab\u6253\u65ad')
+        self.assertEqual(self.budget.totals()[2], Decimal(0))
+
+    def test_text_only_wake_discards_draft_when_interrupted_during_request(self):
+        cfg = replace(self.cfg, tools={'enabled': False})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+
+        def interrupted(*_args, **_kwargs):
+            self.hub.autonomy_interrupted.set()
+            return ('Fixture private draft', 100, 30, 20)
+
+        self.model.side_effect = interrupted
+        self.controller.run()
+
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '\u88ab\u6253\u65ad')
+        self.assertNotIn('Fixture private draft', str(self.controller.rows[-1]))
+
     def test_weekly_todos_reach_peter_on_the_right_day_and_reset_next_week(self):
         clock = ['2026-11-13T12:00:00+08:00']
         self.budget.clock = lambda: clock[0]
@@ -601,6 +667,7 @@ daily_budget_cny = "2"
         self.assertEqual(self.controller.command().split(' | ')[2], '搁置：按 Test 本次决定结束。')
 
     def test_recent_autonomy_record_projects_without_one_shot_consumption(self):
+        self.activity.set(True)
         self.controller.run()
         activity_bytes = (self.store.root / 'test' / 'autonomy.jsonl').read_bytes()
         self.model.reset_mock()
@@ -641,6 +708,7 @@ daily_budget_cny = "2"
         self.assertEqual(activity_view(row)['result'], '搁置')
 
     def test_failed_chat_request_keeps_recent_autonomy_experience_visible(self):
+        self.activity.set(True)
         self.controller.run()
         self.model.side_effect = RequestFailed('synthetic provider failure')
 
@@ -1100,6 +1168,20 @@ daily_budget_cny = "2"
         self.assertTrue(any(row.get('state') == '被拒绝' and 'do not replay' in row.get('detail', '')
                             for row in self.store.read('test/tools.jsonl')))
 
+    def test_routing_statistics_write_failure_keeps_successful_wake_message(self):
+        text = 'Fictional wake message that must still be delivered once.'
+        chat, _ = self.autonomous_message_chat([self.message_call('call-routing-lock', text)])
+        self.activity.set(True)
+        controller = AutonomyController(chat, self.hub)
+        with patch('veil.core.model_routing.save_routing_state', side_effect=PermissionError('locked state')), \
+                self.assertLogs('veil.core.model_routing', level='WARNING'):
+            controller.run()
+        self.assertTrue(self.activity.enabled())
+        self.assertEqual(controller.rows[-1]['result'], '完成')
+        deliveries = [row for row in self.store.read(chat.path) if row.get('content') == text]
+        self.assertEqual(len(deliveries), 1)
+        self.assertIsNotNone(deliveries[0].get('autonomy_run_id'))
+
     def test_one_tool_error_keeps_next_wake_and_blocks_only_the_same_write(self):
         from test_tools import ToolLoopTests
         from veil.core.agent_types import _ToolExecution
@@ -1165,6 +1247,7 @@ daily_budget_cny = "2"
         self.assertEqual(self.store.read('test/autonomy.jsonl'), original)
 
     def test_english_summary_keeps_natural_note_without_four_line_protocol(self):
+        self.activity.set(True)
         prompt = self.controller._context()
         self.assertNotIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', prompt)
         self.assertIn('Time is yours. She may be busy, asleep, or upset.', prompt)
@@ -1438,6 +1521,7 @@ daily_budget_cny = "2"
         self.assertEqual(tools.invoke.call_count, 2)
 
     def test_an_interrupted_wake_keeps_its_own_tool_snapshot(self):
+        self.activity.set(True)
         own = {'tool': 'write_file', 'state': '成功', 'path': 'lab/a.txt'}
         other = {'tool': 'read_file', 'state': '成功', 'path': 'other.txt'}
 
@@ -1456,6 +1540,7 @@ daily_budget_cny = "2"
         self.assertEqual(['lab/a.txt'], record['lab_files_changed'])
 
     def test_failed_wake_without_snapshot_does_not_claim_another_turns_tools(self):
+        self.activity.set(True)
         other = {'tool': 'write_file', 'state': '成功', 'path': 'other.txt'}
 
         def send(*args, **kwargs):
