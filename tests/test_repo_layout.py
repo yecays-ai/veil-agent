@@ -25,6 +25,38 @@ def _tracked_files() -> list[str]:
 
 
 class RepoLayoutGuardTests(unittest.TestCase):
+    def test_p7_architecture_gate_diagnostics_and_legitimate_reformatting(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock, patch
+        from tests import check_architecture_growth as gate
+
+        path = 'veil/core/sample.py'
+        physical = ''.join(f'x{i}=0\n' for i in range(1201))
+        self.assertTrue(list(gate.oversized(path, '', physical)))
+        dense = physical.strip().replace('\n', ';')
+
+        def fake_git(*args):
+            if args[0] == 'diff':
+                return (path + '\0').encode()
+            return dense.encode() if args[-1].startswith('head:') else b''
+
+        summary = StringIO()
+        with (patch.object(gate, 'git', side_effect=fake_git),
+              patch.object(gate.subprocess, 'run', return_value=Mock(returncode=0)),
+              redirect_stdout(summary)):
+            self.assertEqual(gate.main('base', 'head'), 0)
+        self.assertIn(f'max line 0 → {len(dense)}', summary.getvalue())
+        self.assertIn('statements 0 → 1201', summary.getvalue())
+
+        sqlite = 'from sqlite3 import connect as open_db\nopen_db("temporary.db")\n'
+        self.assertTrue(list(gate.boundary_violations(path, '', sqlite)))
+        cross_layer = 'from veil.server.settings_notices import publish\n'
+        self.assertEqual(ast.parse(cross_layer).body[0].module, 'veil.server.settings_notices')
+        self.assertFalse(list(gate.boundary_violations(path, '', cross_layer)),
+                         'this reverse dependency is reviewed manually, not a new CI restriction')
+        self.assertFalse(list(gate.oversized(path, 'x=[\n1,2,\n]\n', 'x=[1, 2]\n')))
+
     def test_project_root_matches_repository_root(self):
         self.assertEqual(PROJECT_ROOT, ROOT)
         self.assertEqual(repo_path('data'), ROOT / 'data')

@@ -7,11 +7,11 @@ import re
 import threading
 import time
 
+from veil.core.facts import is_deepseek_v4
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX, output_capacity
-from veil.paths import atomic_write_bytes
+from veil.core.model_settings import BUILTIN_PREFIX, output_capacity, read_routing_state, save_routing_state
 from veil.system import ledger_recovery
 
 MAX_TOTAL_ATTEMPTS = 3
@@ -209,7 +209,6 @@ class ModelRouter:
         self.store = store
         self.character_id = character_id
         self.path = store.root / character_id / 'model-routing.json'
-        self.lock = threading.RLock()
         self.clock = clock
         self.turn = threading.local()
 
@@ -231,32 +230,10 @@ class ModelRouter:
     def _now(self):
         return _now_dt(self.clock)
 
-    def _default_state(self):
-        return {'version': 1, 'candidates': {}, 'paused_tasks': []}
-
-    def _read(self):
-        try:
-            raw = json.loads(self.path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return self._default_state()
-        except (OSError, ValueError, UnicodeError) as exc:
-            raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
-        if not isinstance(raw, dict):
-            raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
-        candidates = raw.get('candidates') if isinstance(raw.get('candidates'), dict) else {}
-        paused = raw.get('paused_tasks')
-        if not isinstance(paused, list):
-            old = raw.get('paused_task')
-            paused = [old] if isinstance(old, dict) else []
-        return {'version': 1, 'candidates': candidates, 'paused_tasks': paused}
-
-    def _save(self, state):
-        atomic_write_bytes(self.path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-
     def candidate_health(self, model_id, state=None):
         if state is None:
-            with self.store.mutex, self.lock:
-                state = self._read()
+            with self.store.mutex:
+                state = read_routing_state(self.path)
         entry = dict(state['candidates'].get(model_id) or {})
         now_dt = self._now()
         until = _parse_iso(entry.get('cooldown_until'))
@@ -279,8 +256,8 @@ class ModelRouter:
     def record_success(self, model_id, latency_seconds):
         if not model_id:
             return
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
             entry = dict(state['candidates'].get(model_id) or {})
             entry['consecutive_failures'] = 0
             entry['cooldown_until'] = None
@@ -290,13 +267,13 @@ class ModelRouter:
             latencies.append(max(0, round(float(latency_seconds) * 1000)))
             entry['recent_latencies_ms'] = latencies[-MAX_RECENT_LATENCIES:]
             state['candidates'][model_id] = entry
-            self._save(state)
+            save_routing_state(self.path, state)
 
     def record_failure(self, model_id, kind, exc, *, set_cooldown=True, retry_after=None):
         if not model_id:
             return None
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
             entry = dict(state['candidates'].get(model_id) or {})
             now_dt = self._now()
             consecutive = int(entry.get('consecutive_failures') or 0) + 1
@@ -327,7 +304,7 @@ class ModelRouter:
                 entry['cooldown_until'] = cooldown_until
                 entry['cooldown_reason'] = kind
             state['candidates'][model_id] = entry
-            self._save(state)
+            save_routing_state(self.path, state)
             return cooldown_until
 
     def _today_spend_by_model(self, budget):
@@ -394,10 +371,8 @@ class ModelRouter:
         if not dispatch:
             planned = self.planning_output(cand_cfg, role, tool_turn=tools is not None or role == 'autonomy')
             needed = chat.budget.estimate_reserve_amount(planned, estimated_input_tokens=tokens)
-            if needed > min(chat.budget.headroom()):
-                return False, 'budget_insufficient', None, None
             try:
-                chat.budget._enforce_category_budget(*chat.budget._reserve_category(), needed)
+                chat.budget.check_room(needed)
             except BudgetExceeded:
                 return False, 'budget_insufficient', None, None
         return True, '', cand_cfg, tokens
@@ -417,8 +392,8 @@ class ModelRouter:
 
     def all_routes_cooling(self, chat, role):
         usable = [item for item in self._candidates_for_role(chat, role) if item.get('key_set')]
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
         return bool(usable) and all(self.candidate_health(item['id'], state)['in_cooldown'] for item in usable)
 
     def inspect_state(self, chat, *, role='peter'):
@@ -441,8 +416,8 @@ class ModelRouter:
             active = {'id': '', 'channel': chat.cfg.provider_name,
                       'model': chat.cfg.provider.get('model', ''), 'label': '',
                       'temporary': False, 'reason': ''}
-        with self.store.mutex, self.lock:
-            state = self._read()
+        with self.store.mutex:
+            state = read_routing_state(self.path)
         rows = []
         for item in candidates:
             provider = item['provider']
@@ -556,20 +531,6 @@ class ModelRouter:
                 ordered.append(item)
         return ordered
 
-    def _matching_hold(self, chat, reservation_id, cand_cfg):
-        if not reservation_id:
-            return None
-        from veil.core.budget import token_calibration_key
-        rows = chat.budget.store.read_incremental('costs.jsonl')
-        reserve = next((r for r in rows if r.get('type') == 'reserve' and r.get('id') == reservation_id), None)
-        if reserve is None:
-            return None
-        if any(r.get('type') == 'settle' and r.get('id') == reservation_id for r in rows):
-            return None
-        expected_key = token_calibration_key(getattr(cand_cfg, 'provider_name', ''), cand_cfg.provider)
-        if reserve.get('model') == cand_cfg.provider['model'] and reserve.get('provider_key') == expected_key:
-            return Decimal(reserve['amount'])
-
     @staticmethod
     def _output_capacity(cfg, role, tool_turn):
         models = getattr(cfg, 'models', None)
@@ -591,8 +552,7 @@ class ModelRouter:
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
                             short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        deepseek_wake = role == 'autonomy' and tool_turn and cfg.provider.get('model') in (
-            'deepseek-flash', 'deepseek-v4-pro')
+        deepseek_wake = role == 'autonomy' and tool_turn and is_deepseek_v4(cfg.provider)
         short_receipt = short_receipt or (deepseek_wake and tools is None)
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
@@ -767,7 +727,7 @@ class ModelRouter:
 
             # Reserve independently for this specific attempt on cand_cfg.
             try:
-                reserved = self._matching_hold(chat, unused_reservation, cand_cfg)
+                reserved = chat.budget.matching_hold(unused_reservation, cand_cfg)
                 if unused_reservation and reserved is None:
                     release_unused()
                 cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
@@ -819,14 +779,13 @@ class ModelRouter:
                 if short_receipt or not allow_failover:
                     break
             else:
-                if tool_turn:
-                    if attempt_messages is not messages:
-                        messages[:] = attempt_messages
-                    chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
-                                                previous_usage=previous_usage if same else (None, None))
+                if attempt_messages is not messages:
+                    messages[:] = attempt_messages
+                chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
+                                            previous_usage=previous_usage if tool_turn and same else (None, None),
+                                            accept_unknown_usage=not tool_turn)
                 latency = round(time.monotonic() - started, 3)
-                if tool_turn:
-                    self.record_success(cand_id, latency)
+                self.record_success(cand_id, latency)
                 chat.last_actual_model = {
                     'id': cand_id, 'channel': cand_cfg.provider_name,
                     'model': cand_cfg.provider.get('model', ''),

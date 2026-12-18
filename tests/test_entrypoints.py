@@ -39,6 +39,12 @@ class EntrypointTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout.lower())
 
+    def test_python_module_terminal_help_uses_the_same_entrypoint(self):
+        result = subprocess.run([sys.executable, '-X', 'utf8', '-m', 'veil', '--help'],
+                                cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--cost', result.stdout)
+
     def test_web_launcher_shim_imports_without_starting_the_service(self):
         env = dict(os.environ)
         env['PYTHONDONTWRITEBYTECODE'] = '1'

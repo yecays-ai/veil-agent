@@ -1,6 +1,6 @@
 """Diagnose and safely repair damaged JSONL files (chat records, the cost ledger...).
 
-Offline only: VEIL and Ombre must be closed. The original file is always saved first, every
+Offline only: close VEIL before repairing data. The original file is always saved first, every
 removed line goes to a quarantine file byte for byte, and nothing is ever deleted. For the cost
 ledger a repair also blocks new paid requests until a person has checked the costs."""
 

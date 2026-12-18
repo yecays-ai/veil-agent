@@ -364,7 +364,17 @@ function renderLife(){
     host.classList.remove('life-overview');
     renderStickyWall(host);return;
   }
-  const relevant=lifeRows.filter(x=>x.kind!=='diary'&&ownerFilter(x)),events=relevant.filter(x=>x.kind==='event'&&x.date===lifeDay).sort(lifeEventOrder),dailies=relevant.filter(x=>x.kind==='note'&&(x.repeat==='daily'||x.repeat==='weekly'&&lifeWeeklyDue(x,lifeDay))),notes=relevant.filter(x=>lifeOneOffNote(x)&&(x.date===lifeDay||x.date<lifeDay&&x.state!=='completed'&&lifeDay>=today||lifeDay===today&&(x.completed_at||'').slice(0,10)===today)),plans=relevant.filter(x=>x.kind==='plan'&&x.state==='active');
+  const relevant=lifeRows.filter(x=>x.kind!=='diary'&&ownerFilter(x));
+  const events=relevant.filter(x=>x.kind==='event'&&x.date===lifeDay).sort(lifeEventOrder);
+  const dailies=relevant.filter(x=>x.kind==='note'&&(
+    x.repeat==='daily'||x.repeat==='weekly'&&lifeWeeklyDue(x,lifeDay)
+  ));
+  const notes=relevant.filter(x=>lifeOneOffNote(x)&&(
+    x.date===lifeDay||
+    x.date<lifeDay&&x.state!=='completed'&&lifeDay>=today||
+    lifeDay===today&&(x.completed_at||'').slice(0,10)===today
+  ));
+  const plans=relevant.filter(x=>x.kind==='plan'&&x.state==='active');
   if(lifeKind==='all'||lifeKind==='event'){
     $('life-count').textContent=lifeKind==='all'?`${events.length} 项安排 · ${notes.filter(x=>x.state==='completed').length}/${notes.length} 项待办完成`:`${events.length} 项安排`;
     host.classList.toggle('life-overview',lifeKind==='all');
@@ -583,7 +593,11 @@ function armDelete(btn,x){
 const LIFE_STATE_LABEL={active:'进行中',completed:'已完成',paused:'已搁置',cancelled:'已取消',blocked:'受阻',expired:'已过期'};
 function showLife(x){
   $('life-detail').classList.add('open');
-  $('life-detail').innerHTML='<div class="detail-top"><button class="life-close" type="button">关闭</button></div><h2 class="detail-title"></h2><p class="detail-date"></p><div class="detail-content"></div><p class="detail-mood" hidden></p><div class="detail-audit"></div><div class="detail-history"></div><div class="detail-actions"><button id="life-edit">编辑</button><button id="life-done">标记完成</button><button id="life-delete">删除</button></div>';
+  $('life-detail').innerHTML=`<div class="detail-top"><button class="life-close" type="button">关闭</button></div>
+    <h2 class="detail-title"></h2>
+    <p class="detail-date"></p><div class="detail-content"></div><p class="detail-mood" hidden></p>
+    <div class="detail-audit"></div><div class="detail-history"></div>
+    <div class="detail-actions"><button id="life-edit">编辑</button><button id="life-done">标记完成</button><button id="life-delete">删除</button></div>`;
   const d=$('life-detail');
   d.querySelector('.detail-top').prepend(document.createTextNode(LIFE_LABEL[x.kind]+' · '+lifeWriter(x)+' 写的'));
   d.querySelector('.life-close').onclick=()=>d.classList.remove('open');
@@ -622,7 +636,16 @@ function showLife(x){
 function lifeForm(x={}){
   const d=$('life-detail');
   d.classList.add('open');
-  d.innerHTML='<button class="life-close" type="button">关闭</button><h2>写下一条记录</h2><label class="life-field">类型<select id="lf-kind"><option value="event">日历记录</option><option value="note">待办便签</option><option value="plan">长期计划</option><option value="deadline">截止日</option></select></label><label class="life-field">标题<input id="lf-title"></label><label class="life-field">内容<textarea id="lf-content" rows="7"></textarea></label><label class="life-field"><span id="lf-date-label">日期</span><input id="lf-date" type="date"></label><label class="life-field" id="lf-time-field">几点（可不填，不填就是全天）<input id="lf-time" type="time" step="60"></label><label class="life-field" id="lf-remind-field"><input id="lf-remind" type="checkbox"> 提醒我 <select id="lf-remind-before"><option value="0">准点</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option></select><small id="lf-remind-hint">填了几点才能提醒</small></label><label class="life-field">重复<select id="lf-repeat"><option value="none">不重复</option><option value="daily">每天</option><option value="weekly">每周（按所选日期的星期）</option></select></label><p class="life-form-writer"></p><button id="lf-save" class="life-add">保存记录</button>';
+  d.innerHTML=`<button class="life-close" type="button">关闭</button><h2>写下一条记录</h2>
+    <label class="life-field">类型<select id="lf-kind"><option value="event">日历记录</option><option value="note">待办便签</option><option value="plan">长期计划</option><option value="deadline">截止日</option></select></label>
+    <label class="life-field">标题<input id="lf-title"></label>
+    <label class="life-field">内容<textarea id="lf-content" rows="7"></textarea></label>
+    <label class="life-field"><span id="lf-date-label">日期</span><input id="lf-date" type="date"></label>
+    <label class="life-field" id="lf-time-field">几点（可不填，不填就是全天）<input id="lf-time" type="time" step="60"></label>
+    <label class="life-field" id="lf-remind-field"><input id="lf-remind" type="checkbox"> 提醒我 <select id="lf-remind-before"><option value="0">准点</option><option value="15">提前 15 分钟</option><option value="30">提前 30 分钟</option></select><small id="lf-remind-hint">填了几点才能提醒</small></label>
+    <label class="life-field">重复<select id="lf-repeat"><option value="none">不重复</option><option value="daily">每天</option><option value="weekly">每周（按所选日期的星期）</option></select></label>
+    <p class="life-form-writer"></p>
+    <button id="lf-save" class="life-add">保存记录</button>`;
   d.querySelector('.life-close').onclick=()=>d.classList.remove('open');
   d.querySelector('#lf-kind').value=x.kind||'event';
   for(const id of ['lf-kind','lf-date'])d.querySelector('#'+id).disabled=!!x.source;

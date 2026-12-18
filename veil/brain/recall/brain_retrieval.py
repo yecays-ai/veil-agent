@@ -6,6 +6,7 @@ authoritative read/write path are unchanged.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -23,8 +24,6 @@ DEFAULTS = {
     # P6-S5: explicit hybrid retrieval candidate count K (also bounds judge's hybrid pool).
     'candidate_k': 8,
 }
-VISIBLE_BUCKETS = ('dynamic', 'permanent')
-HIDDEN_TYPES = ('archived', 'letter', 'plan', 'i', 'feel')
 WORD = re.compile(r'[\u4e00-\u9fffA-Za-z0-9_]')
 DATE = re.compile(r'(\d{4})-(\d{2})-(\d{2})')
 
@@ -135,19 +134,10 @@ class BrainIndex:
     def _load(self):
         connection = self._connect()
         try:
-            fields = ('m.id, m.title, m.body, m.created, m.importance, m.bucket, m.type, '
-                      'm.is_tombstone, m.is_deleted')
-            query = ('SELECT ' + fields + ' FROM memories m '
-                     'WHERE m.bucket IN (?,?) AND m.is_tombstone=0 AND m.is_deleted=0')
-            try:
-                rows = connection.execute(
-                    query + " AND m.id NOT IN (SELECT memory_id FROM delete_requests "
-                    "WHERE status='pending')", VISIBLE_BUCKETS).fetchall()
-            except sqlite3.OperationalError as exc:
-                if 'no such table: delete_requests' not in str(exc).casefold():
-                    raise
-                rows = connection.execute(query, VISIBLE_BUCKETS).fetchall()
-            visible = [row for row in rows if (row[6] or '') not in HIDDEN_TYPES]
+            from veil.brain.storage.brain_read import model_recall_rows
+
+            visible = model_recall_rows(
+                connection, 'm.id,m.title,m.body,m.created,m.importance,m.bucket,m.type,m.is_tombstone,m.is_deleted')
             vectors = {}
             vectors_error = None
             # P6-S1 G-A14: no hard-coded dimension. The stored length is the vector's real size;
@@ -190,7 +180,6 @@ class BrainIndex:
         return self
 
     def _vector_scores(self, query_vector, visible_ids, diag):
-        from veil.brain.recall.recall_relevance import cosine
         scores = {}
         if not query_vector:
             return scores
@@ -462,3 +451,104 @@ def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, 
     hits = list(matched.values())
     ordered = hits[:anchor_limit - len(window)] + window + chosen_anchors + hits
     return list({m['id']: m for m in ordered}.values())[:anchor_limit]
+
+
+def cosine(a, b):
+    if not a or len(a) != len(b):
+        # A different size means a different embedding model; scoring it 0 would silently drop every memory.
+        raise ValueError('embedding sizes differ')
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+class QueryEmbedder:
+    """One small embeddings call with the memory provider's own key; the text is not stored."""
+
+    def __init__(self, base_url, model, api_key, timeout=20,
+                 keepalive_seconds=None):
+        from veil.core.model_settings import CONNECTION_KEEPALIVE_SECONDS
+        self.base_url, self.model, self.api_key, self.timeout = base_url, model, api_key, timeout
+        self.keepalive_seconds = CONNECTION_KEEPALIVE_SECONDS if keepalive_seconds is None else keepalive_seconds
+        self._client = None
+        self._client_lock = threading.Lock()
+        self._usage = threading.local()
+
+    @classmethod
+    def configured(cls, cfg, *, timeout=20):
+        key = cls._key(cfg)
+        client = cls(cfg.memory['base_url'], cfg.memory['model'], key, timeout=timeout)
+        client._cfg = cfg
+        return client
+
+    @staticmethod
+    def _key(cfg):
+        from dotenv import dotenv_values
+        from veil.core.agent_types import RequestNotSent
+        from veil.core.runtime_env import env_file
+        key = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig').get('EMBED_API_KEY')
+        if not key or not key.strip():
+            raise RequestNotSent('missing EMBED_API_KEY')
+        return key.strip()
+
+    @property
+    def usage_tokens(self):
+        return getattr(self._usage, 'tokens', None)
+
+    def _ensure_client(self):
+        with self._client_lock:
+            key = self._key(self._cfg) if hasattr(self, '_cfg') else self.api_key
+            if self._client is not None and key != self.api_key:
+                self._client = self._client.with_options(api_key=key)
+                self.api_key = key
+            if self._client is None:
+                self.api_key = key
+                try:
+                    from openai import OpenAI
+                    from veil.core.model_settings import connection_pool
+                    self._client = OpenAI(api_key=self.api_key, base_url=self.base_url,
+                                          timeout=self.timeout, max_retries=0,
+                                          http_client=connection_pool(self.timeout, self.keepalive_seconds))
+                except Exception as exc:
+                    from veil.core.agent_types import RequestNotSent
+                    raise RequestNotSent('Embedding client could not start.') from exc
+            return self._client
+
+    def embed(self, text):
+        self._usage.tokens = None
+        client = self._ensure_client()
+        response = client.embeddings.create(model=self.model, input=text[:4000])
+        usage = getattr(response, 'usage', None)
+        prompt_tokens = getattr(usage, 'prompt_tokens', None)
+        # This request always sends non-empty text, so zero tokens is an impossible report.
+        # Treating it as real usage would release the whole reservation for a paid call.
+        if type(prompt_tokens) is int and prompt_tokens > 0:
+            self._usage.tokens = prompt_tokens
+        vector = list(response.data[0].embedding)
+        if not vector:
+            raise ValueError('empty embedding')
+        return vector
+
+    def ping(self):
+        """Open or reuse the pooled connection with a free model listing; no embedding is requested.
+
+        The judge and the argument parser both need the same host later in the turn, so keeping this
+        socket warm is what saves the handshake. An error response still proves the socket is up;
+        only a connection failure matters and the caller ignores that too."""
+        try:
+            client = self._ensure_client()
+        except Exception:
+            return
+        try:
+            from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS
+            client.models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
+        except Exception:
+            pass
+
+    def close(self):
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:
+                pass

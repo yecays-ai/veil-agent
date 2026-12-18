@@ -3,6 +3,7 @@ import json
 import os
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Thread
 import unittest
 
 import test_web as web
@@ -110,6 +111,22 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.locator(f'.msg.user[data-message-id="{second}"]')).to_have_count(1)
                 self.assertTrue(fixture.wait(lambda: [row.get('message_id') for row in
                     fixture.store.read('test/chat.jsonl') if row.get('role')=='user'] == [first,second]))
+                answers = []
+                worker = Thread(target=lambda: answers.append(fixture.hub.approval('Fictional approval')), daemon=True)
+                worker.start()
+                self.assertTrue(fixture.wait(lambda: fixture.hub.pending is not None))
+                approval_id = fixture.hub.pending
+                card = page.locator(f'.approval[data-id="{approval_id}"]')
+                try:
+                    expect(card).not_to_have_class('approval done')
+                    expect(card).to_be_visible()
+                    self.assertEqual(fixture.call('/api/approve', {'id': approval_id, 'answer': 'n'})[0], 200)
+                    expect(card).to_have_class('approval done')
+                finally:
+                    if fixture.hub.pending == approval_id:
+                        fixture.hub.answer(approval_id, 'n')
+                    worker.join(3)
+                self.assertEqual(answers, ['n'])
                 self.assertFalse(errors,errors)
                 browser.close()
 

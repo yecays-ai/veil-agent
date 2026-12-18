@@ -463,7 +463,7 @@ class DesktopComposerContract(unittest.TestCase):
           Date: { now: () => now, parse: Date.parse }, console,
         });
         vm.runInContext([
-          section('function applyRevealedEvent(', 'function esc('),
+          section('function applyRevealedEvent(', 'function add('),
           fs.readFileSync('desktop/chat-bubbles.js', 'utf8').slice(fs.readFileSync('desktop/chat-bubbles.js', 'utf8').indexOf('function phoneComposerOpen(')).split('let messageActionLayer=')[0],
           voiceScript.slice(voiceScript.indexOf('async function startVoice('), voiceScript.indexOf('function stopVoice(')),
         ].join('\n'), ctx);

@@ -103,6 +103,16 @@ class BudgetGrantSpendTests(unittest.TestCase):
             self.budget.reserve(self.cfg, messages=messages)
         self.assertEqual(self.cfg.autonomy['daily_budget_cny'], Decimal('2'))
 
+    def test_output_fit_does_not_mix_expired_and_current_periods(self):
+        old, new = '2026-11-30T23:59:59+08:00', '2026-12-01T00:00:00+08:00'
+        self.budget.daily = self.budget.monthly = self.budget.autonomy_daily = Decimal(0)
+        self.budget.clock = lambda: old
+        messages = [{'role': 'user', 'content': 'hi'}]
+        with self.budget.autonomous(self.cfg.id), self.budget.granted(Decimal('1')):
+            self.budget.clock = Mock(side_effect=[old, new])
+            self.assertEqual(self.budget.fit_output(self.cfg, 20, messages=messages, tools=None), 20)
+            self.assertEqual(self.budget.fit_output(self.cfg, 20, messages=messages, tools=None), 0)
+
 
 class AutonomyBudgetRequestTests(unittest.TestCase):
     def setUp(self):

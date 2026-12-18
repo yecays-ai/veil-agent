@@ -85,6 +85,31 @@ class CalendarAgreementsTest(unittest.TestCase):
             records.undo_auto(logs[-1][1]['undo_id'])
             self.assertEqual(records.read()[0]['state'],'cancelled')
 
+    def test_confirmation_preserves_date_at_end_of_long_history_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory))
+            records = LifeRecords(store, 'peter')
+            cfg = Config()
+            cfg.provider['max_input_tokens'] = 131072
+            target = (date.today() + timedelta(days=1)).isoformat()
+
+            def model(messages, **_kwargs):
+                change = {'action': 'none'}
+                if f'We meet on {target} at 15:00.' in messages[0]['content']:
+                    change = {'action': 'create', 'date': target, 'time': '15:00', 'title': 'Meet'}
+                return json.dumps(change), 12, 25, 0
+
+            chat = SimpleNamespace(cfg=cfg, store=store, budget=Budget(store), model=model, life_records=records,
+                                   path='chat.jsonl')
+            row = {'role': 'user', 'content': 'x' * 66000 + f' We meet on {target} at 15:00.'}
+            (Path(directory) / chat.path).write_text(json.dumps(row), encoding='utf-8')
+            agent = CalendarAgreements(chat, lambda _notice: None)
+            with patch.object(threading.Thread, 'start'):
+                agent.consider('就这么定了', '好')
+            agent._drain()
+            rows = records.read()
+            self.assertEqual([(r['date'], r['time'], r['title']) for r in rows], [(target, '15:00', 'Meet')])
+
     def test_clear_agreement_is_recorded_and_visible(self):
         root=Path.cwd()/'.task-test-temp'
         root.mkdir(exist_ok=True)

@@ -17,6 +17,7 @@ MESSAGE_FRAMING_BYTES = 16
 DEFAULT_IMAGE_TOKENS = 4096
 DEEPSEEK_IMAGE_TOKENS = 1024
 AUTONOMY_HISTORY_LIMIT = 10
+UNCONFIRMED_STATES = ('结果未确认', '结果未知', '结果不确定')
 
 
 MIN_TOKEN_CALIBRATION_BYTES = 16_384
@@ -132,8 +133,12 @@ def request_byte_size(messages, tools=None):
     return message_bytes + schema_bytes
 
 
+def is_deepseek_v4(provider):
+    return provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+
+
 def native_token_limits(provider):
-    if (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
+    if (is_deepseek_v4(provider)
             and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
         return 393_216, 1_048_576
     return None, None
@@ -180,10 +185,14 @@ def stable_hash(value):
     return hashlib.sha1(text.encode('utf-8')).hexdigest()
 
 
+def decode_tool_arguments(arguments):
+    return json.loads(arguments or '{}')
+
+
 def tool_arguments_hash(arguments):
     """Hash parsed tool arguments; fall back to the raw text when the model sent invalid JSON."""
     try:
-        return stable_hash(json.loads(arguments or '{}'))
+        return stable_hash(decode_tool_arguments(arguments))
     except (TypeError, ValueError):
         return stable_hash(arguments or '')
 
@@ -268,7 +277,7 @@ def _activity_summary(row):
                      '已存在': 'already exists', '结果过长': 'result too long', '已降级': 'skipped (degraded)'}
     actions_to_show = list(row['tools'][:2])
     actions_to_show.extend([item for item in row['tools'][2:]
-                            if isinstance(item, dict) and item.get('state') in ('结果未确认', '结果未知')][:6])
+                            if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES][:6])
     for item in actions_to_show:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
                                                  for key in ('tool', 'path', 'state')):

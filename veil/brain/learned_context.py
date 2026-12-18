@@ -31,8 +31,7 @@ from veil.brain.learned_evidence import (
     _lift_exact_veto, _matches_governed_claim, _norm_text, _resolve_evidence_budget,
     _veto_text,
 )
-from veil.brain.profile_maintenance import ProfileMaintenance, format_ongoing_history, preserved_lan_text
-from veil.brain.profile_maintenance import _fingerprint as _section_fingerprint, _full_section
+from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import identity_text, UserError
 from veil.core.character_config import identity_fields, preserve_identity_rows
@@ -58,9 +57,7 @@ EVIDENCE_STATES = ('valid', 'partial_stale', 'invalid', 'unavailable', 'rebutted
 # Ticket 422 review: a relationship item keeps the smallest evidence a program can check.
 # Ticket 413: ongoing means "not finished yet". Finished items stay in the file as completed so Lan
 # can read, reopen or delete them, but only active/uncertain reach the model and count toward budget.
-ONGOING_STATUSES = ('active', 'uncertain', 'completed')
 ONGOING_LEGACY = {'archived': 'completed'}
-DEFAULT_MAX_BYTES = sum(SECTION_BUDGETS.values())
 VERSION = 1
 
 # Persisted receipts for one write. Identity is the tool call (or an explicit idempotency_key),
@@ -660,45 +657,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             self._commit_with_version(f'save_{section}', before, data)
             return data
 
-    def save_ongoing(self, items, expected_updated_at=None, force=False):
-        if not isinstance(items, list):
-            raise UserError('ongoing 必须是条目列表。')
-        with self.lock:
-            data = self._load()
-            if not force and expected_updated_at and data['ongoing'].get('updated_at') != expected_updated_at:
-                raise UserError('你打开之后 ongoing 又改过；请先刷新，或用“覆盖他的版本”保存。')
-            before = json.loads(json.dumps(data, ensure_ascii=False))
-            before_bytes = self._section_bytes(data, 'ongoing')
-            block = data['ongoing']
-            self._validate_items(items)
-            now = _now()
-            stored = {item['id']: item for item in block['items']}
-            revised = {item['id']: dict(item) for item in items}
-            for item_id, previous in stored.items():
-                item = revised.get(item_id)
-                if item is None or item['text'] != previous['text']:
-                    _veto_text(block, previous['text'], now, 'lan_edited' if item else 'lan_deleted', item_id)
-            for item_id, item in revised.items():
-                previous = stored.get(item_id, {})
-                if item['text'] != previous.get('text'):
-                    item['lan_text'] = True
-                    _lift_exact_veto(block, item['text'])
-                elif previous.get('lan_text'):
-                    item['lan_text'] = True
-                if item['status'] == 'completed':
-                    if previous.get('status') != 'completed' or previous.get('lan_completed'):
-                        item['lan_completed'] = True
-                    if not isinstance(item.get('completed_at'), str):
-                        item['completed_at'] = now
-                else:
-                    item.pop('lan_completed', None)
-            block['items'] = list(revised.values())
-            block['updated_at'] = now
-            self._retire_rebutted_items(data, now)
-            self._check_section_budget(data, 'ongoing', before_bytes=before_bytes)
-            self._commit_with_version('save_ongoing', before, data)
-            return data
-
     def save_relationship(self, items, expected_updated_at=None, force=False):
         """Ticket 422 / P6-S3: Lan's edits to the relationship base. Her text & locks always win.
 
@@ -946,27 +904,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 'items': [dict(i) for i in items if isinstance(i, dict)],
             }
 
-    def _validate_items(self, items):
-        seen = set()
-        for index, item in enumerate(items):
-            if not isinstance(item, dict):
-                raise UserError(f'ongoing 第 {index + 1} 条不是对象。')
-            if not isinstance(item.get('id'), str) or not item['id']:
-                raise UserError(f'ongoing 第 {index + 1} 条缺少 id。')
-            if item['id'] in seen:
-                raise UserError(f'ongoing id 重复：{item["id"]}。')
-            seen.add(item['id'])
-            if not isinstance(item.get('text'), str) or not item['text'].strip():
-                raise UserError(f'ongoing 第 {index + 1} 条正文为空。')
-            if item.get('status') not in ONGOING_STATUSES:
-                raise UserError(f'ongoing 第 {index + 1} 条状态无效。')
-            sources = item.get('sources', [])
-            if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
-                raise UserError(f'ongoing 第 {index + 1} 条来源无效。')
-            for key in ('created_at', 'updated_at', 'last_verified_at', 'completed_at'):
-                if key in item and not isinstance(item[key], str):
-                    raise UserError(f'ongoing 第 {index + 1} 条 {key} 无效。')
-
     def status(self, with_text=True):
         try:
             data = self._load()
@@ -1041,112 +978,3 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         except UserError as exc:
             self._log_error(name, exc)
             return str(exc), '被拒绝', name
-
-    def _invoke_ongoing(self, args, operation_id=None, allow_protected=False,
-                        expected_updated_at=None, expected_fingerprint=None):
-        action = args.get('action')
-        text = args.get('text')
-        item_id = args.get('id')
-        sources = args.get('sources', [])
-        if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
-            return 'sources must be a list of strings.', '被拒绝', 'ongoing_update'
-        if action == 'list':
-            return self._list_ongoing(args)
-        with self.lock:
-            data = self._load()
-            try:
-                key, fingerprint = self._operation_identity('ongoing_update', args, operation_id)
-                replayed = self._idempotent_result(data, key, fingerprint)
-            except UserError as exc:
-                return str(exc), '被拒绝', 'ongoing_update'
-            if replayed is not None:
-                return self._capacity_receipt(data, 'ongoing', replayed)
-            if (expected_updated_at is not None or expected_fingerprint is not None) and (
-                    data['ongoing'].get('updated_at') != expected_updated_at
-                    or _section_fingerprint(data, 'ongoing') != expected_fingerprint):
-                return ('The section changed after you read it. Nothing was changed; '
-                        'read profile_manifest again and retry.'), '被拒绝', 'ongoing_update'
-            before = json.loads(json.dumps(data, ensure_ascii=False))
-            before_bytes = self._section_bytes(data, 'ongoing')
-            items = data['ongoing']['items']
-            now = _now()
-            if action == 'add':
-                if not isinstance(text, str) or not text.strip():
-                    return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
-                error = self._automatic_write_error(data, text.strip())
-                if error:
-                    return error, '被拒绝', 'ongoing_update'
-                item = {
-                    'id': uuid.uuid4().hex[:12], 'text': text.strip(), 'status': 'active',
-                    'sources': sources, 'created_at': now, 'updated_at': now,
-                    'last_verified_at': now,
-                }
-                items.append(item)
-                message = f'Added ongoing {item["id"]}.'
-            elif action in ('update', 'complete', 'reopen'):
-                if not isinstance(item_id, str) or not item_id:
-                    return 'id is required for this action.', '被拒绝', 'ongoing_update'
-                item = next((row for row in items if row['id'] == item_id), None)
-                if item is None:
-                    return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing_update'
-                if (action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain'))):
-                    error = self._automatic_write_error(data, item['text'])
-                    if (item.get('lan_completed') and not allow_protected) or error:
-                        return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
-                if action == 'update':
-                    if text is not None:
-                        if not isinstance(text, str) or not text.strip():
-                            return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
-                        if text.strip() != item['text']:
-                            error = self._automatic_write_error(data, text.strip())
-                            if (item.get('lan_text') and not allow_protected) or error:
-                                return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
-                            item['text'] = text.strip()
-                    if sources:
-                        item['sources'] = sources
-                    if args.get('status') in ('active', 'uncertain'):
-                        item['status'] = args['status']
-                    if text is None and not sources and not args.get('status'):
-                        return 'Nothing to update: pass text, sources and/or status.', '被拒绝', 'ongoing_update'
-                elif action == 'complete':
-                    item['status'] = 'completed'
-                    item['completed_at'] = now
-                else:
-                    item['status'] = 'active'
-                    item.pop('completed_at', None)
-                item['updated_at'] = now
-                message = f'Ongoing {item_id} is now {item["status"]}.'
-            elif action == 'archive':
-                return ('Archive was removed; use complete when the thing is over.', '被拒绝', 'ongoing_update')
-            else:
-                return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing_update'
-            self._validate_items(items)
-            after_bytes = self._section_bytes(data, 'ongoing')
-            limit = self.section_budgets['ongoing']
-            if after_bytes > limit and after_bytes > before_bytes:
-                return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing_update (complete or shorten an item)'), '被拒绝', 'ongoing_update'
-            data['ongoing']['updated_at'] = now
-            result = (message, '成功', 'ongoing_update')
-            guard_id = item['id'] if action in ('update', 'complete', 'reopen') else items[-1]['id']
-            guarded = item if action in ('update', 'complete', 'reopen') else items[-1]
-            if key is not None:
-                self._remember_idempotent(data, key, fingerprint, result,
-                                          guard={'kind': 'ongoing_item', 'id': guard_id,
-                                                 'status': guarded.get('status'),
-                                                 'text': _norm_text(guarded.get('text'))})
-            self._commit_with_version(f'ongoing_{action}', before, data)
-            return self._capacity_receipt(data, 'ongoing', result)
-
-    def _list_ongoing(self, args):
-        """Ticket 413: finished items are not injected, so he reads them on request, with the time."""
-        status = args.get('status') or 'completed'
-        if status not in ('completed', 'active', 'uncertain', 'all'):
-            return ('status must be completed, active, uncertain or all.', '被拒绝', 'ongoing_update')
-        try:
-            data = self._load()
-        except UserError as exc:
-            return str(exc), '被拒绝', 'ongoing_update'
-        offset = args.get('offset', 0)
-        if type(offset) is not int or offset < 0:
-            return 'offset must be a non-negative integer.', '被拒绝', 'ongoing_update'
-        return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing_update'

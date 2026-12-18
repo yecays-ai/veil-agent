@@ -60,6 +60,22 @@ class Phase4M1BudgetTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_reservation_uses_one_period_even_if_clock_changes(self):
+        for explicit_amount in (False, True):
+            with self.subTest(explicit_amount=explicit_amount):
+                before, after = '2026-12-31T23:59:59+08:00', '2027-01-01T00:00:00+08:00'
+                stamps = iter((before, after))
+                self.budget.clock = lambda: next(stamps)
+                if explicit_amount:
+                    request, _ = self.budget.reserve_amount('peter', 'fixture', '0.001', 'test')
+                else:
+                    request, _ = self.budget.reserve(self.cfg, estimated_input_tokens=10,
+                                                     category='test', category_daily='1')
+                row = next(row for row in self.store.read_incremental('costs.jsonl') if row['id'] == request)
+                self.assertEqual(row['period'], before)
+                self.assertEqual(next(stamps), after)
+                self.budget.release_not_sent(request)
+
     def test_reserve_scales_with_actual_messages_not_context_window(self):
         small_msgs = [{'role': 'system', 'content': 'hi'}, {'role': 'user', 'content': 'hello'}]
         req_small, amt_small = self.budget.reserve(self.cfg, messages=small_msgs)

@@ -691,6 +691,23 @@ max_result_bytes = 500
         hub._remove_unreferenced_media([recalled.get('media'), *(recalled.get('attachments') or [])])
         self.assertFalse(saved_file.exists())
 
+    def test_early_capture_still_sends_after_nine_images(self):
+        import re
+        from veil.chat.attachment_utils import register_tool_captures
+        media_dir = self.root / 'data' / 'test' / 'media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        hub = Hub('Test', SimpleNamespace(is_active=lambda: False), media_root=media_dir)
+        chat = Chat(self.cfg, self.store, self.budget, Mock())
+        chat.attachment_saver = hub.media.save_attachment
+        payloads = tuple(CapturePayload(f'capture-{i}.png', FAKE_PNG, f'fixture:{i}') for i in range(9))
+        result = register_tool_captures(chat, CaptureToolResult('captured', capture_payload=payloads))
+        refs = re.findall(r'capture_ref: (cap_[\w-]+)', result)
+        self.assertEqual(len(refs), 9)
+        chat.send_message(json.dumps({'capture_ref': refs[0]}), 'r-capture')
+        attachment = next(row['attachments'][0] for row in self.store.read(chat.path) if row.get('attachments'))
+        self.assertEqual(attachment['name'], 'capture-0.png')
+        self.assertTrue(any(p.read_bytes() == FAKE_PNG for p in media_dir.glob('*.png')))
+
     def test_unsent_capture_is_discarded_at_turn_end_without_touching_disk(self):
         media_dir = self.root / 'data' / 'test' / 'media'
         media_dir.mkdir(parents=True, exist_ok=True)
@@ -748,9 +765,8 @@ max_result_bytes = 500
         self.assertEqual(chat.investigation.read()['status'], 'interrupted')
         self.assertEqual(chat.investigation.read()['reason'], 'step_limit')
 
-    def test_autonomy_history_and_activities_since_keep_tool_refs_and_handle_legacy_and_unknown(self):
+    def test_autonomy_history_keeps_tool_refs_and_handles_legacy_and_unknown(self):
         from dataclasses import replace
-        from veil.autonomy.autonomy import activities_since
 
         tool = 'mcp__galatea_garden__read_thread'
         self.store.append('test/autonomy.jsonl', {
@@ -829,34 +845,8 @@ max_result_bytes = 500
         for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_DRAFT', 'PRIVATE_URL'):
             self.assertNotIn(secret, history_output)
 
-        # 2) Returning-to-chat summary via activities_since()
-        since_garden = activities_since(
-            self.store, self.cfg, '2026-12-07T08:30:00+08:00', '2026-12-07T09:30:00+08:00',
-        )
-        self.assertIn('completed tool actions:', since_garden)
-        self.assertIn('thread_id=42', since_garden)
-        self.assertIn('id=88, thread_id=42, floor=7', since_garden)
-        self.assertLessEqual(len(since_garden), 300)
-        for secret in ('PRIVATE_SEARCH', 'PRIVATE_TITLE', 'PRIVATE_URL'):
-            self.assertNotIn(secret, since_garden)
-
-        since_legacy = activities_since(
-            self.store, self.cfg, '2026-12-07T09:30:00+08:00', '2026-12-07T10:30:00+08:00',
-        )
-        self.assertIn('write_file lab/legacy.md', since_legacy)
-        self.assertIn('saved lab/legacy.md', since_legacy)
-
-        since_unknown = activities_since(
-            self.store, self.cfg, '2026-12-07T10:30:00+08:00', '2026-12-07T11:30:00+08:00',
-        )
-        self.assertIn('[partial failure]', since_unknown)
-        self.assertNotIn('completed tool actions:', since_unknown)
-        self.assertNotIn('create_reply', since_unknown)
-        self.assertNotIn('PRIVATE_DRAFT', since_unknown)
-
-
     def test_autonomy_summary_preserves_complete_locators_with_long_tool_names_and_ids(self):
-        from veil.autonomy.autonomy import _activity_summary
+        from veil.core.facts import _activity_summary
         from veil.chat.chat_search import autonomy_tool_evidence
 
         target = 'thread_id=12345678901234567890'

@@ -275,15 +275,21 @@ def register_tool_captures(chat, result):
     if not isinstance(getattr(chat, '_turn_captures', None), dict):
         chat._turn_captures = {}
     notes = []
+    remaining = 8 * MAX_ATTACHMENT_BYTES - sum(len(p.data) for p in chat._turn_captures.values())
+    skipped = 0
     for payload in payloads:
+        if len(payload.data) > min(MAX_ATTACHMENT_BYTES, remaining):
+            skipped += 1
+            continue
+        remaining -= len(payload.data)
         token = 'cap_' + secrets.token_urlsafe(9)
-        while len(chat._turn_captures) >= 8:
-            chat._turn_captures.pop(next(iter(chat._turn_captures)), None)
         chat._turn_captures[token] = payload
         notes.append(
             f'[capture_ref: {token} | source: {payload.source} | summary: {payload.summary} '
             f'- pass capture_ref="{token}" to send_message to share this image; valid only in this turn]'
         )
+    if skipped:
+        notes.append(f"{skipped} image(s) exceeded the attachment capacity; existing capture_refs remain usable.")
     return CaptureToolResult(
         str(result) + '\n' + '\n'.join(notes),
         capture_payload=payloads,

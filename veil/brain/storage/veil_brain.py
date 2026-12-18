@@ -153,6 +153,14 @@ def _json_default(value):
     return str(value)
 
 
+def digest_matches(connection, recorded):
+    if not recorded:
+        return False
+    actual = (json.dumps(table_fingerprints(connection), sort_keys=True)
+              if recorded.startswith('{') else canonical_digest(connection))
+    return actual == recorded
+
+
 def check_db(db_path):
     """Open a Brain db anywhere and re-verify internal integrity and the stored digest."""
     db_path = Path(db_path)
@@ -168,13 +176,12 @@ def check_db(db_path):
                                 'vectors', 'events', 'event_sources')}
         dims = dict(connection.execute('SELECT dim, COUNT(*) FROM vectors GROUP BY dim'))
         recorded = digest[0] if digest else None
-        actual = (json.dumps(table_fingerprints(connection), sort_keys=True)
-                  if recorded and recorded.startswith('{') else canonical_digest(connection))
+        digest_ok = digest_matches(connection, recorded)
     finally:
         connection.close()
     stored = digest[0] if digest else None
     return {'integrity': integrity, 'schema': schema[0] if schema else None,
-            'digest': stored, 'digest_ok': stored == actual, 'counts': counts, 'dims': dims}
+            'digest': stored, 'digest_ok': digest_ok, 'counts': counts, 'dims': dims}
 
 
 def inspect(db_path, memory_id=None, limit=10):

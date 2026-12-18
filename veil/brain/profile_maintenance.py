@@ -4,12 +4,13 @@ Peter reads the manifest when he decides to tidy; it is never injected into ever
 The manifest reports facts, permissions, provenance and capacity, never a "mergeable" score.
 """
 from collections import Counter
+from copy import deepcopy
 import hashlib
 import json
 import re
 import uuid
 
-from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _norm_text
+from veil.brain.learned_evidence import ALL_SECTIONS, SECTIONS, SOURCE_RANK, _lift_exact_veto, _norm_text, _veto_text
 from veil.core.agent_types import UserError, identity_text, now
 
 EDIT_SECTIONS = ('facts', 'growth', 'relationship')
@@ -377,6 +378,169 @@ class ProfileMaintenance:
                                  + self._user_name() + '. She has to approve it first.'),
         }
 
+    def save_ongoing(self, items, expected_updated_at=None, force=False):
+        if not isinstance(items, list):
+            raise UserError('ongoing 必须是条目列表。')
+        with self.lock:
+            data = self._load()
+            if not force and expected_updated_at and data['ongoing'].get('updated_at') != expected_updated_at:
+                raise UserError('你打开之后 ongoing 又改过；请先刷新，或用“覆盖他的版本”保存。')
+            before = deepcopy(data)
+            before_bytes = self._section_bytes(data, 'ongoing')
+            block = data['ongoing']
+            self._validate_items(items)
+            stamp = now()
+            stored = {item['id']: item for item in block['items']}
+            revised = {item['id']: dict(item) for item in items}
+            for item_id, previous in stored.items():
+                item = revised.get(item_id)
+                if item is None or item['text'] != previous['text']:
+                    _veto_text(block, previous['text'], stamp, 'lan_edited' if item else 'lan_deleted', item_id)
+            for item_id, item in revised.items():
+                previous = stored.get(item_id, {})
+                if item['text'] != previous.get('text'):
+                    item['lan_text'] = True
+                    _lift_exact_veto(block, item['text'])
+                elif previous.get('lan_text'):
+                    item['lan_text'] = True
+                if item['status'] == 'completed':
+                    if previous.get('status') != 'completed' or previous.get('lan_completed'):
+                        item['lan_completed'] = True
+                    if not isinstance(item.get('completed_at'), str):
+                        item['completed_at'] = stamp
+                else:
+                    item.pop('lan_completed', None)
+            block['items'] = list(revised.values())
+            block['updated_at'] = stamp
+            self._retire_rebutted_items(data, stamp)
+            self._check_section_budget(data, 'ongoing', before_bytes=before_bytes)
+            self._commit_with_version('save_ongoing', before, data)
+            return data
+
+    def _validate_items(self, items):
+        seen = set()
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise UserError(f'ongoing 第 {index + 1} 条不是对象。')
+            if not isinstance(item.get('id'), str) or not item['id']:
+                raise UserError(f'ongoing 第 {index + 1} 条缺少 id。')
+            if item['id'] in seen:
+                raise UserError(f'ongoing id 重复：{item["id"]}。')
+            seen.add(item['id'])
+            if not isinstance(item.get('text'), str) or not item['text'].strip():
+                raise UserError(f'ongoing 第 {index + 1} 条正文为空。')
+            if item.get('status') not in ('active', 'uncertain', 'completed'):
+                raise UserError(f'ongoing 第 {index + 1} 条状态无效。')
+            sources = item.get('sources', [])
+            if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+                raise UserError(f'ongoing 第 {index + 1} 条来源无效。')
+            for key in ('created_at', 'updated_at', 'last_verified_at', 'completed_at'):
+                if key in item and not isinstance(item[key], str):
+                    raise UserError(f'ongoing 第 {index + 1} 条 {key} 无效。')
+
+    def _invoke_ongoing(self, args, operation_id=None, allow_protected=False,
+                        expected_updated_at=None, expected_fingerprint=None):
+        action = args.get('action')
+        text = args.get('text')
+        item_id = args.get('id')
+        sources = args.get('sources', [])
+        if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+            return 'sources must be a list of strings.', '被拒绝', 'ongoing_update'
+        if action == 'list':
+            return self._list_ongoing(args)
+        with self.lock:
+            data = self._load()
+            try:
+                key, fingerprint = self._operation_identity('ongoing_update', args, operation_id)
+                replayed = self._idempotent_result(data, key, fingerprint)
+            except UserError as exc:
+                return str(exc), '被拒绝', 'ongoing_update'
+            if replayed is not None:
+                return self._capacity_receipt(data, 'ongoing', replayed)
+            if (expected_updated_at is not None or expected_fingerprint is not None) and (
+                    data['ongoing'].get('updated_at') != expected_updated_at
+                    or _fingerprint(data, 'ongoing') != expected_fingerprint):
+                return ('The section changed after you read it. Nothing was changed; '
+                        'read profile_manifest again and retry.'), '被拒绝', 'ongoing_update'
+            before = deepcopy(data)
+            before_bytes = self._section_bytes(data, 'ongoing')
+            items = data['ongoing']['items']
+            stamp = now()
+            if action == 'add':
+                if not isinstance(text, str) or not text.strip():
+                    return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
+                error = self._automatic_write_error(data, text.strip())
+                if error:
+                    return error, '被拒绝', 'ongoing_update'
+                item = {
+                    'id': uuid.uuid4().hex[:12], 'text': text.strip(), 'status': 'active',
+                    'sources': sources, 'created_at': stamp, 'updated_at': stamp,
+                    'last_verified_at': stamp,
+                }
+                items.append(item)
+                message = f'Added ongoing {item["id"]}.'
+            elif action in ('update', 'complete', 'reopen'):
+                if not isinstance(item_id, str) or not item_id:
+                    return 'id is required for this action.', '被拒绝', 'ongoing_update'
+                item = next((row for row in items if row['id'] == item_id), None)
+                if item is None:
+                    return f'No ongoing item with id {item_id}.', '被拒绝', 'ongoing_update'
+                if (action == 'reopen' or (action == 'update' and args.get('status') in ('active', 'uncertain'))):
+                    error = self._automatic_write_error(data, item['text'])
+                    if (item.get('lan_completed') and not allow_protected) or error:
+                        return error or identity_text('This task was completed by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
+                if action == 'update':
+                    if text is not None:
+                        if not isinstance(text, str) or not text.strip():
+                            return 'text must be a non-empty string.', '被拒绝', 'ongoing_update'
+                        if text.strip() != item['text']:
+                            error = self._automatic_write_error(data, text.strip())
+                            if (item.get('lan_text') and not allow_protected) or error:
+                                return error or identity_text('This task text was saved by {user_name}.', self.cfg), '被拒绝', 'ongoing_update'
+                            item['text'] = text.strip()
+                    if sources:
+                        item['sources'] = sources
+                    if args.get('status') in ('active', 'uncertain'):
+                        item['status'] = args['status']
+                    if text is None and not sources and not args.get('status'):
+                        return 'Nothing to update: pass text, sources and/or status.', '被拒绝', 'ongoing_update'
+                elif action == 'complete':
+                    item['status'] = 'completed'
+                    item['completed_at'] = stamp
+                else:
+                    item['status'] = 'active'
+                    item.pop('completed_at', None)
+                item['updated_at'] = stamp
+                message = f'Ongoing {item_id} is now {item["status"]}.'
+            else:
+                return 'action must be add, update, complete, reopen or list.', '被拒绝', 'ongoing_update'
+            after_bytes = self._section_bytes(data, 'ongoing')
+            limit = self.section_budgets['ongoing']
+            if after_bytes > limit and after_bytes > before_bytes:
+                return _full_section('ongoing', before_bytes, after_bytes, limit, 'ongoing_update (complete or shorten an item)'), '被拒绝', 'ongoing_update'
+            data['ongoing']['updated_at'] = stamp
+            result = (message, '成功', 'ongoing_update')
+            if key is not None:
+                self._remember_idempotent(data, key, fingerprint, result,
+                                          guard={'kind': 'ongoing_item', 'id': item['id'],
+                                                 'status': item['status'],
+                                                 'text': _norm_text(item['text'])})
+            self._commit_with_version(f'ongoing_{action}', before, data)
+            return self._capacity_receipt(data, 'ongoing', result)
+
+    def _list_ongoing(self, args):
+        status = args.get('status') or 'completed'
+        if status not in ('completed', 'active', 'uncertain', 'all'):
+            return ('status must be completed, active, uncertain or all.', '被拒绝', 'ongoing_update')
+        try:
+            data = self._load()
+        except UserError as exc:
+            return str(exc), '被拒绝', 'ongoing_update'
+        offset = args.get('offset', 0)
+        if type(offset) is not int or offset < 0:
+            return 'offset must be a non-negative integer.', '被拒绝', 'ongoing_update'
+        return format_ongoing_history(data['ongoing']['items'], status, offset), '成功', 'ongoing_update'
+
     def profile_edit(self, args, *, approval_preview=False, approved_base=None, dream=False):
         def refused(message, code='rejected'):
             return message, '被拒绝', {'code': code} if dream else 'profile_edit'
@@ -738,3 +902,48 @@ class ProfileMaintenance:
                 f'shortened or retired before writing more.') if left <= TIGHT_REMAINING_BYTES else ''
         message = re.sub(rf' {section}(?: is now \d+ of \d+ bytes;|: \d+ of \d+ bytes used\.)', '', result[0])
         return (f'{message} {section}: {used} of {limit} UTF-8 bytes used.' + hint, *result[1:])
+
+
+def _utf8_bytes(text):
+    return len(str(text or '').encode('utf-8'))
+
+
+def cognition_budget_for(learned_status):
+    """Use the same stored section usage as admission and the Peter editor."""
+    if not isinstance(learned_status, dict):
+        return {'used_bytes': 0, 'max_bytes': 4000, 'by_section': {}}
+    budget = learned_status.get('budgets') or {}
+    by_section = budget.get('sections')
+    if by_section:
+        return {
+            'used_bytes': sum(row['used_bytes'] for row in by_section.values()),
+            'max_bytes': sum(row['max_bytes'] for row in by_section.values()),
+            'by_section': {key: row['used_bytes'] for key, row in by_section.items()},
+            'sections': by_section,
+        }
+    max_bytes = int(learned_status.get('max_bytes') or 4000)
+    sections = learned_status.get('sections') or {}
+    growth_text = (sections.get('growth') or {}).get('text') or ''
+    facts_text = (sections.get('facts') or {}).get('text') or ''
+    ongoing_items = (learned_status.get('ongoing') or {}).get('items') or []
+    rel_items = (learned_status.get('relationship') or {}).get('items') or []
+
+    growth_b = _utf8_bytes(growth_text)
+    facts_b = _utf8_bytes(facts_text)
+    ongoing_b = sum(
+        _utf8_bytes(it.get('text') or '')
+        for it in ongoing_items
+        if isinstance(it, dict) and (it.get('status') or 'active') not in ('done', 'completed', 'closed', 'archived')
+    )
+    rel_b = sum(_utf8_bytes(it.get('text') or '') for it in rel_items if isinstance(it, dict) and not it.get('stale') and (it.get('status') or 'current') != 'outdated')
+    used = growth_b + facts_b + ongoing_b + rel_b
+    return {
+        'used_bytes': used,
+        'max_bytes': max_bytes,
+        'by_section': {
+            'growth': growth_b,
+            'facts': facts_b,
+            'ongoing': ongoing_b,
+            'relationship': rel_b,
+        },
+    }

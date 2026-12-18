@@ -7,8 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.core.agent_types import RequestFailed, TooLong, UserError
-from veil.core.veil_agent import (Budget, Chat, ChatOutput, Store, conservative_token_ratio,
-                        estimate_request_tokens, load_character, run_chat)
+from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character, run_chat
 from veil.server.web_agent import ChatInput, Hub
 
 

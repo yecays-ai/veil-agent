@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from dataclasses import replace
 from veil.core.runtime_env import env_file
-from veil.core.agent_types import RequestNotSent, format_cny
+from veil.core.agent_types import RequestNotSent, UserError, format_cny
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
@@ -83,6 +83,24 @@ def _validate_extra(body, *, nested=False):
                   or re.search(r'key|token|secret|password|authorization|cookie', key, re.I)):
                 raise SettingsError('自定义请求体包含保留字段或凭据字段。')
             _validate_extra(value, nested=True)
+
+
+def read_routing_state(path):
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'version': 1, 'candidates': {}}
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
+    if not isinstance(state, dict):
+        raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
+    if not isinstance(state.get('candidates'), dict):
+        state['candidates'] = {}
+    return state
+
+
+def save_routing_state(path, state):
+    atomic_write_bytes(path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
 def output_capacity(provider, data, role, tool_turn):
@@ -372,7 +390,7 @@ class ModelSettings:
             sync_directory(self.journal.parent)
             self.env_stage.unlink(missing_ok=True)
             self.blocked = False
-        except (OSError, ValueError, KeyError, TypeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError):
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
 
@@ -429,7 +447,7 @@ class ModelSettings:
             data['migration'] = migration
         data['request_options'] = self._request_options(raw.get('request_options', {}))
         data['presets'] = self._presets(raw.get('presets', {}))
-        data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}))
+        data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}), persisted=True)
         data['output_limits'] = self._output_limits(raw.get('output_limits', {}))
         data['authorized_models'] = self._authorized_models(data, raw.get('authorized_models', []))
         return data
@@ -465,14 +483,15 @@ class ModelSettings:
         return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}),
                 **self.data['output_limits']}
 
-    def _builtin_overrides(self, raw):
+    def _builtin_overrides(self, raw, *, persisted=False):
         fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
-                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities',
-                  'supports_tools'}
+                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities'}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
         for name, value in raw.items():
+            if persisted and isinstance(value, dict) and 'supports_tools' in value:
+                value = {key: item for key, item in value.items() if key != 'supports_tools'}
             if not isinstance(value, dict) or set(value) - fields:
                 raise SettingsError('内置模型字段无效。')
             base = self.builtins[name]
@@ -500,7 +519,7 @@ class ModelSettings:
             if merged['cached_input_cny_per_million'] > merged['input_cny_per_million']:
                 raise SettingsError('缓存输入价格不能比输入价格高。')
             result[name] = {key: str(merged[key]) if key.endswith('_cny_per_million') else merged[key]
-                            for key in value if key != 'supports_tools'}
+                            for key in value}
         return result
 
     @staticmethod
@@ -524,8 +543,8 @@ class ModelSettings:
                     raise SettingsError('输出长度必须在 1 到 2000000 tokens 之间。')
                 options['max_tokens'] = number
             if 'reasoning_effort' in value:
-                if value['reasoning_effort'] not in ('low', 'medium', 'high'):
-                    raise SettingsError('推理强度只能是 low、medium 或 high。')
+                if value['reasoning_effort'] not in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'):
+                    raise SettingsError('推理强度只能是 none、minimal、low、medium、high、xhigh 或 max。')
                 options['reasoning_effort'] = value['reasoning_effort']
             body = value.get('extra_body', {})
             if not isinstance(body, dict):
@@ -750,7 +769,7 @@ class ModelSettings:
     def primary_id(self, role='peter'):
         with self.lock:
             model_id = self.selected(role)
-            if model_id == FOLLOW_CHAT:
+            if model_id == FOLLOW_CHAT or (role == 'delegate' and model_id is None):
                 model_id = self.selected('peter')
             return model_id if self._provider(self.data, model_id) is not None else None
 

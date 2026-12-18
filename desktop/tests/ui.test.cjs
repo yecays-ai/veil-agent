@@ -315,3 +315,34 @@ test('late voice failure must not overwrite the confirmed message with a retry s
   assert.equal(confirmed.delivery_error, '');
   await assert.rejects(ctx.sendVoice({id:'not-yet'}), /offline/);
 });
+
+test('hidden main windows keep the event cursor alive without polling pending approvals', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat.js');
+  const source = script.slice(script.indexOf('let polling=false'), script.indexOf('imageButton.onclick='));
+  const fetched = [], count = {approvals: 0, cursor: 0};
+  const node = {style: {}};
+  const ctx = {
+    document: {hidden: true, body: {dataset: {currentPage: 'chat'}}, addEventListener() {}},
+    window: {}, detachedView: null, canLoadChatMedia: true, after: 0, serverStartedAt: null,
+    stopping: false, stopped: false, pollFailures: 0, transcribingVoice: false, backgroundCount: 0,
+    pendingApproval: null, log: {scrollHeight: 0, scrollTop: 0, clientHeight: 0},
+    $: () => node, approvalList: {load() { count.approvals++; }},
+    api: async path => { fetched.push(path); return {
+      ok: true, json: async () => ({started_at: 'fixture', pending: null, events: [{id: fetched.length}]}),
+    }; },
+    syncDesktopRail() {}, finishApproval() {}, syncComposing() {}, renderDashboard() {}, setBusy() {},
+    receiveEvent(e) { count.cursor = e.id; }, clearTimeout() {}, setTimeout() {}, console,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(source, ctx);
+  await ctx.poll();
+  assert.equal(count.approvals, 0);
+  assert.equal(count.cursor, 1);
+  assert.equal(fetched[0], '/api/events?after=0&compact=1');
+  ctx.document.hidden = false;
+  await ctx.poll();
+  assert.equal(count.approvals, 1);
+  assert.equal(count.cursor, 2);
+  assert.match(fetched[1], /^\/api\/events\?after=1/);
+});

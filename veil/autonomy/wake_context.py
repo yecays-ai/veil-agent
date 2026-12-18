@@ -1,9 +1,150 @@
 """Wake facts kept out of the autonomy timer core (B1 2.2)."""
 from datetime import datetime, timedelta
 import os
+from pathlib import Path
 
 from veil.core.agent_types import UserError
+from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
+
+
+# a wake spans more than the last one or two records. The block reports program facts only
+# (saved files, wake results, recorded next steps, unconfirmed actions); it never tells Peter to continue.
+THREAD_WAKES = 6
+THREAD_LIMIT = 3
+READ_WAKES = 4
+READ_LIMIT = 4
+
+
+RESULT_WORDS = {'完成': 'complete', '部分完成': 'partially complete', '失败': 'failed',
+                '被打断': 'interrupted', '搁置': 'paused'}
+
+
+def _wake_time(value):
+    try:
+        return datetime.fromisoformat(value).astimezone()
+    except (TypeError, ValueError):
+        return None
+
+
+def _display_path(value):
+    return str(value or '').replace('\\', '/').strip('/')
+
+
+def _thread_key(raw):
+    """Which project a saved file belongs to. Lab work groups by its folder; anything else is its own thread."""
+    parts = [part for part in _display_path(raw).split('/') if part]
+    if len(parts) >= 3 and parts[0] == 'lab':
+        return 'lab/' + parts[1]
+    return '/'.join(parts)
+
+
+def thread_lines(rows, *, limit=THREAD_LIMIT):
+    """Facts about work that spans more than one or two wakes (ticket 389).
+
+    Only program records are used: files a wake actually saved, the wake result the program verified,
+    its recorded next step, and how many actions were left unconfirmed. Nothing here is inferred from a
+    tool name, and nothing asks Peter to continue. Returns (lines, omitted_count).
+    """
+    threads = {}
+    for index, row in enumerate(rows[-THREAD_WAKES:]):
+        try:
+            view = activity_view(row)
+        except (TypeError, ValueError, KeyError):
+            continue
+        for raw in view.get('lab_files_changed') or ():
+            key = _thread_key(raw)
+            if not key:
+                continue
+            item = threads.setdefault(key, {'first': index, 'last': index, 'wakes': set()})
+            item['last'] = index
+            item['wakes'].add(index)
+    if not threads:
+        return [], 0
+    ordered = sorted(threads.items(), key=lambda pair: pair[1]['last'], reverse=True)
+    lines, done_lines = [], []
+    for key, item in ordered:
+        row = rows[-THREAD_WAKES:][item['last']]
+        try:
+            view = activity_view(row)
+        except (TypeError, ValueError, KeyError):
+            continue
+        last_at = _wake_time(row.get('started_at'))
+        first_at = _wake_time(rows[-THREAD_WAKES:][item['first']].get('started_at'))
+        stamp = last_at.strftime('%m-%d %H:%M') if last_at else _short_context_value(row.get('started_at'), 16)
+        since = first_at.strftime('%m-%d %H:%M') if first_at else 'unknown time'
+        count = len(item['wakes'])
+        plural = '' if count == 1 else 's'
+        result = RESULT_WORDS.get(view.get('result'), str(view.get('result') or 'unknown'))
+        if view.get('result') == '完成':
+            done_lines.append(f'- {key} - {count} wake{plural} since {since}; '
+                              f'last {stamp} ended complete. That record is history, not a task you owe.')
+            continue
+        line = (f'- {key} - {count} wake{plural} since {since}; '
+                f'last {stamp} {result}')
+        unconfirmed = sum(1 for tool in view.get('tools') or []
+                          if isinstance(tool, dict) and tool.get('state') in UNCONFIRMED_STATES)
+        if unconfirmed:
+            line += f'; {unconfirmed} action(s) unconfirmed — check them before reusing that work'
+        step = _short_context_value(view.get('next_step'), 80)
+        line += f'; next step recorded: {step}' if step else '; no next step was recorded'
+        lines.append(_short_context_value(line, 240))
+        if len(lines) >= limit:
+            break
+    lines.extend(done_lines[:max(0, limit - len(lines))])
+    return lines, max(0, len(threads) - len(lines))
+
+
+def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name, *, limit=READ_LIMIT):
+    """Files whose last successful read is still valid because the file has not changed since (ticket 389).
+
+    Evidence only: a successful read_text_file in a recent wake, the file still inside the workspace, and
+    a modification time no later than that wake's start. A file changed during or after the read, a
+    truncated read, a missing file, or a status-like tool call is never claimed as unchanged.
+    """
+    if not rows or not isinstance(workspace, (str, os.PathLike)):
+        return []
+    root = Path(workspace)
+    try:
+        root = root.resolve(strict=True)
+    except (OSError, ValueError):
+        return []
+    by_wake = {}
+    for tool in tool_rows or ():
+        if isinstance(tool, dict) and isinstance(tool.get('autonomy_run_id'), str):
+            by_wake.setdefault(tool['autonomy_run_id'], []).append(tool)
+    seen, lines = set(), []
+    for row in reversed(rows[-READ_WAKES:]):
+        started = _wake_time(row.get('started_at'))
+        for tool in by_wake.get(row.get('started_at'), []):
+            if tool.get('state') != '成功' or tool.get('result_state') in ('已截断', '结果过长'):
+                continue
+            tool_name = canonical(tool.get('tool'))
+            if tool_name != 'read_text_file' or tool.get('batch_read') is True:
+                continue
+            raw = tool.get('path')
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                path = (root / raw.replace('\\', '/')).resolve()
+                if not path.is_relative_to(root) or not path.is_file():
+                    continue
+                info = path.stat()
+            except (OSError, ValueError):
+                continue
+            if started is not None and info.st_mtime > started.timestamp():
+                continue
+            key = str(path).casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            stamp = started.strftime('%m-%d %H:%M') if started else 'an earlier wake'
+            size = info.st_size
+            size_text = f'{size / 1024:.1f} KB' if size >= 1024 else f'{size} B'
+            lines.append(f'- {_display_path(raw)} - read {stamp}, {size_text}, unchanged since.')
+            if len(lines) >= limit:
+                return lines
+    return lines
 
 
 def threads_text(lines, omitted):

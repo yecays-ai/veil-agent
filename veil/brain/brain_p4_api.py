@@ -8,9 +8,10 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from veil.brain.brain_growth import (compute_line_diff, growth_statistics, memory_changes,
+from veil.brain.brain_growth import (compute_line_diff, growth_report_data, growth_statistics, memory_changes,
                                     _json_load, _versions_query)
 from veil.brain.brain_health import load_latest_report, load_snapshots
+from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.storage.brain_writer import memory_edit_revision
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, library_events
 
@@ -133,10 +134,12 @@ def library(hub, query_params):
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         live = ' FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.is_tombstone=0 AND m.is_deleted=0'
         target = (exact_id,) if exact_id else ()
+        # Search and fragment filtering need the body. A normal page only needs the selected bodies.
+        read_bodies = bool(exact_id or q or kind == 'fragment')
         rows = conn.execute(
             'SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, '
-            'm.importance, m.pinned, m.why_remembered, m.body, m.body_sha256, '
-            'm.vector_state, m.is_tombstone, m.is_deleted, '
+            'm.importance, m.pinned, m.why_remembered, m.vector_state, '
+            + ('m.body, m.body_sha256, ' if read_bodies else '') +
             's.locked, s.links_json, s.sources_json, s.merged_into, s.lan_edited, s.peter_after_lan'
             + live + (' AND m.id=?' if exact_id else ''), target
         ).fetchall()
@@ -179,8 +182,7 @@ def library(hub, query_params):
             locked = bool(r['locked'])
             vstate = r['vector_state'] or 'ready'
             pinned = bool(r['pinned'])
-            raw_body = r['body'] or ''
-            body = raw_body.strip()
+            body = (r['body'] or '').strip() if read_bodies else ''
             why = (r['why_remembered'] or '').strip() or stage_reasons.get(
                 (event_by_mem.get(mid) or {}).get('event_id'), '')
             sources = _json_load(r['sources_json'], [])
@@ -226,15 +228,17 @@ def library(hub, query_params):
                 if q not in hay:
                     continue
 
-            items.append((r, title, raw_body, body, why, sources, src_kind, vcnt, updated_at,
+            items.append((r, title, why, sources, src_kind, vcnt, updated_at,
                           ev_info, archived, locked, vstate, pinned))
 
         def project(match):
-            r, title, raw_body, body, why, sources, src_kind, vcnt, updated_at, ev_info, archived, locked, vstate, pinned = match
+            r, title, why, sources, src_kind, vcnt, updated_at, ev_info, archived, locked, vstate, pinned = match
             mid = r['id']
+            raw_body, body_sha = (r['body'], r['body_sha256']) if read_bodies else bodies[mid]
+            raw_body = raw_body or ''
             # Hash the stored body exactly as the edit endpoint does; a stripped copy would
             # produce a permanent 409 for memories whose stored body ends with whitespace.
-            sha = r['body_sha256'] or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
+            sha = body_sha or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
             return {
                 'memory_id': mid,
                 'title': title,
@@ -252,7 +256,7 @@ def library(hub, query_params):
                 'lan_edited': r['lan_edited'],
                 'peter_after_lan': r['peter_after_lan'],
                 'why': why,
-                'body': body,
+                'body': raw_body.strip(),
                 'body_exact': raw_body,
                 'sha256': sha,
                 'edit_revision': memory_edit_revision(raw_body, r['title'], r['why_remembered']),
@@ -267,7 +271,7 @@ def library(hub, query_params):
 
 
         def sort_key(match):
-            row, updated = match[0], match[8]
+            row, updated = match[0], match[6]
             if sort == 'importance':
                 return _as_number(row['importance']), updated
             if sort == 'recalled':
@@ -278,6 +282,12 @@ def library(hub, query_params):
 
         items.sort(key=sort_key, reverse=True)
         page = items if exact_id else items[offset:offset + limit]
+        bodies = {}
+        if page and not read_bodies:
+            ids = [match[0]['id'] for match in page]
+            marks = ','.join('?' for _ in ids)
+            bodies = {key: (body, sha) for key, body, sha in conn.execute(
+                f'SELECT id, body, body_sha256 FROM memories WHERE id IN ({marks})', ids)}
         return {
             'items': [project(match) for match in page],
             'total': len(link_rows),
@@ -302,6 +312,7 @@ def _overview_database(db):
     if db is not None and db.is_file():
         conn = _ro_connect(db)
         try:
+            conn.execute('BEGIN')
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             mem_rows = conn.execute(
                 'SELECT id, title, created, type, bucket, pinned, vector_state, is_tombstone, is_deleted '
@@ -335,24 +346,19 @@ def _overview_database(db):
                     if p.get('pending_review'):
                         counts['events_pending_review'] += 1
 
-            mem_bodies = {}
-            if 'memories' in tables:
-                for br in conn.execute('SELECT id, title, body, why_remembered FROM memories'):
-                    mem_bodies[br['id']] = {
-                        'title': br['title'] or br['id'],
-                        'body': (br['body'] or '').strip(),
-                        'why': (br['why_remembered'] or '').strip(),
-                    }
-
+            journal = conn.execute(
+                'SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT 12'
+            ).fetchall() if 'write_journal' in tables else []
+            ids = tuple(dict.fromkeys(jr['memory_id'] for jr in journal if jr['memory_id']))
+            marks = ','.join('?' for _ in ids)
+            mem_bodies = ({r['id']: dict(r) for r in conn.execute(
+                f'SELECT id, title, body, why_remembered FROM memories WHERE id IN ({marks})', ids
+            )} if ids and 'memories' in tables else {})
             ver_history = {}
-            if 'versions' in tables:
-                for vr in conn.execute(_versions_query(conn, id_alias='vid', order='time ASC')):
-                    ver_history.setdefault(vr['memory_id'], []).append({
-                        'version_id': vr['vid'],
-                        'time': vr['time'] or '',
-                        'reason': vr['operation_reason'] or '',
-                        'content': (vr['content'] or '').strip(),
-                    })
+            if ids and 'versions' in tables:
+                sql = _versions_query(conn, where='memory_id = ?', order='time DESC, rowid DESC') + ' LIMIT 2'
+                ver_history = {mid: [(row['content'] or '').strip() for row in conn.execute(sql, (mid,))]
+                               for mid in ids}
 
             _OP_LABELS = {
                 'add': '新增记忆',
@@ -382,45 +388,44 @@ def _overview_database(db):
                 'event-dream-report': '经历梳理',
             }
 
-            if 'write_journal' in tables:
-                for jr in conn.execute('SELECT time, operation, memory_id, detail_json, status FROM write_journal ORDER BY seq DESC LIMIT 12'):
-                    detail = _json_load(jr['detail_json'], {})
-                    op_raw = (jr['operation'] or '').strip()
-                    op_lower = op_raw.lower()
-                    if op_lower in ('noop', 'heartbeat', 'index_sync'):
-                        continue
-                    mid = jr['memory_id'] or ''
-                    m_info = mem_bodies.get(mid, {})
-                    title_text = detail.get('title') or m_info.get('title') or mid or '记忆变更'
-                    op_label = _OP_LABELS.get(op_lower, '记忆变更')
-                    status_label = _STATUS_LABELS.get(str(jr['status'] or '').lower(), '已完成')
-                    source_label = detail.get('source') or ('经历整理' if 'experience' in op_lower else ('档案编辑' if 'panel' in op_lower else '日常对话'))
+            for jr in journal:
+                detail = _json_load(jr['detail_json'], {})
+                op_raw = (jr['operation'] or '').strip()
+                op_lower = op_raw.lower()
+                if op_lower in ('noop', 'heartbeat', 'index_sync'):
+                    continue
+                mid = jr['memory_id'] or ''
+                m_info = mem_bodies.get(mid, {})
+                title_text = detail.get('title') or m_info.get('title') or mid or '记忆变更'
+                op_label = _OP_LABELS.get(op_lower, '记忆变更')
+                status_label = _STATUS_LABELS.get(str(jr['status'] or '').lower(), '已完成')
+                source_label = detail.get('source') or ('经历整理' if 'experience' in op_lower else ('档案编辑' if 'panel' in op_lower else '日常对话'))
 
-                    # Compute version diff if available
-                    diff_lines = []
-                    curr_content = detail.get('content') or m_info.get('body') or ''
-                    vers = ver_history.get(mid, [])
-                    if vers:
-                        prev_text = vers[-1]['content']
-                        if len(vers) >= 2 and prev_text == curr_content:
-                            prev_text = vers[-2]['content']
-                        if prev_text and curr_content and prev_text != curr_content:
-                            diff_lines = compute_line_diff(prev_text, curr_content)
-                    if not diff_lines and op_lower in ('add', 'create', 'insert') and curr_content:
-                        diff_lines = [f'+ {ln}' for ln in curr_content.splitlines()[:8]]
+                # Compute version diff if available
+                diff_lines = []
+                curr_content = detail.get('content') or (m_info.get('body') or '').strip()
+                vers = ver_history.get(mid, [])
+                if vers:
+                    prev_text = vers[0]
+                    if len(vers) >= 2 and prev_text == curr_content:
+                        prev_text = vers[1]
+                    if prev_text and curr_content and prev_text != curr_content:
+                        diff_lines = compute_line_diff(prev_text, curr_content)
+                if not diff_lines and op_lower in ('add', 'create', 'insert') and curr_content:
+                    diff_lines = [f'+ {ln}' for ln in curr_content.splitlines()[:8]]
 
-                    activities.append({
-                        'time': jr['time'] or '',
-                        'kind': op_lower or 'write',
-                        'kind_label': op_label,
-                        'title': f"{op_label} · {title_text}",
-                        'meta': f"{source_label} · {status_label} · {jr['time'] or ''}",
-                        'memory_id': mid,
-                        'source': source_label,
-                        'detail': detail.get('reason') or m_info.get('why') or f'{op_label}已同步写入记忆库',
-                        'content': curr_content,
-                        'diff': diff_lines,
-                    })
+                activities.append({
+                    'time': jr['time'] or '',
+                    'kind': op_lower or 'write',
+                    'kind_label': op_label,
+                    'title': f"{op_label} · {title_text}",
+                    'meta': f"{source_label} · {status_label} · {jr['time'] or ''}",
+                    'memory_id': mid,
+                    'source': source_label,
+                    'detail': detail.get('reason') or (m_info.get('why_remembered') or '').strip() or f'{op_label}已同步写入记忆库',
+                    'content': curr_content,
+                    'diff': diff_lines,
+                })
             if 'event_ledger' in tables:
                 for lr in conn.execute("SELECT at, kind, event_id, payload_json FROM event_ledger WHERE kind IN ('event-op','event-dream-report','event-update') ORDER BY id DESC LIMIT 6"):
                     payload = _json_load(lr['payload_json'], {})
@@ -447,7 +452,7 @@ def _overview_database(db):
 
 
 def overview(hub):
-    """Aggregate read-only P4 overview: counts, 7d/30d trends, 6 memory layers, activities, and health summary."""
+    """Aggregate read-only P4 overview: counts, 7d/30d trends, memory-layer status, activities, and health summary."""
     chat = getattr(hub, 'chat', None)
     cfg = getattr(chat, 'cfg', None)
     store = getattr(chat, 'store', None)
@@ -473,13 +478,12 @@ def overview(hub):
             'updated': sum(d['updated'] for d in chunk),
         })
 
-    # 6-layer statuses (enabled / ready / running)
     experience = getattr(chat, 'experience', None)
     exp_status = experience.status() if experience is not None else {'enabled': False, 'available': False}
     judge = getattr(getattr(chat, 'memory', None), 'judge', None)
     judge_status = judge.status() if judge is not None else {'enabled': False, 'available': False}
     learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
-    cognition_budget = _compute_cognition_budget(learned_status)
+    cognition_budget = cognition_budget_for(learned_status)
 
     layers = [
         {
@@ -684,52 +688,6 @@ def learned_versions(hub):
     return enriched
 
 
-def _utf8_bytes(text):
-    return len(str(text or '').encode('utf-8'))
-
-
-def _compute_cognition_budget(learned_status):
-    """Use the same stored section usage as admission and the Peter editor."""
-    if not isinstance(learned_status, dict):
-        return {'used_bytes': 0, 'max_bytes': 4000, 'by_section': {}}
-    budget = learned_status.get('budgets') or {}
-    by_section = budget.get('sections')
-    if by_section:
-        return {
-            'used_bytes': sum(row['used_bytes'] for row in by_section.values()),
-            'max_bytes': sum(row['max_bytes'] for row in by_section.values()),
-            'by_section': {key: row['used_bytes'] for key, row in by_section.items()},
-            'sections': by_section,
-        }
-    max_bytes = int(learned_status.get('max_bytes') or 4000)
-    sections = learned_status.get('sections') or {}
-    growth_text = (sections.get('growth') or {}).get('text') or ''
-    facts_text = (sections.get('facts') or {}).get('text') or ''
-    ongoing_items = (learned_status.get('ongoing') or {}).get('items') or []
-    rel_items = (learned_status.get('relationship') or {}).get('items') or []
-
-    growth_b = _utf8_bytes(growth_text)
-    facts_b = _utf8_bytes(facts_text)
-    ongoing_b = sum(
-        _utf8_bytes(it.get('text') or '')
-        for it in ongoing_items
-        if isinstance(it, dict) and (it.get('status') or 'active') not in ('done', 'completed', 'closed', 'archived')
-    )
-    rel_b = sum(_utf8_bytes(it.get('text') or '') for it in rel_items if isinstance(it, dict) and not it.get('stale') and (it.get('status') or 'current') != 'outdated')
-    used = growth_b + facts_b + ongoing_b + rel_b
-    return {
-        'used_bytes': used,
-        'max_bytes': max_bytes,
-        'by_section': {
-            'growth': growth_b,
-            'facts': facts_b,
-            'ongoing': ongoing_b,
-            'relationship': rel_b,
-        },
-    }
-
-
-
 def toggle_layer(hub, layer_id, enabled):
     """Persistently toggle a safe, controllable memory layer and read back verified state."""
     chat = getattr(hub, 'chat', None)
@@ -787,7 +745,7 @@ def day_changes(hub, date_str):
 def generate_growth_report(hub, from_date='', to_date='', include_content=True, include_health=False, fmt='full'):
     """Deterministic local Markdown report for memory growth & changes (no paid LLM calls, zero silent truncation in full mode)."""
     range_key = 'custom' if (from_date and to_date) else '7d'
-    data = growth_analysis(hub, range_key=range_key, from_date=from_date, to_date=to_date)
+    data, changes = growth_report_data(_brain_db_path(hub), range_key, from_date, to_date, fmt != 'summary')
     s = data['summary']
     lines = [
         '# VEIL Brain · 记忆增长与变更报告',
@@ -816,7 +774,6 @@ def generate_growth_report(hub, from_date='', to_date='', include_content=True, 
                     f"事件新建 {d['events_created']} / 事件更新 {d['events_updated']}（净增长 {d['net_growth']:+d}）"
                 )
         lines.extend(['', '## 3. 记忆与事件变更详情及技术证据'])
-        changes, _ = memory_changes(_brain_db_path(hub), s['from_date'], s['to_date'])
         changes.sort(key=lambda c: c['time'][:10])
         has_detail = bool(changes)
         for c in changes:

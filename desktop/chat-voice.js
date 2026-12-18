@@ -51,8 +51,26 @@ function createVoiceBubble(kind,text,media){
   audio.setAttribute('aria-label',kind==='assistant'?(characterName()+' 的语音消息'):'语音消息');
   if(media.localUrl)audio.src=media.localUrl;else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{audio.src=url}).catch(()=>{});
   bindVoiceClock(clock,audio,media.duration);
-  audio.onended=()=>{play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing');if(kind==='assistant'){const mid=wrap.closest('.msg')?.dataset?.messageId;if(mid)window.veilInteractions?.reportVoiceState(mid,'played_complete')}};
-  play.onclick=async()=>{if(audio.paused){try{await audio.play();play.innerHTML=window.veilIcon('pause',16);play.setAttribute('aria-label','暂停语音');wrap.classList.add('playing');if(kind==='assistant'){const mid=wrap.closest('.msg')?.dataset?.messageId;if(mid)window.veilInteractions?.reportVoiceState(mid,'played_partial')}}catch{status.textContent='这段语音播不了'}}else{audio.pause();play.innerHTML=window.veilIcon('play',16);play.setAttribute('aria-label','播放语音');wrap.classList.remove('playing')}};
+  function setPlaying(playing){
+    play.innerHTML=window.veilIcon(playing?'pause':'play',16);
+    play.setAttribute('aria-label',playing?'暂停语音':'播放语音');
+    wrap.classList.toggle('playing',playing);
+  }
+  function reportListening(state){
+    const messageId=kind==='assistant'&&wrap.closest('.msg')?.dataset.messageId;
+    if(messageId)window.veilInteractions?.reportVoiceState(messageId,state);
+  }
+  audio.onended=()=>{setPlaying(false);reportListening('played_complete')};
+  play.onclick=async()=>{
+    if(!audio.paused){audio.pause();setPlaying(false);return}
+    try{
+      await audio.play();
+      setPlaying(true);
+      reportListening('played_partial');
+    }catch{
+      status.textContent='这段语音播不了';
+    }
+  };
   row.append(play,wave,clock);wrap.append(row,audio,status);
   if(kind==='assistant'){
     const line=document.createElement('div');line.className='voice-transcript';line.hidden=true;line.textContent=(text||'').trim();wrap.append(line);

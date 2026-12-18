@@ -1,8 +1,141 @@
 """Dream reply parsing, persistent state and redacted run log serialization."""
 import json
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
 from veil.brain import dream_profile
+
+
+DEFAULTS = {
+    # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
+    'enabled': False,
+    'interval_hours': 24,
+    'max_runs_per_day': 2,
+    'daily_budget_cny': 1.0,
+    'timeout_seconds': 25,
+    'max_new_memories': 10,
+    'max_anchor_memories': 6,
+    'max_autonomy_items': 6,
+    'min_new_items': 2,
+}
+
+_BOOL_KEYS = ('enabled',)
+_INT_RANGES = {
+    'interval_hours': (1, 168),
+    'max_runs_per_day': (1, 12),
+    'timeout_seconds': (5, 120),
+    'max_new_memories': (2, 24),
+    'max_anchor_memories': (0, 16),
+    'max_autonomy_items': (0, 16),
+    'min_new_items': (1, 10),
+}
+_FLOAT_RANGES = {
+    'daily_budget_cny': (0.0, 5.0),
+}
+
+
+def _validate_value(key, value):
+    if key in _BOOL_KEYS:
+        return value if type(value) is bool else None
+    if key in _INT_RANGES:
+        if type(value) is bool or not isinstance(value, int):
+            return None
+        low, high = _INT_RANGES[key]
+        return value if low <= value <= high else None
+    if key in _FLOAT_RANGES:
+        if type(value) is bool:
+            return None
+        try:
+            dec = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError, AttributeError):
+            return None
+        if not dec.is_finite():
+            return None
+        low, high = _FLOAT_RANGES[key]
+        if dec < Decimal(str(low)) or dec > Decimal(str(high)):
+            return None
+        return float(dec)
+    return None
+
+
+def settings_from(overrides):
+    values = dict(DEFAULTS)
+    for key, value in (overrides or {}).items():
+        if key in DEFAULTS:
+            validated = _validate_value(key, value)
+            if validated is not None:
+                values[key] = validated
+    return values
+
+
+def _load_json_dict(path):
+    try:
+        raw = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _stored_settings(raw):
+    return {key: value for key in DEFAULTS if key in raw
+            and (value := _validate_value(key, raw[key])) is not None}
+
+
+def settings_snapshot(store, role):
+    root = getattr(store, 'root', None)
+    raw = _load_json_dict(Path(root) / role / 'cognitive-consolidation.json') if root and role else {}
+    rev = raw.get('_revision')
+    return _stored_settings(raw), rev if type(rev) is int and rev >= 1 else 1
+
+
+def load_persisted(store, role):
+    return settings_snapshot(store, role)[0]
+
+
+def update_settings(store, role, values, expected_revision):
+    current, revision = settings_snapshot(store, role)
+    if expected_revision is not None and int(expected_revision) != revision:
+        return {'ok': False, 'error': '配置已在其他窗口被更新，请刷新后再保存。',
+                'status_code': 409, 'settings_revision': revision, 'settings': settings_from(current)}, None
+    updates, rejected = {}, {}
+    for key, value in (values or {}).items():
+        if key not in DEFAULTS:
+            rejected[key] = 'unknown'
+        elif (validated := _validate_value(key, value)) is None:
+            rejected[key] = 'invalid'
+        else:
+            updates[key] = validated
+    revision += bool(updates)
+    merged = {**current, **updates}
+    path = f'{role}/cognitive-consolidation.json'
+    store.replace(path, {**merged, '_revision': revision})
+    return {'ok': True, 'settings': settings_from(merged), 'settings_revision': revision,
+            'updated': updates, 'rejected': rejected, 'persistence_path': path}, current.get('daily_budget_cny', DEFAULTS['daily_budget_cny'])
+
+
+def load_state(path):
+    raw = _load_json_dict(path)
+    state = _empty_state()
+    for key in state:
+        if key not in raw:
+            continue
+        if key == 'totals' and isinstance(raw['totals'], dict):
+            merged = dict(state['totals'])
+            for tk in merged:
+                val = raw['totals'].get(tk)
+                if type(val) is int and val >= 0:
+                    merged[tk] = val
+            state['totals'] = merged
+        elif isinstance(state[key], dict) and isinstance(raw[key], dict):
+            state[key] = dict(raw[key])
+        elif isinstance(state[key], list) and isinstance(raw[key], list):
+            state[key] = list(raw[key])
+        elif state[key] is None and (raw[key] is None or isinstance(raw[key], dict)):
+            state[key] = dict(raw[key]) if isinstance(raw[key], dict) else None
+        elif type(raw[key]) is type(state[key]):
+            state[key] = raw[key]
+    return state
 
 
 POLICY_VERSION = 's6-3.v1'

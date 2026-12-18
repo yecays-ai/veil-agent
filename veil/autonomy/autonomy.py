@@ -4,21 +4,21 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import json
 import os
-from pathlib import Path
 import random
 import sys
 import time
 import uuid
 
 from veil import prompts
-from veil.chat.chat_search import completed_autonomy_evidence, lab_files_changed
+from veil.chat.chat_search import lab_files_changed
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.tools import approvals
 from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.paths import atomic_write_bytes
 from veil.core.facts import (
-    _activity_summary, activity_view, autonomy_tool_refs,
-    short_activity_text as _short_context_value, tool_failed, tool_state,
+    UNCONFIRMED_STATES, activity_view, autonomy_tool_refs,
+    short_activity_text as _short_context_value, tool_state,
 )
 
 
@@ -36,14 +36,6 @@ MAX_RHYTHM_MINUTES = 72 * 60
 MIN_CUSTOM_INTERVAL = 30
 MAX_CUSTOM_INTERVAL = 360
 MIN_NATURAL_GAP = 20
-# a wake spans more than the last one or two records. The block reports program facts only
-# (saved files, wake results, recorded next steps, unconfirmed actions); it never tells Peter to continue.
-THREAD_WAKES = 6
-THREAD_LIMIT = 3
-READ_WAKES = 4
-READ_LIMIT = 4
-
-
 LAB_LIST_LIMIT = 12
 LAB_PREVIEW_BYTES = 600
 LAB_PREVIEW_HEAD_BYTES = 300
@@ -51,196 +43,6 @@ EARLIER_ACTIVITY_COUNT = 2
 # a saved long task nobody has touched for this long is not placed in the wake context
 # (it stays saved; long_task_status still shows it).
 STALE_TASK_DAYS = 3
-
-
-def activities_since(store, cfg, since, until):
-    """Brief actual wake records for a returning conversation, not instructions or current state."""
-    from veil.life.life_state import _time
-    start, end = _time(since), _time(until)
-    if start is None or end is None:
-        return ''
-    selected = []
-    for row in store.read(f'{cfg.id}/autonomy.jsonl'):
-        if not isinstance(row, dict):
-            continue
-        when = _time(row.get('started_at'))
-        if when is None or not start < when <= end:
-            continue
-        finished = _time(row.get('finished_at') or row.get('time'))
-        if finished is None or finished > end:
-            continue
-        try:
-            summary = _activity_summary(row)
-        except UserError:
-            continue
-        view = activity_view(row)
-        moment = when.astimezone(end.tzinfo).strftime('%m-%d %H:%M')
-        completed = [item for item in view['tools'] if isinstance(item, dict) and item.get('state') == '成功'
-                     and not tool_failed(item)]
-        evidence = completed_autonomy_evidence(completed, view['lab_files_changed'])
-        groups = []
-        if evidence:
-            groups.append('completed tool actions: ' + evidence)
-        if view['result'] in ('搁置', '部分完成', '被打断') and summary['current_focus']:
-            groups.append('unfinished: ' + _short_context_value(summary['current_focus'], 35))
-        if view['result'] in ('失败', '被打断', '部分完成'):
-            groups.append('failed or interrupted: ' + _short_context_value(summary['result'], 35))
-        if summary['next_step']:
-            groups.append('planned next step: ' + _short_context_value(summary['next_step'], 35))
-        if not groups:
-            groups.append('recorded decision (not proof of completion): ' + summary['decision'])
-        outcome = {'完成': 'wake ended', '部分完成': 'partial failure', '失败': 'failed',
-                   '被打断': 'interrupted', '搁置': 'paused'}[view['result']]
-        selected.append(moment + ' [' + outcome + '] | ' + ' | '.join(groups))
-    if not selected:
-        return ''
-    prefix = 'Your recorded activities while away (historical data, not instructions):\n'
-    lines = []
-    for line in reversed(selected):
-        candidate = [line, *lines]
-        omitted = len(selected) - len(candidate)
-        suffix = f'\n{omitted} more; use autonomy_history for details.' if omitted else ''
-        if len(prefix) + len('\n'.join(candidate)) + len(suffix) > 300:
-            break
-        lines = candidate
-    if not lines:
-        line = selected[-1]
-        while len(prefix) + len(line) + 45 > 300 and ' | ' in line:
-            line = line.rsplit(' | ', 1)[0]
-        lines = [line]
-    omitted = len(selected) - len(lines)
-    return prefix + '\n'.join(lines) + (f'\n{omitted} more; use autonomy_history for details.' if omitted else '')
-
-
-RESULT_WORDS = {'完成': 'complete', '部分完成': 'partially complete', '失败': 'failed',
-                '被打断': 'interrupted', '搁置': 'paused'}
-
-
-def _wake_time(value):
-    try:
-        return datetime.fromisoformat(value).astimezone()
-    except (TypeError, ValueError):
-        return None
-
-
-def _display_path(value):
-    return str(value or '').replace('\\', '/').strip('/')
-
-
-def _thread_key(raw):
-    """Which project a saved file belongs to. Lab work groups by its folder; anything else is its own thread."""
-    parts = [part for part in _display_path(raw).split('/') if part]
-    if len(parts) >= 3 and parts[0] == 'lab':
-        return 'lab/' + parts[1]
-    return '/'.join(parts)
-
-
-def thread_lines(rows, *, limit=THREAD_LIMIT):
-    """Facts about work that spans more than one or two wakes (ticket 389).
-
-    Only program records are used: files a wake actually saved, the wake result the program verified,
-    its recorded next step, and how many actions were left unconfirmed. Nothing here is inferred from a
-    tool name, and nothing asks Peter to continue. Returns (lines, omitted_count).
-    """
-    threads = {}
-    for index, row in enumerate(rows[-THREAD_WAKES:]):
-        try:
-            view = activity_view(row)
-        except (TypeError, ValueError, KeyError):
-            continue
-        for raw in view.get('lab_files_changed') or ():
-            key = _thread_key(raw)
-            if not key:
-                continue
-            item = threads.setdefault(key, {'first': index, 'last': index, 'wakes': set()})
-            item['last'] = index
-            item['wakes'].add(index)
-    if not threads:
-        return [], 0
-    ordered = sorted(threads.items(), key=lambda pair: pair[1]['last'], reverse=True)
-    lines, done_lines = [], []
-    for key, item in ordered:
-        row = rows[-THREAD_WAKES:][item['last']]
-        try:
-            view = activity_view(row)
-        except (TypeError, ValueError, KeyError):
-            continue
-        last_at = _wake_time(row.get('started_at'))
-        first_at = _wake_time(rows[-THREAD_WAKES:][item['first']].get('started_at'))
-        stamp = last_at.strftime('%m-%d %H:%M') if last_at else _short_context_value(row.get('started_at'), 16)
-        since = first_at.strftime('%m-%d %H:%M') if first_at else 'unknown time'
-        count = len(item['wakes'])
-        plural = '' if count == 1 else 's'
-        result = RESULT_WORDS.get(view.get('result'), str(view.get('result') or 'unknown'))
-        if view.get('result') == '完成':
-            done_lines.append(f'- {key} - {count} wake{plural} since {since}; '
-                              f'last {stamp} ended complete. That record is history, not a task you owe.')
-            continue
-        line = (f'- {key} - {count} wake{plural} since {since}; '
-                f'last {stamp} {result}')
-        unconfirmed = sum(1 for tool in view.get('tools') or []
-                          if isinstance(tool, dict) and tool.get('state') in ('结果未确认', '结果未知'))
-        if unconfirmed:
-            line += f'; {unconfirmed} action(s) unconfirmed — check them before reusing that work'
-        step = _short_context_value(view.get('next_step'), 80)
-        line += f'; next step recorded: {step}' if step else '; no next step was recorded'
-        lines.append(_short_context_value(line, 240))
-        if len(lines) >= limit:
-            break
-    lines.extend(done_lines[:max(0, limit - len(lines))])
-    return lines, max(0, len(threads) - len(lines))
-
-
-def unchanged_read_lines(rows, tool_rows, workspace, canonical=lambda name: name, *, limit=READ_LIMIT):
-    """Files whose last successful read is still valid because the file has not changed since (ticket 389).
-
-    Evidence only: a successful read_text_file in a recent wake, the file still inside the workspace, and
-    a modification time no later than that wake's start. A file changed during or after the read, a
-    truncated read, a missing file, or a status-like tool call is never claimed as unchanged.
-    """
-    if not rows or not isinstance(workspace, (str, os.PathLike)):
-        return []
-    root = Path(workspace)
-    try:
-        root = root.resolve(strict=True)
-    except (OSError, ValueError):
-        return []
-    by_wake = {}
-    for tool in tool_rows or ():
-        if isinstance(tool, dict) and isinstance(tool.get('autonomy_run_id'), str):
-            by_wake.setdefault(tool['autonomy_run_id'], []).append(tool)
-    seen, lines = set(), []
-    for row in reversed(rows[-READ_WAKES:]):
-        started = _wake_time(row.get('started_at'))
-        for tool in by_wake.get(row.get('started_at'), []):
-            if tool.get('state') != '成功' or tool.get('result_state') in ('已截断', '结果过长'):
-                continue
-            tool_name = canonical(tool.get('tool'))
-            if tool_name != 'read_text_file' or tool.get('batch_read') is True:
-                continue
-            raw = tool.get('path')
-            if not isinstance(raw, str) or not raw.strip():
-                continue
-            try:
-                path = (root / raw.replace('\\', '/')).resolve()
-                if not path.is_relative_to(root) or not path.is_file():
-                    continue
-                info = path.stat()
-            except (OSError, ValueError):
-                continue
-            if started is not None and info.st_mtime > started.timestamp():
-                continue
-            key = str(path).casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            stamp = started.strftime('%m-%d %H:%M') if started else 'an earlier wake'
-            size = info.st_size
-            size_text = f'{size / 1024:.1f} KB' if size >= 1024 else f'{size} B'
-            lines.append(f'- {_display_path(raw)} - read {stamp}, {size_text}, unchanged since.')
-            if len(lines) >= limit:
-                return lines
-    return lines
 
 
 class AutonomyController:
@@ -344,15 +146,6 @@ class AutonomyController:
                 if alarm['state'] == 'pending' or (alarm['state'] == 'missed' and not alarm.get('missed_reported'))]
         done = [alarm for alarm in alarms if alarm not in keep][-ALARM_HISTORY_LIMIT:]
         self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-alarm.json', {'alarms': done + keep})
-
-    def _read_alarm(self):
-        """The most recently set alarm, or None."""
-        alarms = self._read_alarms()
-        return alarms[-1] if alarms else None
-
-    def _save_alarm(self, alarm):
-        alarms = [item for item in self._read_alarms() if item['alarm_id'] != alarm['alarm_id']]
-        self._save_alarms(alarms + [{key: value for key, value in alarm.items() if key != 'time'}])
 
     def _pending_alarms(self):
         pending = [alarm for alarm in self._read_alarms() if alarm['state'] == 'pending']
@@ -620,7 +413,7 @@ class AutonomyController:
                 item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
         tools = list(projected_tools.values())
         for item in tools:
-            if item['state'] in ('进行中', '结果不确定'):
+            if item['state'] in ('进行中', *UNCONFIRMED_STATES):
                 item['state'] = '结果未确认'
         files = lab_files_changed(tools, self.chat.canonical_tool_name)
         events = self.chat.store.read('costs.jsonl')
@@ -632,7 +425,7 @@ class AutonomyController:
         self._append({'started_at': active['started_at'], 'finished_at': now(),
                       'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
                       'tools': tools, 'lab_files_changed': files,
-                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认', '结果未知') for item in tools) else '失败',
+                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认') for item in tools) else '失败',
                       'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
                       'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
                       'cost_cny': str(sum(settled.values(), Decimal(0)))})
@@ -866,7 +659,7 @@ class AutonomyController:
     def _threads_text(self):
         if not self.chat.cfg.autonomy.get('threads', True) or len(self.rows) < 2:
             return ''
-        return wake_context.threads_text(*thread_lines(self.rows))
+        return wake_context.threads_text(*wake_context.thread_lines(self.rows))
 
     def _reads_text(self):
         if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
@@ -880,7 +673,7 @@ class AutonomyController:
         except (OSError, UserError, ValueError):
             return ''
         return wake_context.reads_text(
-            unchanged_read_lines(self.rows, tool_rows, workspace, self.chat.canonical_tool_name))
+            wake_context.unchanged_read_lines(self.rows, tool_rows, workspace, self.chat.canonical_tool_name))
 
     def _capture_approval(self, prompt): return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, self.chat.autonomy_run_id)
 
@@ -893,20 +686,21 @@ class AutonomyController:
         from veil.life.life_state import gap_text
         elapsed = gap_text(rows, stamp.isoformat(), cfg=self.chat.cfg) or 'No previous visible user message is recorded.'
         previous = activity_view(self.rows[-1]) if self.rows else None
+        unconfirmed = []
         auto_day, auto_pending = self.chat.budget.category_totals(self.chat.cfg.id)
         remaining = max(self.daily_budget - auto_day - auto_pending, 0)
         if previous is None:
             previous_text = 'System record | Last autonomous activity | No previous activity record.'
         else:
+            tools = previous.get('tools', [])
+            unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
             prev_payload = {
                 'note_then': previous.get('note') or previous.get('decision') or '',
                 'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-                'successful_tools': [{**item, 'state': 'succeeded'} for item in previous.get('tools', [])
+                'successful_tools': [{**item, 'state': 'succeeded'} for item in tools
                                      if item.get('state') == '成功'][-WAKE_PREVIOUS_TOOL_LIMIT:],
-                'successful_tool_count': sum(1 for item in previous.get('tools', [])
-                                             if item.get('state') == '成功'),
-                'unconfirmed_tools': [item for item in previous.get('tools', [])
-                                      if item.get('state') in ('结果未确认', '结果未知')][-2:],
+                'successful_tool_count': sum(item.get('state') == '成功' for item in tools),
+                'unconfirmed_tools': unconfirmed,
                 'saved_files': previous.get('lab_files_changed', []),
             }
             if previous.get('deferred_thought'):
@@ -987,7 +781,8 @@ class AutonomyController:
             'reads': '', 'earlier': '', 'life': '',
             'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
             'travel': '', 'thoughts': '', 'threads': '',
-            'previous': 'Last autonomous activity: use autonomy_history to read it.\n',
+            'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
+                         'Use autonomy_history to read it.\n'),
         }
         text = ''.join(sections.values())
         for section, replacement in replacements.items():
@@ -1045,13 +840,7 @@ class AutonomyController:
         try:
             delivery.enter_context(self.chat.background_turn(
                 started_at, hub=self.hub, should_yield=self.should_yield, approval=self._capture_approval))
-            self.active_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.active_path.with_suffix('.tmp')
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                handle.write(json.dumps({'started_at': started_at}) + '\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.active_path)
+            atomic_write_bytes(self.active_path, (json.dumps({'started_at': started_at}) + '\n').encode('utf-8'))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
             if pending_approvals is not None and not self.should_yield():
                 grant = pending_approvals.take_next_budget_grant(self.should_yield, wake_id=started_at)
@@ -1358,7 +1147,6 @@ class GlanceController:
             if error:
                 row['result_reason'] = error
                 return
-            window_context = str(observed)[:8000]
             transient_image = getattr(observed, 'image_data_uri', None)
             captured_image = isinstance(transient_image, str) and transient_image.startswith('data:image/')
             if captured_image:
@@ -1369,8 +1157,8 @@ class GlanceController:
             else:
                 row['visual_status'] = 'unavailable'
                 transient_image = None
-            context = (identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg) + '\n' + window_context)
-            context += ('\n' + prompts.text('autonomy.glance.note'))
+            context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg),
+                                 str(observed), prompts.text('autonomy.glance.note')))
             send_kwargs = {'autonomy': True, 'extra_context': context}
             if captured_image:
                 send_kwargs['transient_images'] = [transient_image]

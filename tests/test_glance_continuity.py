@@ -151,7 +151,7 @@ class GlanceContinuityTests(unittest.TestCase):
         glance = GlanceController(chat, hub, clock=object())
         glance._observe = Mock(return_value=(
             {'application': 'Chrome', 'title': 'Fictional AI Forum'},
-            'PRIVATE RAW WINDOW CONTENT', None))
+            'y' * 9000 + ' PRIVATE RAW WINDOW CONTENT', None))
         glance._desktop_is_open = lambda: True
         self.model.return_value = ('I saw a fictional forum discussing AI companions.', 100, 20, 0)
         glance.run()

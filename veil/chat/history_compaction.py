@@ -147,9 +147,10 @@ def _summarize_one(chat, chunk_id, chunk_index, chunk_groups):
         text = reply if isinstance(reply, str) else getattr(reply, 'content', '') or ''
         summary = '\n'.join(' '.join(line.split()) for line in text.splitlines() if line.strip())
         summary = _CHAT_REF.sub(lambda match: match.group(0) if match[1] in refs else '', summary).strip()
-        if not summary or finish == 'length':
-            summary = ''
+        if not summary:
             record['skipped'] = 'unusable-summary'
+        elif finish == 'length':
+            summary += '\n[Summary ended at the model output limit.]'
     # A paid attempt that didn't produce a usable summary is terminal for this source revision.
     record['summary'] = summary
     chat.store.append(f'{chat.cfg.id}/{CHUNK_LOG}', record)

@@ -12,10 +12,11 @@ from veil.brain.event_story import preview
 from veil.core.facts import estimate_request_tokens
 from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
-from veil.brain.memory_agent import SEARCH_SPARE_HITS, ordinary_hits
+from veil.brain.memory_agent import SEARCH_SPARE_HITS
 from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick
+from veil.brain.storage.brain_read import BrainRead, aware_record_time
 
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
@@ -46,14 +47,6 @@ DEFAULTS = {'enabled': False, 'min_chars': 3000, 'floor_chars': 200, 'idle_minut
             'recent_days': 3, 'recent_chars': 1500}
 
 CONTEXT_HEADING = prompts.text('memory.experience.heading')
-
-
-def _when(value):
-    try:
-        stamp = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    return stamp if stamp.tzinfo is not None else None
 
 
 def load_settings(raw):
@@ -164,7 +157,7 @@ class ExperienceMemory:
         except Exception as exc:
             try:
                 last = next((row for row in reversed(self._events()) if row.get('kind') == 'error'), {})
-                if (_when(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
+                if (aware_record_time(last.get('time')) or started - timedelta(seconds=1)) < started.replace(microsecond=0):
                     self.store.append(self.path, {'kind': 'error', 'reason': type(exc).__name__,
                                                   'detail': '后台循环未完成', 'time': self.budget.clock()})
             except Exception:
@@ -177,10 +170,10 @@ class ExperienceMemory:
             return 0
 
     def _now(self):
-        return _when(self.budget.clock()) or datetime.now().astimezone()
+        return aware_record_time(self.budget.clock()) or datetime.now().astimezone()
 
     def _events(self):
-        return self.store.read(self.path)
+        return self.store.read_incremental(self.path)
 
     def _visible(self, rows):
         """Only what the two of them sent each other: no recalled messages, cards, tool rows or empty text."""
@@ -190,7 +183,7 @@ class ExperienceMemory:
             if (row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or not content.strip()
                     or row.get('recalled') or row.get('virtual_card') or row.get('virtual_card_event')):
                 continue
-            stamp = _when(row.get('time'))
+            stamp = aware_record_time(row.get('time'))
             if stamp is None:
                 continue
             item = {'position': index, 'id': row.get('message_id'), 'time': stamp,
@@ -231,12 +224,12 @@ class ExperienceMemory:
             if event.get('kind') == 'start':
                 # A removed start anchor cannot justify skipping any remaining row.
                 # Keep the original bounded backfill, not a new cutoff based on today.
-                started = _when(event.get('time'))
+                started = aware_record_time(event.get('time'))
                 if started is None:
                     return 0
                 cutoff = started - BACKFILL
                 return next((i for i, row in enumerate(rows)
-                             if (stamp := _when(row.get('time'))) is None or stamp >= cutoff), len(rows))
+                             if (stamp := aware_record_time(row.get('time'))) is None or stamp >= cutoff), len(rows))
             # A missing/legacy positional checkpoint isn't safe after deletions.
             # Revisit from the most recent surviving checkpoint or original backfill.
         if events and any(event.get('kind') == 'checkpoint' for event in events):
@@ -245,7 +238,7 @@ class ExperienceMemory:
         cutoff = self._now() - BACKFILL
         start = len(rows)
         for index in range(len(rows) - 1, -1, -1):
-            stamp = _when(rows[index].get('time'))
+            stamp = aware_record_time(rows[index].get('time'))
             if stamp is not None and stamp < cutoff:
                 break
             start = index
@@ -335,7 +328,7 @@ class ExperienceMemory:
                 break
             if event.get('kind') == 'error':
                 failures.append(event)
-        last = _when(failures[0].get('time')) if failures else None
+        last = aware_record_time(failures[0].get('time')) if failures else None
         if last is None:
             return None
         if len(failures) <= len(BACKOFF):
@@ -683,7 +676,7 @@ class ExperienceMemory:
         for item in self.recovery_items(rows):
             if item['status'] not in ('pending', 'needs-source', 'needs-review'):
                 continue
-            next_retry = _when(item.get('next_retry_at'))
+            next_retry = aware_record_time(item.get('next_retry_at'))
             if item.get('deferred') and item.get('memory_id') and self.sidecar.locked(item['memory_id']):
                 continue
             if next_retry is not None and self._now() < next_retry and not force:
@@ -762,13 +755,13 @@ class ExperienceMemory:
                 batch.append({**item, 'text': text})
                 used += len(text)
             try:
-                return self._digest(batch, reason)
+                return self._digest(batch, reason, self._events() if recovery['written'] else events)
             finally:
                 self._failure_context = None
 
     def _alive(self, memory_id):
         """Still stored and not hidden, archived or deleted (a memory Lan deleted is simply gone)."""
-        return self.memory.raw_content_for(memory_id) is not None and self.memory.refresh_visibility(memory_id)
+        return self.memory.refresh_visibility(memory_id)
 
     @staticmethod
     def _event_status(event):
@@ -783,84 +776,20 @@ class ExperienceMemory:
         except Exception:
             return None
 
-    def _offer(self, memory_id):
-        """Offer the full draft first. Fit the actual request after collecting candidates."""
-        try:
-            if not self._alive(memory_id) or self.sidecar.locked(memory_id):
-                return None
-            event = self._source_event(memory_id)
-            if self._event_status(event) in ('merged', 'closed'):
-                return None
-            body = self.memory.content_for(memory_id, refresh=True)
-            if not body:
-                return None
-            versions = self.memory._brain_read(lambda reader: reader.version_count(memory_id), default=0)
-        except Exception:
-            return None
-        titled = getattr(self.memory, 'title_for', None)
-        stages = getattr(self.memory, 'experience_stages', None)
-        item = {'id': memory_id, 'title': (titled(memory_id) if titled else '') or '', 'written': '',
-                'text': body, 'whole': True, 'rewritten_times': versions,
-                'full_chars': len(body),
-                'stages': [{'id': other, 'title': (titled(other) if titled else '') or ''}
-                           for other in (stages(memory_id) if stages else [])][:4]}
-        if event:
-            if self.events._lan_edited(event):
-                return None
-            item.update(event_id=event['event_id'], written=event.get('last_saved_at') or '',
-                        stage_count=event.get('stage_count'), story_pending=bool(event.get('story_pending')))
-            if event.get('story_pending') or body != ' '.join((event.get('story') or '').split()):
-                item['whole'] = False
-        return item
-
     def _own_saves(self):
-        """Include recent event saves even when they updated an older projection."""
-        try:
-            since = datetime.fromisoformat(self.budget.clock()) - BACKFILL
-        except ValueError:
+        stamp = aware_record_time(self.budget.clock())
+        if stamp is None:
             return []
-        found = []
-        try:
-            rows = []
-            if self.events:
-                for event in self.events.events().values():
-                    stamp = event.get('last_saved_at')
-                    if stamp and event.get('memory_id') and datetime.fromisoformat(stamp) >= since:
-                        rows.append((stamp, event['memory_id']))
-            for memory_id, note in self.sidecar.all().items():
-                if note.get('merged_into'):
-                    continue
-                times = [source['time'] for source in note.get('sources', [])
-                         if source.get('via') in ('hold', 'rewrite') and source.get('time')
-                         and datetime.fromisoformat(source['time']) >= since]
-                if times:
-                    rows.append((max(times), memory_id))
-            found = [memory_id for _, memory_id in sorted(rows, reverse=True)]
-        except Exception:
-            pass
-        recent = getattr(self.memory, 'recently_created', None)
-        for memory_id in (recent(since) if recent else []):
-            if memory_id not in found:
-                found.append(memory_id)
-        return found
+        with BrainRead(self.sidecar.db) as reader:
+            return reader.experience_own_saves(stamp - BACKFILL, events=self.events is not None)
 
     def _search_ids(self, query):
         try:
-            hits = ordinary_hits(self.memory.call('breath_search', {
-                'query': query, 'mode': 'automatic', 'with_ids': True, 'max_results': 3 + SEARCH_SPARE_HITS}),
-                limit=3 + SEARCH_SPARE_HITS)
+            hits = self.memory.call('breath_search', {
+                'query': query, 'max_results': 3 + SEARCH_SPARE_HITS}, search_rows=True)
+            return [key for key, _ in self.memory.context_visible([(hit['id'], '') for hit in hits])[:3]]
         except Exception:
             return []  # a failed search only means fewer candidates
-        found = []
-        for memory_id, _ in hits:
-            try:
-                if self._alive(memory_id):
-                    found.append(memory_id)
-            except Exception:
-                continue  # an unreadable one is simply not offered
-            if len(found) == 3:
-                break
-        return found
 
     def _library(self, batch, skip):
         """2026-11-15 (Lan): memories anywhere in the library about what these messages talk about, so the same
@@ -874,29 +803,26 @@ class ExperienceMemory:
             if query:
                 found += [memory_id for memory_id in self._search_ids(query)
                           if memory_id not in skip and memory_id not in found]
-        out, taken = [], set(skip)
-
-        def add(memory_id, limit):
-            if memory_id in taken or len(out) >= limit:
-                return
-            item = self._offer(memory_id)
-            taken.add(memory_id)
-            if item:
-                out.append(item)
-        for memory_id in found:
-            add(memory_id, LIBRARY_HITS)
-        hits = len(out)
-        for item in list(out):
-            for stage in item['stages']:
-                add(stage['id'], hits + STAGE_HITS)
-        own = 0
-        for memory_id in self._own_saves():
-            before = len(out)
-            add(memory_id, len(out) + 1)
-            own += len(out) - before
-            if own >= OWN_SAVES:
-                break
+        taken = set(skip)
+        out = self._ordered_offers(found, taken, LIBRARY_HITS)
+        stage_ids = [stage['id'] for item in out for stage in item['stages']]
+        out.extend(self._ordered_offers(stage_ids, taken, STAGE_HITS))
+        out.extend(self._ordered_offers(self._own_saves(), taken, OWN_SAVES))
         return out
+
+    def _ordered_offers(self, keys, taken, limit):
+        keys = [key for key in dict.fromkeys(keys) if key not in taken]
+        result = []
+        for start in range(0, len(keys), CANDIDATES * 2):
+            part = keys[start:start + CANDIDATES * 2]
+            offers = self.memory.experience_candidates(part, events=self.events is not None)
+            for key in part:
+                taken.add(key)
+                if key in offers:
+                    result.append(offers[key])
+                    if len(result) == limit:
+                        return result
+        return result
 
     def _fit_candidates(self, candidates, build):
         limit = int((self.cfg.provider or {}).get('max_input_tokens') or 30000)
@@ -922,20 +848,16 @@ class ExperienceMemory:
 
     def _candidates(self, events):
         """His latest entries that still exist and are not hidden, newest first."""
-        seen, out = set(), []
+        receipts = {}
         for event in reversed(events):
-            memory_id = event.get('memory_id')
-            if event.get('kind') != 'entry' or not isinstance(memory_id, str) or memory_id in seen:
-                continue
-            seen.add(memory_id)
-            item = self._offer(memory_id)
-            if item is None:
-                continue
-            item['title'] = event.get('title') or item['title']
-            item['written'] = item['written'] or str(event.get('time', ''))[:10]
-            out.append(item)
-            if len(out) >= CANDIDATES:
-                break
+            key = event.get('memory_id')
+            if event.get('kind') == 'entry' and isinstance(key, str):
+                receipts.setdefault(key, event)
+        out = self._ordered_offers(receipts, set(), CANDIDATES)
+        for item in out:
+            receipt = receipts[item['id']]
+            item['title'] = receipt.get('title') or item['title']
+            item['written'] = item['written'] or str(receipt.get('time', ''))[:10]
         return out
 
     def _request_cfg(self):
@@ -1198,7 +1120,8 @@ class ExperienceMemory:
             return False
         if self.sidecar.locked(memory_id):
             return 'locked'
-        status = self._event_status(self._source_event(memory_id))
+        event = self.events.event_row_for_memory(memory_id) if self.events else None
+        status = self._event_status(event)
         if status in ('merged', 'closed'):
             # Ticket 421 review: revise() refuses a closed experience. Do not raise (that would keep the
             # whole batch uncommitted and buy the same model answer again); keep the draft and move on.
@@ -1207,23 +1130,22 @@ class ExperienceMemory:
         previous = self.memory.content_for(memory_id, refresh=True)
         if not previous or (seen is not None and previous.strip() != seen.strip()):
             return False
-        if self.events is not None:
-            event_id = self.events.event_for_memory(memory_id)
-            if event_id:
-                if not self.events.revise(event_id, update['text'].strip(),
-                                          self.memory.title_for(memory_id) or 'Event',
-                                          seen=previous, source=source, why='经历整理：按后来的变化重写'):
-                    status = getattr(self.events, 'last_revise_status', '')
-                    if status == 'locked':
-                        return 'locked'
-                    if status == 'closed':
-                        self._preserve_rejected_update(update, seen, source_key, 'event closed')
-                        return 'closed'
-                    return False
-                self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': update['text'],
-                                              'time': self.budget.clock(), 'event_id': event_id, 'source': source,
-                                              **({'source_key': source_key} if source_key else {})})
-                return True
+        if event:
+            event_id = event['event_id']
+            if not self.events.revise(event_id, update['text'].strip(),
+                                      self.memory.title_for(memory_id) or 'Event',
+                                      seen=previous, source=source, why='经历整理：按后来的变化重写'):
+                status = getattr(self.events, 'last_revise_status', '')
+                if status == 'locked':
+                    return 'locked'
+                if status == 'closed':
+                    self._preserve_rejected_update(update, seen, source_key, 'event closed')
+                    return 'closed'
+                return False
+            self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id, 'text': update['text'],
+                                          'time': self.budget.clock(), 'event_id': event_id, 'source': source,
+                                          **({'source_key': source_key} if source_key else {})})
+            return True
         text = update['text'].strip()
         if text == previous.strip():
             return True
@@ -1247,8 +1169,7 @@ class ExperienceMemory:
                                       **({'source_key': source_key} if source_key else {})})
         return True
 
-    def _digest(self, batch, reason):
-        events = self._events()
+    def _digest(self, batch, reason, events):
         last = batch[-1]
         candidates = self._candidates(events)
         if self._daily_cap() > self.spent_today():
@@ -1455,7 +1376,7 @@ class ExperienceMemory:
             title_lookup = getattr(self.memory, 'title_for', None)
             for event in reversed(events):
                 memory_id = event.get('memory_id')
-                stamp = _when(event.get('time'))
+                stamp = aware_record_time(event.get('time'))
                 origin = titles.get(memory_id)
                 if (event.get('kind') not in ('entry', 'update') or memory_id in seen
                         or stamp is None or stamp < cutoff or (origin and origin.get('merged'))):

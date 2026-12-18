@@ -448,12 +448,12 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         alarm = {'alarm_id': 'fixture-alarm', 'state': 'pending', 'reason': 'Fixture followup',
                  'at': (datetime.now().astimezone() - timedelta(minutes=1)).isoformat()}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.assertFalse(self.controller.claim_due(allow_periodic=False))
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'daily wake limit reached')
         self.save_activity_limits(self.chat, {'daily_max_runs': 2})
         alarm = {**alarm, 'alarm_id': 'fixture-second', 'state': 'pending'}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.assertTrue(self.controller.claim_due(allow_periodic=False))
 
     def test_event_story_requests_keep_their_module_limit_during_a_wake(self):
@@ -483,8 +483,6 @@ daily_budget_cny = "2"
         self.assertEqual(restarted.totals(), (amount, amount, Decimal(0)))
         self.assertEqual(restarted.category_totals(self.cfg.id), (amount, Decimal(0)))
         self.assertEqual(restarted.category_totals(self.cfg.id, category=category), (amount, Decimal(0)))
-        self.assertEqual(restarted._category_totals_full(self.cfg.id, restarted.clock(), category),
-                         (amount, Decimal(0)))
 
     def test_invalid_saved_wake_count_uses_character_default(self):
         self.activity.set(True)
@@ -635,19 +633,12 @@ daily_budget_cny = "2"
         self.assertIn('实验室整理', looked_up)
 
     def test_skipped_glance_is_not_a_completed_observation(self):
-        from veil.autonomy.autonomy import activities_since
         from veil.core.facts import activity_view
 
         self.controller.run()
         row = self.store.read('test/autonomy.jsonl')[-1]
         row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
         self.assertEqual(activity_view(row)['result'], '搁置')
-        fake_store = Mock()
-        fake_store.read.return_value = [row]
-        end = datetime.fromisoformat(row['finished_at'])
-        context = activities_since(fake_store, self.cfg, end - timedelta(minutes=5), end)
-        self.assertTrue(context)
-        self.assertNotIn('completed tool actions', context)
 
     def test_failed_chat_request_keeps_recent_autonomy_experience_visible(self):
         self.controller.run()
@@ -675,7 +666,10 @@ daily_budget_cny = "2"
             'started_at': '2099-01-01T00:00:00+00:00',
             'finished_at': '2099-01-01T00:01:00+00:00',
             'decision': 'Inspect the fictional draft.', 'reason': 'A fictional check is due.',
-            'tools': [{'tool': 'read_text_file', 'path': 'lab/draft.md', 'state': '出错'}],
+            'tools': [{'tool': 'read_text_file', 'path': 'lab/draft.md', 'state': '出错'}, *[
+                {'tool': 'write_file', 'path': f'lab/check-{i}.md', 'state': state}
+                for i, state in enumerate(('结果不确定', '结果未知', '结果未确认'))
+            ]],
             'lab_files_changed': [], 'result': '失败', 'result_reason': 'Synthetic read failure.',
             'current_focus': 'Fictional draft', 'next_step': 'Verify the current file state.',
             'cost_cny': '0',
@@ -687,6 +681,8 @@ daily_budget_cny = "2"
         self.assertIn('System record | Last autonomous activity | Occurred at: 2099-01-01T00:00:00+00:00', context)
         self.assertIn('Historical execution data from that activity; current state is unknown.', context)
         self.assertIn('Synthetic read failure.', context)
+        for i in range(3):
+            self.assertIn(f'lab/check-{i}.md', context)
 
     def test_long_task_survives_controller_restart_and_is_in_autonomy_status(self):
         _, state, _ = self.chat.long_tasks.invoke('long_task_update', {
@@ -726,9 +722,9 @@ daily_budget_cny = "2"
         total_autonomy, _ = self.budget.category_totals(None)
         self.assertGreater(total_autonomy, peter_autonomy)
         self.assertGreater(total_autonomy, ghost_autonomy)
-        self.assertIn(f'自主 ¥{peter_autonomy:.6f}', self.budget.display(character='peter'))
-        self.assertIn(f'自主 ¥{ghost_autonomy:.6f}', self.budget.display(character='ghost'))
-        self.assertNotIn(f'自主 ¥{total_autonomy:.6f}', self.budget.display(character='ghost'))
+        self.assertIn(f'自主 ¥{peter_autonomy:.6f}', self.budget.cost_lines(character='peter')[0])
+        self.assertIn(f'自主 ¥{ghost_autonomy:.6f}', self.budget.cost_lines(character='ghost')[0])
+        self.assertNotIn(f'自主 ¥{total_autonomy:.6f}', self.budget.cost_lines(character='ghost')[0])
 
     def test_autonomy_budget_blocks_before_model_request(self):
         with self.budget.autonomous('test', Decimal('0.000001')):
@@ -740,8 +736,8 @@ daily_budget_cny = "2"
         with self.budget.autonomous('test'):
             request_id, _ = self.budget.reserve(self.cfg)
             self.budget.settle(request_id, self.cfg, 100, 20, 50)
-        self.assertIn('50%', self.budget.cache_display())
-        self.assertIn('自主', self.budget.cache_display())
+        self.assertIn('50%', self.budget.cost_lines()[1])
+        self.assertIn('自主', self.budget.cost_lines()[1])
 
     def test_incomplete_autonomy_record_stops_safely(self):
         self.store.append('test/autonomy.jsonl', {'started_at': 'not-a-time', 'result': '搁置'})
@@ -754,6 +750,19 @@ daily_budget_cny = "2"
         self.controller.rows = [{'started_at': self.budget.clock(), 'result': '搁置'},
                                 {'started_at': self.budget.clock(), 'result': '搁置'}]
         self.assertIsNone(self.controller.next_wake())
+
+    def test_old_single_alarm_survives_restart_and_only_writes_the_current_format(self):
+        self.activity.set(True)
+        at = (datetime.now().astimezone() + timedelta(hours=1)).isoformat()
+        path = 'test/autonomy-alarm.json'
+        self.store.replace(path, {'alarm_id': 'legacy', 'at': at, 'state': 'pending', 'reason': 'Old alarm'})
+        reopened = AutonomyController(self.chat, self.hub)
+        self.assertEqual(reopened.status()['scheduled_wakes'][0]['note'], 'Old alarm')
+        self.assertEqual(reopened.set_next_wake({'at': '', 'cancel': 'legacy'})[1], '成功')
+        saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
+        self.assertEqual([(item['alarm_id'], item['state']) for item in saved['alarms']],
+                         [('legacy', 'cancelled')])
+        self.assertEqual(AutonomyController(self.chat, self.hub).status()['scheduled_wakes'], [])
 
     def test_several_alarms_are_kept_persisted_and_the_earliest_is_shown(self):
         self.activity.set(True)
@@ -808,12 +817,12 @@ daily_budget_cny = "2"
         alarm = {'alarm_id': 'fixture-alarm',
                  'at': (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(),
                  'reason': 'Contact Lan about the morning reminder.', 'state': 'pending'}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.hub.autonomy = self.controller
         self.assertIs(self.hub.input_fn(), AUTONOMY_WAKE)
         self.assertEqual(self.controller.claimed_wake_reason, alarm['reason'])
         self.assertIn(alarm['reason'], self.controller._context(self.controller.claimed_wake_reason))
-        self.assertEqual(self.controller._read_alarm()['state'], 'consumed')
+        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'consumed')
 
         restarted = AutonomyController(self.chat, self.hub)
         restarted.interval = timedelta(hours=3)
@@ -822,17 +831,17 @@ daily_budget_cny = "2"
 
         _, state, _ = restarted.set_next_wake({'at': '', 'reason': ''})
         self.assertEqual(state, '成功')
-        self.assertEqual(restarted._read_alarm()['state'], 'consumed')
+        self.assertEqual(restarted._read_alarms()[-1]['state'], 'consumed')
 
     def test_due_alarm_missed_at_daily_cap_is_not_replayed_next_day(self):
         self.activity.set(True)
         alarm = {'alarm_id': 'fixture-alarm',
                  'at': (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(),
                  'reason': 'Contact Lan.', 'state': 'pending'}
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         self.controller._eligible_count = lambda day=None: self.controller.daily_max_runs
         self.assertFalse(self.controller.due())
-        self.assertEqual(self.controller._read_alarm()['state'], 'missed')
+        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'missed')
 
         restarted = AutonomyController(self.chat, self.hub)
         self.assertFalse(restarted.due())
@@ -846,7 +855,7 @@ daily_budget_cny = "2"
             'reason': 'Continue research.'})
         status = self.controller.status()
         self.assertLess(datetime.fromisoformat(status['next_wake_at']),
-                        datetime.fromisoformat(self.controller._read_alarm()['at']))
+                        datetime.fromisoformat(self.controller._read_alarms()[-1]['at']))
         self.assertIsNone(status['next_wake_reason'])
 
     def test_set_next_wake_tool_is_offered_as_a_direct_action(self):
@@ -1201,7 +1210,7 @@ daily_budget_cny = "2"
         self.assertNotIn('Files you already read', prompt)
 
     def test_unchanged_read_is_listed_only_while_the_file_is_unchanged(self):
-        from veil.autonomy.autonomy import unchanged_read_lines
+        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
         note = workspace / 'lab' / 'notes.html'
@@ -1224,7 +1233,7 @@ daily_budget_cny = "2"
         self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
 
     def test_only_successful_untruncated_file_reads_are_listed(self):
-        from veil.autonomy.autonomy import unchanged_read_lines
+        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
         note = workspace / 'lab' / 'notes.html'
@@ -1245,7 +1254,7 @@ daily_budget_cny = "2"
         self.assertEqual(unchanged_read_lines([row], outside, workspace, canonical), [])
 
     def test_batch_receipt_does_not_guess_unchanged_file_identities(self):
-        from veil.autonomy.autonomy import unchanged_read_lines
+        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
         for name in ('one.py', 'two.py'):

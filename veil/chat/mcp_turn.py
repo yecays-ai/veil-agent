@@ -1,10 +1,10 @@
 """Invoke MCP inside a chat turn, including private printer proofs and receipts."""
 import base64
-import json
 import sys
 from pathlib import Path
 import re
 
+from veil.core.facts import decode_tool_arguments
 from veil.core.agent_types import UserError
 from veil.integrations.mcp_local import change_local
 
@@ -137,7 +137,7 @@ def connection_tool(chat, function, autonomy):
     if autonomy or not _can_manage(chat):
         return 'Only available in a user host task.', '被拒绝', function.name
     try:
-        args = json.loads(function.arguments or '{}')
+        args = decode_tool_arguments(function.arguments)
         if not isinstance(args, dict):
             raise MCPConfigError('Expected a JSON object.')
         files = getattr(chat.tools, 'files', chat.tools)

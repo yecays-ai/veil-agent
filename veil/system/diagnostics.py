@@ -21,8 +21,9 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from veil.autonomy.phone_push import FAILURE_LOG, failure_issues
-
+from veil.core.facts import UNCONFIRMED_STATES
 from veil.brain.content_safety import redact_text
+from veil.system.diagnostic_report import format_report
 
 # Wake ids are ISO timestamps (2026-11-23T23:36:01.806219+08:00) and call ids
 # may carry uppercase letters, so the plus sign belongs to a real id.
@@ -168,82 +169,29 @@ def _role_dir(root, role):
     return Path(root) / str(role)
 
 
-def chat_path(root, role):
-    return _role_dir(root, role) / 'chat.jsonl'
-
-
-def tools_path(root, role):
-    return _role_dir(root, role) / 'tools.jsonl'
-
-
-def context_path(root, role):
-    return _role_dir(root, role) / 'context-log.jsonl'
+TOOLS_LOG = 'tools.jsonl'
+CONTEXT_LOG = 'context-log.jsonl'
+PROVIDER_LOG = 'provider-errors.jsonl'
+AUTONOMY_LOG = 'autonomy.jsonl'
+MEMORY_DIAGNOSTICS = 'memory/_agent/diagnostics.jsonl'
+EXPERIENCE_LOG = 'experience-memory.jsonl'
+CHECKPOINT = 'investigation-checkpoint.json'
+RUNTIME_STATUS = 'runtime-status.json'
+CONSOLIDATION_STATE = 'cognitive-consolidation-state.json'
 
 
 def provider_path(root, role):
-    return _role_dir(root, role) / 'provider-errors.jsonl'
-
-
-def autonomy_path(root, role):
-    return _role_dir(root, role) / 'autonomy.jsonl'
-
-
-def memory_diag_path(root, role):
-    return _role_dir(root, role) / 'memory' / '_agent' / 'diagnostics.jsonl'
-
-
-def experience_path(root, role):
-    return _role_dir(root, role) / 'experience-memory.jsonl'
-
-
-def experience_failures_path(root, role):
-    return _role_dir(root, role) / 'experience-memory-failures.jsonl'
-
-
-def approvals_path(root, role):
-    return _role_dir(root, role) / 'pending-approvals.json'
-
-
-def checkpoint_path(root, role):
-    return _role_dir(root, role) / 'investigation-checkpoint.json'
-
-
-def runtime_status_path(root, role):
-    return _role_dir(root, role) / 'runtime-status.json'
-
-
-def snapshot_path(root, role):
-    return _role_dir(root, role) / SNAPSHOT_NAME
+    return _role_dir(root, role) / PROVIDER_LOG
 
 
 def service_error_path(root):
     return Path(root) / 'web_service_error.txt'
 
 
-def service_traceback_path(root):
-    return Path(root) / 'web_service_traceback.txt'
-
-
-def health_scheduler_path(root, role):
-    return _role_dir(root, role) / 'health-reports' / 'scheduler-status.json'
-
-
-def consolidation_state_path(root, role):
-    return _role_dir(root, role) / 'cognitive-consolidation-state.json'
-
-
-def consolidation_settings_path(root, role):
-    return _role_dir(root, role) / 'cognitive-consolidation.json'
-
-
-def mcp_config_path(root, role):
-    return _role_dir(root, role) / 'mcp-services.json'
-
-
 # --------------------------------------------------------------- denials
 
 def _approvals(root, role):
-    data = _json(approvals_path(root, role), {}) or {}
+    data = _json(_role_dir(root, role) / 'pending-approvals.json', {}) or {}
     items = data.get('items') if isinstance(data, dict) else None
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
@@ -518,8 +466,8 @@ def _consolidation_snapshot(root, role, hub=None):
         res = _guard(lambda: consolidation_status(hub, runs_limit=1))
         if isinstance(res, dict) and res.get('available'):
             return res
-    settings = _json(consolidation_settings_path(root, role), None)
-    state = _json(consolidation_state_path(root, role), None)
+    settings = _json(_role_dir(root, role) / 'cognitive-consolidation.json', None)
+    state = _json(_role_dir(root, role) / CONSOLIDATION_STATE, None)
     if not isinstance(settings, dict) and not isinstance(state, dict):
         return None
     settings = settings if isinstance(settings, dict) else {}
@@ -596,10 +544,10 @@ def _live_module_facts(hub):
 
 def _diagnostic_history(root, role, *, modules=False, issues=False):
     # Take one tail of each ledger and preserve the established limits of each consumer.
-    sources = ((tools_path, 1200, TAIL_ROWS), (provider_path, 400, 400),
-               (context_path, 400, 200), (autonomy_path, 100, 200),
-               (memory_diag_path, 200, 300), (experience_path, 80, 80))
-    return {reader: _rows(reader(root, role), cap) for reader, module_cap, issue_cap in sources
+    sources = ((TOOLS_LOG, 1200, TAIL_ROWS), (PROVIDER_LOG, 400, 400),
+               (CONTEXT_LOG, 400, 200), (AUTONOMY_LOG, 100, 200),
+               (MEMORY_DIAGNOSTICS, 200, 300), (EXPERIENCE_LOG, 80, 80))
+    return {source: _rows(_role_dir(root, role) / source, cap) for source, module_cap, issue_cap in sources
             if (cap := max(module_cap if modules else 0, issue_cap if issues else 0))}
 
 
@@ -828,16 +776,16 @@ def module_states(root, role, hub=None, now=None, *, health=None, history=None, 
     now = now or _now()
     history = _diagnostic_history(root, role, modules=True) if history is None else history
     live = _live_module_facts(hub) if live is None else live
-    tools = history[tools_path][-1200:]
+    tools = history[TOOLS_LOG][-1200:]
     return _attach_dependencies([
-        _chat_state(live), _model_module(history[context_path], history[provider_path]),
-        _memory_module(tools, history[memory_diag_path][-200:], live.get('memory')),
-        _experience_module(history[experience_path], live.get('experience')),
+        _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
+        _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
+        _experience_module(history[EXPERIENCE_LOG], live.get('experience')),
         _consolidation_module(_consolidation_snapshot(root, role, hub=hub)),
         _brain_health_module(health or _brain_health_snapshot(root, role), now),
-        _autonomy_module(history[autonomy_path][-100:], live.get('enabled'), live.get('autonomy', {}), now),
+        _autonomy_module(history[AUTONOMY_LOG][-100:], live.get('enabled'), live.get('autonomy', {}), now),
         _glance_module(tools, live.get('glance', {})), _tools_module(tools),
-        _mcp_module(_json(mcp_config_path(root, role), {}) or {}, live.get('mcp'),
+        _mcp_module(_json(_role_dir(root, role) / 'mcp-services.json', {}) or {}, live.get('mcp'),
                     live.get('mcp_errors', {}), live.get('mcp_error_times', {})),
         _long_task_module(_json(_role_dir(root, role) / 'long-task.json', None)),
         _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
@@ -888,7 +836,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
     approvals = _approvals(root, role)
     issues = list(failure_issues(_rows(_role_dir(root, role) / FAILURE_LOG, 200), cutoff, _parse_time, _issue))
 
-    for row in history[provider_path]:
+    for row in history[PROVIDER_LOG]:
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -905,7 +853,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                     'note': '' if (request_id or run_id) else
                                             '旧记录没有关联 id，无法确认属于哪一轮'}))
 
-    for row in history[tools_path]:
+    for row in history[TOOLS_LOG]:
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -927,7 +875,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=row.get('detail'), request_id=request_id,
                                  run_id=run_id, call_id=call_id, extra={'denial': denial}))
 
-    for row in history[autonomy_path]:
+    for row in history[AUTONOMY_LOG]:
         when = _parse_time(row.get('finished_at') or row.get('started_at'))
         if when is None or when < cutoff:
             continue
@@ -940,7 +888,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                              run_id=_text(row.get('started_at')),
                              extra={'tools': (row.get('tools') or [])[:8]}))
 
-    for row in history[memory_diag_path]:
+    for row in history[MEMORY_DIAGNOSTICS]:
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -958,7 +906,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  '模型输入超过上限（记忆侧记录）',
                                  detail=row.get('model'), confirmed=False))
 
-    for row in _rows(experience_failures_path(root, role), 40):
+    for row in _rows(_role_dir(root, role) / 'experience-memory-failures.jsonl', 40):
         when = _parse_time(row.get('time'))
         if when is None or when < cutoff:
             continue
@@ -969,7 +917,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
         issues.append(_issue(when, 'memory_tidy', 'experience_failed', 'error',
                              '后台记忆整理失败', detail=safe, confirmed=False))
 
-    for row in history[experience_path]:
+    for row in history[EXPERIENCE_LOG]:
         if row.get('kind') != 'error':
             continue
         when = _parse_time(row.get('time'))
@@ -979,7 +927,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
         issues.append(_issue(when, 'memory_tidy', 'experience_run_error', 'error',
                              '经历整理周期异常', detail=safe, confirmed=False))
 
-    cons_state = _json(consolidation_state_path(root, role), {}) or {}
+    cons_state = _json(_role_dir(root, role) / CONSOLIDATION_STATE, {}) or {}
     if isinstance(cons_state, dict) and (
             cons_state.get('last_status') == 'error' or int(cons_state.get('consecutive_failures') or 0) > 0):
         when = _parse_time(cons_state.get('last_run_at'))
@@ -989,7 +937,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=cons_state.get('last_reason') or cons_state.get('last_status'),
                                  confirmed=False))
 
-    sched = (health[2] if health is not None else _json(health_scheduler_path(root, role), {})) or {}
+    sched = (health[2] if health is not None else _json(_role_dir(root, role) / 'health-reports/scheduler-status.json', {})) or {}
     if isinstance(sched, dict) and sched.get('status') == 'error':
         when = _parse_time(sched.get('time'))
         if when and when >= cutoff:
@@ -998,7 +946,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=f"{sched.get('error_type') or 'Error'}: {_text(sched.get('detail'))}",
                                  confirmed=False))
 
-    status = _json(runtime_status_path(root, role), {}) or {}
+    status = _json(_role_dir(root, role) / RUNTIME_STATUS, {}) or {}
     if isinstance(status, dict) and status.get('state') in ('attention', 'paused'):
         when = _parse_time(status.get('time'))
         if when and when >= cutoff:
@@ -1008,9 +956,9 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                                  detail=status.get('action'), confirmed=False,
                                  extra={'classification': status.get('classification')}))
 
-    checkpoint = _json(checkpoint_path(root, role), {}) or {}
+    checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
     for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
-        if not isinstance(item, dict) or item.get('state') != '结果未知':
+        if not isinstance(item, dict) or item.get('state') not in UNCONFIRMED_STATES:
             continue
         when = _parse_time(item.get('time'))
         if when is None or when < cutoff:
@@ -1021,7 +969,7 @@ def collect_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, 
                              extra={'note': '需要先核对目标，再决定是否重试'}))
 
     crash = _guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip())
-    tb_tail = _guard(lambda: service_traceback_path(root).read_text(encoding='utf-8').strip())
+    tb_tail = _guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip())
     if crash:
         when = _guard(lambda: datetime.fromtimestamp(
             service_error_path(root).stat().st_mtime).astimezone())
@@ -1083,7 +1031,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     history = _diagnostic_history(root, role, issues=True) if history is None else history
     rows = collect_issues(root, role, hours=hours, mcp_errors=mcp_errors, mcp_error_times=mcp_error_times,
                           limit=limit, history=history, health=health, now=now)
-    contexts = history[context_path][-200:]
+    contexts = history[CONTEXT_LOG][-200:]
     for row in rows:
         row['recovery'] = _recovery(row, contexts)
     return rows
@@ -1142,7 +1090,7 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
                 'page': 'brain-health',
             })
 
-    runtime_row = _json(runtime_status_path(root, role), {}) or {}
+    runtime_row = _json(_role_dir(root, role) / RUNTIME_STATUS, {}) or {}
     if isinstance(runtime_row, dict):
         rstate = runtime_row.get('state')
         if rstate == 'recovered':
@@ -1170,7 +1118,7 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
         and (_parse_time(item.get('expires_at')) is None or _parse_time(item.get('expires_at')) > now)
     ]
     if pending_approvals:
-        denied_tools = history[tools_path][-400:] if history is not None else _rows(tools_path(root, role), 400)
+        denied_tools = history[TOOLS_LOG][-400:] if history is not None else _rows(_role_dir(root, role) / TOOLS_LOG, 400)
         for item in pending_approvals:
             expiry = _parse_time(item.get('expires_at'))
             run_id = _text(item.get('run_id'))
@@ -1198,9 +1146,9 @@ def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, 
                 'page': 'activity',
             })
 
-    checkpoint = _json(checkpoint_path(root, role), {}) or {}
+    checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
     for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
-        if isinstance(item, dict) and item.get('state') == '结果未知':
+        if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES:
             manual_actions.append({
                 'module': '工具副作用',
                 'severity': 'attention',
@@ -1260,11 +1208,11 @@ def trace(root, role, request_id='', run_id='', call_id=''):
     request_id, run_id, call_id = _text(request_id), _text(run_id), _text(call_id)
     if not (request_id or run_id or call_id):
         return None
-    chats = _rows(chat_path(root, role), 2000)
-    tools = _rows(tools_path(root, role), TAIL_ROWS)
-    contexts = _rows(context_path(root, role), 400)
+    chats = _rows(_role_dir(root, role) / 'chat.jsonl', 2000)
+    tools = _rows(_role_dir(root, role) / TOOLS_LOG, TAIL_ROWS)
+    contexts = _rows(_role_dir(root, role) / CONTEXT_LOG, 400)
     recalls = _rows(_role_dir(root, role) / 'recall-diagnostics.jsonl', 400)
-    autonomy = _rows(autonomy_path(root, role), 200)
+    autonomy = _rows(_role_dir(root, role) / AUTONOMY_LOG, 200)
 
     if call_id:
         matched = next((row for row in reversed(tools)
@@ -1516,7 +1464,7 @@ def service_info(root, role, hub=None):
             'cpu_count': os.cpu_count() or 0, 'memory': _memory_bytes(),
             'data_bytes': data_bytes, 'data_bytes_complete': data_complete, 'character': role,
             'error_file': redact_text(_guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip()[:400]) or ''),
-            'traceback': redact_text(_guard(lambda: service_traceback_path(root).read_text(encoding='utf-8').strip()[-600:]) or '')}
+            'traceback': redact_text(_guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip()[-600:]) or '')}
     if hub is not None:
         started = getattr(hub, 'started_at', None)
         news['started_at'] = _time_text(started)
@@ -1603,91 +1551,11 @@ def links(root, role, cfg=None):
 
 # --------------------------------------------------------------- report
 
-def _gb(value):
-    try:
-        number = float(value or 0)
-    except (TypeError, ValueError):
-        return '?'
-    return f'{number / 1024 ** 3:.2f} GB'
-
-
-def _duration(seconds):
-    try:
-        seconds = int(seconds or 0)
-    except (TypeError, ValueError):
-        return '?'
-    hours, rest = divmod(seconds, 3600)
-    return f'{hours} 小时 {rest // 60} 分' if hours else f'{rest // 60} 分'
-
-
-def _report_header(service, now, *, online):
-    memory = service.get('memory') or {}
-    mem = (f"{memory.get('percent')}%（可用 {_gb(memory.get('free'))} / 共 {_gb(memory.get('total'))}）"
-           if memory.get('percent') is not None else '未知')
-    uptime = service.get('uptime_seconds')
-    state = '离线读取，实时状态未知'
-    if online:
-        state = '已停止' if service.get('stopped') else '运行中' if service.get('ready') else '启动中'
-    crash = (service.get('error_file') or '').splitlines()
-    lines = [
-        'VEIL 诊断报告',
-        '=' * 32,
-        f"时间：{now.isoformat(timespec='seconds')}",
-        # Old offline snapshots only have "role"; keep them readable.
-        f"角色：{service.get('character') or service.get('role') or '?'}"
-        f"　｜　代码：{service.get('commit') or '未知'}"
-        f"（{service.get('branch') or '?'}）",
-        f"服务：{state}" + (f"　｜　已运行 {_duration(uptime)}" if uptime else ''),
-        f"系统：{service.get('platform') or '?'}　｜　{service.get('cpu_count') or '?'} 核　｜　内存 {mem}",
-        f"数据：{_gb(service.get('data_bytes'))}"
-        + ('（至少；只统计到扫描上限）' if service.get('data_bytes_complete') is False else '')
-        + f"　｜　模型：{service.get('model') or '未配置'}",
-        f"上一次崩溃：{crash[0][:160] if crash else '无记录'}",
-    ]
-    return '\n'.join(lines)
-
-
-def _module_line(module):
-    parts = [module.get('name', '?'), module.get('state_label', '')]
-    if module.get('last_ok_at'):
-        parts.append('正常 ' + module['last_ok_at'].replace('T', ' ')[:19])
-    if module.get('last_fail_at'):
-        parts.append('失败 ' + module['last_fail_at'].replace('T', ' ')[:19])
-    if module.get('upstream_issues'):
-        parts.append('上游异常：' + '、'.join(module['upstream_issues']))
-    elif module.get('depends_on_labels'):
-        parts.append('依赖：' + '、'.join(module['depends_on_labels']))
-    if module.get('reason'):
-        parts.append(_text(module['reason'])[:120])
-    parts.append('依据：' + _text(module.get('evidence'))[:80])
-    return '  ｜  '.join(part for part in parts if part)
-
-
-def _issue_line(issue):
-    when = _text(issue.get('time')).replace('T', ' ')[:19]
-    if not when:
-        observed = _text(issue.get('observed_at')).replace('T', ' ')[:19]
-        when = ('时间未知 · 本次运行内 ' + observed[11:] + ' 看到') if observed else '时间未知'
-    badge = ('未确认关联' if not issue.get('confirmed')
-             else '已恢复' if issue.get('recovery') == 'confirmed' else '恢复未知')
-    ids = ' '.join(part for part in (
-        ('request=' + issue['request_id']) if issue.get('request_id') else '',
-        ('run=' + issue['run_id']) if issue.get('run_id') else '',
-        ('call=' + issue['call_id']) if issue.get('call_id') else '') if part)
-    line = f"[{when}] {issue.get('module_label')} · {issue.get('title')} · {badge}"
-    if ids:
-        line += ' · ' + ids
-    detail = ' '.join(_text(issue.get('detail')).split())
-    if detail:
-        line += '\n      ' + detail[:300]
-    return line
-
-
 def _offline_report_data(root, role, hours):
     # Fresh local facts cannot establish a current live connection. Only version and
     # configuration details, never a running/connected status, come from an old snapshot.
     data = overview(root, role, hours=hours, issue_limit=ISSUE_LIMIT)
-    snapshot = _json(snapshot_path(root, role), {})
+    snapshot = _json(_role_dir(root, role) / SNAPSHOT_NAME, {})
     if isinstance(snapshot, dict):
         data['snapshot_at'] = snapshot.get('generated_at')
         data['config'] = snapshot.get('config') or []
@@ -1709,90 +1577,14 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
     now = _now()
     data = (overview(root, role, hub=hub, inventory=inventory, hours=hours, issue_limit=ISSUE_LIMIT if issue_id else 60)
             if hub is not None else _offline_report_data(root, role, hours))
-    service = data['service']
-    blocks = [_report_header(service, now, online=hub is not None)]
-    if hub is None and data.get('snapshot_at'):
-        blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
-
-    if issue_id:
-        pool = data.get('issues') or []
-        issue = next((item for item in pool
-                      if isinstance(item, dict) and item.get('id') == issue_id), None)
-        if issue is None:
-            return ''
-        blocks.append('\n[问题详情]\n  ' + _issue_line(issue))
-        denial = issue.get('denial')
-        if isinstance(denial, dict):
-            blocks.append('  分类：' + _text(denial.get('label')) + ' / '
-                          + _text(denial.get('subclass_label')) + '（'
-                          + _text(denial.get('confidence')) + '）　证据：'
-                          + _text(denial.get('evidence')))
-
-    blocks.append('\n[1] 版本与系统\n' + '\n'.join([
-        f"  本地提交：{service.get('commit') or '未知'}（{service.get('branch') or '?'}）",
-        f"  远端提交（上次已知）：{service.get('remote_commit') or '未知'}",
-        f"  上一次崩溃：{(service.get('error_file') or '无记录')[:160]}",
-    ]))
-
-    modules = data.get('modules') or []
-    blocks.append('\n[2] 模块状态\n' + ('\n'.join('  - ' + _module_line(module) for module in modules)
-                                       if modules else '  无记录'))
-
-    config = data.get('config') or []
-    blocks.append('\n[3] 配置校验异常\n' + ('\n'.join(
-        f"  [{item.get('level')}] {item.get('title')}：{item.get('detail')}"
-        f"（{item.get('evidence')}）" for item in config if isinstance(item, dict))
-        if config else '  没有发现配置问题（或还没算过，见 [2] 的未知项）'))
-
-    issues = [item for item in (data.get('issues') or []) if isinstance(item, dict)]
-    background = [item for item in issues if item.get('module') in
-                  ('autonomy', 'memory_tidy', 'consolidation', 'brain_health', 'mcp', 'memory')
-                  and item.get('kind') != 'denial']
-    blocks.append('\n[4] 后台活动失败\n' + ('\n'.join('  ' + _issue_line(item)
-                                                  for item in background[:12])
-                                          if background else f'  最近 {hours} 小时没有记录'))
-
-    denials = [item for item in issues if item.get('kind') == 'denial']
-    if denials:
-        counts = {}
-        for item in denials:
-            key = (item.get('denial') or {}).get('label') or '未分类'
-            counts[key] = counts.get(key, 0) + 1
-        summary = '　'.join(f'{key} {value}' for key, value
-                            in sorted(counts.items(), key=lambda kv: -kv[1]))
-        unknown = [item for item in denials
-                   if (item.get('denial') or {}).get('code') == 'unknown'][:3]
-        blocks.append('\n[5] 授权与拒绝分类\n  ' + summary +
-                      ('\n  未分类样例：\n' + '\n'.join('    ' + _issue_line(item)
-                                                     for item in unknown) if unknown else ''))
-    else:
-        blocks.append(f'\n[5] 授权与拒绝分类\n  最近 {hours} 小时没有被拒绝的记录')
-
-    shown = {id(item) for item in background} | {id(item) for item in denials}
-    others = [item for item in issues if id(item) not in shown][:20]
-    blocks.append('\n[6] 最近异常明细\n' + ('\n'.join('  ' + _issue_line(item) for item in others)
-                                          if others else '  没有记录'))
-
     cfg = getattr(getattr(hub, 'chat', None), 'cfg', None) if hub is not None else None
-    blocks.append('\n[7] 维护入口\n' + '\n'.join(
-        f"  {item['name']}：{item.get('url') or item.get('hint') or ''}"
-        for item in links(root, role, cfg)))
-
-    rec = data['recovery']
-    auto_lines = [f"  - [自动恢复] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
-                  for item in (rec.get('auto_recovered') or [])[:10]]
-    manual_lines = [f"  - [待人工] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
-                    for item in (rec.get('manual_actions') or [])[:12]]
-    rec_lines = auto_lines + manual_lines
-    blocks.append('\n[8] 自动恢复与待人工处理\n' + ('\n'.join(rec_lines) if rec_lines else '  暂无自动恢复或待人工处理项'))
-
-    blocks.append('\n—— 这段可直接发给维护 agent；不含聊天正文、记忆正文和 API Key ——')
-    return redact_text('\n'.join(blocks))
+    return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id,
+                         maintenance_links=lambda: links(root, role, cfg))
 
 
 def write_snapshot(root, role, data):
     try:
-        path = snapshot_path(root, role)
+        path = _role_dir(root, role) / SNAPSHOT_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + '.tmp')
         temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -1804,7 +1596,7 @@ def write_snapshot(root, role, data):
 
 def snapshot_if_stale(root, role, data):
     try:
-        path = snapshot_path(root, role)
+        path = _role_dir(root, role) / SNAPSHOT_NAME
         if path.is_file() and time.time() - path.stat().st_mtime < SNAPSHOT_MAX_AGE:
             return False
     except OSError:

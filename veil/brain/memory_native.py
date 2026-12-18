@@ -14,7 +14,7 @@ import uuid
 from veil.core.agent_types import identity_text, UserError
 from veil.tools import approvals
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.memory_agent import ordinary_hits, MemoryToolError, SEARCH_SPARE_HITS
+from veil.brain.memory_agent import MemoryToolError, SEARCH_SPARE_HITS
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound
@@ -139,16 +139,9 @@ class NativeMemoryTools:
         if not isinstance(memory_id, str) or not memory_id:
             return False
         try:
-            from veil.brain.storage.brain_read import BrainRead
+            from veil.brain.storage.brain_read import BrainRead, recall_visible
             with BrainRead(self.memory.brain_authority.db_path) as reader:
-                row = reader.connection.execute(
-                    'SELECT bucket FROM memories WHERE id=? AND is_tombstone=0 AND is_deleted=0',
-                    (memory_id,)).fetchone()
-                if row is None or row['bucket'] not in ('dynamic', 'permanent'):
-                    return False
-                return reader.connection.execute(
-                    "SELECT 1 FROM delete_requests WHERE memory_id=? AND status='pending'",
-                    (memory_id,)).fetchone() is None
+                return recall_visible(reader.memory(memory_id))
         except Exception:
             return False
 
@@ -557,13 +550,13 @@ class NativeMemoryTools:
     def _related(self, title, content, exclude=()):
         """Visible memories the program finds for a new save, recorded as shown so Peter can pick one."""
         try:
-            text = self.memory.call('breath_search', {'query': f'{title}\n{content}'[:1000], 'mode': 'automatic',
-                                                      'with_ids': True, 'max_results': 3 + SEARCH_SPARE_HITS})
+            hits = self.memory.call('breath_search', {
+                'query': f'{title}\n{content}'[:1000], 'max_results': 3 + SEARCH_SPARE_HITS}, search_rows=True)
+            visible = self.memory.context_visible([(hit['id'], '') for hit in hits])[:3]
         except Exception:
             return []  # Not finding candidates must never block a save.
         found = []
-        # Ticket 384: same order as automatic recall (381): drop archived/tombstoned hits first, then keep three.
-        for key, _ in self.memory.context_visible(ordinary_hits(text, limit=3 + SEARCH_SPARE_HITS))[:3]:
+        for key, _ in visible:
             body = self.memory.content_for(key, refresh=True)
             if key in exclude or body is None or not self.memory.refresh_visibility(key):
                 continue
@@ -871,9 +864,9 @@ class NativeMemoryTools:
             search_args['date_from'] = args['date_from'].strip()
         if end:
             search_args['date_to'] = args['date_to'].strip()
-        text = self.memory.call('breath_search', search_args)
+        hits = self.memory.call('breath_search', search_args, search_rows=True)
         # Filter archived/deleted hits before capping at 3.
-        found = self.memory.context_visible(ordinary_hits(text, limit=3 + SEARCH_SPARE_HITS))[:3]
+        found = self.memory.context_visible([(hit['id'], hit) for hit in hits])[:3]
         # Keep earlier results so a memory found a moment ago can still be extended (ticket 183).
         self.memory.mark_surfaced([key for key, _ in found])
         try:
@@ -894,7 +887,7 @@ class NativeMemoryTools:
                 display = exact_content
                 suffix = ''
             else:
-                display = body.removeprefix(f'[bucket_id:{key}]').strip()
+                display = f"{body['title']}\n{body['body']}".strip()
                 suffix = ' | exact local text unavailable; cannot update'
             rendered.append((f'[Memory ID: {key} | Title: {title}{timeline}{suffix}]', display))
         separator = '\n---\n'

@@ -3,8 +3,8 @@
 Pure helpers used by `memory_agent.Memory.context()`. Nothing here rewrites a memory: it only
 decides which of the retrieved candidates are shown this turn, and how much of each.
 
-- Same event: two candidates count as one event (a repeat) when linked as `same_event` or their
-  stored content vectors are at least `dedup_similarity` apart; only the first is shown.
+- Same event: two candidates count as one event (a repeat) when their stored content vectors have
+  cosine similarity at least `dedup_similarity`; only the first is shown.
 - Stages (ticket 369): memories joined by `continuation_of`, `continues` or link_to notes are
   different stages of one experience, not repeats. Each may be recalled within the shared memory budget.
 - Rotation (opening and autonomous wakes, whose query does not name a topic): candidates are
@@ -24,7 +24,6 @@ DEFAULTS = {
     'directory_members': 6,
     'association_enabled': True,
 }
-REPEAT_LINKS = frozenset({'same_event'})                                # the same thing twice: shown once
 HISTORY_LIMIT = 400
 
 
@@ -57,17 +56,7 @@ def settings(memory_cfg):
     return result
 
 
-def linked_as_event(a, b, metas, kinds=REPEAT_LINKS):
-    for left, right in ((a, b), (b, a)):
-        for target, kind in metas.get(left, {}).get('links', []):
-            if target == right and kind in kinds:
-                return True
-    return False
-
-
-def same_event(a, b, metas, vectors, threshold, cosine):
-    if linked_as_event(a, b, metas):
-        return True
+def same_event(a, b, vectors, threshold, cosine):
     if a in vectors and b in vectors:
         try:
             return cosine(vectors[a], vectors[b]) >= threshold

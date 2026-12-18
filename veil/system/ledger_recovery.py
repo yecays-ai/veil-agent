@@ -357,7 +357,7 @@ class LedgerTotals:
                 for bucket in categories:
                     self._bump(self.cat_day, (bucket, character, reserve['period'][:10]), amount)
 
-    def update(self, state, extra):
+    def update(self, state):
         if state is None:
             self.__init__()
             return
@@ -379,12 +379,6 @@ class LedgerTotals:
         except (KeyError, ValueError, TypeError, ArithmeticError):
             self.__init__()  # recompute from scratch next time; the caller reports the damage
             raise
-        if extra:
-            raise UnaggregatedLedger()
-
-
-class UnaggregatedLedger(Exception):
-    """The ledger ends in a valid but unterminated row; callers fall back to a full pass."""
 
 
 class Line:

@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 from veil.core.agent_types import UserError
+from .registry import get
 
 MAX_BYTES = 40000
 BASE = '.base.json'
@@ -176,8 +177,7 @@ class PromptStore:
                 'path': str(path), 'default_path': str(self.default_path(entry_id))}
 
     def save(self, entry_id, value, *, editable=True):
-        from . import registry
-        entry = registry.get(entry_id)
+        entry = get(entry_id)
         if not isinstance(value, str):
             raise UserError('内容必须是文字。')
         if not editable or not entry.editable:
@@ -212,8 +212,7 @@ class PromptStore:
         return self.status(entry_id)
 
     def reset(self, entry_id):
-        from . import registry
-        entry = registry.get(entry_id)
+        entry = get(entry_id)
         if not entry.editable:
             raise UserError('这一条不允许在界面上修改。')
         with self.lock:

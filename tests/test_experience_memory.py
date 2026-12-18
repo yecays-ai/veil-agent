@@ -26,23 +26,35 @@ PROVIDER = {'model': 'fake', 'max_input_tokens': 60000, 'input_cny_per_million':
 
 
 class FakeOmbre:
-    def _brain_read(self, fn, default=None):
-        from types import SimpleNamespace
-        return fn(SimpleNamespace(version_count=lambda key: self.version_counts.get(key, 0)))
-
     """The slice of memory_agent.Memory this feature uses."""
+
+    def context_visible(self, hits):
+        return [(key, text) for key, text in hits if self.refresh_visibility(key)]
+
+    def experience_candidates(self, keys, *, events):
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.db) as reader:
+            return {
+                key: {'id': key, 'title': self.items[key]['title'], 'text': self.items[key]['content'],
+                      'written': '', 'whole': True, 'rewritten_times': self.version_counts.get(key, 0),
+                      'full_chars': len(self.items[key]['content']), 'stages': self.stages.get(key, [])}
+                for key in keys if self.refresh_visibility(key) and not reader.state(key)['locked']
+            }
 
     def __init__(self):
         self.items, self.calls, self.hidden = {}, [], set()
+        self.stages = {}
         self.searches, self.found = [], []   # library search: queries asked, ids it returns
 
     def begin_write(self, args):
         return f'op{len(self.calls)}', None
 
-    def call(self, name, args, *, write_operation=None):
+    def call(self, name, args, *, write_operation=None, search_rows=False):
         if name == 'breath_search':
             self.searches.append(args['query'])
-            return '\n\n'.join(f'[bucket_id:{key}] {self.items[key]["content"]}' for key in self.found)
+            assert search_rows
+            return [{'id': key, 'title': self.items[key]['title'], 'body': self.items[key]['content']}
+                    for key in self.found]
         self.calls.append((name, dict(args)))
         if name == 'hold':
             memory_id = f'm{len(self.items) + 1}'
@@ -105,6 +117,7 @@ class Fixture(unittest.TestCase):
         from veil.brain.storage.brain_authority_init import initialize
         initialize(self.store.root / 'fake' / 'brain.db')
         self.ombre = FakeOmbre()
+        self.ombre.db = self.store.root / 'fake' / 'brain.db'
         self.ombre.event_memory = lambda model: self._event_stub(model)
 
         self.ombre.version_counts = {}
@@ -473,8 +486,7 @@ class WritingTests(Fixture):
     def test_the_model_sees_how_often_a_memory_was_rewritten_and_its_other_stages(self):
         self.ombre.items['a'] = {'title': '围巾', 'content': '11月1日说起围巾。'}
         self.ombre.found = ['a']
-        self.ombre.title_for = lambda key: self.ombre.items[key]['title']
-        self.ombre.experience_stages = lambda key: ['b'] if key == 'a' else []
+        self.ombre.stages['a'] = [{'id': 'b', 'title': '围巾后来'}]
         self.ombre.items['b'] = {'title': '围巾后来', 'content': '后来织好了。'}
         self.ombre.version_counts['a'] = 1
         self.add(long_talk(DAY1))
@@ -620,7 +632,11 @@ class WritingTests(Fixture):
 
     def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
         self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
-        self.ombre.recently_created = lambda since: ['early']
+        from contextlib import closing
+        from veil.brain.storage.brain_writer import connect_write, create_memory
+        with closing(connect_write(self.ombre.db)) as db:
+            create_memory(db, {'id': 'early', 'created': f'{DAY1}T09:00:00+08:00',
+                               'body': self.ombre.items['early']['content']})
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
         self.reply()
@@ -803,7 +819,7 @@ class WritingTests(Fixture):
         self.first_entry()
         spent, _ = self.budget.category_totals('fake', None, COST_CATEGORY)
         self.assertGreater(spent, Decimal(0))
-        self.assertIn('经历整理', self.budget.display())
+        self.assertIn('经历整理', self.budget.cost_lines()[0])
 
 
 class ControlTests(Fixture):

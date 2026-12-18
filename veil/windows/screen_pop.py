@@ -128,11 +128,14 @@ def screen_state():
     """Return (safe, fullscreen, reason); fail closed if the Windows input desktop is unknown."""
     if os.name != 'nt':
         return False, False, 'platform'
+    from veil.windows.windows_observer import InputDesktopLocked, WindowsDesktopBackend
+
     try:
-        from veil.windows.windows_observer import ObservationError, WindowsDesktopBackend
         WindowsDesktopBackend._check_default_desktop()
-    except Exception:
+    except InputDesktopLocked:
         return False, False, 'locked'
+    except Exception:
+        return False, False, 'probe_failed'
     try:
         return True, _foreground_is_fullscreen(), None
     except Exception:

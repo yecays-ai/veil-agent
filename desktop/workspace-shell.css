@@ -632,9 +632,7 @@ body.sidebar-collapsed .workspace-nav-group{border-bottom:1px solid var(--line);
 .workspace-content{max-width:1200px;margin:0 auto;display:grid;gap:14px;min-width:0}
 .workspace-content>article h3{margin:0 0 6px}
 .workspace-links{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0}
-.workspace-link{padding:6px 12px;min-height:34px;border:1px solid var(--veil-rule,var(--line));background:var(--veil-paper,var(--panel));color:var(--veil-ink,var(--text));border-radius:10px;white-space:normal;cursor:pointer}
-.workspace-link:hover{border-color:var(--veil-accent,var(--accent));color:var(--veil-accent,var(--accent))}
-.workspace-link:focus-visible,.workspace-nav-item:focus-visible{outline:2px solid var(--veil-accent,var(--accent));outline-offset:2px}
+.workspace-nav-item:focus-visible{outline:2px solid var(--veil-accent,var(--accent));outline-offset:2px}
 .workspace-links .nav-item{flex:none;display:inline-flex;align-items:center;gap:7px}
 .workspace-links .nav-item svg{width:16px;height:16px}
 .workspace-content>article.surface{margin:0}
@@ -859,16 +857,6 @@ body:not(.detached-window) .topbar .top-actions {
   width: min(860px, 94vw);
   max-height: 86vh;
 }
-.veil-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 10px;
-  margin-bottom: 12px;
-  border-bottom: 1px solid var(--veil-rule);
-}
-.veil-modal-head h3 { margin: 0; font-size: 16px; font-weight: 650; }
 
 /* Brain Home: Balanced 4 KPIs + Full-Height Bento Grid */
 @media (min-width: 960px) {

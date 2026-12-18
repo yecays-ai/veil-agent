@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 import uuid
 
-from veil.core.agent_types import UserError, identity_text, now, timeline_time
-from veil.core.facts import stable_hash, tool_arguments_hash
+from veil.core.agent_types import UserError, now, timeline_time
+from veil.core.facts import UNCONFIRMED_STATES, stable_hash, tool_arguments_hash
 from veil.paths import atomic_write_bytes
 from veil.autonomy.long_tasks import LongTaskStore
 from veil.chat.stickers import sticker_write_requested
@@ -16,7 +16,6 @@ from veil.tools.tool_access import replay_has_side_effect
 MAX_EVIDENCE = 16
 WORK_KEEP_FOR = timedelta(hours=48)
 MAX_WORK_CONFIRMED = 6
-MAX_WORK_UNCONFIRMED = 4
 MAX_WORK_FAILED = 3
 MAX_WORK_GOAL_CHARS = 300
 INTERRUPTED = {'step_limit', 'context_limit', 'budget_limit', 'output_limit', 'user_stop', 'tool_failure', 'model_unavailable'}
@@ -68,7 +67,9 @@ class InvestigationCheckpoint:
             raise UserError('Investigation checkpoint evidence is invalid; keep the data folder intact.')
         for row in value['evidence']:
             if row['state'] == '结果不确定':
-                row.update(state='结果未知', read_only=False)
+                row['read_only'] = False
+            if row['state'] in UNCONFIRMED_STATES:
+                row['state'] = '结果未确认'
         return value
 
     def read(self):
@@ -170,8 +171,9 @@ class InvestigationCheckpoint:
             if not autonomy and side_effect and current_rows:
                 arguments_hash = tool_arguments_hash(json.dumps(arguments))
                 switched = bool(model_switched()) if callable(model_switched) else bool(model_switched)
-                blocked_states = (('成功', '进行中', '结果未知', '结果不确定', '已停止', '部分完成')
-                                  if switched else ('进行中', '结果未知', '结果不确定'))
+                blocked_states = ('进行中', *UNCONFIRMED_STATES)
+                if switched:
+                    blocked_states += ('成功', '已停止', '部分完成')
                 latest = {}
                 for idx, row in enumerate(current_rows):
                     latest[row.get('call_id') or f'_row_{idx}'] = row
@@ -186,7 +188,7 @@ class InvestigationCheckpoint:
                 for row in prior_actions.values():
                     if ((row.get('canonical_name') or row.get('tool')) in (canonical_name, name)
                             and row.get('arguments_hash') == arguments_hash
-                            and row.get('state') in ('成功', '进行中', '结果未知', '结果不确定', '已停止', '部分完成')):
+                            and row.get('state') in ('成功', '进行中', *UNCONFIRMED_STATES, '已停止', '部分完成')):
                         return ('This side effect was already completed or has an unconfirmed outcome in an '
                                 'earlier attempt; check the recorded result before doing anything else. '
                                 + str(row.get('detail') or row.get('path') or '')[:600])
@@ -205,7 +207,7 @@ class InvestigationCheckpoint:
         item = next((row for row in reversed(task['evidence']) if row.get('call') == call), None)
         if not item:
             return None
-        protected = ('结果未知', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未知', '部分完成')
+        protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
         if not item.get('read_only') and item.get('state') in protected:
             return 'This side effect was already completed, rejected, stopped, or has an unknown outcome; do not replay it automatically.'
         return None
@@ -236,11 +238,13 @@ class InvestigationCheckpoint:
                                                      if canonical == 'stickers' else None)
                 if canonical.startswith('mcp__'):
                     side_effect = True
+            if state in UNCONFIRMED_STATES:
+                state = '结果未确认'
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
-            if state != '结果未知' and task['evidence'] and task['evidence'][-1].get('call') == item['call'] \
-                    and task['evidence'][-1].get('state') == '结果未知':
+            if state != '结果未确认' and task['evidence'] and task['evidence'][-1].get('call') == item['call'] \
+                    and task['evidence'][-1].get('state') == '结果未确认':
                 task['evidence'][-1] = item
             else:
                 task['evidence'].append(item)
@@ -293,7 +297,7 @@ class InvestigationCheckpoint:
             state = item.get('state')
             if state in ('成功', '部分完成') and item.get('read_only') is False:
                 confirmed.append(self._work_row(item))
-            elif state == '结果未知':
+            elif state == '结果未确认':
                 unconfirmed.append(self._work_row(item))
             elif state in ('被拒绝', '出错') and item.get('read_only') is False:
                 failed.append(self._work_row(item))
@@ -313,15 +317,10 @@ class InvestigationCheckpoint:
     def capture_work(self):
         """Project unfinished side-effect work and active long task without overwriting it on read-only turns."""
         try:
-            task = self.read()
-        except UserError:
-            task = None
-        try:
             long_task = self.long_tasks.read() if self.long_tasks is not None else None
         except UserError:
             long_task = None
         active_task = (long_task if long_task and long_task.get('status') != 'completed' else None)
-        confirmed, unconfirmed, failed = self._work_evidence(task)
         completed_signal = bool(long_task and long_task.get('status') == 'completed')
         completed_task_id = str((long_task or {}).get('task_id') or '') if completed_signal else ''
 
@@ -329,6 +328,7 @@ class InvestigationCheckpoint:
             stored = self._read()
             if stored is None:
                 return None
+            confirmed, unconfirmed, failed = self._work_evidence(stored)
             current = stored.get('work') if isinstance(stored.get('work'), dict) else None
             if not (confirmed or unconfirmed or failed):
                 if not completed_signal or not current:
@@ -343,8 +343,8 @@ class InvestigationCheckpoint:
             goal, source = '', ''
             if active_task and str(active_task.get('title') or '').strip():
                 goal, source = str(active_task['title']).strip(), 'long_task'
-            elif task and str(task.get('goal') or '').strip():
-                goal, source = str(task['goal']).strip(), 'request'
+            elif stored['goal'].strip():
+                goal, source = stored['goal'].strip(), 'request'
             goal = ' '.join(goal.split())[:MAX_WORK_GOAL_CHARS]
             next_step = (' '.join(str(active_task.get('next_step') or '').split())[:200]
                          if active_task else '')
@@ -375,7 +375,7 @@ class InvestigationCheckpoint:
             if (not created and current.get('goal') == goal and current.get('goal_source') == source
                     and current.get('next_step') == next_step
                     and current.get('confirmed') == confirmed[-MAX_WORK_CONFIRMED:]
-                    and current.get('unconfirmed') == unconfirmed[-MAX_WORK_UNCONFIRMED:]
+                    and current.get('unconfirmed') == unconfirmed
                     and current.get('failed') == failed[-MAX_WORK_FAILED:]
                     and str(current.get('long_task_id') or '') == long_task_id
                     and current.get('status') == ('closed' if completed_signal else 'open')):
@@ -383,7 +383,7 @@ class InvestigationCheckpoint:
             current.update({
                 'goal': goal, 'goal_source': source, 'next_step': next_step,
                 'confirmed': confirmed[-MAX_WORK_CONFIRMED:],
-                'unconfirmed': unconfirmed[-MAX_WORK_UNCONFIRMED:],
+                'unconfirmed': unconfirmed,
                 'failed': failed[-MAX_WORK_FAILED:],
                 'long_task_id': long_task_id, 'updated_at': now(),
             })
@@ -427,8 +427,7 @@ class InvestigationCheckpoint:
         if value['failed']:
             lines.append('failed or rejected (do not report as done): ' + '; '.join(
                 f"{row['tool']} {row['path']} ({row['state']})" for row in value['failed']))
-        lines.append('next step: ' + (value['next_step'] if value['next_step'] else
-                                      identity_text('not recorded; decide from the evidence above or ask {user_name}', None)))
+        lines.append('next step: ' + (value['next_step'] or 'not recorded'))
         return '\n'.join(lines)
 
     def work_context(self, conversation_key, dropped_rounds):

@@ -181,13 +181,15 @@ class Phase4M3DreamTests(unittest.TestCase):
                 {'id': 'relationship-item', 'text': old_text, 'status': 'confirmed', 'source': 'character',
                  'locked': False},
             ]
-            from veil.chat.request_context import request_byte_size
+            from veil.core.facts import estimate_request_tokens
             payload = cons._build_payload(batch, new_limit=2)
             self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
-            limit = request_byte_size([{'role': 'system', 'content': 'dream'},
-                                       {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False,
-                                                                            allow_nan=False)}])
-            _, _, error, sent = cons._fit_messages('dream', batch, limit)
+            limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
+                                             {'role': 'user', 'content': json.dumps(
+                                                 payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
+            _, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
+            self.assertLessEqual(tokens, limit)
+            self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
             self.assertEqual(error, '')
             self.assertEqual(len(sent['anchor_memories']), 1)
             self.assertEqual(len(sent['new_memories']), 2)

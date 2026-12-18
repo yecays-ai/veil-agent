@@ -57,17 +57,20 @@ def _columns(connection, table):
     return {row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)}
 
 
-def ensure_schema(connection):
+def ensure_schema(connection, *, commit=True):
     """Add the P2-A columns once; safe to run on every open."""
     for table, columns in (('events', EVENT_COLUMNS), ('event_stages', STAGE_COLUMNS)):
         existing = _columns(connection, table)
         for name, kind in columns.items():
             if name not in existing:
                 connection.execute('ALTER TABLE %s ADD COLUMN %s %s' % (table, name, kind))
-    connection.executescript(EVENT_LEDGER_SCHEMA)
+    for statement in EVENT_LEDGER_SCHEMA.split(';'):
+        if statement.strip():
+            connection.execute(statement)
     connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)",
                        (str(SCHEMA_VERSION),))
-    connection.commit()
+    if commit:
+        connection.commit()
 
 
 def _as_json(value):

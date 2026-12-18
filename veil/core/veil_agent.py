@@ -1,5 +1,4 @@
-"""Local terminal chat. Private state stays beside this file."""
-import argparse
+"""Assemble a chat session and route its turns."""
 from contextlib import ExitStack
 import ast
 import base64
@@ -9,7 +8,6 @@ import logging
 import math
 import os
 import re
-import sys
 import time
 from dataclasses import replace
 import uuid
@@ -28,13 +26,19 @@ from veil.chat.request_context import (
     autonomy_message_facts, model_history_messages,
     request_byte_size, schema_top, usage_status_for, user_message_content, wrap_untrusted_tool_data,
 )
-from veil.system.ledger_recovery import Store
+from veil.core.facts import decode_tool_arguments
+from veil.system.ledger_recovery import Store as Store
 from veil.persona import persona_versions
 from veil import prompts
-from veil.chat.interactions import MESSAGE_INTERACT_TOOL, execute_message_interact, private_interaction_notices
+from veil.chat.interactions import (
+    MESSAGE_INTERACT_TOOL, MessageInteractions, RecallRejected, execute_message_interact,
+    private_interaction_notices,
+)
 from veil.chat.tool_schemas import (AUTONOMY_HISTORY, AUTONOMY_HISTORY_WITH_STATUS,
                                    AUTONOMY_SET_NEXT_WAKE, AUTONOMY_SET_WAKE_RHYTHM,
-                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL, render_tool_identity)
+                                   APPROVAL_EXTRA_WAKE, CAPABILITY_HISTORY, REQUEST_APPROVAL,
+                                   RECALL_MESSAGE, REPLY_LATER, STAY_SILENT, render_tool_identity,
+                                   send_message_schema, with_text)
 from veil.tools import approval_requests
 from veil.tools import tool_failures
 from veil.persona.voice_style import VoiceStyle
@@ -51,19 +55,17 @@ from veil.chat.chat_search import (
     safe_tool_activity_detail,
 )
 from veil.chat.delivery import MessageDelivery, saving
-from veil.chat.tool_turn import ToolTurn, request_text_reply
+from veil.chat.tool_turn import ToolTurn
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name, validate_tool_aliases
-from veil.core.model_settings import SettingsError, connection_pool, output_capacity, read_request_key
+from veil.core.model_settings import SettingsError
+from veil.core.model_client import make_model as make_model
 from veil.core.model_routing import MODEL_ROUTING_TOOL, ModelRouter, is_image_input_rejection
 from veil.tools.subagents import SUBAGENT_TOOL
-from veil.core.budget import ActivityState, Budget
-from veil.core.facts import parse_cache_usage
+from veil.core.budget import ActivityState, Budget as Budget
 from veil.core.character_config import (
-    Character, character_name, user_name, load_character, parse_quiet_hours, positive_int, price,
+    Character, load_character as load_character, parse_quiet_hours, positive_int, price,
     toml_provider,
 )
-
-from veil.paths import PROJECT_ROOT as ROOT
 
 logger = logging.getLogger(__name__)
 PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
@@ -72,107 +74,10 @@ PHOTO_MIME_TYPES = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'}
 fill = prompts.fill
 
 
-def with_text(schema, entry_id):
-    """A tool definition whose description is read from the instructions registry on every request."""
-    function = dict(schema['function'])
-    function['description'] = prompts.text(entry_id)
-    return {**schema, 'function': function}
-
-
 _UNSET_TOOL_SCHEMAS = object()
 def capability_record(tools):
     record = getattr(tools, 'capability_record', None) if tools else None
     return record if isinstance(record, str) else None
-
-SEND_MESSAGE = {'type': 'function', 'function': {
-    'name': 'send_message',
-    'description': '',  # filled from prompts/defaults/chat.send_message.md
-    'parameters': {'type': 'object', 'properties': {
-        'text': {'type': 'string'},
-        # some models never end a step with empty text; this lets Peter end his own turn.
-        'done': {'type': 'boolean', 'description': 'true if this is your last message for now; nothing more is asked of you this turn.'}},
-                   'required': ['text'], 'additionalProperties': False},
-}}
-
-STAY_SILENT = {'type': 'function', 'function': {
-    'name': 'stay_silent',
-    'description': '',  # prompts/defaults/chat.stay_silent.md
-    'parameters': {'type': 'object', 'properties': {}, 'additionalProperties': False},
-}}
-
-REPLY_LATER = {'type': 'function', 'function': {
-    'name': 'reply_later',
-    'description': '',  # prompts/defaults/chat.reply_later.md
-    'parameters': {'type': 'object', 'properties': {
-        'minutes': {'type': 'integer', 'minimum': 1},
-        'at': {'type': 'string', 'maxLength': 64},
-        'note': {'type': 'string', 'minLength': 1, 'maxLength': 300},
-        'cancel': {'type': 'boolean'},
-    }, 'additionalProperties': False},
-}}
-
-
-def send_message_schema(voice=False, files=False, stickers=False, captures=False):
-    schema = json.loads(json.dumps(SEND_MESSAGE))
-    schema['function']['description'] = prompts.text('chat.send_message')
-    properties = schema['function']['parameters']['properties']
-    properties['reply_to'] = {'type': 'string', 'description': 'Optional chat:ID of the user message you are quoting.'}
-    if voice:
-        schema['function']['description'] = (
-            'When you want the user to actually hear your voice, set voice to true. '
-            + schema['function']['description'])
-        properties['voice'] = {'type': 'boolean', 'description': 'Send audio and keep the text.'}
-    properties['transfer'] = {
-        'type': 'object', 'description': 'Virtual transfer in chat; no real money.',
-        'properties': {'amount': {'type': 'number'}, 'note': {'type': 'string'}},
-        'required': ['amount'],
-    }
-    properties['gift'] = {
-        'type': 'object', 'description': 'Virtual gift in chat; no purchase or delivery.',
-        'properties': {'icon': {'type': 'string'}, 'content': {'type': 'string'}},
-        'required': ['content'],
-    }
-    schema['function']['parameters']['required'] = []
-    if stickers:
-        schema['function']['parameters']['properties']['sticker'] = {
-            'type': 'string', 'maxLength': 80,
-            'description': 'Optional sticker to send as this message, written "pack/name" (see the stickers tool). '
-                           'A sticker always shows as its own bubble; any text sent with it appears as a '
-                           'separate bubble right after. You may reply with just a sticker.'}
-        schema['function']['parameters']['required'] = []
-    if files:
-        schema['function']['parameters']['properties']['file'] = {
-            'type': 'string', 'minLength': 1, 'maxLength': 240,
-            'description': ('Optional path to one ordinary file inside your own workspace, e.g. '
-                            '"lab/game.html". The program rejects paths outside it, links, unsupported '
-                            'types, non-UTF-8 text, and files over 5 MB. The sent copy is a snapshot.')}
-    if captures:
-        schema['function']['parameters']['properties']['capture_ref'] = {
-            'type': 'string', 'minLength': 1, 'maxLength': 80,
-            'description': ('Optional capture_ref token returned by a browsing tool in this turn to send that '
-                            'captured view as a chat image (do not combine with file).')}
-    return schema
-
-
-RECALL_MESSAGE = {'type': 'function', 'function': {
-    'name': 'recall_message',
-    'description': '',  # prompts/defaults/chat.recall_message.md
-    'parameters': {'type': 'object', 'properties': {
-        'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100}},
-        'required': ['message_id'], 'additionalProperties': False},
-}}
-
-
-
-class MessageNotFound(UserError):
-    """The message id is not part of the current conversation (storage errors are different)."""
-
-
-class RecallRejected(UserError):
-    """A message cannot be recalled right now (too old, wrong sender, already handled)."""
-
-
-
 
 def memory_mode(memory):
     return 'native' if memory else False
@@ -234,17 +139,6 @@ def history_keep(total, limit):
 
 
 
-def collapse_latest_photo(messages, cfg=None):
-    """Replace the newest real photo with its durable text placeholder."""
-    for message in reversed(messages):
-        content = message.get('content') if isinstance(message, dict) else None
-        if message.get('role') == 'user' and isinstance(content, list):
-            text = next((part.get('text') for part in content
-                         if isinstance(part, dict) and part.get('type') == 'text'), '')
-            message['content'] = identity_text('[{user_name} sent a photo]', cfg) + (('\n' + text) if text else '')
-            return
-
-
 def _repair_tool_arguments(raw):
     """Repair the usual model slips in a JSON tool-call payload (ticket 408).
 
@@ -283,7 +177,7 @@ def _repair_tool_arguments(raw):
     return re.sub(r',(\s*[}\]])', r'\1', ''.join(out))
 
 
-class Chat(MessageDelivery):
+class Chat(MessageInteractions, MessageDelivery):
     def __init__(self, cfg, store, budget, model, memory=None, tools=None, approval=input, output=print,
                  voice=None, runtime_monitor=None, background_model=None):
         prompts.validate()  # a missing or duplicate instruction entry must fail loudly here
@@ -337,7 +231,7 @@ class Chat(MessageDelivery):
                 self.mcp_services.register_adapter('xiaohongshu', filesystem_tools.xiaohongshu_tools)
         from veil.autonomy.long_tasks import LongTaskStore, PausedTasks
         from veil.tools.tool_access import HostTurn
-        self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router)
+        self.host_turn, self.paused_tasks = HostTurn(cfg.id), PausedTasks(self.model_router, store, cfg.id)
         self.long_tasks = LongTaskStore(store, cfg.id, host_jobs=hasattr(self.user_notices, 'host_jobs'))
         from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
         self.investigation = InvestigationCheckpoint(store, cfg.id, self.long_tasks)
@@ -751,21 +645,6 @@ class Chat(MessageDelivery):
         return False
 
 
-    @staticmethod
-    def _message_id(event):
-        existing = event.get('message_id')
-        if isinstance(existing, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', existing):
-            return existing
-        # Older chat rows stay in their original JSONL form. This deterministic
-        # fallback identifies them without migrating the existing chat file.
-        encoded = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, encoded).hex
-
-    def _chat_rows(self):
-        rows = self.store.read(self.path)
-        return [{**row, 'message_id': self._message_id(row)} for row in rows]
-
-
     def life_state_context(self, stamp=None):
         """the current task/life state for ordinary chat; time lives on the timeline."""
         from veil.life.life_state import MAX_FINISHED, state_brief
@@ -927,122 +806,6 @@ class Chat(MessageDelivery):
             if self._message_has_image(message):
                 return self._degrade_message_images(message)
         return False
-
-    def message_record(self, message_id):
-        if message_id not in {row.get('message_id') for row in self.history_events}:
-            raise MessageNotFound('这条消息不在当前对话中，请重新打开菜单后再试。')
-        rows = self._chat_rows()
-        for index, row in enumerate(rows):
-            if row['message_id'] == message_id:
-                return index, row
-        raise MessageNotFound('找不到这条消息，请重新打开菜单后再试。')
-
-    def delete_messages(self, message_ids):
-        if (not isinstance(message_ids, list) or not message_ids
-                or any(not isinstance(message_id, str) for message_id in message_ids)
-                or len(set(message_ids)) != len(message_ids)):
-            raise UserError('请选择有效的消息。')
-        rows = self._chat_rows()
-        visible = {row.get('message_id') for row in self.history_events}
-        selected = [row for row in rows if row['message_id'] in set(message_ids)]
-        if len(selected) != len(message_ids) or any(message_id not in visible for message_id in message_ids):
-            raise UserError('所选消息不在当前对话中，请刷新后重试。')
-        if any(row.get('role') not in ('user', 'assistant') for row in selected):
-            raise UserError('这类消息不能删除。')
-        indexes = [index for index, row in enumerate(rows) if row['message_id'] in set(message_ids)]
-        removed = self.store.remove_records(self.path, indexes)
-        self.history, self.rounds = self.recent()
-        # Keep the learned-context evidence cache honest after edits.
-        if any(row.get('role') == 'user' for row in removed):
-            reverify = getattr(getattr(self, 'profile', None), 'reverify_relationship_evidence', None)
-            if callable(reverify):
-                reverify()
-        return [{**row, 'message_id': self._message_id(row)} for row in removed]
-
-    def edit_message(self, message_id, content):
-        index, row = self.message_record(message_id)
-        if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
-            raise UserError('这条消息不能编辑。')
-        if row.get('virtual_card') or row.get('virtual_card_event'):
-            raise UserError('虚拟卡片不能编辑。')
-        if not isinstance(content, str) or not content.strip() or len(content) > 12000:
-            raise UserError('消息内容不能为空或超过 12,000 个字符。')
-        if row.get('media'):
-            raise UserError('图片和语音消息不能编辑。')
-        self.store.update_record(self.path, index, {'content': content.strip()})
-        self.history, self.rounds = self.recent()
-        # Keep the learned-context evidence cache honest after edits.
-        return {**row, 'content': content.strip()}
-
-    def favorite_message(self, message_id, favorite):
-        index, row = self.message_record(message_id)
-        if row.get('role') not in ('user', 'assistant') or row.get('recalled'):
-            raise UserError('这条消息不能收藏。')
-        if type(favorite) is not bool:
-            raise UserError('收藏状态无效。')
-        self.store.update_record(self.path, index, {'favorite': favorite})
-        return {**row, 'favorite': favorite}
-
-    def check_recallable(self, message_id, role='user'):
-        """Return (index, row) when the message may be recalled now; otherwise raise RecallRejected."""
-        try:
-            index, row = self.message_record(message_id)
-        except MessageNotFound as exc:
-            request_id = getattr(self, '_turn_recall_request_id', '')
-            current = next(((index, row) for index, row in enumerate(self._chat_rows())
-                            if row.get('message_id') == message_id and row.get('request_id') == request_id),
-                           None) if role == 'assistant' and request_id else None
-            if current is None:
-                raise RecallRejected(str(exc)) from exc
-            index, row = current
-        if row.get('role') != role or role not in ('user', 'assistant') or row.get('recalled'):
-            raise RecallRejected('这条消息不能撤回。')
-        stamp = row.get('time')
-        try:
-            sent_at = datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
-        except (AttributeError, ValueError, OverflowError) as exc:
-            raise RecallRejected('这条消息的发送时间无法确认，不能撤回。') from exc
-        age = datetime.now(timezone.utc).timestamp() - sent_at
-        if age < 0 or age > 120:
-            raise RecallRejected('消息只能在发送后两分钟内撤回。')
-        if role == 'user' and any(event.get('role') == 'assistant'
-                                  and event.get('request_id') == row.get('request_id')
-                                  for event in self._chat_rows()):
-            raise RecallRejected(identity_text('{character_name} 已经处理了这条消息，不能再撤回。', self.cfg))
-        return index, row
-
-    def recall_message(self, message_id, role='user'):
-        index, row = self.check_recallable(message_id, role)
-        if role == 'assistant' and self.is_replaced_reply(row):
-            raise RecallRejected('This reply is being replaced, not withdrawn.')
-        self.store.update_record(self.path, index, {
-            'message_id': message_id, 'content': '[Message recalled]', 'recalled': True,
-            'media': None, 'attachments': [], 'capture_source': None,
-            'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
-        })
-        self.history, self.rounds = self.recent()
-        # Keep the learned-context evidence cache honest after edits.
-        return row
-
-    def recall_context(self):
-        now = datetime.now(timezone.utc).timestamp()
-        candidates = []
-        for row in reversed(self.history_events):
-            if row.get('role') != 'assistant' or row.get('recalled') or self.is_replaced_reply(row):
-                continue
-            try:
-                sent_at = datetime.fromisoformat(row['time'].replace('Z', '+00:00')).timestamp()
-            except (AttributeError, KeyError, ValueError, OverflowError):
-                continue
-            if 0 <= now - sent_at <= 120:
-                candidates.append(row)
-        if not candidates:
-            return None
-        lines = [f"- message_id={row['message_id']}: {row['content'][:300]}" for row in candidates]
-        return ('Internal recall candidates for your recall_message tool only. Never show these IDs to the user. '
-                'You may decide to retract your own eligible recent message without waiting for user approval. '
-                'Use the tool only when you personally decide to withdraw that message.\n'
-                + '\n'.join(lines))
 
     @staticmethod
     def _compact_media(media):
@@ -1455,28 +1218,29 @@ class Chat(MessageDelivery):
             self._log_context(kind, request_id, context, stable)
             from veil.system.request_snapshots import TurnSnapshots
             snapshots = TurnSnapshots(self, context, request_id, kind)
-            tool_summaries = []
             if self.tool_mode:
                 snapshots.step(1, context.messages, context.tool_schema, sent=False)
             self._capability_request_active = True
             self.last_self = stable + '\n' + changing
-            if self.tool_mode:
-                try:
-                    reply, tool_summaries = self._tool_chat(
-                        context.messages, request_id, len(context.history), len(context.head),
-                        snapshot=snapshots.tool_step, autonomy=autonomy,
-                        checkpoint_goal=text,
-                        checkpoint_resuming=False,
-                        has_transient_glance=bool(context.valid_transient),
-                        has_user_uploaded_photo=context.has_user_uploaded_photo,
-                        refresh_input=lambda messages, item: context.refresh_input(messages, item, processing_batch),
-                        retry_of_request_id=retry_of_request_id)
-                finally:
+            def refresh_input(messages, item):
+                context.refresh_input(messages, item, processing_batch)
+                if not self.tool_mode:
+                    context.refit_plain_input(messages)
+
+            try:
+                reply, tool_summaries = self._tool_chat(
+                    context.messages, request_id, len(context.history), len(context.head),
+                    snapshot=snapshots.tool_step, autonomy=autonomy,
+                    checkpoint_goal=text,
+                    checkpoint_resuming=False,
+                    has_transient_glance=bool(context.valid_transient),
+                    has_user_uploaded_photo=context.has_user_uploaded_photo,
+                    refresh_input=refresh_input, retry_of_request_id=retry_of_request_id)
+            finally:
+                if self.tool_mode:
                     snapshots.save_relationship()
+            if self.tool_mode:
                 self._capture_work_checkpoint(autonomy)
-            else:
-                reply = request_text_reply(
-                    self, context, snapshots, request_id, autonomy=autonomy, processing_batch=processing_batch)
         except (KeyboardInterrupt, EOFError):
             self.budget.settle_interrupted(request_id)
             raise
@@ -1669,6 +1433,9 @@ class Chat(MessageDelivery):
                 '被拒绝', model_name)
         call = SimpleNamespace(id=getattr(call, 'id', None), function=SimpleNamespace(
             name=canonical_name, arguments=call.function.arguments))
+        def json_arguments():
+            return decode_tool_arguments(call.function.arguments)
+
         activity_detail = None
         failure_detail = None
         try:
@@ -1688,7 +1455,7 @@ class Chat(MessageDelivery):
             elif call.function.name == 'message_interact':
                 result, state, summary = execute_message_interact(self, call.function.arguments)
             elif call.function.name == 'recall_message':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 message_id = args.get('message_id') if isinstance(args, dict) else None
                 if not isinstance(message_id, str):
                     result, state = 'This recall request is not available.', '被拒绝'
@@ -1706,12 +1473,12 @@ class Chat(MessageDelivery):
                 result, state, summary = connection_tool(self, call.function, autonomy)
             elif call.function.name == 'model_routing':
                 ctx = getattr(self.model_router.turn, 'tool_request', {})
-                result, state, summary = self.model_router.invoke_tool(self, json.loads(call.function.arguments or '{}'), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'))
+                result, state, summary = self.model_router.invoke_tool(self, json_arguments(), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'))
             elif call.function.name == 'capability_history':
                 result = self.capability_history_record or 'No capability changes are recorded yet.'
                 state, summary = '成功', 'capability_history'
             elif call.function.name == 'screen_pop':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 files = getattr(self.tools, 'files', self.tools) if self.tools else None
                 invoke_screen_pop = getattr(files, 'invoke_screen_pop', None)
                 if not isinstance(args, dict) or not callable(invoke_screen_pop):
@@ -1729,13 +1496,13 @@ class Chat(MessageDelivery):
                 result, state, summary = approval_requests.read_activity(self, self.tool_arguments(call.function.arguments))
             elif call.function.name == 'search_chat_history':
                 from veil.chat.chat_search import execute_chat_search
-                result, state = execute_chat_search(self, json.loads(call.function.arguments or '{}'),
+                result, state = execute_chat_search(self, json_arguments(),
                                                     wrap_untrusted_tool_data)
                 summary = 'search_chat_history'
             elif call.function.name == 'stickers':
                 from veil.chat import stickers
                 try:
-                    sticker_args = json.loads(call.function.arguments or '{}')
+                    sticker_args = json_arguments()
                 except ValueError:
                     sticker_args = None
                 send_name = getattr(offered, 'aliases', self.active_tool_aliases).get('send_message', 'send_message')
@@ -1745,9 +1512,9 @@ class Chat(MessageDelivery):
                     author=self.cfg.id)
                 summary = 'stickers'
             elif call.function.name == 'life_record':
-                result, state, summary = self.life_records.invoke(json.loads(call.function.arguments or '{}'))
+                result, state, summary = self.life_records.invoke(json_arguments())
             elif call.function.name == 'set_next_wake':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 if not isinstance(args, dict):
                     result, state, summary = 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', 'set_next_wake'
                 elif self.autonomy_controller is None:
@@ -1755,22 +1522,22 @@ class Chat(MessageDelivery):
                 else:
                     result, state, summary = self.autonomy_controller.set_next_wake(args)
             elif call.function.name == 'request_approval':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 result, state, summary = self._request_approval(args)
             elif call.function.name == 'thought':
-                result, state, summary = self.thoughts.invoke(json.loads(call.function.arguments or '{}'))
+                result, state, summary = self.thoughts.invoke(json_arguments())
             elif call.function.name == 'set_wake_rhythm':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 if self.autonomy_controller is None:
                     result, state, summary = 'Wake rhythm is unavailable in this session.', '被拒绝', 'set_wake_rhythm'
                 else:
                     result, state, summary = self.autonomy_controller.set_wake_rhythm(args)
             elif call.function.name == 'subagent':
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 result, state, summary = self._invoke_subagent_tool(args, autonomy)
             else:
                 # some models send empty or null arguments for tools without parameters.
-                args = json.loads(call.function.arguments or '{}')
+                args = json_arguments()
                 if args is None:
                     args = {}
                 if not isinstance(args, dict):
@@ -1971,125 +1738,6 @@ class Chat(MessageDelivery):
 
 
 # relay models (e.g. Gemini through a relay) can take over a minute for one step.
-MODEL_TIMEOUT_SECONDS = 180
-
-
-def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
-    """Return (clients, call). Without `provider` every call uses cfg.provider as it is at that moment,
-    so a model Lan switches to on the settings page answers from the next request (ticket 134)."""
-    from httpx import ConnectError, ConnectTimeout
-    from openai import APIConnectionError, OpenAI
-    clients = {}
-    lock = threading.Lock()
-
-    def current():
-        return provider if provider is not None else cfg.provider
-
-    def client_for(p):
-        if p.get('missing'):
-            raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
-        key = read_request_key(Path(root), getattr(cfg, 'models', None), p)
-        if not key:
-            raise RequestNotSent('本机 .env 缺少所选接口的 API Key，请按 README 填写。')
-        with lock:
-            cache_key = (p['base_url'], key)
-            if cache_key not in clients:
-                clients[cache_key] = OpenAI(api_key=key, base_url=p['base_url'], max_retries=0,
-                                              timeout=timeout, http_client=connection_pool(timeout))
-            return clients[cache_key]
-
-    def call(messages, **options):
-        models = getattr(cfg, 'models', None)
-        if models is None:
-            return _call(messages, **options)
-        with models.env_lock, models.lock:
-            if models.blocked:
-                raise RequestNotSent('模型设置保存未完成，请重启恢复。')
-            return _call(messages, **options)
-
-    def _call(messages, *, json_output=False, max_tokens=None, thinking=None, detail=False,
-              tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
-        # `_provider` is a snapshot taken before an abandonable request starts, so a model Lan switches
-        # to after pressing stop is never read by the abandoned request.
-        p = dict(_provider if _provider is not None else current())
-        if p.get('missing'):
-            raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
-        client = client_for(p)
-        if request_timeout is not None:
-            client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
-        role = _purpose or purpose or ('background' if provider is not None else 'peter')
-        models = getattr(cfg, 'models', None)
-        options = p.get('_request_options')
-        if options is None:
-            options = models.data['request_options'].get(role, {}) if models is not None else {}
-        extra = {}
-        for field in ('temperature', 'top_p', 'reasoning_effort'):
-            if field in options:
-                extra[field] = options[field]
-        if options.get('extra_body'):
-            extra['extra_body'] = dict(options['extra_body'])
-        if options.get('extra_headers'):
-            extra['extra_headers'] = dict(options['extra_headers'])
-        if (thinking or p.get('thinking')) == 'disabled':
-            extra.pop('reasoning_effort', None)
-            if p.get('thinking') or 'thinking' in extra.get('extra_body', {}):
-                extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
-        if json_output:
-            extra['response_format'] = {'type': 'json_object'}
-        requested_tokens = max_tokens or cfg.max_output_tokens
-        cap, _ = output_capacity(p, {'request_options': {role: options}}, role, tools is not None)
-        requested_tokens = min(requested_tokens, cap) if cap else requested_tokens
-        request = {'model': p['model'], 'messages': messages, 'stream': False, **extra}
-        if 'max_completion_tokens' in request.get('extra_body', {}):
-            request['extra_body']['max_completion_tokens'] = requested_tokens
-        else:
-            request['max_tokens'] = requested_tokens
-        if tools is not None:
-            request['tools'] = tools
-        try:
-            response = client.chat.completions.create(**request)
-        except APIConnectionError as exc:
-            if isinstance(exc.__cause__, (ConnectError, ConnectTimeout)):
-                raise RequestNotSent('未能建立模型连接，本次未发送。') from exc
-            raise
-        usage = response.usage
-        prompt = getattr(usage, 'prompt_tokens', None)
-        completion = getattr(usage, 'completion_tokens', None)
-        # Native Anthropic counters exclude read/write cache tokens from input_tokens.
-        if prompt is None and type(getattr(usage, 'input_tokens', None)) is int:
-            prompt = usage.input_tokens + (getattr(usage, 'cache_read_input_tokens', 0) or 0)
-            prompt += getattr(usage, 'cache_creation_input_tokens', 0) or 0
-            completion = getattr(usage, 'output_tokens', completion)
-        cached = parse_cache_usage(usage, prompt, response)
-        choice = response.choices[0]
-        result = (choice.message if tools is not None or message_output else choice.message.content,
-                  prompt, completion, cached)
-        return result + (choice.finish_reason,) if detail else result
-
-    call.raw, call.provider_client = _call, client_for  # lock-free; the recall warm-up opens the connection with it
-    return ModelClients(clients, lock), call
-
-
-class ModelClients:
-    """Closes every OpenAI client made for the models used during this run."""
-
-    def __init__(self, clients, lock):
-        self.clients, self.lock = clients, lock
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        with self.lock:
-            for client in self.clients.values():
-                client.close()
-            self.clients.clear()
-        return False
-
-    def close(self):
-        self.__exit__(None, None, None)
-
-
 def background_cfg(cfg):
     """Resolve the configured background route and its output limit."""
     background = getattr(cfg, 'background_provider', None)
@@ -2238,9 +1886,9 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
                                      f"{row.get('result')}：{row.get('result_reason')} | ¥{row.get('cost_cny')}"
                                      for row in reversed(rows)) or '还没有自主活动记录。')
             elif text == '/cost':
-                output(chat.budget.display(character=chat.cfg.id))
-                by_model = chat.budget.model_display()
-                output(chat.budget.cache_display() + ('\n' + by_model if by_model else ''))
+                total, cache, models = chat.budget.cost_lines(chat.cfg.id)
+                output(total)
+                output(cache + ('\n' + models if models else ''))
             elif text == '/self':
                 if chat.last_self is None:
                     output('（尚未发送消息：这是当前说明的预览，发送前会刷新。）')
@@ -2314,71 +1962,3 @@ def run_chat(chat, input_fn=input, output=print, drop=drop_typeahead, activity=N
     finally:
         chat.stop_memory_background_tasks()
         chat.mcp_services.close()
-
-
-def main():
-    for stream in (sys.stdin, sys.stdout, sys.stderr):
-        if hasattr(stream, 'reconfigure'):
-            stream.reconfigure(encoding='utf-8')
-    parser = argparse.ArgumentParser(description='VEIL 本机文字聊天')
-    parser.add_argument('--character', default='peter')
-    parser.add_argument('--cost', action='store_true')
-    args = parser.parse_args()
-    try:
-        store = Store(ROOT / 'data')
-        with store.lock():
-            budget = Budget(store)
-            cfg = load_character(ROOT, args.character)
-            budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
-            if cfg.glance:
-                budget.glance_daily = cfg.glance['daily_budget_cny']
-            budget.bind_model_settings(cfg.models)
-            if args.cost:
-                budget.activity_settings = ActivityState(store.root / cfg.id / 'resident-state.json')
-                print(budget.display(character=cfg.id))
-                print(budget.cache_display())
-                print(budget.model_display() or '今天按模型：还没有花费。')
-                return 0
-            client, model = make_model(ROOT, cfg)
-            background_client, background_model = make_model(ROOT, cfg, provider=cfg.background_provider,
-                                                             purpose='background')
-            voice = make_voice(ROOT, cfg, store, budget)
-            use_memory = memory_available(cfg)
-            if (cfg.memory and cfg.memory.get('enabled')) and not use_memory:
-                print('记忆后台需要先选择 API 模型；请打开设置选择后重启。')
-            with client, background_client:
-                from veil.tools.tools_agent import FilesystemTools
-                from veil.integrations.web_tools import WebTools
-                with FilesystemTools(ROOT, cfg, store, web_factory=lambda root, config: WebTools(
-                        root, config, budget=budget)) as tools:
-                    if use_memory:
-                        from veil.brain.memory_agent import Memory
-                        with Memory(cfg, store, budget, model) as memory:
-                            # Peter's background model judges which memories fit what she just said.
-                            memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
-                            from veil.brain.memory_native import NativeMemoryTools, ToolSet
-                            tools = ToolSet(tools, NativeMemoryTools(
-                                memory, cfg.tools['max_result_bytes'], model=model))
-                            run_chat(Chat(cfg, store, budget, model, memory, tools, voice=voice,
-                                          background_model=background_model))
-                            for notice in memory.notices():
-                                print(notice)
-                    else:
-                        run_chat(Chat(cfg, store, budget, model, tools=tools, voice=voice,
-                                      background_model=background_model))
-        return 0
-    except UserError as exc:
-        print(str(exc))
-    except ImportError:
-        print('缺少运行依赖，请先按 README 完成安装。')
-    except (OSError, UnicodeError):
-        print('本机文件无法读写，已停止；请检查磁盘空间和文件权限。')
-    except (KeyboardInterrupt, EOFError):
-        print('\n已退出。')
-        return 0
-    return 1
-
-
-if __name__ == '__main__':
-    sys.modules.setdefault('veil_agent', sys.modules[__name__])
-    raise SystemExit(main())

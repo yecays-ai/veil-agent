@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
+from veil.brain.storage.brain_read import RAW_MARKDOWN_SQL, connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.brain.health_checks import (
     _ScanTimeout, _check_distribution, _check_duplicates, _check_events,
     _check_integrity, _check_memory_links, _memory_vector_issues,
@@ -60,7 +60,6 @@ def runtime_identity():
 
 
 # Sanitized report sample limits; totals are always counted separately and never implied by a sample.
-PERIOD_EVIDENCE_LIMIT = 30
 # Ticket 456 review: the daily-night slot follows the same 01:00-06:00 window the repository
 # already uses for autonomy quiet hours, unless the role configures its own.
 DEFAULT_NIGHT_WINDOW = ((1, 0), (6, 0))
@@ -797,7 +796,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             mem_rows = conn.execute(
                 'SELECT id, title, name, created, bucket, type, importance, pinned, '
                 'vector_state, is_tombstone, is_deleted, body, body_sha256, '
-                'instr(raw_markdown, char(13) || char(10)) AS has_crlf, why_remembered '
+                f'instr(({RAW_MARKDOWN_SQL}), char(13) || char(10)) AS has_crlf, why_remembered '
                 'FROM memories'
             ).fetchall() if 'memories' in tables else []
 

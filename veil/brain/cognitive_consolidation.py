@@ -12,7 +12,6 @@ daily cost cap in the shared Budget ledger, crash recovery, idempotency, and red
 from __future__ import annotations
 
 import hashlib
-import logging
 import json
 
 from veil.brain.storage.brain_read import read_dream_memories
@@ -20,14 +19,15 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 from openai import APITimeoutError
 
 from veil import prompts
 from veil.brain.event_story import preview
-from veil.core.facts import autonomy_tool_refs
+from veil.core.facts import (autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
+                             native_token_limits, request_byte_size)
 from veil.brain.learned_evidence import (
     _EvidenceBudget,
     _norm_text,
@@ -36,8 +36,8 @@ from veil.brain import dream_profile
 from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
-    POLICY_VERSION,
-    _empty_state, _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
+    DEFAULTS, POLICY_VERSION, load_persisted, load_state, settings_from, settings_snapshot, update_settings,
+    _parse_dt, _redact_run_for_log, build_run_record, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
@@ -56,34 +56,6 @@ MAX_PROCESSED_BATCHES = 500
 DREAM_WINDOW = timedelta(hours=8)
 MAX_COMMIT_ATTEMPTS = 3
 
-DEFAULTS = {
-    # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
-    'enabled': False,
-    'interval_hours': 24,
-    'max_runs_per_day': 2,
-    'daily_budget_cny': 1.0,
-    'timeout_seconds': 25,
-    'max_new_memories': 10,
-    'max_anchor_memories': 6,
-    'max_autonomy_items': 6,
-    'min_new_items': 2,
-}
-
-_BOOL_KEYS = ('enabled',)
-_INT_RANGES = {
-    'interval_hours': (1, 168),
-    'max_runs_per_day': (1, 12),
-    'timeout_seconds': (5, 120),
-    'max_new_memories': (2, 24),
-    'max_anchor_memories': (0, 16),
-    'max_autonomy_items': (0, 16),
-    'min_new_items': (1, 10),
-}
-_FLOAT_RANGES = {
-    'daily_budget_cny': (0.0, 5.0),
-}
-
-
 def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
@@ -96,65 +68,6 @@ def _clip(text, limit=240):
 def _sha(payload):
     encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256(encoded.encode('ascii')).hexdigest()
-
-
-def _validate_value(key, value):
-    if key in _BOOL_KEYS:
-        return value if type(value) is bool else None
-    if key in _INT_RANGES:
-        if type(value) is bool or not isinstance(value, int):
-            return None
-        low, high = _INT_RANGES[key]
-        return value if low <= value <= high else None
-    if key in _FLOAT_RANGES:
-        if type(value) is bool:
-            return None
-        try:
-            dec = Decimal(str(value).strip())
-        except (InvalidOperation, ValueError, AttributeError):
-            return None
-        if not dec.is_finite():
-            return None
-        low, high = _FLOAT_RANGES[key]
-        if dec < Decimal(str(low)) or dec > Decimal(str(high)):
-            return None
-        return float(dec)
-    return None
-
-
-def settings_from(overrides):
-    values = dict(DEFAULTS)
-    for key, value in (overrides or {}).items():
-        if key in DEFAULTS:
-            validated = _validate_value(key, value)
-            if validated is not None:
-                values[key] = validated
-    return values
-
-
-def _load_json_dict(path):
-    try:
-        raw = json.loads(Path(path).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
-
-
-def load_persisted(store, role):
-    if store is None or not role:
-        return {}
-    root = getattr(store, 'root', None)
-    if not root:
-        return {}
-    data = _load_json_dict(Path(root) / role / 'cognitive-consolidation.json')
-    out = {}
-    for key in DEFAULTS:
-        if key not in data:
-            continue
-        validated = _validate_value(key, data[key])
-        if validated is not None:
-            out[key] = validated
-    return out
 
 
 class CognitiveConsolidator:
@@ -170,8 +83,6 @@ class CognitiveConsolidator:
         self._now = now_fn or _now
         self.mutex = threading.RLock()
         self._run_lock = threading.Lock()
-        self._settings = None
-        self._settings_sig = None
         self._scheduler = None
         self.recover_interrupted()
 
@@ -185,12 +96,6 @@ class CognitiveConsolidator:
     def runs_path(self):
         return f'{self.cfg.id}/cognitive-consolidation-runs.jsonl'
 
-    def _settings_file(self):
-        return Path(self.store.root) / self.settings_path()
-
-    def _state_file(self):
-        return Path(self.store.root) / self.state_path()
-
     def _db_path(self):
         auth = getattr(self.memory, 'brain_authority', None) if self.memory is not None else None
         path = getattr(auth, 'db_path', None) if auth is not None else None
@@ -199,101 +104,22 @@ class CognitiveConsolidator:
         root = getattr(self.store, 'root', None)
         return Path(root) / self.cfg.id / 'brain.db' if root else None
 
-    def _sig(self):
-        try:
-            st = self._settings_file().stat()
-        except OSError:
-            return None
-        return (st.st_mtime_ns, st.st_size)
-
     def settings(self):
-        sig = self._sig()
-        with self.mutex:
-            if self._settings is not None and sig == self._settings_sig:
-                return dict(self._settings)
-            values = settings_from(load_persisted(self.store, self.cfg.id))
-            self._settings, self._settings_sig = values, sig
-            return dict(values)
-
-    def settings_revision(self):
-        with self.mutex:
-            raw = _load_json_dict(self._settings_file())
-            rev = raw.get('_revision')
-            return rev if (type(rev) is int and rev >= 1) else 1
+        return settings_from(load_persisted(self.store, self.cfg.id))
 
     def update_settings(self, values, *, expected_revision=None):
-        updates = {}
-        rejected = {}
-        for key, value in (values or {}).items():
-            if key not in DEFAULTS:
-                rejected[key] = 'unknown'
-                continue
-            validated = _validate_value(key, value)
-            if validated is None:
-                rejected[key] = 'invalid'
-                continue
-            updates[key] = validated
-        with self.mutex:
-            raw = _load_json_dict(self._settings_file())
-            cur_rev = raw.get('_revision')
-            cur_rev = cur_rev if (type(cur_rev) is int and cur_rev >= 1) else 1
-            if expected_revision is not None and int(expected_revision) != cur_rev:
-                return {
-                    'ok': False,
-                    'error': '配置已在其他窗口被更新，请刷新后再保存。',
-                    'status_code': 409,
-                    'settings_revision': cur_rev,
-                    'settings': dict(self.settings()),
-                }
-            current = load_persisted(self.store, self.cfg.id)
-            next_rev = cur_rev + 1 if updates else cur_rev
-            merged = {**current, **updates, '_revision': next_rev}
-            with write_lock(self.store, self.cfg.id):
-                self.store.replace(self.settings_path(), merged)
-            self._settings = settings_from(merged)
-            self._settings_sig = self._sig()
-            if 'daily_budget_cny' in updates:
-                old_cap = Decimal(str(current.get('daily_budget_cny', DEFAULTS['daily_budget_cny'])))
-                new_cap = Decimal(str(self._settings['daily_budget_cny']))
-                if new_cap > old_cap:
-                    st = self._load_state()
-                    if st.get('last_status') == 'budget_exhausted' or st.get('budget_exhausted_snapshot'):
-                        st['cooldown_until'] = ''
-                        st['budget_backoff_streak'] = 0
-                        st['budget_exhausted_snapshot'] = None
-                        self._save_state(st)
-            return {
-                'ok': True,
-                'settings': dict(self._settings),
-                'settings_revision': next_rev,
-                'updated': updates,
-                'rejected': rejected,
-                'persistence_path': self.settings_path(),
-            }
+        with self.mutex, write_lock(self.store, self.cfg.id):
+            result, previous_cap = update_settings(self.store, self.cfg.id, values, expected_revision)
+            if result['ok'] and result['settings']['daily_budget_cny'] > previous_cap:
+                st = self._load_state()
+                if st.get('last_status') == 'budget_exhausted' or st.get('budget_exhausted_snapshot'):
+                    st.update(cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
+                    self._save_state(st, lock=False)
+            return result
 
     # ------------------------------------------------------------------ durable state
     def _load_state(self):
-        raw = _load_json_dict(self._state_file())
-        state = _empty_state()
-        for key in state:
-            if key not in raw:
-                continue
-            if key == 'totals' and isinstance(raw['totals'], dict):
-                merged = dict(state['totals'])
-                for tk in merged:
-                    val = raw['totals'].get(tk)
-                    if type(val) is int and val >= 0:
-                        merged[tk] = val
-                state['totals'] = merged
-            elif isinstance(state[key], dict) and isinstance(raw[key], dict):
-                state[key] = dict(raw[key])
-            elif isinstance(state[key], list) and isinstance(raw[key], list):
-                state[key] = list(raw[key])
-            elif state[key] is None and (raw[key] is None or isinstance(raw[key], dict)):
-                state[key] = dict(raw[key]) if isinstance(raw[key], dict) else None
-            elif type(raw[key]) is type(state[key]):
-                state[key] = raw[key]
-        return state
+        return load_state(Path(self.store.root) / self.state_path())
 
     def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None, lock=True):
         # Bound auxiliary maps without evicting live active memory/autonomy fingerprints.
@@ -503,7 +329,7 @@ class CognitiveConsolidator:
         """Read autonomy history, admitting valid runs while excluding withdrawn or explicitly rejected rows."""
         stats = {'audited_clean': 0, 'excluded_unclean': 0, 'excluded_unaudited': 0}
         try:
-            rows = self.store.read(f'{self.cfg.id}/autonomy.jsonl')
+            rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
         except Exception:
             return [], stats
         out = []
@@ -789,14 +615,13 @@ class CognitiveConsolidator:
             'trimmed_auto_count': len(batch['autonomy_items']) - len(sent_auto),
         }
 
-    def _fit_messages(self, system, batch, max_bytes):
-        """Adaptively bound payload size (UTF-8 bytes) and return the exact sent subset."""
-        from veil.core.facts import request_byte_size
+    def _fit_messages(self, system, batch, max_tokens, *, calibration):
+        """Fit the model window in tokens; keep UTF-8 bytes only as a usage measurement."""
 
         new_n = len(batch['new_memories'])
         anc_n = len(batch['anchor_memories'])
         auto_n = len(batch['autonomy_items'])
-        for excerpt_chars in (max_bytes, 800, 260, 180, 120):
+        for excerpt_chars in (float('inf'), 800, 260, 180, 120):
             cur_new, cur_anc, cur_auto = new_n, anc_n, auto_n
             for _ in range(16):
                 payload = self._build_payload(
@@ -804,20 +629,20 @@ class CognitiveConsolidator:
                     new_limit=cur_new, anchor_limit=cur_anc, auto_limit=cur_auto,
                 )
                 if _contains_secret(payload, system):
-                    return None, 0, 'sensitive_payload', None
+                    return None, 0, 0, 'sensitive_payload', None
                 body = json.dumps(payload, ensure_ascii=False, allow_nan=False)
                 messages = [
                     {'role': 'system', 'content': system},
                     {'role': 'user', 'content': body},
                 ]
-                size = request_byte_size(messages)
-                if size <= max_bytes:
+                input_tokens = estimate_request_tokens(messages, calibration=calibration)
+                if input_tokens <= max_tokens:
                     sent_batch = batch
                     if 'mem_by_id' not in batch or (cur_new, cur_anc, cur_auto) != (new_n, anc_n, auto_n):
                         sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
                     for mem in sent_batch['mem_by_id'].values():
                         mem['whole'] = len(mem['event_story'] or mem['body']) <= excerpt_chars
-                    return messages, size, '', sent_batch
+                    return messages, input_tokens, request_byte_size(messages), '', sent_batch
                 if excerpt_chars > 260:
                     break
                 if cur_anc > 2:
@@ -834,7 +659,7 @@ class CognitiveConsolidator:
                     cur_auto = 0
                 else:
                     break
-        return None, 0, 'payload_too_large', None
+        return None, 0, 0, 'payload_too_large', None
 
     @staticmethod
     def _normalize_cache_usage(cached_tok):
@@ -850,6 +675,7 @@ class CognitiveConsolidator:
 
     def _call_model(self, batch, cap, timeout, stopped):
         from veil.core.agent_types import RequestNotSent
+        from veil.core.budget import UsageUnavailable
 
         if self.model is None:
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
@@ -861,25 +687,28 @@ class CognitiveConsolidator:
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
         provider = request_cfg.provider
         out_tokens = request_cfg.max_output_tokens
-        max_bytes = provider['max_input_tokens']
+        max_input = provider['max_input_tokens']
+        _, context_window = native_token_limits(provider)
+        if context_window:
+            max_input = min(max_input, context_window - 1)
         in_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0))
         out_rate = Decimal(str(provider.get('output_cny_per_million', 0) or 0))
         if cap > 0 and in_rate > 0:
             out_reserve = Decimal(out_tokens) * out_rate / Decimal(1_000_000)
             avail_in = cap - out_reserve
             if avail_in > 0:
-                affordable_bytes = int((avail_in * Decimal(1_000_000)) / in_rate)
-                if affordable_bytes >= 4_000:
-                    max_bytes = min(max_bytes, affordable_bytes)
-        messages, input_bytes, fit_err, sent_batch = self._fit_messages(system, batch, max_bytes)
+                max_input = min(max_input, int(avail_in * Decimal(1_000_000) / in_rate))
+        messages, input_tokens, input_bytes, fit_err, sent_batch = self._fit_messages(
+            system, batch, max_input, calibration=conservative_token_ratio(self.budget.input_token_ratio(request_cfg)))
         if fit_err or sent_batch is None:
             return {'ok': False, 'status': 'failed', 'reason': fit_err or 'payload_too_large', 'dispatched': False, 'sent_batch': batch}
         if stopped():
             return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
         try:
-            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap)
+            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap,
+                                                     input_tokens=input_tokens)
             reservation = self.budget.reserve(
-                request_cfg, messages=messages, category=COST_CATEGORY,
+                request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
                 accounting=COST_ACCOUNTING, category_daily=cap,
             )
         except BudgetExceeded:
@@ -888,7 +717,7 @@ class CognitiveConsolidator:
             return {'ok': False, 'status': 'failed', 'reason': 'ledger_unavailable', 'dispatched': False, 'sent_batch': sent_batch}
 
         request_id, reserved_amount = reservation
-        marked = False
+        prepared = False
         try:
             if stopped():
                 return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
@@ -904,17 +733,12 @@ class CognitiveConsolidator:
                         'autonomy_ids': [a['id'] for a in sent_batch['autonomy_items']],
                     }
                     self._save_state(fresh)
-            self.budget.mark_dispatched(request_id)
-            marked = True
+            prepared = True
         finally:
-            if not marked:
+            if not prepared:
                 self.budget.release_not_sent(request_id)
 
         def retain_upper(reason):
-            try:
-                self.budget.settle_estimate(reservation, accounting=COST_ACCOUNTING + '-unknown-usage')
-            except Exception as exc:
-                logging.getLogger(__name__).warning('consolidation cost settlement failed (%s)', type(exc).__name__)
             return {
                 'ok': False, 'status': 'failed', 'reason': reason,
                 'dispatched': True, 'sent_batch': sent_batch,
@@ -934,17 +758,20 @@ class CognitiveConsolidator:
 
         start = time.monotonic()
         try:
-            call = getattr(self.model, '__dict__', {}).get('raw') or self.model
-            snapshot = {'_provider': provider, '_purpose': 'background'} if call is not self.model else {}
-            output, prompt_tok, completion_tok, cached_tok, stop_reason = call(
-                messages, json_output=True, max_tokens=request_cfg.max_output_tokens,
-                thinking='disabled', detail=True, request_timeout=timeout, **snapshot)
+            response, settled_ok = self.budget.dispatch_reserved_model(
+                request_id, request_cfg, self.model, messages, role='background',
+                accounting=COST_ACCOUNTING, category=COST_CATEGORY, input_bytes=input_bytes,
+                accept_unknown_usage=False, json_output=True, thinking='disabled', detail=True,
+                request_timeout=timeout,
+            )
+            output, prompt_tok, completion_tok, cached_tok, stop_reason = response
         except RequestNotSent:
-            self.budget.release_not_sent(request_id)
             return {
                 'ok': False, 'status': 'failed', 'reason': 'request_not_sent',
                 'dispatched': False, 'sent_batch': sent_batch, 'cost_cny': 0.0,
             }
+        except UsageUnavailable:
+            return retain_upper('invalid_usage')
         except (TimeoutError, APITimeoutError) as exc:
             return retain_upper(format_upstream_error('timeout', exc))
         except Exception as exc:
@@ -952,61 +779,22 @@ class CognitiveConsolidator:
 
         late = time.monotonic() - start > timeout
         cached_val, cache_status = self._normalize_cache_usage(cached_tok)
-        try:
-            settled_ok = self.budget.settle(
-                request_id, request_cfg, prompt_tok, completion_tok, cached_tok,
-                input_bytes=input_bytes, category=COST_CATEGORY, accounting=COST_ACCOUNTING, tolerate_over_bound=True,
-            )
-            if settled_ok is False:
-                return {
-                    'ok': False, 'status': 'failed', 'reason': 'settlement_conflict',
-                    'dispatched': True, 'sent_batch': sent_batch,
-                    'cost_cny': float(reserved_amount),
-                    'prompt_tokens': prompt_tok, 'completion_tokens': completion_tok,
-                    'cached_tokens': cached_val, 'cache_status': cache_status,
-                }
-            cost_val = float(self.budget.usage_amount(request_cfg.provider, prompt_tok, completion_tok,
-                                                      cached_val or 0))
-        except UserError:
-            return retain_upper('invalid_usage')
+        receipt = {'dispatched': True, 'sent_batch': sent_batch, 'prompt_tokens': prompt_tok,
+                   'completion_tokens': completion_tok, 'cached_tokens': cached_val, 'cache_status': cache_status}
+        failure = {'ok': False, 'status': 'failed'}
+        if settled_ok is False:
+            return {**receipt, **failure, 'reason': 'settlement_conflict', 'cost_cny': float(reserved_amount)}
+        receipt['cost_cny'] = float(self.budget.usage_amount(
+            request_cfg.provider, prompt_tok, completion_tok, cached_val or 0))
         if late or stopped():
-            return {
-                'ok': False, 'status': 'failed',
-                'reason': 'timeout' if late else 'stopped',
-                'dispatched': True, 'sent_batch': sent_batch,
-                'cost_cny': cost_val,
-                'prompt_tokens': prompt_tok, 'completion_tokens': completion_tok,
-                'cached_tokens': cached_val, 'cache_status': cache_status,
-            }
+            return {**receipt, **failure, 'reason': 'timeout' if late else 'stopped'}
         if stop_reason != 'stop':
-            return {
-                'ok': False, 'status': 'failed', 'reason': 'invalid_response',
-                'stop_reason': str(stop_reason), 'dispatched': True, 'sent_batch': sent_batch,
-                'cost_cny': cost_val,
-                'prompt_tokens': prompt_tok, 'completion_tokens': completion_tok,
-                'cached_tokens': cached_val, 'cache_status': cache_status,
-            }
+            return {**receipt, **failure, 'reason': 'invalid_response', 'stop_reason': str(stop_reason)}
         try:
             parsed = parse_consolidation_output(output)
         except (ValueError, RecursionError):
-            return {
-                'ok': False, 'status': 'failed', 'reason': 'invalid_response',
-                'dispatched': True, 'sent_batch': sent_batch,
-                'cost_cny': cost_val,
-                'prompt_tokens': prompt_tok, 'completion_tokens': completion_tok,
-                'cached_tokens': cached_val, 'cache_status': cache_status,
-            }
-        return {
-            'ok': True,
-            'parsed': parsed,
-            'dispatched': True,
-            'sent_batch': sent_batch,
-            'cost_cny': cost_val,
-            'prompt_tokens': prompt_tok,
-            'completion_tokens': completion_tok,
-            'cached_tokens': cached_val,
-            'cache_status': cache_status,
-        }
+            return {**receipt, **failure, 'reason': 'invalid_response'}
+        return {**receipt, 'ok': True, 'parsed': parsed}
 
     # ------------------------------------------------------------------ step 3: governance & collaboration
     # ------------------------------------------------------------------ P7-S3 L1-L4 evidence & promotion
@@ -1117,7 +905,7 @@ class CognitiveConsolidator:
                 if section == 'relationship':
                     rel_state = detail.get('item') or {}
                     entry['item_id'] = rel_state.get('id', '')
-                    eff = rel_state.get('effective_status', rel_state.get('status', 'uncertain'))
+                    eff = rel_state.get('status', 'uncertain')
                     if eff == 'confirmed' and not rel_state.get('prompt_vetoed'):
                         entry['effective_status'] = 'effective_confirmed'
                     else:
@@ -1149,27 +937,6 @@ class CognitiveConsolidator:
     def _dream_events(self):
         return self.memory.event_memory() if self.memory is not None else None
 
-    @staticmethod
-    def _revise_event(events, mem, op):
-        if events is None:
-            return 'events_unavailable'
-        story = ' '.join(op.get('story', '').split())
-        if not mem.get('whole') or not story or _contains_secret(story):
-            return 'needs_full_revision'
-        event = events._event(mem['event_id']) or {}
-        if (event.get('memory_id') != mem['id'] or event.get('story_pending')
-                or event.get('status') not in ('open', 'uncertain')
-                or len(events.stages(mem['event_id'])) != mem['stage_count']):
-            return 'conflict'
-        if story == ' '.join(mem['event_story'].split()):
-            return 'unchanged'
-        if events.revise(mem['event_id'], story, why=op['reason'], seen=mem['body'],
-                         seen_story=mem['event_story']):
-            return 'revised'
-        if events.last_revise_status == 'write_failed':
-            raise RuntimeError('event_revision_write_failed')
-        return events.last_revise_status
-
     def _apply_event_ops(self, parsed, batch, summary):
         moves, closures = parsed.get('event_moves') or [], parsed.get('event_closures') or []
         revisions = parsed.get('event_revisions') or []
@@ -1185,7 +952,7 @@ class CognitiveConsolidator:
             if not mem or ref not in batch_refs or not mem.get('event_id'):
                 summary['rejected_ungrounded'] += 1
                 continue
-            outcome = self._revise_event(events, mem, op)
+            outcome = 'events_unavailable' if events is None else events.apply_dream_revision(mem, op)
             summary['event_revisions'].append({'memory_ref': ref, 'outcome': outcome})
         for op in moves:
             entry = {'memory_ref': op['memory_ref'], 'to_event_ref': op['to_event_ref']}
@@ -1628,8 +1395,9 @@ class CognitiveConsolidator:
 
     # ------------------------------------------------------------------ legacy read-only history
     def status(self, *, runs_limit=12, experience_page=1, experience_limit=100):
-        values = self.settings()
         with self.mutex:
+            persisted, revision = settings_snapshot(self.store, self.cfg.id)
+            values = settings_from(persisted)
             state = self._load_state()
         budget_info = self._budget_snapshot(values)
         cap = Decimal(budget_info['daily_cap_cny'])
@@ -1668,7 +1436,7 @@ class CognitiveConsolidator:
             'policy_version': POLICY_VERSION,
             'persistence_path': self.settings_path(),
             'settings': values,
-            'settings_revision': self.settings_revision(),
+            'settings_revision': revision,
             'defaults': dict(DEFAULTS),
             'effective': {
                 'code': eff_code,

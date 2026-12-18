@@ -9,7 +9,8 @@ from unittest.mock import Mock
 
 from veil.brain.learned_context import LearnedContext
 from veil.brain.learned_evidence import SOURCE_RANK
-from veil.core.character_config import identity_text, load_character, semantic_role
+from veil.core.agent_types import identity_text
+from veil.core.character_config import load_character, semantic_role
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store
 from veil.life.life_records import LifeRecords
 from veil.life.virtual_cards import can_apply

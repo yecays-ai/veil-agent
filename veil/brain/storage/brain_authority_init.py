@@ -67,6 +67,7 @@ def initialize(path):
         connection.executescript(veil_brain.SCHEMA)
         brain_writer.ensure_schema(connection)
         brain_events.ensure_schema(connection)
+        connection.execute("INSERT INTO meta(key,value) VALUES('raw_card_prefix_v1','1')")
         check = connection.execute('PRAGMA quick_check').fetchone()
         if not check or check[0] != 'ok':
             raise BrainDatabaseProblem('新建 brain.db 后完整性检查失败；请从备份恢复。')

@@ -26,7 +26,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
         saved = checkpoint.read()
         self.assertEqual(saved['status'], 'interrupted')
-        self.assertEqual([item['state'] for item in saved['evidence']], ['成功', '被拒绝', '结果未知'])
+        self.assertEqual([item['state'] for item in saved['evidence']], ['成功', '被拒绝', '结果未确认'])
         self.assertEqual([item['read_only'] for item in saved['evidence']], [True, False, False])
 
         reopened = InvestigationCheckpoint(self.store, 'test')
@@ -60,7 +60,7 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
         saved = checkpoint.read()
         self.assertEqual(saved['reason'], 'user_stop')
-        self.assertEqual(saved['evidence'][-1]['state'], '结果未知')
+        self.assertEqual(saved['evidence'][-1]['state'], '结果未确认')
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
 
     def test_rejected_stopped_and_unknown_side_effects_are_blocked(self):

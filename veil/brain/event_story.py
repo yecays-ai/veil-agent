@@ -1,5 +1,4 @@
 """Compose the story of an event from its committed stages."""
-from datetime import datetime
 import json
 import re
 
@@ -9,6 +8,7 @@ from veil.brain.json_response import parse_json_object
 from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.core.facts import estimate_request_tokens
 from veil.brain.storage import brain_events
+from veil.brain.storage.brain_read import record_time
 
 
 def _tokens_for_chars(chars):
@@ -18,16 +18,6 @@ def _tokens_for_chars(chars):
 _NUMBER = re.compile(r'(?<![\w.])\d+(?:\.\d+)?(?![\w])(?!\.\d)')
 
 _FILE = re.compile(r'[\w\-. \u4e00-\u9fff]{1,80}\.(?:txt|md|html|svg|png|jpg|json|csv|pdf|py|js|css|docx|xlsx)')
-
-def _when(value):
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str) and value.strip():
-        try:
-            return datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    return None
 
 def _extract_date_parts(text):
     """(month, day, year_or_None, span) for every date expression in text.
@@ -89,11 +79,24 @@ def format_timeline_evidence(proof):
     return f"  evidence ({kind}):{ref} {text[:300]}"
 
 
+CLOSED_FINISHED = 'finished'
+
+
+def is_finished(event):
+    return bool(event) and event.get('status') == 'closed' and event.get('closed_reason') == CLOSED_FINISHED
+
+
+def is_retired(event):
+    """merged away, or closed because its stages moved elsewhere: no longer a place to write or read."""
+    return bool(event) and (event.get('status') == 'merged'
+                            or (event.get('status') == 'closed' and not is_finished(event)))
+
+
 class EventStory:
     def _story(self, event_id, extra=None, *, rows=None):
         lines = []
         for stage in (self.stages(event_id) if rows is None else rows) + ([extra] if extra else []):
-            when = _when(stage.get('at'))
+            when = record_time(stage.get('at'))
             if stage.get('at_known') is False:
                 stamp = '（日期未知）'
             else:
@@ -103,6 +106,96 @@ class EventStory:
                 line += f'（他当时理解：{stage["interpretation"]}）'
             lines.append(line)
         return '\n\n'.join(lines)
+
+    def _grouped_stage_evidence(self, stages):
+        grouped = {row['stage_id']: [] for row in stages if row.get('stage_id')}
+        if grouped:
+            for row in self._read_ledger('stage-evidence', stage_ids=list(grouped)):
+                grouped[row['stage_id']].append(row)
+        return grouped
+
+    def _evidence_by_stage(self, stages):
+        return {key: [
+            {**{name: row.get(name) for name in ('kind', 'at', 'saved_at', 'message_id', 'text')},
+             **({'outer_sender': row['role']} if row.get('kind') == 'chat'
+                and row.get('role') in ('user', 'assistant') else {})}
+            for row in rows] for key, rows in self._grouped_stage_evidence(stages).items()}
+
+    def detail(self, event_id):
+        event = self._event(event_id)
+        if event is None or not self._visible(event):
+            return None
+        stage_rows = self._stage_rows(event_id).values()
+        committed = self._committed_stages(stage_rows)
+        evidence = self._evidence_by_stage(committed)
+        stages = [{**stage, 'evidence': evidence.get(stage.get('stage_id'), [])} for stage in committed]
+        versions = self._read_ledger('event-version', event_id=event_id)
+        related = [self._event(key) for key in event.get('related_to') or []]
+        return {'event_id': event_id, 'title': event.get('title'), 'status': event.get('status'),
+                'first_at': event.get('first_at'), 'last_at': event.get('last_at'),
+                'story': event.get('story') or self._story(event_id, rows=committed), 'confidence': event.get('confidence'),
+                'story_source': event.get('story_source'),
+                'story_through': event.get('story_through'),
+                'story_coverage': event.get('story_coverage') or [],
+                'story_pending': bool(event.get('story_pending')),
+                'dirty': bool(event.get('dirty')),
+                'first_at_known': event.get('first_at_known', True),
+                'last_at_known': event.get('last_at_known', True),
+                'pending_review': bool(event.get('pending_review')),
+                'pending_stages': sum(row.get('state') not in ('committed', 'superseded')
+                                      for row in stage_rows),
+                'belief_history': event.get('belief_history') or brain_events.belief_history(committed),
+                'related': [{'event_id': row['event_id'], 'title': row.get('title'), 'last_at': row.get('last_at')}
+                            for row in related if row and self._visible(row)],
+                'stages': stages,
+                'versions': [{'at': row.get('at'), 'old_story': row.get('old_story'),
+                              'old_content': row.get('old_content')} for row in versions]}
+
+    def timeline(self, event_id, offset=0, limit=None):
+        """The whole story plus one page of stages. offset is a stage index; next_offset is a cursor."""
+        event = self._event(event_id)
+        if event is None or is_retired(event) or not self._visible(event):
+            return None
+        stages = self.stages(event_id)
+        try:
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            offset = 0
+        page = max(1, int(limit or self.settings['timeline_page']))
+        chunk = stages[offset:offset + page]
+        story = event.get('story') or self._story(event_id, rows=stages)
+        evidence = self._evidence_by_stage(chunk)
+        lines = [f"{event.get('title') or event_id}",
+                 f"{event.get('status')} · {str(event.get('first_at') or '')[:16]} → {str(event.get('last_at') or '')[:16]}"
+                 + ('' if event.get('first_at_known', True) and event.get('last_at_known', True)
+                    else '（有日期未知的段）'),
+                 f"stages {offset + 1}-{offset + len(chunk)} of {len(stages)}", '']
+        if event.get('story_pending'):
+            lines += ['（故事还在整理；阶段已经完整保存，稍后会重试。）', '']
+        if offset == 0:
+            lines += [story, '', '— stages —']
+        else:
+            lines += ['— stages —']
+        for stage in chunk:
+            when = stage.get('at')
+            stamp = (str(when)[:16] if stage.get('at_known', True)
+                     else f"日期未知（记于 {str(stage.get('saved_at') or '')[:16]}）")
+            lines.append(f"- [{stage.get('stage_id')}] {stamp} {stage.get('text')}")
+            source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
+            if source:
+                span = ' → '.join(str(source[key])[:16] for key in ('from', 'to') if source.get(key))
+                lines.append(f"  source: {source.get('kind') or 'unknown'}"
+                             + (f" {span}" if span else '')
+                             + (f" ({source['count']} 条)" if source.get('count') else ''))
+            if stage.get('interpretation'):
+                lines.append(f"  his reading: {stage['interpretation']}")
+            extra = stage.get('facts') if isinstance(stage.get('facts'), dict) else {}
+            if extra.get('files') or extra.get('numbers'):
+                lines.append(f"  facts: {', '.join((extra.get('files') or []) + (extra.get('numbers') or []))[:300]}")
+            lines.extend(format_timeline_evidence(proof) for proof in evidence.get(stage.get('stage_id'), []))
+        next_offset = offset + len(chunk) if offset + len(chunk) < len(stages) else None
+        lines.append('' if next_offset is None else f"… 下一段从 offset={next_offset} 继续")
+        return '\n'.join(lines), next_offset, len(stages)
 
     def _write_story(self, stages, fallback, event=None):
         """Keep the current revision as input even when reviewing all stages."""
@@ -116,11 +209,7 @@ class EventStory:
         covered = set(event.get('story_coverage') or ())
         fresh = stages if review else [row for row in stages if row.get('stage_id') not in covered]
         rows = [{**row, '_story_topic': event.get('title')} for row in (fresh or stages)]
-        historical = {row['stage_id']: [] for row in rows if '_evidence' not in row and row.get('stage_id')}
-        if historical:
-            for item in self._read_ledger('stage-evidence', stage_ids=list(historical)):
-                if item.get('stage_id') in historical:
-                    historical[item['stage_id']].append(item)
+        historical = self._grouped_stage_evidence(row for row in rows if '_evidence' not in row)
         for row in rows:
             items = row.pop('_evidence', historical.get(row.get('stage_id'), []))
             row['nearby_records'] = self._story_records(items)

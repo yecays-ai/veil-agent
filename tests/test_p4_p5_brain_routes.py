@@ -100,6 +100,25 @@ class P4P5BrainRoutesTest(TestCase):
         self.req.headers = {'Host': '127.0.0.1:65100', 'X-Token': 'tok-test'}
         self.req._send = Mock()
 
+    def test_overview_uses_previous_version_when_latest_matches_current_text(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            current = conn.execute("SELECT body FROM memories WHERE id = 'm1'").fetchone()[0]
+            conn.execute(
+                "INSERT INTO versions(memory_id, time, operation_reason, old_content, old_sha256)"
+                " VALUES ('m1', '2026-11-25T16:00:00+08:00', 'current snapshot', ?, 'fixture')",
+                (current,),
+            )
+            conn.commit()
+        before = self.db_path.read_bytes()
+        self.req.path = '/api/brain/overview'
+        self.req.do_GET()
+        status, overview = self.req._send.call_args.args
+        self.assertEqual(200, status)
+        activity = next(row for row in overview['activities'] if row['memory_id'] == 'm1')
+        self.assertEqual(activity['content'], current)
+        self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
+        self.assertEqual(self.db_path.read_bytes(), before)
+
     def test_brain_overview_and_library_serve_real_db_without_mutation(self):
         self.req.path = '/api/brain/overview'
         self.req.do_GET()
@@ -162,6 +181,19 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual('m1', exact['items'][0]['memory_id'])
         self.assertTrue(exact['items'][0]['archived'])
         self.assertEqual('experience', exact['items'][0]['source_channel'])
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE memories SET type='note' WHERE id='decoy-0'")
+        queries.clear()
+        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
+            status, ordinary = request('status=all&kind=all&limit=1')
+        self.assertEqual(200, status)
+        selected = ordinary['items'][0]
+        relevant = [sql for sql in queries if 'SELECT id, body, body_sha256 FROM memories' in sql]
+        self.assertEqual(1, len(relevant))
+        self.assertIn("IN ('" + selected['memory_id'] + "')", relevant[0])
+        self.assertFalse(any('m.body,' in sql for sql in queries))
+        self.assertEqual('note', request('id=decoy-0')[1]['items'][0]['kind'])
+        self.assertEqual('原文来源', request('id=decoy-0')[1]['items'][0]['title'])
         self.assertEqual(1, request('status=all&source=experience')[1]['filtered'])
         self.assertEqual(404, request('id=missing')[0])
 
@@ -382,9 +414,28 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('m_bulk_24', rep_no_content['markdown'])
         self.assertNotIn(long_body, rep_no_content['markdown'])
 
+    def test_full_growth_report_uses_one_snapshot_and_reads_bodies_only_for_in_range_changes(self):
+        from veil.brain import brain_growth, brain_p4_api
+
+        query_log = []
+        open_db = brain_growth._ro_connect
+
+        def traced(path):
+            db = open_db(path)
+            db.set_trace_callback(query_log.append)
+            return db
+
+        with patch.object(brain_growth, '_ro_connect', side_effect=traced) as connect:
+            data = brain_p4_api.generate_growth_report(
+                self.hub, from_date='2026-11-25', to_date='2026-11-25', fmt='full')
+        self.assertEqual(connect.call_count, 1)
+        self.assertIn('2026-11-25', data['markdown'])
+        self.assertTrue(any('body AS content FROM memories WHERE' in query for query in query_log))
+        self.assertFalse(any(query.strip().endswith('body AS content FROM memories') for query in query_log))
+
     def test_recall_turns_over_100_direct_report_and_missing_evidence_and_costs_amount(self):
         from veil.brain import brain_p4_api
-        snap_path = diagnostics.snapshot_path(self.data_root, 'peter')
+        snap_path = (Path(self.data_root) / 'peter' / diagnostics.SNAPSHOT_NAME)
         snap_path.write_text(json.dumps({'health': {'status': 'ok'}}, indent=2), encoding='utf-8')
         requests = snap_path.parent / 'request-snapshots'
         requests.mkdir()
@@ -483,7 +534,8 @@ class P4P5BrainRoutesTest(TestCase):
             ]},
             'relationship': {'items': [{'text': '关系1', 'status': 'confirmed'}, {'text': '旧关系', 'status': 'outdated'}]},
         }
-        b = brain_p4_api._compute_cognition_budget(learned)
+        from veil.brain.profile_maintenance import cognition_budget_for
+        b = cognition_budget_for(learned)
         expected = sum(len(s.encode('utf-8')) for s in ('事实A', '成长B', '进行中', '关系1'))
         self.assertEqual(expected, b['used_bytes'])
         # Strictly read-only DB invariant still holds

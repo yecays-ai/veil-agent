@@ -1,6 +1,6 @@
 # HANDOFF
 
-P7-05 隔离收尾：Hub 媒体归 attachment_utils，人设归 persona_versions，聊天投递与后台暂停归各自模块。变更后的三端轨迹、十五个原巨文件与接收方、仍在的依赖回环、前四单及未签的真机/付费项目见 [验收记录](docs/ACCEPTANCE.md)。无需对正式 Peter 写数据来复跑自动测试。
+P7 审计收尾仍在 #648。最新生产代码 e7b6ce9e 已过 Ubuntu/Windows 全量、Electron 和安全检查；正式源码仍是 #647，本 PR 未部署。原桌面对账的逐项状态和条件边界只看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 顶部；桌面 P7 的 02 原 JSON 含四组完整前后首轮 schema 和展开后的实际模型请求。不要为重复留档再开 PR。
 
 P7-03：实际存储入口看 BrainRead、brain_writer 和 brain_events；页面区间查询由 brain_growth 负责，Dream 通过 dream_profile 返回明确的写入结果。复验使用一份合成的旧库和冷备，核对原文换行、锁、版本、历史证据及删除恢复；保留历史反馈读取只供冷恢复，真实冷恢复不依赖已退役热备。正式库不直接试跑迁移，付费和 P6 F 另验。
 

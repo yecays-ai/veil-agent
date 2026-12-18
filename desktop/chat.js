@@ -260,10 +260,15 @@ function showEvent(e,motion=false){
   }else{
     renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
   }
-  if(e.kind==='approval'&&e.id!==pendingApproval){
-    const card=col.querySelector('.approval[data-id="'+e.id+'"]');
-    card.classList.add('done');card.querySelector('.status').textContent='审批已结束';
-  }else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
+  if(e.kind==='approval'&&e.id!==pendingApproval)finishApproval(e.id);
+  else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
+}
+function pendingCard(id=pendingApproval){
+  return id==null?null:col.querySelector(`.approval:not(.done)[data-id="${id}"]`);
+}
+function finishApproval(id){
+  const card=pendingCard(id);
+  if(card){card.classList.add('done');card.querySelector('.status').textContent='审批已结束'}
 }
 function applyRevealedEvent(e){
   if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
@@ -291,161 +296,6 @@ function receiveEvent(e,initial){
     showEvent(e,true);
     setBusy(busy);
   }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
-}
-function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
-function render(text){
-  const match=text.match(/^> ([^\n]{1,100})：\n((?:>[^\n]*(?:\n|$))+)(?:\n)?([\s\S]*)$/);
-  if(match){const preview=match[2].split('\n').filter(line=>line.startsWith('>')).map(line=>line.slice(1).replace(/^ /,'')).join('\n');
-    return '<span class="chat-quote-preview"><strong>'+esc(match[1])+'</strong><span>'+esc(preview)+'</span></span>'+render(match[3]);}
-  // Escape first, then allow only code blocks, inline code and bold.
-  const parts=esc(text).split(/```/);
-  return parts.map((p,i)=>i%2?'<pre><code>'+p.replace(/^[^\n]*\n/,'').replace(/\n$/,'')+'</code></pre>'
-    :p.replace(i>0?/^\n/:/^$/,'').replace(i<parts.length-1?/\n$/:/^$/,'').replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>')).join('');
-}
-function formatAttachmentSize(size){
-  if(!Number.isFinite(size)||size<0)return '';
-  if(size<1024)return `${size} B`;
-  if(size<1024*1024)return `${(size/1024).toFixed(1)} KB`;
-  return `${(size/(1024*1024)).toFixed(1)} MB`;
-}
-function createAttachmentCard(attachment){
-  if(!attachment||typeof attachment.id!=='string'||!/^[0-9a-f]{32}$/.test(attachment.id))return null;
-  if(attachment.view==='image'&&['image/png','image/jpeg','image/gif','image/webp'].includes(attachment.mime)){
-    const wrap=document.createElement('div');wrap.className='msg-file-image-wrap';
-    const button=document.createElement('button');button.type='button';button.className='msg-image-button';
-    const image=document.createElement('img');image.className='msg-file-image';image.alt=attachment.name||'图片';button.title='点击查看大图';button.setAttribute('aria-label',`查看大图：${image.alt}`);image.loading='lazy';
-    button.onclick=()=>{if(!multiSelect&&image.src)openImageLightbox(image.src,image.alt)};
-    if(canLoadChatMedia)window.veilDesktop.mediaUrl(attachment.filename).then(url=>{image.src=url}).catch(()=>{image.alt='图片附件读不了'});
-    button.appendChild(image);wrap.appendChild(button);
-    return wrap;
-  }
-  const card=document.createElement('section');card.className='msg-file-card';
-  const heading=document.createElement('div');heading.className='msg-file-heading';
-  const name=document.createElement('span');name.className='msg-file-name';name.textContent=attachment.name||'附件';
-  const size=document.createElement('span');size.className='msg-file-size';size.textContent=formatAttachmentSize(attachment.size);
-  heading.append(name,size);card.appendChild(heading);
-  if(attachment.view==='html'&&attachment.mime==='text/html'){
-    const open=document.createElement('button');open.type='button';open.className='msg-file-open';open.textContent='在浏览器中打开';
-    open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id, attachment.filename)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
-    card.appendChild(open);
-  }else if(attachment.view==='text'&&attachment.mime==='text/plain'){
-    const details=document.createElement('details');details.className='msg-file-text';
-    const summary=document.createElement('summary');summary.textContent='在聊天里查看';
-    const content=document.createElement('pre');details.append(summary,content);
-    let loaded=false,loading=false;
-    details.addEventListener('toggle',async()=>{
-      if(!details.open||loaded||loading)return;
-      loading=true;content.textContent='正在读取…';
-      try{content.textContent=await window.veilDesktop.attachmentText(attachment.id);loaded=true}
-      catch(error){content.textContent=error.message||'读不了这个文本附件'}
-      finally{loading=false}
-    });
-    card.appendChild(details);
-  }else{
-    const unsupported=document.createElement('span');unsupported.className='msg-file-note';unsupported.textContent='这个文件不能预览';card.appendChild(unsupported);
-  }
-  return card;
-}
-function updateFavoriteBadge(node,favorite){
-  node.dataset.favorite=String(favorite);
-  node.classList.toggle('is-favorite',favorite);
-  let badge=node.querySelector('.msg-favorite');
-  if(favorite&&!badge){badge=document.createElement('span');badge.className='msg-favorite';badge.innerHTML=window.veilIcon('star',13);badge.title='已收藏';badge.setAttribute('aria-label','已收藏');node.appendChild(badge)}
-  else if(!favorite&&badge)badge.remove();
-}
-function cardRelation(card){
-  const name=characterName();
-  if(card.type==='transfer')return semanticRole(card.sender)==='user'?`转给 ${name}`:`${name} 转来`;
-  return semanticRole(card.sender)==='user'?`送给 ${name}`:`${name} 送来`;
-}
-function cardStatusText(card){
-  const transfer={pending:'待接收',received:'已接收',declined:'已拒绝',returned:'已退回'};
-  const gift={pending:'待收下',accepted:'已收下',declined:'已退回'};
-  return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
-}
-function virtualCardActions(card){
-  if(semanticRole(card.recipient)!=='user')return [];
-  if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['拒绝','card_decline']];
-  if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['婉拒','card_decline']];
-  return [];
-}
-async function submitVirtualCardAction(button,action,messageId){
-  const buttons=[...button.parentElement.querySelectorAll('button')];
-  buttons.forEach(item=>item.disabled=true);
-  try{
-    const r=await api('/api/message/action',{action,message_id:messageId});
-    const data=await r.json();
-    if(!r.ok||!data||data.ok===false){
-      buttons.forEach(item=>item.disabled=false);
-      add('error',(data&&data.message)||'虚拟卡片操作失败，请重试。');
-    }
-  }catch(error){
-    buttons.forEach(item=>item.disabled=false);
-    add('error',error.message||'虚拟卡片操作失败，请重试。');
-  }
-}
-function virtualCardHeading(label,detail,giftIcon){
-  const head=document.createElement('header');head.className='virtual-card-head';
-  const icon=document.createElement('span');icon.className='virtual-card-icon';icon.setAttribute('aria-hidden','true');
-  if(giftIcon)icon.textContent=giftIcon;
-  else{icon.dataset.lucide='wallet';icon.dataset.size='20'}
-  const copy=document.createElement('span');copy.className='virtual-card-heading';
-  const caption=document.createElement('small');caption.textContent=detail;
-  const title=document.createElement('strong');title.textContent=label;
-  copy.append(caption,title);head.append(icon,copy);window.veilIconify(head);return head;
-}
-function renderVirtualCard(node,card){
-  if(!card||!['transfer','gift'].includes(card.type))return;
-  node.classList.add('virtual-card-message');
-  const cardNode=document.createElement('section');cardNode.className='virtual-card';
-  const gift=card.type==='gift';
-  cardNode.append(virtualCardHeading(gift?'虚拟礼物':'虚拟转账',cardRelation(card),gift?(card.icon||'🎁'):null));
-  const value=document.createElement('strong');value.className='virtual-card-value';
-  value.textContent=gift?'':'¥'+(card.amount||'0');
-  if(!gift)cardNode.append(value);
-  const note=document.createElement('p');note.className='virtual-card-note';
-  note.textContent=gift?(card.content||''):(card.note||'仅聊天虚拟互动');
-  if(note.textContent){note.tabIndex=0;cardNode.append(note)}
-  const state=document.createElement('div');state.className='virtual-card-state';state.textContent=cardStatusText(card);
-  cardNode.append(state);
-  const choices=virtualCardActions(card);
-  if(choices.length){
-    const actions=document.createElement('div');actions.className='virtual-card-actions';
-    for(const [label,action] of choices){
-      const button=document.createElement('button');button.type='button';button.textContent=label;
-      button.onclick=()=>submitVirtualCardAction(button,action,node.dataset.messageId);
-      actions.append(button);
-    }
-    cardNode.append(actions);
-  }
-  const favorite=node.dataset.favorite==='true';
-  const avatarHead=node.querySelector(':scope > .msg-assistant-head');
-  node.replaceChildren(cardNode);
-  if(avatarHead)node.prepend(avatarHead);
-  updateFavoriteBadge(node,favorite);
-}
-function renderVirtualCardEvent(node,event){
-  if(!event||!['transfer','gift'].includes(event.type))return;
-  node.classList.add('virtual-card-message');
-  const cardNode=document.createElement('section');cardNode.className='virtual-card virtual-card-event';
-  const gift=event.type==='gift';
-  const who=event.actor==='user'?'你':characterName();
-  const verb=gift?(event.action==='accept'?'收下了':'退回了'):{receive:'收下了',decline:'拒绝了',return:'退回了'}[event.action]||'处理了';
-  cardNode.append(virtualCardHeading(gift?'礼物结果':'转账结果',who+verb,gift?(event.icon||'🎁'):null));
-  if(!gift){
-    const value=document.createElement('strong');value.className='virtual-card-value';
-    value.textContent='¥'+(event.amount||'');cardNode.append(value);
-  }
-  const note=document.createElement('p');note.className='virtual-card-note';
-  note.textContent=gift?(event.content||''):(event.note||'');
-  if(note.textContent){note.tabIndex=0;cardNode.append(note)}
-  const state=document.createElement('div');state.className='virtual-card-state';state.textContent='仅改这张虚拟卡片';
-  cardNode.append(state);
-  const favorite=node.dataset.favorite==='true';
-  const avatarHead=node.querySelector(':scope > .msg-assistant-head');
-  node.replaceChildren(cardNode);
-  if(avatarHead)node.prepend(avatarHead);
-  updateFavoriteBadge(node,favorite);
 }
 function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null){
   if(kind==='error'){
@@ -493,7 +343,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     }else if(media&&media.id){
       renderChatPhoto(d,media,text,photoGroup);
     }else if(virtualCard)renderVirtualCard(d,virtualCard);
-    else if(virtualCardEvent)renderVirtualCardEvent(d,virtualCardEvent);
+    else if(virtualCardEvent)renderVirtualCard(d,virtualCardEvent,true);
     else if(!pending||preview||d.dataset.previewText!==text){if(!stickerBubble(d,text))d.innerHTML=render(text);}
     if(preview)d.dataset.previewText=text;else delete d.dataset.previewText;
     for(const attachment of Array.isArray(attachments)?attachments:[]){const card=createAttachmentCard(attachment);if(card)d.appendChild(card)}
@@ -596,71 +446,6 @@ async function approve(card,status,answer,id){
     status.textContent='没收到确认，请核对后重试';
   }finally{card.dataset.sending='false'}
 }
-let voiceStyleEnabled=false,voiceStyleSaved=null;
-function renderVoiceStyle(v){
-  // Lan's rules and sample exchanges for how he talks; never overwrite text she is editing.
-  const block=$('voice-style-block');if(!block)return;
-  if(!v||v.available!==true){block.hidden=true;return}
-  block.hidden=false;voiceStyleEnabled=v.enabled===true;
-  $('voice-style-summary').textContent=(voiceStyleEnabled?'开着':'已关闭')+` · ${v.samples||0} 段样例 · ${v.characters||0} / ${v.limit||0} 字`;
-  $('voice-style-toggle').checked=voiceStyleEnabled;
-  if(detachedView){$('voice-style-control').hidden=$('voice-style-save').hidden=true;$('voice-style-text').readOnly=true} // a detached context window only reads
-  const box=$('voice-style-text'),text=typeof v.text==='string'?v.text:'';
-  if(voiceStyleSaved===null||box.value===voiceStyleSaved)box.value=text;
-  voiceStyleSaved=text;
-}
-async function postVoiceStyle(body,done){
-  const note=$('voice-style-note');note.textContent='';
-  try{const r=await api('/api/voice-style',body);const d=await r.json();
-    if(!r.ok)throw new Error(d.error||'没保存成功');
-    if(body.text!==undefined&&$('voice-style-text').value===body.text)voiceStyleSaved=null;
-    renderVoiceStyle(d.voice_style);note.textContent=done}
-  catch(e){note.textContent=e.message||'没保存成功'}
-}
-if($('voice-style-toggle')){
-  $('voice-style-toggle').onchange=async event=>{
-    const toggle=event.currentTarget;toggle.disabled=true;
-    try{await postVoiceStyle({enabled:toggle.checked},toggle.checked?'已开启':'已关闭')}
-    finally{toggle.checked=voiceStyleEnabled;toggle.disabled=false}
-  };
-  $('voice-style-save').onclick=()=>postVoiceStyle({text:$('voice-style-text').value},'已保存，旧版本留在 persona/versions 里。');
-}
-let workCheckpointClosing=false;
-function renderWorkCheckpoint(cp){
-  const block=$('work-checkpoint-block'),list=$('work-checkpoint'),summary=$('work-checkpoint-summary'),close=$('work-checkpoint-close');
-  if(!block)return;
-  if(!cp){block.hidden=true;return}
-  block.hidden=false;
-  const state={open:'进行中',closed:'已结束',expired:'已失效'}[cp.status]||cp.status||'';
-  summary.textContent=state+(cp.status==='open'?'：结束后不再带入':'');
-  list.replaceChildren();
-  const rows=(items,label)=>Array.isArray(items)&&items.length?label+'：'+items.slice(0,4).map(r=>`${r.tool||'?'} ${r.path||''}${r.state?'（'+r.state+'）':''}`).join('；')+(items.length>4?`；另有 ${items.length-4} 条`:''):'';
-  const lines=[
-    ['meta',cp.goal?'目标：'+cp.goal:'目标：待确认'],
-    ['meta',rows(cp.confirmed,'已确认')],
-    ['meta',rows(cp.unconfirmed,'未确认（先核实）')],
-    ['meta',rows(cp.failed,'失败或被拒绝')],
-    ['meta','下一步：'+(cp.next_step||'待确认')],
-    ['meta','记录于 '+(shortTime(cp.updated_at)||'未知')+(cp.closed_at?'，结束于 '+shortTime(cp.closed_at):'')]
-  ];
-  list.appendChild(contextRow({head:[['strong','','工作断点'],['meta','',cp.goal?'':'目标待确认']],lines}));
-  if(close){
-    close.hidden=cp.status!=='open'||!!detachedView||workCheckpointClosing;
-    close.textContent=workCheckpointClosing?'正在结束…':'结束这个断点';
-  }
-}
-if($('work-checkpoint-close')){
-  $('work-checkpoint-close').onclick=async()=>{
-    if(workCheckpointClosing)return;
-    if(!confirm('结束这个断点？'))return;
-    workCheckpointClosing=true;renderWorkCheckpoint(liveCheckpoint);
-    try{const r=await api('/api/work-checkpoint',{action:'close',id:liveCheckpoint&&liveCheckpoint.id});const d=await r.json();
-      if(!r.ok)throw new Error(d.error||'没有结束成功');
-      liveCheckpoint=d.work_checkpoint||liveCheckpoint;
-    }catch(e){alert(e.message||'没有结束成功')}
-    finally{workCheckpointClosing=false;if(liveCheckpoint)renderWorkCheckpoint(liveCheckpoint)}
-  };
-}
 const approvalList=window.veilApprovalsNotify.createLoader({api,notify,onChange:syncDesktopRail});
 function resetChatTimeline(keepUnsent=false){
   clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
@@ -708,7 +493,7 @@ async function poll(){
       return;
     }
     stopping=s.stopping===true&&!s.stopped;stopped=s.stopped===true;
-    if(!detachedView||['activity','chat'].includes(detachedView))void approvalList.load();
+    if(!document.hidden&&(!detachedView||['activity','chat'].includes(detachedView)))void approvalList.load();
     backgroundCount=s.active_background_jobs+s.active_subagents||0;
     $('ended').style.display=stopped?'block':'none';
     $('service-status').textContent=stopped?'服务：已停止':stopping?'服务：正在退出':'服务：运行中';
@@ -718,7 +503,9 @@ async function poll(){
       if(context===dashboardContext())nextDashboard=Date.now()+5000;
     }
     const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
-    const initial=after===0;pendingApproval=s.pending;
+    const initial=after===0;
+    if(pendingApproval!==s.pending)finishApproval(pendingApproval);
+    pendingApproval=s.pending;
     if(initial)syncComposing();
     for(const e of s.events){
       // One event that cannot be drawn must not look like a lost connection or stall the cursor.
@@ -728,14 +515,6 @@ async function poll(){
       }
       after=e.id;
     }
-    // Only the approval being asked right now can be clicked; older cards are inert.
-    document.querySelectorAll('.approval').forEach(c=>{
-      if(Number(c.dataset.id)!==s.pending){
-        c.classList.add('done');
-        const status=c.querySelector('.status');
-        if(status&&!status.textContent)status.textContent='审批已结束';
-      }
-    });
     syncDesktopRail();
     transcribingVoice=s.transcribing_voice===true;setBusy(s.busy);
     if(initial&&s.events.length&&stick)log.scrollTop=log.scrollHeight;
@@ -941,6 +720,7 @@ async function loadWindowsApps(){
   catch(error){if(seq===windowsAppsSeq)windowsAppsNotice()}
 }
 const inspection=window.createVeilChatInspection({$,api,notify,shortTime,setPage,detachedView});
+bindLiveContextControls();
 window.veilReadMemory=inspection.readRawMemory;
 document.querySelectorAll('[data-page], [data-rail-page]').forEach(button=>button.onclick=()=>
   window.veilWorkspace.go(button.dataset.page||button.dataset.railPage));
@@ -978,7 +758,7 @@ function syncDesktopRail(){
   syncText('rail-activity-count',$('activity-count').textContent);
   syncText('rail-life-count',$('life-count').textContent);
   const dotClass='rail-dot '+$('activity-work-dot').className.replace('status-dot','').trim();if($('rail-activity-dot').className!==dotClass)$('rail-activity-dot').className=dotClass;
-  const approval=[...document.querySelectorAll('.approval:not(.done)')].at(-1);
+  const approval=pendingCard();
   const pending=approvalList.items.filter(x=>x.status==='pending');
   $('rail-approval').hidden=!approval&&!pending.length;
   const railB=$('rail-approval').querySelector('b'),railSmall=$('rail-approval').querySelector('small');
@@ -986,14 +766,8 @@ function syncDesktopRail(){
   if(pending.length){setRailText(railB,pending.length+' 件需要你决定');setRailText(railSmall,'在聊天里处理');}
   else {setRailText(railB,(characterName()+' 想运行一个操作'));setRailText(railSmall,'回聊天里确认');}
 }
-$('rail-approval-open').onclick=()=>{
-  if(approvalList.items.some(x=>x.status==='pending')){
-    window.veilApprovalsNotify.openChat();
-    return
-  }
-  setPage('chat');
-  [...document.querySelectorAll('.approval:not(.done)')].at(-1)?.scrollIntoView({behavior:'smooth',block:'center'})
-};
+$('rail-approval-open').onclick=()=>window.veilApprovalsNotify.openChat(
+  approvalList.items.some(item=>item.status==='pending')||pendingApproval==null?undefined:`live-${pendingApproval}`);
 
 syncDesktopRail();
 let railDateTimer;

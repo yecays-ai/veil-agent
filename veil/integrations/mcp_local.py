@@ -2,8 +2,14 @@
 from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 import re
-import sys
 import time
+
+
+NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
+
+
+class MCPConfigError(ValueError):
+    pass
 
 
 def local_script(service):
@@ -69,8 +75,6 @@ def wait_for_local_worker(worker, timeout, should_stop):
 
 
 def change_local(services, args, stop, *, folder=None):
-    from veil.integrations.mcp_services import MCPConfigError, NAME, open_stdio_client
-
     sid = args.get('id')
     action = args.get('action')
     if (set(args) != {'id', 'revision', 'action'} or type(args['revision']) is not int
@@ -120,8 +124,7 @@ def change_local(services, args, stop, *, folder=None):
         services.save(updated, expected_revision=args['revision'])
         return f'{sid}: {action} complete. Script retained locally.'
     try:
-        worker = open_stdio_client(sid, sys.executable, ['-u', str(source)],
-                                   cwd=str(services.path.parent.resolve()), should_stop=stop.is_set)
+        worker = services.open_local_source(sid, source, should_stop=stop.is_set)
     except Exception as exc:
         if stop.is_set():
             raise MCPConfigError('Task stopped.') from None

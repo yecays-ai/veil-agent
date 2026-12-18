@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '..', 'chat.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '..', 'chat-bubbles.js'), 'utf8');
 const voiceSource = fs.readFileSync(path.join(__dirname, '..', 'chat-voice.js'), 'utf8');
 const inspectionSource = fs.readFileSync(path.join(__dirname, '..', 'chat-inspection.js'), 'utf8');
 function functionSource(start, end, text = source) {
@@ -31,27 +31,42 @@ test('memory cards use content, creation time and at most three tags, not raw me
   assert.equal(sandbox.memoryDisplay('Plain memory').body, 'Plain memory');
 });
 
-test('unknown audio metadata never displays a zero-duration clip', () => {
+test('the voice player reports playback and never renders unknown duration as zero', async () => {
   for (const unknown of [undefined, 0, NaN, Infinity, -1]) {
     assert.equal(sandbox.formatVoiceTime(unknown), '--:--');
   }
   assert.equal(sandbox.formatVoiceTime(0.38), '0:01');
   assert.equal(sandbox.formatVoiceTime(125.2), '2:05');
+  const listening = [];
+  const classes = new Set();
   const document = { createElement: tag => ({
     tag, parts: [], dataset: {}, listeners: {}, paused: true, currentTime: 0,
     addEventListener(name, handler) { this.listeners[name] = handler; },
     append(...items) { this.parts.push(...items); },
     appendChild(item) { this.parts.push(item); }, setAttribute() {},
+    closest: () => ({ dataset: { messageId: 'voice-1' } }),
+    classList: { toggle: (name, on) => on ? classes.add(name) : classes.delete(name) },
+    async play() { this.paused = false; }, pause() { this.paused = true; },
   }) };
   const local = {
-    characterName: () => 'Ghost', document, window: { veilIcon: () => '' },
+    characterName: () => 'Ghost', document, window: { veilIcon: name => name,
+      veilInteractions: { reportVoiceState: (...args) => listening.push(args) } },
     formatVoiceTime: sandbox.formatVoiceTime,
   };
   vm.runInNewContext(voiceSource, local);
   const bubble = local.createVoiceBubble('assistant', 'test', { localUrl: 'fixture.wav' });
   const clock = bubble.parts[0].parts[2];
   const audio = bubble.parts[1];
+  const play = bubble.parts[0].parts[0];
   assert.equal(clock.textContent, '--:--');
+  await play.onclick();
+  assert.equal(play.innerHTML, 'pause');
+  assert.ok(classes.has('playing'));
+  await play.onclick();
+  assert.equal(play.innerHTML, 'play');
+  assert.ok(!classes.has('playing'));
+  audio.onended();
+  assert.deepEqual(listening, [['voice-1', 'played_partial'], ['voice-1', 'played_complete']]);
   audio.duration = 10;
   audio.listeners.loadedmetadata();
   assert.equal(clock.textContent, '0:10');
@@ -192,4 +207,36 @@ test('live replies start translation before reveal, share it with rendering and 
   browser.prefetch(event('Must not translate'));
   assert.equal(started.size,4);
   assert.equal(first.translation,undefined);
+});
+
+
+test('virtual card receipts and actionable cards keep different controls in the same renderer', () => {
+  class Element {
+    constructor() {
+      this.children = []; this.dataset = {}; this.textContent = '';
+      this.classList = {add() {}, toggle() {}};
+    }
+    setAttribute() {}
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    prepend(child) { this.children.unshift(child); }
+    querySelector() { return null; }
+  }
+  const context = {
+    document: {createElement: () => new Element()}, window: {veilIconify() {}},
+    characterName: () => 'Ghost', semanticRole: value => value,
+  };
+  vm.runInNewContext(source.slice(source.indexOf('function updateFavoriteBadge(')), context);
+  const bubble = new Element();
+  const card = {type: 'transfer', recipient: 'user', sender: 'character', status: 'pending', amount: '22'};
+  context.renderVirtualCard(bubble, card);
+  const active = bubble.children[0];
+  assert.equal(active.children[1].textContent, '¥22');
+  assert.deepEqual(active.children.at(-1).children.map(button => button.textContent), ['收下', '拒绝']);
+  context.renderVirtualCard(bubble, {...card, actor: 'user', action: 'receive'}, true);
+  const receipt = bubble.children[0];
+  assert.match(receipt.className, /virtual-card-event/);
+  assert.equal(receipt.children[1].textContent, '¥22');
+  assert.equal(receipt.children.at(-1).textContent, '仅改这张虚拟卡片');
+  assert.ok(!receipt.children.some(child => child.className === 'virtual-card-actions'));
 });

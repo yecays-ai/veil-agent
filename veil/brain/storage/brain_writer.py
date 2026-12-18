@@ -1,4 +1,4 @@
-"""P2-A: transactional Brain writes. Brain is the authority; no Ombre is called here.
+"""Transactional writes to the authoritative Brain SQLite store.
 
 Three outcomes are explicit: saved (memory, version/state, vector and journal committed),
 saved_index_pending (memory committed, embedding failed and retried later) and failed (nothing
@@ -12,6 +12,8 @@ import json
 import sqlite3
 import time
 import uuid
+
+from veil.brain.storage.brain_read import raw_markdown
 
 SCHEMA_ADDITIONS = (
     "ALTER TABLE memories ADD COLUMN vector_state TEXT NOT NULL DEFAULT 'ready'",
@@ -68,6 +70,14 @@ def now():
     return time.strftime('%Y-%m-%dT%H:%M:%S%z')
 
 
+def verify_trusted_digest(connection):
+    from veil.brain.storage.veil_brain import digest_matches
+
+    row = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+    if not row or not digest_matches(connection, row[0]):
+        raise sqlite3.DatabaseError('Brain migration does not match the trusted fingerprint')
+
+
 def ensure_schema(connection):
     columns = {row[1] for row in connection.execute('PRAGMA table_info(memories)')}
     need_vector_state = 'vector_state' not in columns
@@ -83,12 +93,19 @@ def ensure_schema(connection):
     # apply_digest() leaves meta.digest stale across crashes.
     if connection.in_transaction:
         connection.commit()
+    from veil.brain.storage.veil_brain import digest_matches
+
     connection.execute('BEGIN IMMEDIATE')
     try:
-        if need_vector_state:
-            connection.execute(SCHEMA_ADDITIONS[0])
+        recorded = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
+        trusted = not recorded or digest_matches(connection, recorded[0])
         for ddl in TABLE_DDLS:
             connection.execute(ddl)
+        if not trusted:
+            # Recreating an empty table can restore the exact prior fingerprint, never bless changed rows.
+            verify_trusted_digest(connection)
+        if need_vector_state:
+            connection.execute(SCHEMA_ADDITIONS[0])
         try:
             apply_digest(connection)
         except sqlite3.Error:
@@ -209,10 +226,7 @@ def _frontmatter(record):
 
 
 def _split_raw_frontmatter(raw):
-    """(bom, opening line, header, closing line, rest) of a Markdown memory, or None.
-
-    P6-S1 G-A04: the old code only accepted LF; the 154 CRLF memories silently skipped metadata
-    sync. Line endings are preserved exactly, so updating one field never rewrites the whole file."""
+    """Split a card without normalizing its opening, header, or body bytes."""
     if not isinstance(raw, str):
         return None
     bom, text = ('\ufeff', raw[1:]) if raw.startswith('\ufeff') else ('', raw)
@@ -226,13 +240,20 @@ def _split_raw_frontmatter(raw):
     return None
 
 
-def _with_metadata(raw, values):
-    """Keep raw_markdown's front matter in step with title/importance/pinned.
-    Recall and the memory page read these fields; a database-only update would leave them stale.
-    LF, CRLF and a UTF-8 BOM are all accepted; every untouched line and the body stay byte-identical."""
+def card_storage(raw, body):
+    parts = _split_raw_frontmatter(raw)
+    if parts is not None and parts[-1] == body:
+        return ''.join(parts[:-1]).encode('utf-8')
+    return raw
+
+
+def _with_metadata(raw, values, *, body=None):
+    """Edit the stored card in one pass, preserving untouched front matter and line endings."""
     parts = _split_raw_frontmatter(raw)
     if parts is None:
-        return raw
+        if body is None:
+            return raw
+        return _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
     wanted = {key: value for key, value in values.items() if value is not None}
     lines = header.splitlines(keepends=True)
@@ -256,7 +277,7 @@ def _with_metadata(raw, values):
             if key == 'pinned':
                 value = 'true' if value else 'false'
             out.append('%s: %s%s' % (key, value, newline))
-    return bom + opening + ''.join(out) + closing + rest
+    return bom + opening + ''.join(out) + closing + (rest if body is None else body)
 
 
 EMBEDDING_MODEL_META = 'embedding_model'
@@ -365,7 +386,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
         'pinned,extra_json,vector_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (memory_id, record.get('bucket') or 'dynamic',
          record.get('file_rel') or ('dynamic/%s.md' % memory_id), title, title, body,
-         _sha(body), raw, _sha(raw), '', '{}', created, created,
+         _sha(body), card_storage(raw, body), _sha(raw), '', '{}', created, created,
          record.get('type') or 'dynamic', record.get('importance') or 5,
          json.dumps(record.get('domain') or [], ensure_ascii=False),
          json.dumps(record.get('tags') or [], ensure_ascii=False),
@@ -396,7 +417,7 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
                              'is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
     if row is None:
         raise KeyError(memory_id)
-    old_body, old_raw, file_rel, old_state = row
+    old_body, card, file_rel, old_state = row
     changes = dict(changes)
     if changes.get('body') == old_body:
         changes.pop('body', None)
@@ -412,29 +433,28 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         return {'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
                 'memory_id': memory_id, 'vector_state': old_state, 'changed': False}
     fields = sorted(changes)
-    archived_old = old_raw if (archive_raw and isinstance(old_raw, str) and old_raw) else old_body
+    archived_old = (raw_markdown(old_body, card) or old_body) if archive_raw else old_body
     connection.execute('INSERT INTO versions(memory_id,time,operation_reason,why_remembered,'
                        'fields_json,old_content,old_sha256) VALUES(?,?,?,?,?,?,?)',
                        (memory_id, now(), operation_reason[:500], why_remembered[:500],
                         json.dumps(fields), archived_old, _sha(archived_old)))
-    parts = _split_raw_frontmatter(old_raw)
-    if 'raw_markdown' in changes:
-        raw = changes['raw_markdown']
-    elif parts is not None:
-        # Replace only the body, and only when it changed. The front matter can repeat the body's
-        # words in a title or why_remembered field, where str.replace(..., 1) would rewrite it.
-        bom, opening, header, closing, rest = parts
-        raw = bom + opening + header + closing + (body if body_changed else rest)
+    metadata = {key: changes[key] for key in ('title', 'importance', 'pinned') if key in changes}
+    if isinstance(card, bytes) and 'raw_markdown' not in changes:
+        if metadata:
+            raw = _with_metadata(card.decode('utf-8'), metadata, body=body)
+            card = card_storage(raw, body)
+        else:
+            raw = raw_markdown(body, card)
     else:
-        raw = body if body_changed else old_raw
-    raw = _with_metadata(raw, {'title': changes.get('title'),
-                               'importance': changes.get('importance'),
-                               'pinned': changes.get('pinned')})
+        raw = _with_metadata(
+            changes.get('raw_markdown', raw_markdown(old_body, card)), metadata,
+            body=body if body_changed and 'raw_markdown' not in changes else None)
+        card = card_storage(raw, body)
     connection.execute('UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,'
                        'title=COALESCE(?,title),importance=COALESCE(?,importance),'
                        'pinned=COALESCE(?,pinned),why_remembered=COALESCE(?,why_remembered),'
                        'vector_state=COALESCE(?,vector_state) WHERE id=?',
-                       (body, _sha(body), raw, _sha(raw), changes.get('title'),
+                       (body, _sha(body), card, _sha(raw), changes.get('title'),
                         changes.get('importance'), changes.get('pinned'),
                         why_remembered or None, eff_state if body_changed else None, memory_id))
     if body_changed and eff_state == 'ready' and vector:

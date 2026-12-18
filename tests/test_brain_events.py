@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from pathlib import Path
 
-from veil.brain.storage import brain_events, veil_brain
+from veil.brain.storage import brain_events, brain_writer, veil_brain
 from veil.brain.storage.brain_migrate import migrate_role
 
 
@@ -20,7 +20,7 @@ class EventStorageTests(unittest.TestCase):
         self.db = self.root / 'brain.db'
         connection = sqlite3.connect(self.db)
         connection.executescript(veil_brain.SCHEMA)
-        connection.commit()
+        brain_writer.refresh_digest(connection)
         connection.close()
         self.events = self.root / 'events.jsonl'
         self.stages = self.root / 'event-stages.jsonl'

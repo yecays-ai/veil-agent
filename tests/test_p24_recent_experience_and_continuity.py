@@ -16,15 +16,13 @@ from veil.brain.recent_experiences import (
     record_screen_message,
 )
 from veil.core.agent_types import RequestFailed, now
-from veil.core.veil_agent import (
+from veil.core.facts import (
     DEEPSEEK_IMAGE_TOKENS,
     DEFAULT_IMAGE_TOKENS,
-    ActivityState,
-    Chat,
-    Store,
     estimate_message_tokens,
     image_tokens_for_provider,
 )
+from veil.core.veil_agent import ActivityState, Chat, Store
 from veil.life.life_records import effective
 from veil.life.life_state import local_time_label, time_separator
 from veil.server.web_agent import Hub

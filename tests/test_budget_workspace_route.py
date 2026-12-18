@@ -55,6 +55,20 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual('1.25', categories['autonomy']['spent_cny'])
         self.assertEqual(before, path.read_bytes())
 
+    def test_summary_projects_one_day_and_ledger_across_midnight(self):
+        self.budget.clock = Mock(side_effect=['2026-11-25T23:59:59+08:00',
+                                               '2026-11-26T00:00:00+08:00'])
+        store = self.budget.store
+        store.incremental_state = Mock(wraps=store.incremental_state)
+        self.request.do_GET()
+        status, data = self.request._send.call_args.args
+        self.assertEqual(200, status)
+        self.assertEqual('2026-11-25', data['day'])
+        self.assertEqual('1.25', data['daily']['spent_cny'])
+        self.assertEqual('0.75', data['autonomy_limits']['remaining_cny'])
+        self.assertEqual(1, self.budget.clock.call_count)
+        store.incremental_state.assert_called_once_with('costs.jsonl')
+
     def test_summary_includes_module_model_token_breakdown_with_cache_and_estimate_truth(self):
         store = self.budget.store
         day = self.budget.clock()

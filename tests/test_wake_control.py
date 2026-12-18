@@ -97,13 +97,13 @@ class WakeControlTests(unittest.TestCase):
         self.assertIsNone(self.controller.next_wake())
         self.assertIn('Test 自己暂停了自然醒', self.controller.status()['next_wake_reason'])
         self.assertFalse(self.controller.due())
-        self.controller._save_alarm(self.past_alarm('a1', 1, 'Finish the sentence I left.'))
+        self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a1', 1, 'Finish the sentence I left.')])
         self.assertTrue(self.controller.claim_due())
         self.assertEqual(self.controller.claimed_wake_reason, 'Finish the sentence I left.')
 
     def test_route_cooldown_keeps_due_alarm_pending_without_spending_a_wake(self):
         alarm = self.past_alarm('a1', 1, 'Pick up a thread.')
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         router = self.chat.model_router
         now = router._now()
         with patch.object(router, '_now', return_value=now), patch.object(
@@ -122,7 +122,7 @@ class WakeControlTests(unittest.TestCase):
 
     def test_unreadable_model_routing_pauses_wake_without_losing_alarm(self):
         alarm = self.past_alarm('a1', 1, 'Save this thought.')
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         router = self.chat.model_router
         router.path.parent.mkdir(parents=True, exist_ok=True)
         router.path.write_text('{', encoding='utf-8')
@@ -135,8 +135,8 @@ class WakeControlTests(unittest.TestCase):
             self.assertTrue(self.controller.claim_due())
 
     def test_two_due_alarms_ring_as_one_wake_with_both_notes(self):
-        self.controller._save_alarm(self.past_alarm('a1', 3, 'Check the poem.'))
-        self.controller._save_alarm(self.past_alarm('a2', 1, 'Tell Lan good morning.'))
+        self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a1', 3, 'Check the poem.')])
+        self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a2', 1, 'Tell Lan good morning.')])
         self.assertTrue(self.controller.claim_due())
         self.assertEqual(self.controller.claimed_wake_reason, ['Check the poem.', 'Tell Lan good morning.'])
         context = self.controller._context(self.controller.claimed_wake_reason)
@@ -145,8 +145,8 @@ class WakeControlTests(unittest.TestCase):
         self.assertFalse(AutonomyController(self.chat, self.controller.hub).claim_due())
 
     def test_missed_alarms_are_reported_together_once(self):
-        self.controller._save_alarm(self.past_alarm('a1', 3, 'Check the poem.'))
-        self.controller._save_alarm(self.past_alarm('a2', 1, 'Tell Lan good morning.'))
+        self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a1', 3, 'Check the poem.')])
+        self.controller._save_alarms(self.controller._read_alarms() + [self.past_alarm('a2', 1, 'Tell Lan good morning.')])
         self.controller._eligible_count = lambda day=None: self.controller.daily_max_runs
         self.assertFalse(self.controller.claim_due())
         text = self.controller._missed_alarm_text()
@@ -158,11 +158,11 @@ class WakeControlTests(unittest.TestCase):
 
     def test_alarm_inside_quiet_hours_does_not_ring_late_after_they_end(self):
         alarm = self.past_alarm('a1', 30, 'Night thought.')
-        self.controller._save_alarm(alarm)
+        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
         alarm_at = self.controller._local_time(alarm['at'])
         with patch.object(self.controller, 'in_quiet', side_effect=lambda stamp=None: stamp == alarm_at):
             self.assertFalse(self.controller.claim_due())
-        self.assertEqual(self.controller._read_alarm()['missed_reason'], 'night quiet hours')
+        self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'night quiet hours')
 
     def test_alarm_file_from_before_139_is_still_read(self):
         legacy = self.past_alarm('old', -120, 'Old single alarm.')

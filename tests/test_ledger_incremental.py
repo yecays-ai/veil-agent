@@ -78,6 +78,8 @@ class IncrementalLedgerTests(unittest.TestCase):
 
     def test_running_totals_equal_full_pass(self):
         import random
+        from unittest.mock import patch
+
         rng = random.Random(205)
         stamps = ['2026-11-02T10:00:00+08:00', STAMP, '2026-12-01T00:00:00+08:00']
         for step in range(300):
@@ -94,11 +96,24 @@ class IncrementalLedgerTests(unittest.TestCase):
             self.store.append('costs.jsonl', row)
             if step % 7 == 0:
                 for stamp in stamps:
-                    self.assertEqual(self.budget.totals(stamp), self.budget._totals_full(stamp))
+                    totals = self.budget.totals(stamp)
+                    rows = self.store.read('costs.jsonl')
+                    snapshot = ({'rows': rows[:-1], 'gen': object()}, rows[-1:])
                     for category in ('autonomy', 'glance'):
                         for who in (None, 'a', 'b'):
-                            self.assertEqual(self.budget.category_totals(who, stamp, category),
-                                             self.budget._category_totals_full(who, stamp, category))
+                            category_totals = self.budget.category_totals(who, stamp, category)
+                            with patch.object(self.store, 'incremental_state', return_value=snapshot):
+                                self.assertEqual(self.budget.totals(stamp), totals)
+                                self.assertEqual(self.budget.category_totals(who, stamp, category), category_totals)
+
+    def test_cost_display_uses_one_clock_and_one_ledger_snapshot(self):
+        from unittest.mock import patch
+
+        with (patch.object(self.budget, 'clock', wraps=self.budget.clock) as clock,
+              patch.object(self.store, 'incremental_state', wraps=self.store.incremental_state) as loaded):
+            self.assertIn('今天 ¥0.000000', self.budget.cost_lines()[0])
+        clock.assert_called_once_with()
+        loaded.assert_called_once_with('costs.jsonl')
 
     def test_invalid_amount_still_stops_every_time(self):
         self.store.append('costs.jsonl', {'type': 'reserve', 'id': 'x', 'period': STAMP, 'amount': '-1',

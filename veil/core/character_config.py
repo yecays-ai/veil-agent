@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from veil.core.agent_types import UserError, character_name, user_name, identity_text
+from veil.core.agent_types import UserError
 from veil.core.model_settings import SettingsError
 from veil.persona import persona_versions
 from veil.persona.background import background_path
@@ -376,7 +376,7 @@ def load_character(root, character_id):
             if (not isinstance(profile_file, str) or Path(profile_file).name != profile_file
                     or profile_file in ('', '.', '..') or not profile_file.endswith(allowed)):
                 raise ValueError('profile.file has an invalid name')
-            profile = {'file': profile_file, 'max_bytes': positive_int(profile.get('max_bytes', 3000))}
+            profile = {'file': profile_file}
             if learned:
                 from veil.brain.learned_context import SECTION_BUDGETS
                 profile['learned'] = True
@@ -390,8 +390,6 @@ def load_character(root, character_id):
                     key = f'{sec}_max_bytes'
                     if key in raw_profile:
                         section_budgets[sec] = positive_int(raw_profile[key])
-                if 'max_bytes' in raw_profile:
-                    profile['legacy_max_bytes'] = positive_int(raw_profile['max_bytes'])
                 profile['section_budgets'] = section_budgets
                 profile['max_bytes'] = sum(section_budgets.values())
                 raw_budget = raw_profile.get('evidence_budget_ms')
@@ -409,6 +407,8 @@ def load_character(root, character_id):
                 if isinstance(nested, dict):
                     from veil.brain.relationship_base import settings as relationship_settings
                     profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
+            else:
+                profile['max_bytes'] = positive_int(raw_profile.get('max_bytes', 3000))
         user_persona = cfg.get('user_persona')
         if user_persona is not None:
             user_file = user_persona.get('file')

@@ -14,7 +14,7 @@ from veil.core.agent_types import identity_text, identity_names, SubagentResult,
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
-    estimate_request_tokens, image_tokens_for_provider, message_request_bytes,
+    estimate_request_tokens, image_tokens_for_provider, is_deepseek_v4, message_request_bytes,
     MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
     request_byte_size as request_byte_size, request_schema_bytes,
 )
@@ -791,7 +791,7 @@ class InitialRequest:
         if system_event:
             self.labels[id(self.user)] = 'system_notice'
             provider = chat.cfg.provider
-            if (provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro', 'deepseek-reasoner')
+            if ((is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner')
                     or urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
                 # Mark a fresh generation after historical replies. The event itself stays system.
                 from veil.life.life_state import local_time_label
@@ -810,7 +810,7 @@ class InitialRequest:
         self.mids = [row.get('message_id') for row in self.rows if row.get('message_id')]
 
     def capture_relationship(self, refs):
-        if not (self.can_capture_relationship and 0 < len(refs) <= 8
+        if not (self.can_capture_relationship and refs
                 and all(isinstance(ref, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', ref) for ref in refs)):
             return None
         return {'role': 'system', 'content': prompts.text('memory.relationship.capture')
@@ -984,9 +984,8 @@ class InitialRequest:
                 messages.insert(index, self.experience_message)
                 self.labels[id(self.experience_message)] = 'memory.experience'
 
-    def refit_plain_input(self):
+    def refit_plain_input(self, messages):
         # A supplement can arrive after the first fit (and even after a paid draft).
-        messages = self.messages
         history = self.history.copy()
         auxiliary_ids = {id(m) for m in self.auxiliary_context}
         auxiliary_ids.add(id(self.background_message))

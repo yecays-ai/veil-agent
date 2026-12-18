@@ -125,6 +125,30 @@ def _boot(root: Path, *, acceptance_limits=None, bind_budget=True):
 
 
 class ConfigConsolidationB5Tests(unittest.TestCase):
+    def test_two_dream_settings_writers_cannot_both_apply_the_same_revision(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SimpleNamespace(id='fixture')
+            first, second = [CognitiveConsolidator(cfg, Store(tmp), None, None) for _ in range(2)]
+            start = threading.Barrier(2)
+
+            def save(actor, hours):
+                start.wait(timeout=5)
+                return actor.update_settings({'interval_hours': hours}, expected_revision=1)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = [pool.submit(save, actor, hours) for actor, hours in ((first, 6), (second, 12))]
+                accepted, conflict = sorted((job.result(timeout=10) for job in results),
+                                            key=lambda x: not x['ok'])
+            self.assertTrue(accepted['ok'])
+            self.assertEqual(conflict['status_code'], 409)
+            self.assertEqual(accepted['settings_revision'], 2)
+            self.assertEqual(conflict['settings_revision'], 2)
+            self.assertEqual(first.settings(), conflict['settings'])
+            self.assertEqual(accepted['settings'], conflict['settings'])
+
     def test_models_ui_chat_autonomy_direct_update_and_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

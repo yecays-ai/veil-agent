@@ -361,7 +361,7 @@ class NativeMemoryTests(unittest.TestCase):
         self.memory.mark_surfaced = Mock()
         self.memory.title_for = Mock(side_effect=lambda key: '花园 ' + key)
         self.memory.content_for = Mock(side_effect=entries.get)
-        response = '\n\n'.join(f'[bucket_id:{key}] garden' for key in entries)
+        response = [{'id': key, 'title': 'garden', 'body': 'snippet'} for key in entries]
         self.memory.call = Mock(return_value=response)
         return native, entries
 

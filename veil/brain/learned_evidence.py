@@ -1,9 +1,10 @@
 """Resolve the chat and Brain evidence behind Learned Context."""
-from veil.core.character_config import identity_text
 import json
 import re
 import sqlite3
 import time
+
+from veil.core.agent_types import identity_text
 
 
 SECTIONS = ('facts', 'growth')
@@ -64,11 +65,6 @@ class _EvidenceBudget:
     def remaining(self):
         return max(0.0, self.deadline - time.monotonic())
 
-_NEGATION_RE = re.compile(
-    r'(?:不要|不能|不可|不会|不想|别|禁止|勿|无需|不用|不再|从未|从来不|不喜欢|讨厌|反感|'
-    r'\b(?:never|don\'t|doesn\'t|didn\'t|cannot|can\'t|won\'t|not|no\s+longer|stop|avoid|hate|dislike)\b)',
-    re.IGNORECASE,
-)
 _CJK_RE = re.compile(r'[\u4e00-\u9fff]')
 _WORD_RE = re.compile(r'[a-z0-9]{2,}', re.IGNORECASE)
 
@@ -131,8 +127,7 @@ def _lift_exact_veto(block, text):
                            if not (isinstance(row, dict) and row.get('norm_text') == norm)]
 
 
-def _has_negation(text):
-    return bool(_NEGATION_RE.search(str(text or '')))
+
 
 
 class LearnedEvidence:

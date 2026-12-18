@@ -24,7 +24,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
 (async () => {
   temp = await fs.mkdtemp(path.join(os.tmpdir(), 'veil-ui-smoke-'));
   app.setPath('userData', temp);
-  await fs.writeFile(path.join(temp, 'desktop.json'), JSON.stringify({ root: temp, size: 320 }));
+  await fs.writeFile(path.join(temp, 'desktop.json'), JSON.stringify({
+    root: temp, size: 320, activityDetached: true, detachedViews: [],
+    activityBounds: { x: 40, y: 50, width: 500, height: 620 },
+  }));
   const token = 'fictional_token_123456789';
   let nextId = 3, pending = null, sends = 0, approvals = 0, images = 0, imageSendAttempts = 0, voices = 0, failVoiceUploadOnce = false;
   let finishQuotedSend;
@@ -611,6 +614,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     await wait(async () => {
       try {
         const saved = JSON.parse(await fs.readFile(path.join(temp, 'desktop.json'), 'utf8'));
+        assert.equal('activityDetached' in saved || 'activityBounds' in saved, false);
+        assert.ok(!saved.detachedViews.includes('activity'), 'an old flag must not reopen a closed Activity window');
+        assert.deepEqual(saved.detachedBounds.activity, { x: 40, y: 50, width: 500, height: 620 });
         return saved.visualTheme === theme;
       } catch (error) {
         if (error instanceof SyntaxError) return false; // the settings write is still in flight

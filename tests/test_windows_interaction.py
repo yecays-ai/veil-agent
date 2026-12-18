@@ -14,11 +14,11 @@ from unittest.mock import Mock, patch
 from veil.windows.desktop_access import desktop_access
 from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
 from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
     HumanTookOver,
     InteractionPaused,
     InteractionUncertain,
-    MAX_KEYBOARD_FALLBACK_CHARS,
     WINDOWS_INTERACTION_TOOL_SCHEMAS,
     WindowsInteractionBackend,
     WindowsInteractionTools,
@@ -358,7 +358,7 @@ class WindowsInteractionTests(unittest.TestCase):
         with patch.object(backend, '_check_default_desktop'), \
                 patch.object(backend, '_cancelled'), \
                 patch('veil.windows.windows_interaction.os.path.isfile', return_value=True), \
-                patch('veil.windows.windows_interaction.subprocess.Popen', return_value=Mock()) as popen:
+                patch('veil.windows.windows_input.subprocess.Popen', return_value=Mock()) as popen:
             backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
                                       url='https://example.com/')
         args = popen.call_args.args[0]
@@ -382,7 +382,7 @@ class WindowsInteractionTests(unittest.TestCase):
         with patch.object(backend, '_check_default_desktop'), \
                 patch.object(backend, '_cancelled'), \
                 patch('veil.windows.windows_interaction.os.path.isfile', return_value=True), \
-                patch('veil.windows.windows_interaction.subprocess.Popen', side_effect=OSError('blocked')):
+                patch('veil.windows.windows_input.subprocess.Popen', side_effect=OSError('blocked')):
             with self.assertRaisesRegex(ObservationError, 'could not start Google Chrome Guest'):
                 backend.start_application(app, lambda: False, monitor, monitor.snapshot(),
                                           url='https://example.com/')
@@ -403,7 +403,7 @@ class WindowsInteractionTests(unittest.TestCase):
         backend.list_windows = windows
         result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
 
-        self.assertEqual(state, '结果未知')
+        self.assertEqual(state, '结果未确认')
         self.assertIn('after the app was started', str(result))
         self.assertEqual(backend.launches, 1)
         self.assertFalse(backend.actions)
@@ -662,10 +662,10 @@ idle_seconds = 3
         from veil.system.runtime_monitor import RuntimeMonitor
 
         name = 'windows_control_action'
-        self.assertEqual(state, '结果未知')
+        self.assertEqual(state, '结果未确认')
         self.assertTrue(LongTaskStore.is_side_effect(name))
         self.assertFalse(LongTaskStore.is_side_effect('windows_observe'))
-        for outcome, flag in ((state, True), ('结果不确定', False)):
+        for outcome, flag in ((state, True), ('结果未知', True), ('结果不确定', False)):
             with tempfile.TemporaryDirectory() as directory:
                 store = Store(Path(directory))
                 for status in ('进行中', outcome):

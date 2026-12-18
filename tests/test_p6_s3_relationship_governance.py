@@ -115,14 +115,13 @@ class BudgetAndMigrationTests(unittest.TestCase):
             '[providers.default]\nbase_url = "https://example.invalid/v1"\napi_key_env = "TEST_KEY"\n'
             'model = "test-model"\nmax_input_tokens = 8192\n'
             'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
-            '[profile]\nfile = "learned-context.json"\nlearned = true\nmax_bytes = 3000\n'
+            '[profile]\nfile = "learned-context.json"\nlearned = true\nmax_bytes = 0\n'
             'evidence_budget_ms = 2500\n',
             encoding='utf-8',
         )
         cfg = load_character(self.root, 'peter')
         self.assertEqual(cfg.profile['section_budgets'], SECTION_BUDGETS)
         self.assertEqual(cfg.profile['max_bytes'], 8400)
-        self.assertEqual(cfg.profile['legacy_max_bytes'], 3000)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
 
     def test_load_character_rejects_an_invalid_evidence_budget(self):

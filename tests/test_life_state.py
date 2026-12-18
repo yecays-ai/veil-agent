@@ -113,33 +113,6 @@ class GapTextTests(unittest.TestCase):
         self.assertIn('about 20 minutes later', time_separator('2026-11-12T08:40:00+08:00', NOW))
         self.assertEqual(time_separator('2026-11-12T08:50:00+08:00', NOW), '')
 
-    def test_failed_activity_separates_failure_from_plan(self):
-        from veil.autonomy.autonomy import activities_since
-        import tempfile
-        from pathlib import Path
-        from types import SimpleNamespace
-        with tempfile.TemporaryDirectory() as folder:
-            store = Store(Path(folder))
-            store.append('fake/autonomy.jsonl', {
-                'started_at': '2026-11-12T05:00:00+08:00', 'finished_at': '2026-11-12T06:00:00+08:00',
-                'decision': 'build a rocket', 'reason': '',
-                'tools': [{'tool': 'write_file', 'path': 'blueprint', 'state': '出错'}],
-                'lab_files_changed': [], 'result': '失败', 'result_reason': 'write failed',
-                'current_focus': 'rocket', 'next_step': 'repair the blueprint'})
-            text = activities_since(store, SimpleNamespace(id='fake'), '2026-11-12T03:00:00+08:00', NOW)
-            self.assertIn('[failed]', text)
-            self.assertIn('failed or interrupted', text)
-            self.assertIn('planned next step', text)
-            self.assertNotIn('completed tool actions', text)
-            self.assertLessEqual(len(text), 300)
-            future = {'started_at': '2026-11-12T08:30:00+08:00', 'finished_at': '2026-11-12T09:30:00+08:00',
-                      'decision': 'future', 'reason': '', 'tools': [], 'lab_files_changed': [], 'result': '完成',
-                      'result_reason': '', 'current_focus': '', 'next_step': ''}
-            store.append('fake/autonomy.jsonl', future)
-            self.assertNotIn('future', activities_since(store, SimpleNamespace(id='fake'),
-                                                       '2026-11-12T03:00:00+08:00', NOW))
-
-
 class StateDataTests(unittest.TestCase):
     def test_active_task_is_in_progress_with_next_step(self):
         data = state_data(task('active'), (), LIFE, '2026-11-12')

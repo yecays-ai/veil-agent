@@ -194,7 +194,7 @@ class RecallJudge:
 
     # --- one turn ---------------------------------------------------------------------------------------
     def make_embedder(self):
-        from veil.brain.recall.recall_relevance import QueryEmbedder
+        from veil.brain.recall.brain_retrieval import QueryEmbedder
         return QueryEmbedder.configured(self.memory.cfg, timeout=self.settings['timeout_seconds'])
 
     def _embed(self, text):
