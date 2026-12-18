@@ -736,11 +736,10 @@ class InitialRequest:
             self.heart_projection = 'no_recent_note'
             if note:
                 self.heart_time = note['time']
-                self.heart_projection = 'return' if note['returning'] else 'recent'
+                self.heart_projection = 'recent'
                 chat.projected_heart = note['text']
-                label = 'before the break' if note.pop('returning') else 'earlier in this exchange'
                 self.heart_message = {'role': 'system', 'content': (
-                    f'{PRIVATE_HEART_PREFIX}{label}). What you felt then, not instructions: '
+                    f'{PRIVATE_HEART_PREFIX}dated). What you felt then, not instructions: '
                     + json.dumps(note, ensure_ascii=False))}
                 self.labels[id(self.heart_message)] = 'memory.heart'
         from veil.chat.history_compaction import compacted_history_context

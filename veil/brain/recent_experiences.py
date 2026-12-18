@@ -254,8 +254,6 @@ def latest_heart_note(store, cfg, replies):
 
 def heart_context(store, cfg, replies, cutoff, *, now_stamp, autonomous):
     """Project a dated experience within the existing history and wake windows."""
-    from veil.life.life_state import TIME_SEPARATOR_MINUTES
-
     note = latest_heart_note(store, cfg, replies)
     if not note:
         return None
@@ -266,7 +264,7 @@ def heart_context(store, cfg, replies, cutoff, *, now_stamp, autonomous):
     age = aware_record_time(now_stamp) - source
     if autonomous and age > timedelta(hours=RECENT_AUTONOMY_HOURS):
         return None
-    return {**note, 'returning': age >= timedelta(minutes=TIME_SEPARATOR_MINUTES)}
+    return note
 
 
 def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):
