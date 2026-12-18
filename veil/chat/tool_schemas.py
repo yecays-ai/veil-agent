@@ -661,7 +661,7 @@ class ChatToolsMixin:
                 args = json_arguments()
                 result, state, summary = self._request_approval(args)
             elif call.function.name == 'thought':
-                result, state, summary = self.thoughts.invoke(json_arguments())
+                result, state, summary = self.manage_thought(json_arguments())
             elif call.function.name == 'set_wake_rhythm':
                 args = json_arguments()
                 if self.autonomy_controller is None:

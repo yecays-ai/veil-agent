@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens
+from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
 
@@ -178,22 +178,30 @@ def turn_sources(character, persona_path, user_persona, voice_style):
 
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
-          created_at=None, sent=True, sources=None, cfg=None):
+          created_at=None, sent=True, sources=None, cfg=None, thought_alias=None):
     blocks = []
     total = 0
     redacted = 0
     truncated = 0
     module_chars = {}
+    private_thought_calls = {call.get('id') for message in messages if message.get('role') == 'assistant'
+                             for call in message.get('tool_calls', ())
+                             if (call.get('function') or {}).get('name') in {'thought', thought_alias or 'thought'}}
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
+        private_heart = is_private_heart(message)
+        if private_heart:
+            label = 'memory.heart'
         if label == 'private_print_history':
             text = '[Private print original omitted]'
+        elif message.get('role') == 'tool' and message.get('tool_call_id') in private_thought_calls:
+            text = '[Private thought result omitted]'
         original_chars, original_bytes = len(text), len(text.encode('utf-8'))
         fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
                                                default=str).encode('utf-8')).hexdigest()
         module_chars[label or 'unlabelled'] = module_chars.get(label or 'unlabelled', 0) + len(text)
-        text, hidden = _redact(text)
+        text, hidden = ('[Private feeling omitted]', 0) if private_heart else _redact(text)
         redacted += hidden
         was_cut = False
         if len(text) > BLOCK_CHARS:
@@ -290,7 +298,8 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
                                                      image_tokens=image_tokens),
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
             memory_ids=getattr(chat, 'turn_memory_refs', []), tools=tools,
-            created_at=now(), sources=sources, cfg=chat.cfg))
+            created_at=now(), sources=sources, cfg=chat.cfg,
+            thought_alias=chat.tool_aliases.get('thought')))
     except Exception:
         pass
 

@@ -40,6 +40,9 @@ class ToolTurn:
         self.chat = chat
         self.request_id = request_id
         self.autonomy = autonomy
+        self.thought_offer = getattr(chat, 'thought_offer', None)
+        chat.thought_offer = None
+        self.shown_thoughts = None
         self.tools_enabled = chat.tool_mode
         self.checkpoint_goal = checkpoint_goal
         self.checkpoint_resuming = checkpoint_resuming or (
@@ -222,6 +225,11 @@ class ToolTurn:
         chat = self.chat
         model_messages = (alias_system_messages(messages, chat.tool_aliases, tuple(chat.tool_groups or ()))
                           if self.tools_enabled else messages)
+        if self.thought_offer:
+            channel, content, ideas = self.thought_offer
+            # Aliasing rewrites tool names without dropping the private block.
+            sent = any(msg.get('role') == 'system' and msg.get('content') == content for msg in messages)
+            self.shown_thoughts = (channel, ideas) if sent else None
         self.take_snapshot(model_messages, self.offered)
         return model_messages, request_byte_size(model_messages, self.offered)
 
@@ -394,6 +402,13 @@ class ToolTurn:
                 self.final = self.report_continuation_failure(msg)
                 return None
             raise
+        if self.shown_thoughts:
+            try:
+                chat.thoughts.confirm_shown(*self.shown_thoughts)
+            except (OSError, UserError):
+                # An index write failure cannot invalidate a paid response.
+                pass
+            self.thought_offer = self.shown_thoughts = None
         if self.active_candidate_id is not None and cand_id != self.active_candidate_id:
             self.model_switched = True
         self.active_candidate_id = cand_id
@@ -448,7 +463,8 @@ class ToolTurn:
             return disposition
         if not self.tools_enabled:
             self.final = chat.separate_heart(message)
-            if not isinstance(self.final, str) or (not self.final.strip() and not (self.autonomy and chat.heart_note is not None)):
+            quiet_heart = self.autonomy and chat.has_private_update
+            if not isinstance(self.final, str) or (not self.final.strip() and not quiet_heart):
                 raise EmptyReplyError('接口没有返回文字回复。')
             return False
         if self.pending_autonomy_steer is not None:
@@ -783,20 +799,26 @@ class ToolTurn:
                 summary = call.function.name
             if not isinstance(summary, str):
                 summary = call.function.name
+            individual_receipt = checkpoint_name in {'stickers', 'life_record', 'thought', 'set_next_wake', 'set_wake_rhythm'}
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
+            elif checkpoint_name in ('life_record', 'thought'):
+                classified_side_effect = isinstance(args, dict) and args.get('action') != 'list'
+            elif checkpoint_name in ('set_next_wake', 'set_wake_rhythm'):
+                classified_side_effect = True
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
+            private_thought = checkpoint_name == 'thought'
             background_job = ((checkpoint_name == 'long_task_status' and isinstance(args, dict)
                                and ('job_id' in args or args.get('action') == 'list'))
                               or (checkpoint_name == 'subagent' and isinstance(args, dict)))
             if background_job:
                 classified_side_effect = args.get('action') in ('start', 'stop')
-            record_investigation = not (self.autonomy or private_print or background_job)
+            record_investigation = not (self.autonomy or private_print or private_thought or background_job)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
-            # Sticker saves match by exact arguments, not a shared tool summary.
+            # These calls may target different records despite having the same generic summary.
             target = chat.long_tasks.checkpoint_target(
-                checkpoint_name, args, checkpoint_name if checkpoint_name == 'stickers' else summary)
+                checkpoint_name, args, checkpoint_name if individual_receipt else summary)
             replay_block = overflow if refused else self.replay_guard(
                 call.function.name, args, checkpoint_name, replay_side_effect, target)
             if replay_block:
@@ -879,9 +901,11 @@ class ToolTurn:
                 log_detail = execution.failure_detail
             if private_print or background_job:
                 log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
+            if private_thought and state == '成功':
+                log_detail = display_detail = 'Private thought updated or read.'
             activity_metadata = tool_activity_metadata(
                 checkpoint_name, call.function.name, args, raw_execution_result, state,
-                private=private_print or background_job)
+                private=private_print or private_thought or background_job)
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,

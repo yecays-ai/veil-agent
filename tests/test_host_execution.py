@@ -818,7 +818,11 @@ enabled = true
             ('read_text_file', {'path': r'@downloads\allowed.txt'}),
             ('read_text_file', {'path': '@desktop/credentials.txt'}),
             ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'}),
+            ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'operation': 'append',
+                            'content': '<p>Workspace append</p>'}),
             ('write_file', {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'}),
+            ('write_file', {'path': '@desktop/mini.html', 'operation': 'append',
+                            'content': 'Must not enter Desktop copy'}),
             ('write_file', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
             ('write_file', {'path': '@desktop/already.txt', 'operation': 'delete'}),
             ('write_file', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
@@ -837,7 +841,9 @@ enabled = true
             schemas = {tool['function']['name']: tool['function']
                        for tool in kwargs.get('tools') or []}
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, schemas)
-            self.assertIn('@desktop', schemas['write_file']['description'])
+            write_tool = schemas['write_file']
+            self.assertIn('These Windows folders support write and delete only.', write_tool['description'])
+            self.assertIn('append', write_tool['parameters']['properties']['operation']['enum'])
             self.assertIn('source', schemas['write_file']['parameters']['properties'])
             observed.append(messages[-1]['content'])
             if index == len(actions):
@@ -863,6 +869,8 @@ enabled = true
         self.assertTrue((folders['pictures'] / 'hello.svg').read_text(encoding='utf-8').startswith('<svg '))
         self.assertTrue((desktop / 'mini.html').is_file(), observed)
         self.assertEqual((desktop / 'mini.html').read_bytes(), work.read_bytes())
+        self.assertIn(b'Workspace append', work.read_bytes())
+        self.assertTrue(any('Use write to create or replace your own file' in item for item in observed))
         self.assertEqual((desktop / 'postcard.txt').read_text(encoding='utf-8'), 'Good morning.')
         self.assertFalse((self.tools.workspace / '@desktop' / 'postcard.txt').exists())
         self.assertEqual(original.read_text(encoding='utf-8'), 'Lan original')

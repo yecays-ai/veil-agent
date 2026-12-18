@@ -145,7 +145,8 @@ def file_tool_for_role(tool, *, gifts, folder_reads):
         name=tool.name,
         description=tool.description + (
             ' Use @desktop/name.html, @documents/name.txt or @pictures/name.svg for your work, even '
-            'when you wake on your own. Give content or a Lab source. Only your recorded files can '
+            'when you wake on your own. These Windows folders support write and delete only. '
+            'Give content or a Lab source. Only your recorded files can '
             'be replaced (replace=true) or recoverably removed (delete).'),
         inputSchema={**schema, 'properties': {**schema['properties'], 'source': {
             'type': 'string', 'description': 'Lab work to copy; only for these Windows folders.'},

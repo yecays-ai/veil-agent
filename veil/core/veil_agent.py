@@ -136,6 +136,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         # Peter's own index of thoughts that might carry on (one line each).
         from veil.autonomy.thoughts import ThoughtIndex
         self.thoughts = ThoughtIndex(store, cfg.id)
+        self.thought_sources = None
         self.autonomy_controller = None
         self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools)
@@ -606,8 +607,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             'memory_chars': context_chars(context.recalled_memories), 'background': context.background_details,
             'experience_chars': counts.get('memory.experience', 0),
             'runtime_chars': context_chars(runtime_context),
-            'context_modules': [{'label': context.labels.get(id(m), ''), 'chars': context_chars([m])}
-                                for m in runtime_context],
+            'context_modules': context.diagnostic_modules(runtime_context, counts),
             'tool_schema_bytes': len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')),
             'tool_schema_top': schema_top(tool_schema),
             'user_chars': context_chars([context.user]), 'estimated_input_tokens': context.bound(),
@@ -915,7 +915,9 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                     *, reaction_notice=None):
-        self.heart_note = self.heart_note_time = self.delivered_heart = None
+        self.heart_note = self.heart_note_time = self.delivered_heart = self.heart_idea = None
+        self.heart_ideas = []
+        self.delivered_heart_idea = None
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted, self.last_actual_model = False, None

@@ -105,7 +105,17 @@ def post_message_action(handler, body):
         except UserError as exc:
             handler._send(409, {'ok': False, 'message': str(exc)})
         else:
-            handler._send(200, {'ok': True, 'note': row.get('heart_note'), 'time': row.get('time')})
+            result = {'ok': True, 'note': row.get('heart_note'),
+                      'time': row.get('heart_note_time') or row.get('time')}
+            followup = row.get('heart_followup')
+            if row.get('heart_idea'):
+                result['idea'] = row['heart_idea']
+            if isinstance(followup, dict):
+                later = {key: followup[source] for key, source in (
+                    ('note', 'heart_note'), ('idea', 'heart_idea')) if isinstance(followup.get(source), str)}
+                if later:
+                    result['followup'] = {**later, 'time': followup.get('time')}
+            handler._send(200, result)
         return
     if action == 'memory':
         try:

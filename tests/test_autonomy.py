@@ -81,6 +81,30 @@ daily_budget_cny = "2"
         reply = self.chat.send('Still here?')
         self.assertEqual(reply, 'Expected foreground answer.')
 
+    def test_wake_restores_approval_only_for_confirmed_not_sent(self):
+        from veil.core.agent_types import RequestNotSent
+
+        self.activity.set(True)
+        approvals = self.chat.pending_approvals
+        grant = approvals.add('Fictional autonomy allowance', kind='budget', amount_cny='0.10',
+                              target={'activity': 'autonomy'})
+        approvals.decide(grant['id'], 'approved')
+        self.model.side_effect = RequestNotSent('Known local refusal before any network request.')
+        self.controller.run()
+
+        first = self.controller.rows[-1]['started_at']
+        self.assertEqual(self.budget.wake_cost('test', first), Decimal(0))
+        self.assertFalse(self.budget.wake_dispatched('test', first))
+        self.assertEqual(approvals.next_budget_grant('autonomy')['id'], grant['id'])
+        self.assertTrue(self.activity.enabled())
+
+        self.model.side_effect = RuntimeError('Fictional failure after possible transport dispatch.')
+        self.controller.run()
+        second = self.controller.rows[-1]['started_at']
+        self.assertTrue(self.budget.wake_dispatched('test', second))
+        self.assertGreater(self.budget.wake_cost('test', second), Decimal(0))
+        self.assertIsNone(approvals.next_budget_grant('autonomy'))
+
     def test_empty_provider_text_ends_only_the_wake(self):
         cfg = replace(self.cfg, tools={'enabled': False})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
@@ -164,6 +188,85 @@ daily_budget_cny = "2"
             self.controller.run()
             self.assertIn('Pack orders [today]', json.dumps(self.model.call_args.args[0], ensure_ascii=False))
             self.assertEqual(records.daily_checks()['days']['2026-11-13'][pack['id']]['state'], 'completed')
+
+    def test_empty_wake_can_originate_an_idea_then_continue_and_deliver_it(self):
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        idea = 'Build a riddle around a bent paper star'
+        completed = 'Here is a riddle: what has five points, but none when it opens?'
+        self.activity.set(True)
+        self.assertEqual(self.chat.thoughts._read(), [])
+        first_wake = []
+        outputs = iter([
+            (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0),
+        ])
+
+        def invent_idea(messages, *args, **kwargs):
+            first_wake.append(json.dumps(messages, ensure_ascii=False))
+            return next(outputs)
+
+        self.model.side_effect = invent_idea
+        self.controller.run()
+        self.assertEqual(len(first_wake), 1)
+        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
+        self.assertNotIn(idea, first_wake[0])
+        self.assertNotIn('"ideas"', first_wake[0])
+        self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
+
+        def continue_idea(messages, *args, **kwargs):
+            if '"ideas"' in str(messages) and not any(
+                    item.get('role') == 'tool' for item in messages):
+                self.assertIn(idea, str(messages))
+                return _tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0
+            return _text_message('Done.'), 100, 20, 0
+        self.model.side_effect = continue_idea
+        self.controller.run()
+        self.assertTrue(self.chat.thoughts._read()[0]['shown_at'])
+        rows = self.store.read('test/chat.jsonl')
+        self.assertTrue(any(row.get('content') == completed and row.get('autonomy_run_id') for row in rows))
+        self.assertTrue(any(item.get('state') == '成功' and item.get('tool') == 'send_message'
+                            for item in self.controller.rows[-1]['tools']))
+
+    def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
+        from test_free_reply import _text_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.model.return_value = (_text_message(''), 100, 10, 0)
+
+        self.controller.run()
+
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '失败')
+        self.assertIn('接口没有返回文字回复', self.controller.rows[-1]['result_reason'])
+        self.assertTrue(self.model.call_args.kwargs.get('tools'))
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
+
+    def test_thought_storage_failure_is_not_reported_as_successful_quiet(self):
+        self.activity.set(True)
+        self.model.return_value = ('<heart>+ Sketch a ring of keys</heart>', 100, 20, 0)
+        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('disk is full')):
+            self.controller.run()
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '失败')
+        self.assertIn('could not be saved', self.controller.rows[-1]['result_reason'])
+        self.assertEqual(self.chat.thoughts._read(), [])
+
+    def test_failed_wake_does_not_consume_an_offered_thought(self):
+        self.activity.set(True)
+        idea = 'Figure out whether a paper star can hold another fold'
+        self.chat.thoughts.remember(idea)
+        self.model.side_effect = RequestFailed('synthetic request failed')
+        self.controller.run()
+        self.assertIn(idea, str(self.model.call_args))
+        self.assertFalse(self.chat.thoughts._read()[0].get('shown_at'))
+        self.assertIsNone(self.chat.thought_offer)
 
     def test_peter_config_has_the_selected_autonomy_limits(self):
         path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
@@ -862,6 +965,92 @@ daily_budget_cny = "2"
         self.assertEqual(state, '成功')
         self.assertEqual(restarted.status()['next_wake_reason'], 'Check the new measurements.')
 
+    def test_empty_alarm_target_cannot_cancel_pending_alarms(self):
+        self.activity.set(True)
+        at = (datetime.now().astimezone() + timedelta(hours=6)).isoformat()
+        self.assertIn('is scheduled for', self.controller.set_next_wake({'at': at, 'reason': 'Own alarm'})[0])
+        result, _, _ = self.controller.set_next_wake({'at': ''})
+        self.assertIn('give its ID', result)
+        self.assertEqual(len(self.controller.status()['scheduled_wakes']), 1)
+        self.controller.set_next_wake({'at': '', 'cancel': 'all'})
+        self.assertEqual(self.controller.status()['scheduled_wakes'], [])
+
+    def test_peter_manages_own_life_records_and_old_alarms_through_model_requests(self):
+        self.activity.set(True)
+        cfg = replace(self.cfg, id='peter', tools={'enabled': True, 'max_steps': 10, 'max_output_tokens': 50},
+                      provider={**self.cfg.provider, 'max_input_tokens': 60000},
+                      autonomy={**self.cfg.autonomy, 'daily_max_runs': 6})
+        received = []
+        steps = []
+        tools = SimpleNamespace(tools=[], description='', startup_notice=None, capability_event=None,
+                                capability_event_model=None, capability_record=None)
+
+        def model(messages, **options):
+            received.append(list(messages))
+            if not steps:
+                return SimpleNamespace(tool_calls=[], content='Done.'), 100, 20, 0
+            tool, args = steps.pop(0)
+            self.assertIn(tool, [s['function']['name'] for s in options['tools']])
+            call = SimpleNamespace(id=f'call-{len(received)}', function=SimpleNamespace(
+                name=tool, arguments=json.dumps(args)))
+            return SimpleNamespace(tool_calls=[call], content=None,
+                                   model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []}), 100, 20, 0
+
+        def receipt():
+            return next(m['content'] for m in reversed(received[-1]) if m['role'] == 'tool')
+
+        def wake(*operations):
+            steps.extend(operations)
+            chat = Chat(cfg, self.store, self.budget, model, tools=tools)
+            controller = AutonomyController(chat, self.hub)
+            controller.run()
+            self.assertFalse(steps, controller.rows)
+            return chat, controller
+
+        at = (datetime.now().astimezone() + timedelta(hours=6)).isoformat()
+        chat, controller = wake(
+            ('life_record', {'action': 'create', 'kind': 'plan', 'title': 'Own plan'}),
+            ('set_next_wake', {'at': at, 'reason': 'Audit test reminder'}))
+        alarm_id = controller.status()['scheduled_wakes'][0]['id']
+        self.assertIn(alarm_id, receipt())
+        chat.life_records.write({'kind': 'note', 'title': 'User note'}, 'user')
+        i = len(received)
+        wake(('life_record', {'action': 'list', 'kind': 'plan'}))
+        self.assertIn(alarm_id, str(received[i]))
+        items = json.loads(receipt())
+        self.assertEqual([row['title'] for row in items], ['Own plan'])
+
+        chat, controller = wake(
+            ('life_record', {'action': 'delete', 'id': items[0]['id']}),
+            ('set_next_wake', {'at': ''}),
+            ('set_next_wake', {'at': '', 'cancel': alarm_id}))
+        self.assertIn('Cancelled 1', receipt())
+        self.assertFalse(controller.status()['scheduled_wakes'])
+        self.assertEqual([r['title'] for r in chat.life_records.read()], ['User note'])
+        from veil.chat.chat_search import autonomous_action_receipts
+        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        self.assertEqual([row['tool'] for row, _ in receipts],
+                         ['life_record', 'set_next_wake', 'life_record', 'set_next_wake'])
+        self.assertTrue(all(not unknown for _, unknown in receipts))
+
+        from veil.life.life_records import LifeRecords
+        save = LifeRecords._save
+
+        def commit_then_fail(records, rows):
+            save(records, rows)
+            raise OSError('Isolated lost return after commit.')
+
+        create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
+        with patch.object(LifeRecords, '_save', commit_then_fail):
+            wake(('life_record', create))
+        receipts = list(autonomous_action_receipts(self.store, 'peter'))
+        self.assertTrue(receipts[-1][1])
+        self.assertEqual(receipts[-1][0]['state'], '结果未确认')
+        chat, _ = wake(('life_record', create), ('life_record', {'action': 'list', 'kind': 'plan'}))
+        self.assertEqual([row['title'] for row in json.loads(receipt())], [create['title']])
+        self.assertEqual(len([row for row in chat.life_records.read() if row['title'] == create['title']]), 1)
+
+
     def test_next_wake_rejects_too_soon_without_rewriting_and_rejects_over_seven_days(self):
         self.activity.set(True)
         result, state, _ = self.controller.set_next_wake({
@@ -897,7 +1086,7 @@ daily_budget_cny = "2"
         self.assertFalse(restarted.due())
         self.assertFalse(restarted.claim_due())
 
-        _, state, _ = restarted.set_next_wake({'at': '', 'reason': ''})
+        _, state, _ = restarted.set_next_wake({'at': '', 'reason': '', 'cancel': 'all'})
         self.assertEqual(state, '成功')
         self.assertEqual(restarted._read_alarms()[-1]['state'], 'consumed')
 
@@ -1250,11 +1439,11 @@ daily_budget_cny = "2"
         self.activity.set(True)
         prompt = self.controller._context()
         self.assertNotIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', prompt)
-        self.assertIn('Time is yours. She may be busy, asleep, or upset.', prompt)
+        self.assertIn("You don't need a saved idea or an assignment.", prompt)
         self.assertNotIn('Nobody is waiting on you', prompt)
         self.assertNotIn('only message if you actually want to share', prompt)
         self.assertIn('Never report waking.', prompt)
-        self.assertIn('After a fight, you may message her, leave something visible, or do neither.', prompt)
+        self.assertIn('or simply let the moment pass', prompt)
         self.assertNotIn('Choose a safe, useful task to continue', prompt)
         self.assertNotIn('Do not force activity just to produce output.', prompt)
         self.assertNotRegex(prompt, r'[\u3400-\u9fff]')
@@ -1413,6 +1602,23 @@ daily_budget_cny = "2"
         self.assertIn('lab/saved.md', recovered._context())
         self.model.assert_not_called()
 
+    def test_crash_recovery_charges_exact_wake_not_a_later_same_role_wake(self):
+        when = datetime.fromisoformat(self.budget.clock())
+        first, later = when.isoformat(), (when + timedelta(minutes=5)).isoformat()
+        for wake_id in (first, later):
+            with self.subTest(wake_id=wake_id), patch.object(self.budget, 'clock', return_value=wake_id):
+                with self.budget.autonomous('test', wake_id=wake_id):
+                    reservation, _ = self.budget.reserve(self.cfg)
+                    self.budget.settle(reservation, self.cfg, 100, 20, 0)
+        self.controller.active_path.parent.mkdir(parents=True, exist_ok=True)
+        self.controller.active_path.write_text(json.dumps({'started_at': first}), encoding='utf-8')
+        recovered = AutonomyController(self.chat, self.hub)
+        cost = self.budget.wake_cost('test', first)
+        self.assertGreater(cost, Decimal(0))
+        self.assertEqual(Decimal(recovered.rows[-1]['cost_cny']), cost)
+        self.assertEqual(self.budget.wake_cost('test', later), cost)
+        self.model.assert_not_called()
+
     def test_crash_recovery_preserves_unconfirmed_tool_without_counting_it_as_success(self):
         run_id = self.budget.clock()
         self.controller.active_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1462,7 +1668,7 @@ daily_budget_cny = "2"
         self.assertNotIn('LAB_TEXT', text)
         self.assertIn('lab/已保存.md', text)
         self.assertIn('步' * 300, text)
-        self.assertIn('Time is yours.', text)
+        self.assertIn('Never report waking.', text)
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
 
     def test_oversized_state_is_trimmed_instead_of_stopping_the_wake(self):
@@ -1470,7 +1676,7 @@ daily_budget_cny = "2"
         self.controller.rows[-1]['decision'] = '不可丢失的状态' * 3000
         text = self.controller._context()
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
-        self.assertIn('Time is yours.', text)
+        self.assertIn('Never report waking.', text)
 
     def test_long_previous_wake_tool_list_does_not_block_the_next_wake(self):
         tools = [{'tool': 'read_text_file', 'path': 'lab/' + 'x' * 60 + str(i), 'state': '成功'} for i in range(120)]

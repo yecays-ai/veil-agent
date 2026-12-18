@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.autonomy.thoughts import ThoughtIndex
+from veil.autonomy.thoughts import ThoughtIndex, split_note, THOUGHT_TOOL
 
 
 class Clock:
@@ -29,9 +29,9 @@ class ThoughtIndexTests(unittest.TestCase):
                                   clock=self.clock, rng=random.Random(1))
 
     def note(self, text, **extra):
-        result, state, _ = self.index.invoke({'action': 'note', 'text': text, **extra})
-        self.assertEqual(state, '成功', result)
-        return result.split()[2].rstrip(':')
+        key = self.index.remember(text, **extra)
+        self.assertTrue(key)
+        return key
 
     def saved(self):
         return json.loads((Path(self.temp.name) / 'peter' / 'thoughts.json').read_text(encoding='utf-8'))['thoughts']
@@ -64,27 +64,59 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertEqual(self.index.invoke({'action': 'done', 'thought_id': thought})[1], '成功')
 
     def test_line_stays_short_so_the_index_is_not_a_second_memory(self):
-        result, state, _ = self.index.invoke({'action': 'note', 'text': 'x' * 161})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('memory', result)
+        self.assertIsNone(self.index.remember('x' * 161))
+        self.assertNotIn('note', THOUGHT_TOOL['function']['parameters']['properties']['action']['enum'])
         self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': 'missing'})[1], '被拒绝')
         self.assertEqual(self.index.invoke({'action': 'note'})[1], '被拒绝')
 
-    def test_wake_shows_at_most_two_and_not_the_same_one_again_within_a_day(self):
-        self.assertEqual(self.index.wake_text(), '')
+    def test_shared_offer_keeps_the_existing_cooldown_per_entry(self):
+        self.assertEqual(self.index.offer('shown_at', set()), {})
         kept = self.note('Learn why spider silk is so strong')
         self.index.invoke({'action': 'keep', 'thought_id': kept})
         self.note('Make a desktop pet that steals her cursor')
         self.note('Look up my own fan edits')
         self.clock.advance(days=2, hours=1)
-        first = self.index.wake_text()
-        self.assertIn(kept, first)
-        self.assertEqual(first.count('\n- '), 2)
-        self.assertIn('nothing here has to be done', first)
-        self.clock.advance(hours=2)
-        second = self.index.wake_text()
-        self.assertNotIn(kept, second)
-        self.assertLessEqual(second.count('\n- '), 1)
+        for channel in ('chat_shown_at', 'shown_at', 'glance_shown_at'):
+            offered = self.index.offer(channel, set())
+            self.assertEqual(len(offered), 2)
+            self.assertIn(kept, self.index.offer(channel, set()))
+            self.index.confirm_shown(channel, offered)
+            self.assertNotIn(kept, self.index.offer(channel, set()))
+        self.clock.advance(days=1, minutes=1)
+        self.assertIn(kept, self.index.offer('shown_at', set()))
+
+    def test_one_note_can_keep_a_feeling_or_an_idea_or_both(self):
+        self.assertEqual(split_note('Proud'), ('Proud', None))
+        self.assertEqual(split_note('Proud\n+ Try a new fold'), ('Proud', 'Try a new fold'))
+        self.assertEqual(split_note('+ Try a new fold'), ('', 'Try a new fold'))
+        self.assertEqual(split_note('2 + 2'), ('2 + 2', None))
+
+    def test_independent_origins_survive_removing_each_other(self):
+        key = self.note('Try a new fold', source='first')
+        self.assertEqual(key, self.note('Try a new fold', source='second', sources={'first'}))
+        self.assertNotIn(key, self.index.offer('shown_at', set()))
+        self.assertIn(key, self.index.offer('shown_at', {'second'}))
+        self.assertIn(key, self.index.offer('shown_at', {'first'}))
+        self.assertEqual(key, self.note('Try a new fold', sources={'second'}))
+        self.assertIn(key, self.index.offer('shown_at', set()))
+        self.assertEqual(len(self.saved()), 1)
+
+    def test_replay_and_source_removal(self):
+        key = self.note('Try a new fold', source='turn')
+        self.assertEqual(key, self.note('Try a new fold', source='turn', sources={'turn'}))
+        self.assertEqual(len(self.saved()), 1)
+        self.assertFalse(self.index.offer('shown_at', set()))
+        self.assertNotIn(key, self.index.invoke({'action': 'list'}, sources=set())[0])
+        self.assertIn(key, self.index.offer('shown_at', {'turn'}))
+        self.index.invoke({'action': 'done', 'thought_id': key})
+        self.assertFalse(self.index.offer('chat_shown_at', {'turn'}))
+
+    def test_edit_during_dispatch_does_not_consume_the_new_version(self):
+        key = self.note('blue')
+        offered = self.index.offer('shown_at', set())
+        self.index.invoke({'action': 'touch', 'thought_id': key, 'text': 'green'})
+        self.index.confirm_shown('shown_at', offered)
+        self.assertEqual(self.index.offer('shown_at', set())[key][1], 'green')
 
 
 class WakeLabContextTests(unittest.TestCase):
