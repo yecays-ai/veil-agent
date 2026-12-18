@@ -631,22 +631,23 @@ class ModelRouter:
                             set_cooldown=kind in ('rate_limit', 'timeout', 'unavailable', 'auth'),
                             retry_after=retry_after)
 
-    def has_wider_candidate(self, chat, messages, tools, *, autonomy):
+    def has_wider_candidate(self, chat, messages, tools, *, autonomy, boundary=None):
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         for candidate in self._ordered_candidates(chat, role):
             if (candidate['is_default'] or candidate['provider'].get('max_input_tokens', 0)
                     <= chat.cfg.provider['max_input_tokens']):
                 continue
             ok, _, _, _ = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
+                chat, candidate, role=role, tools=tools,
+                messages=self._candidate_messages(chat, candidate, messages, boundary=boundary),
                 check_key=self._should_check_key(chat),
             )
             if ok:
                 return True
         return False
 
-    def _candidate_messages(self, chat, candidate, messages):
-        boundary = getattr(self.turn, 'system_notice_boundary', None)
+    def _candidate_messages(self, chat, candidate, messages, *, boundary=None):
+        boundary = boundary or getattr(self.turn, 'system_notice_boundary', None)
         if not boundary:
             return messages
         notice, wake = boundary

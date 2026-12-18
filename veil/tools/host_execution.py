@@ -562,5 +562,5 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop, detach=detach)
     text, state = format_command_result(result, max_result_bytes=max_result_bytes)
     if state != '\u6210\u529f' and _rejected_by_powershell_parser(command, result):
-        return text, '\u5df2\u62d2\u7edd', summary
+        return text, '被拒绝', summary
     return text, state if result.started else '被拒绝', summary

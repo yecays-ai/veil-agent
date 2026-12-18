@@ -1,4 +1,5 @@
 // Shared desktop/mobile photo delivery, photo groups, and gallery.
+let photoDraftRevision=0;
 function photoRequestGroup(id){
   return /^photo-([a-z0-9-]+)_[a-z0-9-]+$/.exec(id||'')?.[1];
 }
@@ -143,7 +144,7 @@ async function sendOneImage(image,caption){
     if(uncertain&&submitted){
       try{
         const r=await api('/api/events?photo_receipt='+encodeURIComponent(requestId),undefined,3500);
-        if(r.ok&&['received','processing','committed'].includes((await r.json()).photo_receipt))return {};
+        if(r.ok&&(await r.json()).photo_receipt==='committed')return {};
       }catch(_){/* the ordinary event poll can still confirm this exact ID */}
       if(findMessageBubble(requestId))return {};
     }
@@ -153,10 +154,10 @@ async function sendOneImage(image,caption){
   }
 }
 
-function clearSentPhotoDraft(draftText,quote,fromBox){
-  if(fromBox&&box.value.trim()===draftText){
-    box.value='';resizeBox();reportTyping(false);
-    if(pendingQuote===quote)clearQuote();
+function clearSentPhotoDraft(draftText,quote,fromBox,revision){
+  if(fromBox&&photoDraftRevision===revision&&pendingQuote===quote&&box.value===draftText){
+    window.veilInteractions?.markDraftSent();box.value='';resizeBox();draftActive=false;syncComposing();
+    if(quote)clearQuote();
   }
 }
 
@@ -169,7 +170,8 @@ function confirmLatePhoto(requestId){
   syncComposing();
 }
 
-async function sendPhotoGroup(images,text,draftText,quote,fromBox){
+async function sendPhotoGroup(images,text,quote,fromBox){
+  const draftValue=box.value,revision=photoDraftRevision;
   const group=photosSendGroup(images);
   const admitted=new Set();
   imageUploading=true;syncComposing();
@@ -188,7 +190,7 @@ async function sendPhotoGroup(images,text,draftText,quote,fromBox){
       if(!selectedImages.includes(image))continue;
       const last=images.filter(item=>selectedImages.includes(item)).at(-1)===image;
       image.awaitingReceipt=false;
-      image.onLateReceipt=last?()=>clearSentPhotoDraft(draftText,quote,fromBox):null;
+      if(!image.requestPayload)image.onLateReceipt=last?()=>clearSentPhotoDraft(draftValue,quote,fromBox,revision):null;
       let result;
       try{result=await sendOneImage(image,(last&&text)||'[图片]')}
       catch(error){
@@ -203,7 +205,7 @@ async function sendPhotoGroup(images,text,draftText,quote,fromBox){
       if(result.duplicate&&findMessageBubble(image.photoRequestId))takePendingText(image.photoRequestId)?.remove();
       selectedImages=selectedImages.filter(item=>item!==image);
       renderImagePreviews();
-      if(last)clearSentPhotoDraft(draftText,quote,fromBox);
+      image.onLateReceipt?.();
     }
     if(!selectedImages.length){imageFile.value='';composer.classList.remove('image-drop-active')}
   }finally{

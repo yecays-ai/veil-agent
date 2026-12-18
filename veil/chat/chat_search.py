@@ -461,7 +461,7 @@ def unresolved_foreground_actions(store, character):
     for row in _foreground_receipts(store, character):
         yield {'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
                'tool': row.get('canonical_name') or row['tool'],
-               'target': safe_tool_activity_detail(row.get('tool_target') or '', limit=180)}
+               'target': safe_tool_activity_detail(row.get('tool_target') or row.get('path') or '', limit=180)}
 
 
 def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,

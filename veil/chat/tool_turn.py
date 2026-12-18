@@ -811,7 +811,7 @@ class ToolTurn:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
                                               'Tool execution started; its outcome was not recorded.',
-                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
+                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
                 try:
                     execution = chat._execute_tool_call(
                         call, self.request_id,
@@ -824,12 +824,12 @@ class ToolTurn:
                     if record_investigation:
                         chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                                   '结果未知', summary, note,
-                                                  self.checkpoint_resuming, replay_side_effect, checkpoint_name)
+                                                  self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
                     raise
             if record_investigation and (not replay_block or refused):
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
-                                          self.checkpoint_resuming, replay_side_effect, checkpoint_name)
+                                          self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
             args_hash = tool_arguments_hash(call.function.arguments)
             result_hash = stable_hash(execution.result)
             result_key = (canonical_name or call.function.name, args_hash)

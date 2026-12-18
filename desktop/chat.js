@@ -580,7 +580,7 @@ async function send(text){
         return node;
       }),true);
     }
-    if(attached.length){await sendPhotoGroup(attached,text,draftText,quote,fromBox);return}
+    if(attached.length){await sendPhotoGroup(attached,text,quote,fromBox);return}
     const r=await api('/api/send',{text,request_id:requestId});
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok){
@@ -632,6 +632,7 @@ box.addEventListener('keydown',e=>{
 window.veilInteractions?.trackDraftInput(box);
 if(window.veilMobile)window.addEventListener('veil:composer-visibility',()=>setBusy(busy));
 box.addEventListener('input',()=>{
+  photoDraftRevision++;
   resizeBox();setBusy(busy);
   clearTimeout(draftTimer);
   draftActive=!!box.value;

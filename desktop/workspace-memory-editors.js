@@ -725,7 +725,10 @@ window.createVeilMemoryEditors = function ({
         const rebase = btn('已核对新版，继续编辑草稿', 'sm');
         rebase.addEventListener('click', () => {
           const current = drafts.get(item.memory_id);
-          if (current) drafts.set(item.memory_id, { ...current, base: revision });
+          const changes = Object.fromEntries(Object.entries(current?.changes || {})
+            .filter(([key, value]) => value !== original[key]));
+          if (Object.keys(changes).length) drafts.set(item.memory_id, { base: revision, changes });
+          else drafts.delete(item.memory_id);
           openDetail(item);
         });
         box.append(rebase);
@@ -832,21 +835,23 @@ window.createVeilMemoryEditors = function ({
       if (res.ok) await refreshMemory(item.memory_id);
     }));
 
-    delBtn.addEventListener('click', () => runWrite(async () => {
-      if (!window.confirm(`确定要删除记忆「${item.title}」吗？（删除前会自动保留版本备份）`)) return;
-      const res = await post('delete');
-      if (res.ok) {
-        if (state.selectedId === item.memory_id) {
-          state.detailSeq += 1;
-          state.explicit = false;
-          state.selectedId = null;
-          readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已删除。'));
+    delBtn.addEventListener('click', () => {
+      if (write.pending || !window.confirm(`确定要删除记忆「${item.title}」吗？（删除前会自动保留版本备份）`)) return;
+      return runWrite(async () => {
+        const res = await post('delete');
+        if (res.ok) {
+          if (state.selectedId === item.memory_id) {
+            state.detailSeq += 1;
+            state.explicit = false;
+            state.selectedId = null;
+            readerPane.replaceChildren(renderEmptyState('在左侧选择一条记忆', '这条记忆已删除。'));
+          }
+          await loadLibrary();
+        } else {
+          report(res.data?.error || '删除失败或已被保护。');
         }
-        await loadLibrary();
-      } else {
-        report(res.data?.error || '删除失败或已被保护。');
-      }
-    }));
+      });
+    });
 
     actions.append(saveBtn, verBtn, archBtn, delBtn);
     const lockBtn = btn(item.locked ? '解锁' : '锁定（他不能改）', 'sm');
@@ -946,8 +951,7 @@ window.createVeilMemoryEditors = function ({
     }
 
     async function refreshMemory(id) {
-      if (state.selectedId !== id) return;
-      if (state.explicit) await openById(id);
+      if (state.selectedId === id && state.explicit) await openById(id);
       await loadLibrary(id);
     }
 
@@ -1005,7 +1009,6 @@ window.createVeilMemoryEditors = function ({
     async function loadLibrary(focusId, resetExplicit = false) {
       if (!mounted || !active) return;
       if (resetExplicit) detail.resetForList();
-      if (focusId && detail.state.selectedId !== focusId) return;
       const seq = ++listState.listSeq;
       listState.loading = true;
       listState.valid = false;
@@ -1033,7 +1036,8 @@ window.createVeilMemoryEditors = function ({
       prevBtn.disabled = listState.offset <= 0;
       nextBtn.disabled = listState.offset + listState.limit >= listState.filtered;
 
-      const updateReader = detailAtStart === detail.state.detailSeq && !detail.state.explicit;
+      const updateReader = detailAtStart === detail.state.detailSeq && !detail.state.explicit
+        && (!focusId || focusId === detail.state.selectedId);
       listPane.replaceChildren();
       if (!listState.items.length) {
         if (updateReader) detail.clear('无匹配记忆', '旧记忆的操作已收起。');

@@ -122,7 +122,8 @@ class DesktopComposerContract(unittest.TestCase):
             if (kind === 'error') { errors.push(message); errorIds.push(id); }
             return {remove() {}};
           },
-          resizeBox() {}, reportTyping() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
+          resizeBox() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
+          window: {}, draftActive: false,
           imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
           log: {scrollTop: 0, scrollHeight: 0},
           busy: false, stopping: false, stopped: false, sending: false, choosingImage: false, voiceSending: false, stopReplyInFlight: false,

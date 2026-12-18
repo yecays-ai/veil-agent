@@ -52,7 +52,7 @@ class HostCommandExecutionTests(unittest.TestCase):
     def test_syntax_rejection_never_marks_a_partial_execution_as_not_run(self):
         malformed = 'Set-Content -LiteralPath not-created -Value unseen\n)\n'
         _result, state, _summary = invoke_run_command(self.root, {'command': malformed})
-        self.assertEqual(state, '\u5df2\u62d2\u7edd')
+        self.assertEqual(state, '被拒绝')
         self.assertFalse((self.root / 'not-created').exists())
         nested = "Set-Content -LiteralPath created -Value visible\n[ScriptBlock]::Create(')')"
         _result, state, _summary = invoke_run_command(self.root, {'command': nested})

@@ -37,7 +37,7 @@ class Element {
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const savedRow = id => ({memory_id: id, title: id});
 const library = (...ids) => ({items: ids.map(savedRow), filtered: ids.length, total: ids.length});
-function workspace() {
+function workspace(confirm = () => false) {
   const view = new Element('section');
   const find = selector => view.querySelectorAll(selector)[0];
   const document = {
@@ -45,7 +45,7 @@ function workspace() {
     createElementNS: (_ns, tag) => new Element(tag),
     getElementById: id => id === 'memory-view' ? view : view.children[0],
   };
-  const window = {};
+  const window = {confirm};
   const copied = [];
   const navigator = {clipboard: {writeText: async text => copied.push(text)}};
   vm.runInNewContext(source, {window, document, navigator, URLSearchParams});
@@ -345,4 +345,43 @@ test('normal navigation restores a cancelled first list without replacing linked
   await settle();
   assert.equal(view.querySelectorAll('.index-item')[0].dataset.memId, 'new list');
   assert.equal(view.querySelectorAll('.reader-title')[0].textContent, 'target');
+});
+
+
+test('an archive of A refreshes the list while keeping open B and cancel delete is inert', async () => {
+  const {view, calls} = workspace();
+  const active = {items: ['A', 'B'].map(id => ({...editable('r1','Before').items[0], memory_id:id, title:id})), filtered:2};
+  calls[0].respond(active);
+  await settle();
+  const archive = button(view, '移入归档');
+  assert.ok(archive);
+  archive.listeners.click();
+  assert.equal(calls[1].url, '/api/memory/archive');
+  view.querySelectorAll('.index-item')[1].listeners.click();
+  const oldStatus = descendants(view).map(n => n.textContent).join('|');
+  button(view, '删除').listeners.click();
+  assert.equal(calls.length, 2);
+  assert.equal(descendants(view).map(n => n.textContent).join('|'), oldStatus);
+  calls[1].respond({message: 'Archived'});
+  await settle();
+  assert.match(calls[2].url, /\/api\/memory\/library\?/);
+  calls[2].respond(library('B'));
+  await settle();
+  assert.equal(view.querySelectorAll('.reader-title')[0].textContent, 'B');
+  assert.deepEqual(view.querySelectorAll('.index-item').map(n => n.dataset.memId), ['B']);
+});
+
+test('acknowledging an update identical to the draft clears the draft instead of saving it again', async () => {
+  const {view, calls, req, brain} = workspace();
+  calls[0].respond(editable('old', 'Before'));
+  await settle();
+  editor(view).value = 'Converged';
+  editor(view).listeners.input();
+  brain.leavePage('memory');
+  brain.mountMemoryLibraryAddon(req);
+  calls[1].respond(editable('new', 'Converged'));
+  await settle();
+  button(view, '已核对新版，继续编辑草稿').listeners.click();
+  assert.equal(button(view, '丢弃我的草稿，采用服务器版本'), undefined);
+  assert.equal(editor(view).value, 'Converged');
 });

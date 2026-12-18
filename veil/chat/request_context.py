@@ -916,7 +916,8 @@ class InitialRequest:
         if (self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit
                 and not chat.model_router.has_wider_candidate(
                     chat, [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,
-                           *self.runtime_required, self.user], self.tool_schema, autonomy=autonomy)):
+                           *self.runtime_required, self.user], self.tool_schema, autonomy=autonomy,
+                    boundary=self.system_notice_boundary)):
             if not autonomy and persist_user and self.mids:
                 chat.fail_incoming(self.mids, reason='too_long')
             necessary_components = [

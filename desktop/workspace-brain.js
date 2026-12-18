@@ -767,10 +767,13 @@
 
   function createBrainHomeController() {
     let homeSeq = 0;
+    let homeVisit = 0;
     let activeHost = null;
 
     async function mount(host, req) {
       const seq = ++homeSeq;
+      if (activeHost !== host) homeVisit += 1;
+      const visit = homeVisit;
       activeHost = host;
       host.replaceChildren(el('p', '', '正在汇总 VEIL Brain 记忆监控数据…'));
       const [{ ok, data }, { ok: gOk, data: gData }] = await Promise.all([
@@ -806,7 +809,7 @@
       }
 
       const layerCard = memoryLayers(data, req, () => {
-        if (seq === homeSeq && activeHost === host) return mount(host, req);
+        if (visit === homeVisit && activeHost === host) return mount(host, req);
       });
       const chartCard = growthPanel(req, gOk ? gData : null);
       const [healthCard, actCard] = healthAndActivity(req, data);
@@ -822,6 +825,7 @@
 
     function leave() {
       homeSeq += 1;
+      homeVisit += 1;
       activeHost = null;
     }
 
