@@ -767,6 +767,12 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             text = raw_text.strip()
             if text == '/quit':
                 break
+            if text == '/new-en':
+                output(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
+                callback = getattr(raw_text, 'complete', None)
+                if callable(callback):
+                    callback(False)
+                continue
             if text == '/new':
                 chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'

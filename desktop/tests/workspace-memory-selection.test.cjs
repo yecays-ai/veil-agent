@@ -50,8 +50,8 @@ function workspace() {
   const navigator = {clipboard: {writeText: async text => copied.push(text)}};
   vm.runInNewContext(source, {window, document, navigator, URLSearchParams});
   const calls = [];
-  const req = url => new Promise(resolve => calls.push({
-    url, respond: (data, ok = true) => resolve({ok, status: ok ? 200 : 404, json: async () => data}),
+  const req = (url, options) => new Promise(resolve => calls.push({
+    url, options, respond: (data, ok = true) => resolve({ok, status: ok ? 200 : 404, json: async () => data}),
   }));
   window.veilBrain.mountMemoryLibraryAddon(req);
   return {view, find, calls, req, copied, brain: window.veilBrain};
@@ -291,4 +291,58 @@ test('desktop workspace navigation: open A, switch B, leave, re-enter, late A ca
   // Brain home host MUST NOT have been rendered by the stale response after leaving brain-home
   const homeHost = byId('brain-home-view').children[1];
   assert.equal(homeHost.querySelectorAll('.kpi-grid').length, 0);
+});
+
+const editable = (revision, body) => ({items: [{
+  memory_id: 'one', title: 'One', edit_revision: revision, body_exact: body, bucket: 'dynamic',
+}], filtered: 1, total: 1});
+function descendants(el) {
+  return el.children.filter(n => n instanceof Element).flatMap(n => [n, ...descendants(n)]);
+}
+const editor = view => descendants(view).find(n => n.attributes['aria-label'] === '\u8bb0\u5fc6\u6b63\u6587');
+const button = (view, title) => descendants(view).find(n => n.tag === 'button' && n.textContent === title);
+const save = view => button(view, '\u4fdd\u5b58\u4fee\u6539');
+
+test('reopened memory drafts retain their revision and pending write status', async () => {
+  const {view, calls, req, brain} = workspace();
+  calls[0].respond(editable('old', 'Before'));
+  await settle();
+  editor(view).value = 'Local draft';
+  editor(view).listeners.input();
+  brain.leavePage('memory');
+  brain.mountMemoryLibraryAddon(req);
+  calls[1].respond(editable('new', 'Updated in the background'));
+  await settle();
+  assert.equal(editor(view).value, 'Local draft');
+  assert.equal(save(view).disabled, true);
+  button(view, '\u5df2\u6838\u5bf9\u65b0\u7248\uff0c\u7ee7\u7eed\u7f16\u8f91\u8349\u7a3f').listeners.click();
+  assert.equal(save(view).disabled, false);
+  save(view).listeners.click();
+  assert.equal(JSON.parse(calls[2].options.body).expected_sha256, 'new');
+  brain.leavePage('memory');
+  brain.mountMemoryLibraryAddon(req);
+  calls[3].respond(editable('new', 'Updated in the background'));
+  await settle();
+  assert.equal(save(view).disabled, true);
+  save(view).listeners.click();
+  assert.equal(calls.length, 4);
+  calls[2].respond({error: 'Fixture write failed'}, false);
+  await settle();
+  assert.equal(save(view).disabled, false);
+  assert.ok(descendants(view).some(n => n.textContent === 'Fixture write failed'));
+});
+
+test('normal navigation restores a cancelled first list without replacing linked detail', async () => {
+  const {view, calls, req, brain} = workspace();
+  brain.leavePage('memory');
+  brain.openMemory('target');
+  calls[1].respond(library('target'));
+  await settle();
+  brain.mountMemoryLibraryAddon(req);
+  assert.equal(calls.length, 3);
+  calls[0].respond(library('old list'));
+  calls[2].respond(library('new list'));
+  await settle();
+  assert.equal(view.querySelectorAll('.index-item')[0].dataset.memId, 'new list');
+  assert.equal(view.querySelectorAll('.reader-title')[0].textContent, 'target');
 });

@@ -6,8 +6,9 @@ import json
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
-from veil.core.facts import thinking_enabled
+from veil.core.facts import requires_user_wake_after_system, thinking_enabled
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
@@ -571,7 +572,9 @@ class ModelRouter:
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
                             short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        thinking_wake = role == 'autonomy' and tool_turn and thinking_enabled(cfg.provider)
+        accepts_thinking_switch = urlsplit(cfg.provider.get('base_url') or '').hostname != 'api.openai.com'
+        thinking_wake = (role == 'autonomy' and tool_turn and accepts_thinking_switch
+                         and thinking_enabled(cfg.provider))
         short_receipt = short_receipt or (thinking_wake and tools is None)
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
@@ -639,8 +642,26 @@ class ModelRouter:
                 return True
         return False
 
+    def _candidate_messages(self, chat, candidate, messages):
+        boundary = getattr(self.turn, 'system_notice_boundary', None)
+        if not boundary:
+            return messages
+        notice, wake = boundary
+        index = next((i for i, row in enumerate(messages) if row is notice), None)
+        if index is None:
+            return messages
+        following = messages[index + 1] if index + 1 < len(messages) else None
+        provider = chat.cfg.provider if candidate.get('is_default') else candidate['provider']
+        if requires_user_wake_after_system(provider):
+            if following is None or following.get('role') != 'user':
+                return [*messages[:index + 1], wake, *messages[index + 1:]]
+        elif following is wake:
+            return [*messages[:index + 1], *messages[index + 2:]]
+        return messages
+
     def reserve_for_turn(self, chat, tool_cfg, context, *, autonomy):
         """Reserve initial turn budget, falling back to an authorized candidate if default exceeds budget."""
+        self.turn.system_notice_boundary = getattr(context, 'system_notice_boundary', None)
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         planned = self.planning_output(tool_cfg, role, tool_turn=context.tool_schema is not None)
         try:
@@ -659,8 +680,9 @@ class ModelRouter:
         for candidate in self._ordered_candidates(chat, role):
             if candidate.get('is_default'):
                 continue
+            candidate_messages = self._candidate_messages(chat, candidate, messages)
             ok, _reason, cand_cfg, tokens = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
+                chat, candidate, role=role, messages=candidate_messages, tools=tools,
                 check_key=has_real_models,
             )
             if not ok:
@@ -675,10 +697,11 @@ class ModelRouter:
 
     def wake_tool_route_fits(self, chat, messages, tools, room):
         for candidate in self._candidates_for_role(chat, 'autonomy'):
+            candidate_messages = self._candidate_messages(chat, candidate, messages)
             ok, _, cfg, tokens = self.verify_candidate(
-                chat, candidate, role='autonomy', messages=messages, tools=tools,
+                chat, candidate, role='autonomy', messages=candidate_messages, tools=tools,
                 check_key=self._should_check_key(chat), dispatch=True)
-            if ok and chat.budget.fit_output(cfg, 1, messages=messages, tools=tools,
+            if ok and chat.budget.fit_output(cfg, 1, messages=candidate_messages, tools=tools,
                                              wake_room=room, estimated_input_tokens=tokens):
                 return True
         return False
@@ -717,10 +740,12 @@ class ModelRouter:
             cand_id = candidate['id']
             previous_id = last_sent_candidate_id or active_candidate_id
             same = cand_id == previous_id if previous_id else candidate.get('is_default')
-            attempt_messages = _without_reasoning(messages) if tool_turn and not same else messages
+            candidate_messages = self._candidate_messages(chat, candidate, messages)
+            attempt_messages = _without_reasoning(candidate_messages) if tool_turn and not same else candidate_messages
             ok, reason, cand_cfg, tokens = self.verify_candidate(
                 chat, candidate, role=role, messages=attempt_messages, tools=tools,
-                check_key=has_real_models, precomputed_tokens=precomputed_tokens if same else None, dispatch=True,
+                check_key=has_real_models, precomputed_tokens=precomputed_tokens if same and attempt_messages is messages else None,
+                dispatch=True,
             )
             if not ok:
                 failed_reasons.append({'id': cand_id, 'reason': reason})

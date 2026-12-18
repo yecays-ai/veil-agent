@@ -805,7 +805,9 @@
         kpiGrid.append(card);
       }
 
-      const layerCard = memoryLayers(data, req, () => mount(host, req));
+      const layerCard = memoryLayers(data, req, () => {
+        if (seq === homeSeq && activeHost === host) return mount(host, req);
+      });
       const chartCard = growthPanel(req, gOk ? gData : null);
       const [healthCard, actCard] = healthAndActivity(req, data);
       const bentoSplit = el('div', 'brain-home-bento');

@@ -176,7 +176,7 @@ class ModelSettings:
         self._source_bytes = None
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             self._recover()
-            self.data = self._clean(self._read())
+            self.data = self._clean(self._upgrade_retired_choices(self._read()))
             self._source_bytes = self._current_bytes()
 
     def _current_bytes(self):
@@ -190,7 +190,7 @@ class ModelSettings:
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 self._recover()
-            self.data = self._clean(self._read())
+            self.data = self._clean(self._upgrade_retired_choices(self._read()))
             self._source_bytes = self._current_bytes()
             self.revision += 1
         return self.public()
@@ -229,6 +229,41 @@ class ModelSettings:
         except (OSError, ValueError, KeyError, TypeError):
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
+
+    def _upgrade_retired_choices(self, raw):
+        # Old cold backups can still contain these confirmed retired built-in IDs.
+        use = raw.get('use')
+        if not isinstance(use, dict):
+            return raw
+        retired = {'claude_agent', 'claude_agent_haiku', 'claude_agent_opus', 'claude'}
+        roles = [role for role, value in use.items() if role in ROLES and isinstance(value, str)
+                 and value.removeprefix(BUILTIN_PREFIX) in retired
+                 and value.removeprefix(BUILTIN_PREFIX) not in self.builtins]
+        if not roles:
+            return raw
+        probe = self._clean({**raw, 'use': {}})
+        roles = [role for role in roles if not self._choice_ok(probe, role, use[role])]
+        if not roles:
+            return raw
+        candidates = [self.default, *(BUILTIN_PREFIX + name for name in self.builtins),
+                      *(model['id'] for model in probe['models'])]
+        available = [(model_id, self._provider(probe, model_id)) for model_id in candidates]
+        available = [(model_id, provider) for model_id, provider in available if provider]
+        env = self._env_values()
+        fallback = next((mid for mid, provider in available if self._key_available(provider, env)),
+                        available[0][0] if available else None)
+        updated = dict(use)
+        for role in roles:
+            updated.pop(role)
+            if role in ('peter', 'background') and fallback:
+                updated[role] = fallback
+        migrated = {**raw, 'use': updated}
+        self._clean(migrated)  # An unrelated invalid choice must not be hidden by the migration.
+        backup = self.path.with_name(self.path.name + '.cc-removal-backup')
+        if not backup.exists():
+            atomic_write_bytes(backup, self.path.read_bytes())
+        atomic_write_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        return migrated
 
     def _read(self):
         try:

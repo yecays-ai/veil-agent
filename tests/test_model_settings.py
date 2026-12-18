@@ -47,6 +47,24 @@ class ModelSettingsTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
         (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
 
+    def test_old_backup_choices_migrate_once_without_accepting_unrelated_corruption(self):
+        cfg = load_character(self.root, 'test')
+        file = cfg.models.path
+        original = {'use': {'peter': 'builtin:claude_agent', 'background': 'builtin:claude_agent_opus',
+                            'glance': 'builtin:other'}}
+        file.write_text(json.dumps(original), encoding='utf-8')
+        cfg.models.reload()
+        self.assertEqual(cfg.models.data['use'], {'peter': 'builtin:fake', 'background': 'builtin:fake',
+                                                  'glance': 'builtin:other'})
+        backup = file.with_name(file.name + '.cc-removal-backup')
+        self.assertEqual(json.loads(backup.read_text(encoding='utf-8')), original)
+        self.assertEqual(load_character(self.root, 'test').models.selected('peter'), 'builtin:fake')
+        original['use']['glance'] = 'unknown-model'
+        file.write_text(json.dumps(original), encoding='utf-8')
+        with self.assertRaises(SettingsError):
+            cfg.models.reload()
+        self.assertEqual(json.loads(file.read_text(encoding='utf-8')), original)
+
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
         view = cfg.models.save(RELAY)

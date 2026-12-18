@@ -788,15 +788,19 @@ class InitialRequest:
         # boundary and minute the model reads now are exactly what it re-reads next request.
         user_content = with_timeline(user_content, previous_time, event_time)
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
+        self.system_notice_boundary = None
         if system_event:
-            self.labels[id(self.user)] = 'system_notice'
+            from veil.life.life_state import local_time_label
+
+            notice = self.user
+            wake = {'role': 'user', 'content':
+                    f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
+            self.system_notice_boundary = (notice, wake)
+            self.labels[id(notice)] = 'system_notice'
+            self.labels[id(wake)] = 'runtime_wake'
             if requires_user_wake_after_system(chat.cfg.provider):
-                # Mark a fresh generation after historical replies. The event itself stays system.
-                from veil.life.life_state import local_time_label
-                self.runtime_required.append(self.user)
-                self.user = {'role': 'user', 'content':
-                             f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
-                self.labels[id(self.user)] = 'runtime_wake'
+                self.runtime_required.append(notice)
+                self.user = wake
         observed_ratio = chat.budget.input_token_ratio(chat.cfg)
         self.calibration = conservative_token_ratio(observed_ratio)
         self.image_tokens = image_tokens_for_provider(chat.cfg.provider)

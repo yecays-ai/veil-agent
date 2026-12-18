@@ -1769,6 +1769,22 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
+    def test_notice_wake_boundary_is_chosen_for_actual_route(self):
+        from veil.core.model_routing import ModelRouter
+
+        router = ModelRouter.__new__(ModelRouter)
+        router.turn = SimpleNamespace()
+        notice = {'role': 'system', 'content': 'Synthetic notice'}
+        wake = {'role': 'user', 'content': 'Synthetic wake marker'}
+        real_user = {'role': 'user', 'content': 'Real user message'}
+        router.turn.system_notice_boundary = (notice, wake)
+        chat = SimpleNamespace(cfg=SimpleNamespace(provider={'requires_user_wake': False}))
+        primary = {'is_default': True}
+        fallback = {'is_default': False, 'provider': {'requires_user_wake': True}}
+        self.assertEqual(router._candidate_messages(chat, fallback, [notice]), [notice, wake])
+        self.assertEqual(router._candidate_messages(chat, primary, [notice, wake]), [notice])
+        self.assertEqual(router._candidate_messages(chat, fallback, [notice, real_user]), [notice, real_user])
+
     def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
         from types import SimpleNamespace
 
