@@ -1080,18 +1080,6 @@ else {
         } catch {}
       }
     }
-    if ('activityDetached' in settings || 'activityBounds' in settings) {
-      if (settings.activityDetached === true && !Array.isArray(settings.detachedViews)) {
-        settings.detachedViews = ['activity'];
-      }
-      if (settings.activityBounds) {
-        settings.detachedBounds ||= {};
-        settings.detachedBounds.activity ||= settings.activityBounds;
-      }
-      delete settings.activityDetached;
-      delete settings.activityBounds;
-      needsSave = true;
-    }
     if (needsSave) await save().catch(() => {});
     if (!backgroundFile()) settings.backgroundExt = null;
     const { session } = require('electron');

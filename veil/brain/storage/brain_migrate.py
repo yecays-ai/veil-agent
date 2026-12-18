@@ -109,35 +109,6 @@ def _migrate_events(connection, role_dir):
     return {'events': len(events), 'stages': len(stages)}
 
 
-def unhide_legacy_rows(store, role):
-    """P3-3: old hidden/dont_surface rows return to normal visibility.
-
-    Only visibility metadata changes; body/title/why and the P6 cognitive fields are untouched.
-    A hidden row that had been folded into archive is moved back to a normal dynamic memory so it
-    is visible and recall-eligible. Digested/resolved values are kept as legacy data but ignored.
-    """
-    role_dir = Path(store.root) / role
-    db_path = role_dir / 'brain.db'
-    if not db_path.is_file():
-        return 0
-    with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db, db:
-        db.execute('BEGIN IMMEDIATE')
-        rows = db.execute(
-            "SELECT id,bucket,type FROM memories m WHERE is_tombstone=0 AND is_deleted=0 "
-            "AND (is_hidden=1 OR dont_surface=1) AND NOT EXISTS "
-            "(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
-        ).fetchall()
-        if rows:
-            brain_writer.verify_trusted_digest(db)
-            for memory_id, bucket, kind in rows:
-                normal = bucket in ('dynamic', 'permanent') and kind != 'archived'
-                db.execute(
-                    'UPDATE memories SET is_hidden=0, dont_surface=0, bucket=?, type=? WHERE id=?',
-                    (bucket if normal else 'dynamic', kind if normal else 'note', memory_id))
-            brain_writer.apply_digest(db)
-        return len(rows)
-
-
 def reconcile_sidecar_state(connection):
     """Repair old unlink and merge rows once before readers stop folding the audit log."""
     key = 'p7_sidecar_state_v1'

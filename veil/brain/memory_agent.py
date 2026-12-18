@@ -61,7 +61,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
     def __init__(self, cfg, store, budget, model, *, runtime_monitor=None):
         self.cfg, self.store, self.budget, self.model = cfg, store, budget, model
         from veil.brain.storage.brain_authority import attach_authority
-        from veil.brain.storage.brain_migrate import migrate_role, unhide_legacy_rows
+        from veil.brain.storage.brain_migrate import migrate_role
         try:
             self.brain_authority = attach_authority(cfg, store)
         except Exception as exc:
@@ -70,10 +70,6 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             migrate_role(store, cfg.id)
         except Exception as exc:
             raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
-        try:
-            unhide_legacy_rows(store, cfg.id)
-        except Exception as exc:
-            raise UserError('P3-3 可见性迁移失败，已停止：%s' % exc) from exc
         self.runtime_monitor = runtime_monitor
         role_dir = memory_dir(store.root, cfg.id)
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'

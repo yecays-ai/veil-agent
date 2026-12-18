@@ -27,9 +27,6 @@ BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 FOLLOW_CHAT = 'follow-chat'  # glance only: use whatever Peter's chat model is
-# Ticket 317: Claude Code built-in providers were removed. Only these confirmed provider names are
-# migrated; a user's own API model that merely contains "claude" in its name is left untouched.
-RETIRED_CC_BUILTINS = frozenset({'claude_agent', 'claude_agent_haiku', 'claude_agent_opus', 'claude'})
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
                'glance': '瞄一眼', 'delegate': '委派任务'}
 
@@ -179,8 +176,7 @@ class ModelSettings:
         self._source_bytes = None
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             self._recover()
-            raw = self._migrate_retired_cc_choices(self._read())
-            self.data = self._clean(raw)
+            self.data = self._clean(self._read())
             self._source_bytes = self._current_bytes()
 
     def _current_bytes(self):
@@ -194,138 +190,14 @@ class ModelSettings:
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 self._recover()
-            raw = self._migrate_retired_cc_choices(self._read())
-            self.data = self._clean(raw)
+            self.data = self._clean(self._read())
             self._source_bytes = self._current_bytes()
             self.revision += 1
         return self.public()
 
-
-    # ---- ticket 317: old Claude Code choices ---------------------------------
-    def _retired_cc_ref(self, value):
-        """True only for a confirmed retired Claude Code built-in, never for a normal Anthropic model."""
-        if not isinstance(value, str):
-            return False
-        name = value[len(BUILTIN_PREFIX):] if value.startswith(BUILTIN_PREFIX) else value
-        return name in RETIRED_CC_BUILTINS and name not in self.builtins
-
-    def _backup_before_cc_migration(self):
-        backup = self.path.with_name(self.path.name + '.cc-removal-backup')
-        if backup.exists():
-            return
-        try:
-            atomic_write_bytes(backup, self.path.read_bytes())
-        except OSError as exc:
-            raise SettingsError('模型配置迁移前无法保留备份；原文件未改动，请检查磁盘权限。') from exc
-
     def _key_available(self, provider, env=None):
         env = self._env_values() if env is None else env
         return bool((env.get(provider.get('api_key_env') or '') or '').strip())
-
-    def _fallback_choice(self, raw):
-        """The first structurally valid API model, preferring one whose API Key is present.
-
-        A keyless model is still a valid startup choice (Peter starts and tells Lan to fill the key),
-        but it must never be described as an available model. A missing default must not stop startup
-        when another configured API model exists.
-        """
-        try:
-            probe = self._clean({**raw, 'use': {}, 'migration': None})
-        except SettingsError:
-            probe = {'models': [], 'endpoints': []}
-        candidates = [self.default]
-        candidates.extend(BUILTIN_PREFIX + name for name in self.builtins)
-        raw_ids = {item.get('id') for item in raw.get('models') or [] if isinstance(item, dict)}
-        candidates.extend(item['id'] for item in probe.get('models', []) if item['id'] in raw_ids)
-        env = self._env_values()
-        structural, seen = [], set()
-        for model_id in candidates:
-            if model_id in seen:
-                continue
-            seen.add(model_id)
-            provider = self._provider(probe, model_id)
-            if provider is None:
-                continue
-            label = provider.get('label') or provider.get('model') or model_id
-            structural.append((model_id, label, self._key_available(provider, env)))
-        usable = [item for item in structural if item[2]]
-        if usable:
-            return usable[0]
-        return structural[0] if structural else (None, '', False)
-
-    def _migrate_retired_cc_choices(self, raw):
-        """Replace only retired Claude Code model references, atomically and once.
-
-        The original file is backed up first. Other roles, custom models, endpoints, keys, limits and
-        already-valid API choices are preserved. The change is written only after the migrated data
-        passes the same validation as a normal load, so a failed migration leaves the original intact.
-        """
-        if not isinstance(raw, dict) or not isinstance(raw.get('use'), dict):
-            return raw
-        use = raw['use']
-        affected = [role for role in ROLES if self._retired_cc_ref(use.get(role))]
-        if not affected:
-            return raw
-        fallback, fallback_label, fallback_keyed = self._fallback_choice(raw)
-        new_use = dict(use)
-        for role in affected:
-            if role in ('peter', 'background'):
-                # Prefer an existing keyed API model; a keyless one still starts, with a warning.
-                if fallback:
-                    new_use[role] = fallback
-                else:
-                    new_use.pop(role, None)
-            else:
-                # Autonomy inherits the chat model, glance follows chat/grok, and delegate stays opt-in.
-                new_use.pop(role, None)
-        migrated = dict(raw)
-        migrated['use'] = new_use
-        migrated['migration'] = {'cc_removed': {'roles': affected, 'fallback': fallback,
-                                                'fallback_label': fallback_label,
-                                                'fallback_keyed': fallback_keyed}}
-        self._clean(migrated)  # validate before touching the real file
-        self._backup_before_cc_migration()
-        atomic_write_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-        return migrated
-
-    @staticmethod
-    def _forget_migration_role(data, role):
-        migration = data.get('migration')
-        record = migration.get('cc_removed') if isinstance(migration, dict) else None
-        if not isinstance(record, dict):
-            return
-        roles = [item for item in record.get('roles') or [] if item != role]
-        if roles:
-            data['migration'] = {'cc_removed': {**record, 'roles': roles}}
-        else:
-            data.pop('migration', None)
-
-    @staticmethod
-    def _migration_notice(migration):
-        record = migration.get('cc_removed') if isinstance(migration, dict) else None
-        if not isinstance(record, dict):
-            return ''
-        roles = [role for role in record.get('roles') or [] if role in ROLES]
-        if not roles:
-            return ''
-        parts = []
-        recovered = [role for role in roles if role != 'delegate']
-        if recovered:
-            names = '、'.join(ROLE_LABELS[role] for role in recovered)
-            fallback = record.get('fallback')
-            label = record.get('fallback_label') or fallback or '默认模型'
-            if not any(role in roles for role in ('peter', 'background')):
-                parts.append(f'Claude Code 专用模型已下线；{names}已恢复默认选择。')
-            elif not fallback:
-                parts.append('Claude Code 专用模型已下线；没有可用的 API 模型，请先在模型设置里添加并选择。')
-            elif record.get('fallback_keyed'):
-                parts.append(f'Claude Code 专用模型已下线；{names}已恢复为可用的 API 模型「{label}」。')
-            else:
-                parts.append(f'Claude Code 专用模型已下线；没有找到已填写 Key 的 API 模型，'
-                             f'{names}暂用「{label}」，请填写 Key 或在模型设置里重新选择。')
-        if 'delegate' in roles:
-            parts.append('委派任务原先选择的 Claude Code 模型已失效，委派已暂时关闭；请重新选择委派模型。')
-        return ''.join(parts)
 
     # ---- reading -------------------------------------------------------
     def _recover(self):
@@ -406,9 +278,6 @@ class ModelSettings:
             data['limits'] = self._limits(limits) if limits else {}
         except SettingsError as exc:
             raise SettingsError(f'模型配置 models.json 的费用上限无效：{exc}；原文件已保留。') from None
-        migration = raw.get('migration')
-        if isinstance(migration, dict) and migration:
-            data['migration'] = migration
         data['request_options'] = self._request_options(raw.get('request_options', {}))
         data['presets'] = self._presets(raw.get('presets', {}))
         data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}), persisted=True)
@@ -824,13 +693,12 @@ class ModelSettings:
                                'key_set': keys.get(item['endpoint'], False)})
             daily, monthly = self.limits()
             use = {role: self._public_use(role) for role in ROLES}
-            notice = self._migration_notice(self.data.get('migration'))
-            if not notice:
-                choice = self.startup_choice('peter')
-                if choice is None:
-                    notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
-                elif not self._key_available(choice[2]):
-                    notice = '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
+            notice = ''
+            choice = self.startup_choice('peter')
+            if choice is None:
+                notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
+            elif not self._key_available(choice[2]):
+                notice = '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
             return {'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {role: role in self.data['use'] for role in ROLES},
                     'migration_notice': notice,
@@ -1008,7 +876,6 @@ class ModelSettings:
             if role == 'delegate' and model_id in (None, ''):
                 data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
                                              if key != 'delegate'}}
-                self._forget_migration_role(data, role)
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -1017,7 +884,6 @@ class ModelSettings:
             if role == 'autonomy' and model_id == FOLLOW_CHAT:
                 data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
                                              if key != 'autonomy'}}
-                self._forget_migration_role(data, role)
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -1026,7 +892,6 @@ class ModelSettings:
             if not self._choice_ok(self.data, role, model_id):
                 raise SettingsError('这个模型已经不在列表里了。')
             data = {**self.data, 'use': {**self.data['use'], role: model_id}}
-            self._forget_migration_role(data, role)
             self._write(data)
             self.data = data
             self._source_bytes = self._current_bytes()

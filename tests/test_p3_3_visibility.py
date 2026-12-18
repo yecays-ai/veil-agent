@@ -8,12 +8,11 @@ from pathlib import Path
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.storage.brain_migrate import unhide_legacy_rows
 from veil.brain.storage.brain_read import BrainRead
 from veil.core.veil_agent import Store
 
 
-class UnhideMigrationTests(unittest.TestCase):
+class VisibilityInvariantTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -44,119 +43,15 @@ class UnhideMigrationTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_hidden_archived_row_returns_to_normal_visibility_without_content_change(self):
-        connection = sqlite3.connect(str(self.db))
-        try:
-            before = brain_writer.create_memory(
-                connection, {'body': 'FICTIONAL_HIDDEN_BODY', 'title': 'Hidden title'},
-                embedder=None)
-            connection.execute(
-                "UPDATE memories SET is_hidden=1, dont_surface=1, bucket='archive', "
-                "type='archived', digested=1, resolved=1, domain_json=?, tags_json=? WHERE id=?",
-                ('["legacy"]', '["old-tag"]', before['memory_id']))
-            brain_writer.refresh_digest(connection)
-            original = connection.execute(
-                'SELECT body,title,why_remembered,domain_json,tags_json FROM memories WHERE id=?',
-                (before['memory_id'],)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(unhide_legacy_rows(self.store, 'fake'), 1)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            row = connection.execute(
-                'SELECT body,title,why_remembered,domain_json,tags_json,bucket,type,is_hidden,'
-                'dont_surface,digested,resolved FROM memories WHERE id=?',
-                (before['memory_id'],)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(row[:5], original)
-        self.assertEqual(row[5], 'dynamic')
-        self.assertEqual(row[6], 'note')
-        self.assertEqual(row[7:9], (0, 0))
-        # Legacy decay values are data, not behavior.
-        self.assertIsNotNone(row[9])
-        self.assertIsNotNone(row[10])
-        self.assertEqual(unhide_legacy_rows(self.store, 'fake'), 0)
-
-    def test_normal_archive_is_not_touched_and_panel_has_no_hidden_field(self):
+    def test_normal_archive_and_panel_have_no_hidden_field(self):
         archived = self._create('normal archived', bucket='archive', type='archived')
-        hidden = self._create('legacy hidden', is_hidden=1, dont_surface=1)
-        unhide_legacy_rows(self.store, 'fake')
-        connection = sqlite3.connect(str(self.db))
-        try:
-            archived_row = connection.execute(
-                'SELECT bucket,type,is_hidden FROM memories WHERE id=?', (archived,)).fetchone()
-            hidden_row = connection.execute(
-                'SELECT bucket,type,is_hidden FROM memories WHERE id=?', (hidden,)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(archived_row, ('archive', 'archived', 0))
-        self.assertEqual(hidden_row, ('dynamic', 'dynamic', 0))
+        normal = self._create('normal memory')
         with BrainRead(self.db) as reader:
             entries = reader.panel_entries(limit=100)
         self.assertTrue(entries)
         self.assertTrue(all('hidden' not in entry for entry in entries))
-        self.assertIn(hidden, {entry['memory_id'] for entry in entries})
-        # The low-level panel reader may include archive rows; page-level filtering still keeps
-        # them out of the normal list and uses panel_archived for the 已归档 group.
+        self.assertIn(normal, {entry['memory_id'] for entry in entries})
         self.assertIn(archived, {entry['memory_id'] for entry in entries})
-
-    def test_unhide_does_not_accept_an_unrelated_integrity_mismatch(self):
-        from contextlib import closing
-
-        hidden = self._create('legacy hidden', is_hidden=1)
-        altered = self._create('another original')
-        with closing(sqlite3.connect(self.db)) as db, db:
-            db.execute('UPDATE memories SET title=? WHERE id=?', ('unexpected change', altered))
-        with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
-            unhide_legacy_rows(self.store, 'fake')
-        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
-        with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute('SELECT is_hidden FROM memories WHERE id=?', (hidden,)).fetchone(), (1,))
-
-    def test_pending_delete_is_not_unhidden(self):
-        memory_id = self._create('pending delete', is_hidden=1, dont_surface=1)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            connection.execute(
-                "INSERT INTO delete_requests(request_id,memory_id,reason,status) "
-                "VALUES('r1',?,'reason','pending')", (memory_id,))
-            brain_writer.refresh_digest(connection)
-        finally:
-            connection.close()
-        self.assertEqual(unhide_legacy_rows(self.store, 'fake'), 0)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            row = connection.execute(
-                'SELECT is_hidden,dont_surface FROM memories WHERE id=?', (memory_id,)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(row, (1, 1))
-
-    def test_memory_startup_runs_unhide_migration(self):
-        from unittest.mock import Mock
-        from veil.brain.memory_agent import Memory
-        from veil.core.veil_agent import Budget, Character
-        memory_id = self._create('startup hidden', is_hidden=1, dont_surface=1,
-                                 bucket='archive', type='archived')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
-                    'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
-        cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake',
-                        {'model': 'fake-embedding', 'input_cny_per_million': '0',
-                         'mode': 'native', 'events': {'enabled': False}})
-        memory = Memory(cfg, self.store, Budget(self.store), Mock())
-        try:
-            connection = sqlite3.connect(str(self.db))
-            try:
-                row = connection.execute(
-                    'SELECT is_hidden,dont_surface,bucket,type,body FROM memories WHERE id=?',
-                    (memory_id,)).fetchone()
-            finally:
-                connection.close()
-            self.assertEqual(row[:4], (0, 0, 'dynamic', 'note'))
-            self.assertEqual(row[4], 'startup hidden')
-        finally:
-            memory.__exit__(None, None, None)
 
     def test_pending_delete_stays_unreadable_after_hidden_removal(self):
         from unittest.mock import Mock

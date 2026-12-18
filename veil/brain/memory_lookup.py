@@ -412,4 +412,3 @@ class MemoryCandidateMixin:
                                    if candidate_rows is not None else 'unavailable')}
             for key, _ in normal if key not in visible]
         return pool, breath_blocks, cold, visible
-

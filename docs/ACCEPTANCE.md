@@ -99,13 +99,13 @@
 
 **原对账 §二：条件项逐批。**
 
-|批次|已核的现役行为、必要兼容或已退项|现场范围（未核，不填已删）|
+|批次|已核的现役行为、必要兼容或已删项（#649 正式只读核查后更新）|未证实/真机边界（不填已删）|
 |---|---|---|
-|01|旧 CC 只在载入时迁移；未结 workbench/ombre 等估算只在老账对齐时用，下一笔走现配置。旧角色档案容量不再校验被丢弃的值。|正式旧配置与账本存量、实际付费/免费服务账单、正式手机设置读回。|
-|02|工程手册和旧分支迁移仍用平铺 CLI；start 转发和撤回是现役。旧未确认凭证只能核原操作，不能恢复旧授权或重做。|仓外快捷方式、脚本、CI、外置服务名单及正式未决动作。|
-|03|event-revisions 未结 begin、旧投影及经验证的旧经历还原仍有消费者；migrate_role、unhide_legacy_rows 仍从角色启动兼容旧库。退出 events/learned 保留有效开关；旧 migrate_learned、热备/导出已退，摘要校验不能现算现认。|正式候选、旧库批量迁移状态、仓外 CLI/导出消费者、正式副本冷恢复。|
-|04|合成旧数据重放验证：单闹钟、QQ 前缀、无 ID、/new-en 分别在现入口兼容；旧 Markdown 人设档案由已有迁移测试保留原文。旧回执兼读而不重放。|正式历史与仓外日志统计消费者。|
-|05|typing 和 Bark 生产写入/路由已撤；实际启动方仍传 --no-browser，旧后端健康 404 兼容有替身反例，已发布的图标恢复与现有维护入口保留。活动窗旧键一次性转换，不覆盖新设置。|仓外对旧接口调用情况、旧 Bark 日志存量、iPhone 系统锁屏推送。|
+|01|已删旧 CC `models.json` 迁移代码与纯旧迁移测试（正式 `data/peter/models.json` 已无 CC 引用）。保留 `ESTIMATE_ACCOUNTINGS` 读分类（正式 `costs.jsonl` 含 21,521 条历史估算行，未结预留 0）。补真实 `ModelSettings.save/use` 到官方/带端口/中转出站请求端到端测试。|真机 iPhone 手机设置读回、实际付费/免费服务账单。|
+|02|已删平铺迁移 CLI `scripts/dev/migrate_layout.py` 及 `tests/test_migrate_layout.py`（全部分支与正式目录已为 `veil/` 布局，仓外无调用；`module_map.json` 仍供 `test_repo_layout.py` 保留）。保留 `start-*.bat` 根目录手工转发；计划任务现役消费者为 `VEIL.exe`、`start-desktop.vbs`、`web_launcher --no-browser` 与 `mobile_gateway`。|磁盘其他未知位置的私有脚本、正式未决动作。|
+|03|已删 `unhide_legacy_rows` 及纯旧迁移测试（正式 `brain.db` 中 `is_hidden=1 OR dont_surface=1` 为 0，`schema=2/schema_version=5/p7_sidecar_state_v1=1`）。保留 `migrate_role`（正式目录仍有旧 jsonl 与冷备恢复需求）及 `event-revision`/`event-projection` 最小读取与崩溃恢复（`event_ledger` 含历史记录 43/7 条，未结 begin=0）。|正式副本冷恢复实操、仓外未知 CLI 消费者。|
+|04|已删 `/new-en` 别名（保留 `/new`）。保留旧 QQ 前缀与无 ID 聊天读兼容（正式 `chat.jsonl` 含无 ID 959 条、QQ 前缀 42 条）、单闹钟只读兼容（正式 `autonomy-alarm.json` 仍含顶层 `time` 与 10 条 `alarms`）及旧人设 Markdown（正式目录仍存 `about-lan.md` 与 `persona/lan.md`）。|仓外未知位置的日志统计脚本（已查桌面/开始菜单/启动项/项目目录/计划任务未见，但不视为无人用）。|
+|05|已删旧活动窗键 `activityDetached`/`activityBounds` 迁移（正式 `desktop.json` 已迁为 `detachedViews`）及 `desktop/backend.cjs` `/api/health` 404 回退 `/api/events?after=0`（正式后端与启动器已全面走 `/api/health`）。保留 `--no-browser`（计划任务 `VEIL Peter at sign-in` 现役调用）、桌面图标快照恢复（正式存有 6 条快照）与 `maintenance_url` 的 `not_ready` 契约；Bark 生产代码与数据已退（无 `bark.jsonl`）。|iPhone 系统锁屏推送真机实测。|
 
 严格区分：源代码和隔离复验已核的结果，不等于正式升级、真实付费、物理麦克风/打印或 P6 F。
 

@@ -1769,5 +1769,79 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
+    def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
+        from veil.core.facts import native_token_limits
+
+        cfg = load_character(self.root, 'test')
+        saved = cfg.models.save({
+            'endpoints': [
+                {'name': 'DeepSeek Official', 'base_url': 'https://api.deepseek.com/v1', 'key': 'sk-official'},
+                {'name': 'DeepSeek Ported', 'base_url': 'https://api.deepseek.com:8443/v1', 'key': 'sk-ported'},
+                {'name': 'Custom Relay', 'base_url': 'https://relay.example.invalid/v1', 'key': 'sk-relay'},
+            ],
+            'models': [],
+            'limits': {'daily_cny': '30', 'monthly_cny': '600'},
+        })
+        ep_by_name = {item['name']: item['id'] for item in saved['endpoints']}
+        saved = cfg.models.save({
+            'endpoints': [
+                {'id': ep_by_name['DeepSeek Official'], 'name': 'DeepSeek Official',
+                 'base_url': 'https://api.deepseek.com/v1'},
+                {'id': ep_by_name['DeepSeek Ported'], 'name': 'DeepSeek Ported',
+                 'base_url': 'https://api.deepseek.com:8443/v1'},
+                {'id': ep_by_name['Custom Relay'], 'name': 'Custom Relay',
+                 'base_url': 'https://relay.example.invalid/v1'},
+            ],
+            'models': [
+                {'endpoint': ep_by_name['DeepSeek Official'], 'model': 'deepseek-flash', 'label': 'Official DS',
+                 'thinking': True, 'billing': 'tokens',
+                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
+                {'endpoint': ep_by_name['DeepSeek Ported'], 'model': 'deepseek-flash', 'label': 'Ported DS',
+                 'thinking': False, 'billing': 'tokens',
+                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
+                {'endpoint': ep_by_name['Custom Relay'], 'model': 'relay-think', 'label': 'Relay Think',
+                 'thinking': True, 'billing': 'tokens',
+                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
+            ],
+            'limits': {'daily_cny': '30', 'monthly_cny': '600'},
+        })
+        model_by_label = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
+
+        cases = [
+            ('Official DS', 'https://api.deepseek.com/v1/chat/completions', 'Bearer sk-official',
+             None, True, (393_216, 1_048_576)),
+            ('Ported DS', 'https://api.deepseek.com:8443/v1/chat/completions', 'Bearer sk-ported',
+             {'type': 'disabled'}, False, (None, None)),
+            ('Relay Think', 'https://relay.example.invalid/v1/chat/completions', 'Bearer sk-relay',
+             None, True, (None, None)),
+        ]
+        for label, expected_url, expected_auth, expected_thinking, expect_wake, expected_limits in cases:
+            with self.subTest(label=label):
+                cfg.models.use('peter', model_by_label[label])
+                reloaded = load_character(self.root, 'test')
+                self.assertEqual(native_token_limits(reloaded.provider), expected_limits)
+                harness = FakeProviderHarness({
+                    'deepseek-flash': lambda _: httpx.Response(200, json=_completion_json('deepseek-flash', 'OK.')),
+                    'relay-think': lambda _: httpx.Response(200, json=_completion_json('relay-think', 'OK.')),
+                })
+                store = Store(self.root / 'data')
+                budget = Budget(store, *reloaded.models.limits())
+                with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                    clients, call = make_model(self.root, reloaded)
+                    self.addCleanup(clients.close)
+                    chat = Chat(reloaded, store, budget, call)
+                    self.assertEqual(chat.send(f'Hello {label}.'), 'OK.')
+                    chat.send('Background task finished.', system_event=True, persist_user=False)
+                self.assertEqual(len(harness.calls), 2)
+                first, second = harness.calls
+                self.assertEqual(first['url'], expected_url)
+                self.assertEqual(first['auth'], expected_auth)
+                self.assertEqual(first['thinking'], expected_thinking)
+                if expect_wake:
+                    self.assertEqual(second['messages'][-1]['role'], 'user')
+                    self.assertIn('not a user message', second['messages'][-1]['content'])
+                else:
+                    self.assertEqual(second['messages'][-1]['role'], 'system')
+
 if __name__ == '__main__':
     unittest.main()

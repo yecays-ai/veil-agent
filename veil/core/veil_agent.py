@@ -1072,7 +1072,11 @@ from veil.core.agent_types import (
 )
 from veil.core.budget import ActivityState as ActivityState
 from veil.core.character_config import Character as Character
-from veil.core.facts import request_byte_size as request_byte_size
+from veil.core.facts import (
+    estimate_message_tokens as estimate_message_tokens,
+    estimate_request_tokens as estimate_request_tokens,
+    request_byte_size as request_byte_size,
+)
 from veil.chat.interactions import (
     build_self_description as build_self_description,
     drop_typeahead as drop_typeahead,

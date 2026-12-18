@@ -859,4 +859,3 @@ class ChatToolsMixin:
         # leave the four-line handoff without sacrificing a usable tool step.
         max_steps = configured_steps + 1 if autonomy else configured_steps
         return run_cap, autonomy_tool_limit, max_steps
-
