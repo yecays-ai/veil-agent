@@ -298,7 +298,7 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
 
     def test_dream_sees_sources_and_skips_a_protected_item(self):
         from veil.brain import dream_profile
-        from veil.brain.cognitive_consolidation import CognitiveConsolidator
+        from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
         self.seed(relationship=[
             item('u', '她不喜欢被追问行程。', source='user'),
             item('c', '他记得她喜欢安静的店。', status='uncertain'),
@@ -312,12 +312,12 @@ class ProfileMaintenanceLoopTests(unittest.TestCase):
         self.assertEqual(2, len(payload['existing_cognition']['relationship']))
         self.assertEqual(list, type(payload['existing_cognition']['relationship'][0]['sources']))
 
-        updates = dream_profile.parse_updates([
+        updates = parse_consolidation_output(json.dumps({"cognition_updates": [
             {'kind': 'revision', 'section': 'relationship', 'text': '她不想被追问行程。',
              'replace_id': 'u', 'reason': 'same note', 'evidence_refs': ['chat:x'], 'claim_status': 'uncertain'},
             {'kind': 'revision', 'section': 'relationship', 'text': '她喜欢安静的店。',
              'replace_id': 'c', 'reason': 'same note', 'evidence_refs': ['chat:y'], 'claim_status': 'uncertain'},
-        ], 4, ('relationship', 'growth', 'facts'))
+        ]}))["cognition_updates"]
         first, first_state, first_detail = dream_profile.apply_relationship(chat.profile, updates[0], 'cons:u')
         self.assertEqual('被拒绝', first_state, first)
         self.assertEqual('blocked_sovereignty', first_detail['code'])

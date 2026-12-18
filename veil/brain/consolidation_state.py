@@ -6,8 +6,6 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from veil.brain import dream_profile
-
 
 DEFAULTS = {
     # Default off for gray-scale rollout per PR #455 AB-E1 decision table.
@@ -161,6 +159,42 @@ def _unique_object(pairs):
     return obj
 
 
+def _parse_updates(raw_updates):
+    updates = []
+    for row in raw_updates[:MAX_COGNITION_UPDATES]:
+        if not isinstance(row, dict):
+            continue
+        kind = str(row.get('kind') or 'new').strip()
+        section = str(row.get('section') or '').strip()
+        body = str(row.get('text') or '').strip()
+        reason = str(row.get('reason') or '').strip()
+        refs = row.get('evidence_refs')
+        if (section not in _VALID_SECTIONS
+                or (section in ('facts', 'growth') and kind != 'rewrite')
+                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason):
+            continue
+        if not isinstance(refs, list) or not all(isinstance(ref, str) and ref.strip() for ref in refs):
+            continue
+        claim_status = str(row.get('claim_status') or 'uncertain').strip()
+        if claim_status not in ('evidence_backed', 'uncertain'):
+            claim_status = 'uncertain'
+        replace_id = str(row.get('replace_id') or '').strip()
+        raw_retire = row.get('retire_ids') or []
+        retire_ids = ([str(ref).strip() for ref in raw_retire[:8] if isinstance(ref, str) and ref.strip()]
+                      if isinstance(raw_retire, list) else [])
+        updates.append({
+            'kind': kind,
+            'section': section,
+            'text': body if kind == 'rewrite' else body[:600],
+            'replace_id': replace_id if kind == 'revision' else '',
+            'retire_ids': retire_ids if kind == 'revision' else [],
+            'reason': reason[:400],
+            'evidence_refs': [ref.strip() for ref in refs[:12]],
+            'claim_status': claim_status,
+        })
+    return updates
+
+
 def parse_consolidation_output(raw_text):
     """Strict parser for the consolidation analyzer's JSON output."""
     if not isinstance(raw_text, str) or not raw_text.strip() or len(raw_text) > MAX_RESPONSE_CHARS:
@@ -181,7 +215,7 @@ def parse_consolidation_output(raw_text):
     raw_updates = parsed.get('cognition_updates', [])
     if not isinstance(raw_updates, list):
         raise ValueError('invalid_cognition_updates')
-    updates = dream_profile.parse_updates(raw_updates, MAX_COGNITION_UPDATES, _VALID_SECTIONS)
+    updates = _parse_updates(raw_updates)
 
     # Phase 4 M3 (Dream): optional, and an empty or missing list is the normal "left it as it was".
     moves, closures, revisions = [], [], []

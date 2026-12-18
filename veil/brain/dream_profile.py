@@ -16,42 +16,6 @@ from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.learned_evidence import SOURCE_REF, _EvidenceBudget, _norm_text
 
 
-def parse_updates(raw_updates, max_updates, valid_sections):
-    updates = []
-    for row in raw_updates[:max_updates]:
-        if not isinstance(row, dict):
-            continue
-        kind = str(row.get('kind') or 'new').strip()
-        section = str(row.get('section') or '').strip()
-        body = str(row.get('text') or '').strip()
-        reason = str(row.get('reason') or '').strip()
-        refs = row.get('evidence_refs')
-        if (kind not in ('new', 'revision', 'rewrite') or section not in valid_sections
-                or (section in ('facts', 'growth') and kind != 'rewrite')
-                or (section == 'relationship' and kind not in ('new', 'revision')) or not body or not reason):
-            continue
-        if not isinstance(refs, list) or not all(isinstance(ref, str) and ref.strip() for ref in refs):
-            continue
-        claim_status = str(row.get('claim_status') or 'uncertain').strip()
-        if claim_status not in ('evidence_backed', 'uncertain'):
-            claim_status = 'uncertain'
-        replace_id = str(row.get('replace_id') or '').strip()
-        raw_retire = row.get('retire_ids') or []
-        retire_ids = ([str(ref).strip() for ref in raw_retire[:8] if isinstance(ref, str) and ref.strip()]
-                      if isinstance(raw_retire, list) else [])
-        updates.append({
-            'kind': kind,
-            'section': section,
-            'text': body if kind == 'rewrite' else body[:600],
-            'replace_id': replace_id if kind == 'revision' else '',
-            'retire_ids': retire_ids if kind == 'revision' else [],
-            'reason': reason[:400],
-            'evidence_refs': [ref.strip() for ref in refs[:12]],
-            'claim_status': claim_status,
-        })
-    return updates
-
-
 def apply_relationship(profile, update, sources=(), status=None):
     """Apply a new note or a revision with its retirements in one save."""
     op = {'op': 'add', 'text': update['text']}

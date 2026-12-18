@@ -112,13 +112,12 @@ function openPhotoGallery(image,bubbles){
 }
 
 async function uploadImage(image){
-  if(!image)return null;
   if(image.media)return image.media;
   const dataUrl=await fileAsDataUrl(image.file), comma=dataUrl.indexOf(',');
   const r=await api('/api/media',{mime:image.mime,name:image.file.name,upload_id:image.key.replaceAll('-',''),data:dataUrl.slice(comma+1)});
   const result=await r.json();
-  if(!r.ok)throw Object.assign(new Error(result?.error||'image upload failed'),{result,status:r.status,upload:true});
-  if(!result?.media?.id)throw Object.assign(new Error('missing upload receipt'),{upload:true});
+  if(!r.ok)throw Object.assign(new Error(result?.error||'image upload failed'),{result,status:r.status});
+  if(!result?.media?.id)throw new Error('missing upload receipt');
   image.media=result.media;return image.media;
 }
 async function sendOneImage(image,caption){
@@ -150,7 +149,7 @@ async function sendOneImage(image,caption){
     }
     if(detail==='invalid media')image.media=null;
     if((e.status===409&&detail==='busy')||rejected||!submitted)image.requestPayload=null;
-    throw Object.assign(e,{image,requestId,uncertain,upload:e.upload||!submitted});
+    throw Object.assign(e,{uncertain,upload:!submitted});
   }
 }
 

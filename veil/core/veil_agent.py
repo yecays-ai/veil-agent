@@ -1079,9 +1079,11 @@ from veil.core.facts import (
 )
 from veil.chat.interactions import (
     build_self_description as build_self_description,
-    drop_typeahead as drop_typeahead,
     memory_mode as memory_mode,
+    self_facts as self_facts,
+)  # noqa: E402, F401
+from veil.chat.session import (
+    drop_typeahead as drop_typeahead,
     pending_deletion_context as pending_deletion_context,
     run_chat as run_chat,
-    self_facts as self_facts,
 )  # noqa: E402, F401

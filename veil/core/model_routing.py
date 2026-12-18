@@ -22,7 +22,7 @@ def read_routing_state(path):
         state = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return {'version': 1, 'candidates': {}}
-    except (OSError, ValueError, UnicodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
     if not isinstance(state, dict):
         raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')

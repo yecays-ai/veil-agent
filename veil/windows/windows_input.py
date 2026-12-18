@@ -20,7 +20,7 @@ from veil.windows import guest_profiles
 from veil.windows.desktop_access import program_input_made, register_input_tracker
 from veil.windows.windows_discovery import sensitive_control_label
 from veil.windows.windows_observer import (
-    MAX_CONTROLS, ObservationError, ObservationPaused, ProtectedWindow, WindowsDesktopBackend,
+    MAX_CONTROLS, ObservationError, ObservationPaused, ProtectedWindow, WindowsDesktopBackend, WindowsToolResult,
     _control_identity, _control_patterns, _text,
 )
 
@@ -659,7 +659,6 @@ def _locked_lab_directories(lab, parent):
 
 
 def canvas_action(tools, args, should_stop, summary):
-    from veil.windows.windows_interaction import WindowsToolResult
     action = args.get('action')
     if (not isinstance(args.get('app_id'), str)
             or not tools._valid_window_id(args.get('window_id'))
@@ -707,7 +706,7 @@ def canvas_action(tools, args, should_stop, summary):
         if not strokes and not points:
             return WindowsToolResult('stroke requires points or strokes list.', activity_detail='缺少笔画坐标。'), '被拒绝'
         if strokes:
-            if not isinstance(strokes, list) or not strokes:
+            if not isinstance(strokes, list):
                 return WindowsToolResult('strokes must be a list of stroke points.', activity_detail='笔画格式无效。'), '被拒绝'
             params['strokes'] = strokes
         else:
@@ -734,7 +733,6 @@ def canvas_action(tools, args, should_stop, summary):
     return tools._run(do_canvas_action, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)
 
 def save_canvas(tools, app, args, should_stop, summary):
-    from veil.windows.windows_interaction import WindowsToolResult
     lab_path = args.get('lab_path') or args.get('save_path') or (args.get('path') if isinstance(args.get('path'), str) else None)
     if not isinstance(lab_path, str) or not lab_path.strip():
         return WindowsToolResult('save_to_lab requires a destination lab_path (e.g. drawings/sun.png).', activity_detail='参数无效。'), '被拒绝'
