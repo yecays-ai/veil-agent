@@ -56,10 +56,9 @@ GROUP_TOOL_PREFIXES = {
     'xiaohongshu': ('mcp__xiaohongshu__',),
 }
 GROUP_SUMMARIES = {
-    'web': 'getting online: search, reading pages, browsing',
+    'web': 'available public web tools',
     'github': 'reading the GitHub project',
-    'desktop_control': 'viewing image files and operating the computer: finding and launching apps, clicking, drawing on the canvas, '
-                       'managing windows, arranging desktop icons',
+    'desktop_control': 'desktop, image and window tools for this turn',
     'memory_admin': 'managing memories: editing or deleting one, browsing the catalog and history, '
                     'or reflecting on experience',
     'garden_forum': 'the Galatea garden forum: threads, replies, notifications',
@@ -69,8 +68,7 @@ GROUP_SUMMARIES = {
     'nowhere': 'Nowhere travel',
     'xiaohongshu': 'Xiaohongshu',
     'other': 'newer abilities that are not sorted into a group yet',
-    'lab': 'workspace: append, create folders, fingerprint, preview, play, '
-           'browsing, moving and inspecting files, starting parallel subagents, building and managing local MCP tools',
+    'lab': 'workspace files, Lab pages and available local tools',
     'self': 'your own rhythm and records: wake timing, virtual cards, and ability history',
 }
 # Ticket 216's single `social` group, kept so a role can go back to it by listing "social" instead of its parts.
@@ -154,8 +152,11 @@ def summary_of(group):
     return f'tools from the {group[len(SERVICE_GROUP_PREFIX):]} service'
 
 
-def expand_schema(hidden):
-    listing = '; '.join(f'{group} ({summary_of(group)})' for group in hidden)
+def expand_schema(hidden, *, local_mcp=False):
+    def label(group):
+        suffix = ', local MCP setup' if group == 'lab' and local_mcp else ''
+        return f'{group} ({summary_of(group)}{suffix})'
+    listing = '; '.join(map(label, hidden))
     return {'type': 'function', 'function': {
         'name': EXPAND_TOOL_NAME,
         'description': ('Open more of your abilities for now. Groups: ' + listing + '. Their tools become callable '

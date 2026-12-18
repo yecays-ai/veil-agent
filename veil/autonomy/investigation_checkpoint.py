@@ -159,7 +159,10 @@ class InvestigationCheckpoint:
                     same_args = row.get('arguments_hash') == arguments_hash
                     same_target = target_hash and row.get('target_hash') == target_hash
                     in_task = task_id and row.get('task_id') == task_id
-                    from_interruption = interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
+                    # A fresh wake can poll for new Garden notifications after a confirmed poll.
+                    # Calls with unknown outcomes and retries within a request are still guarded.
+                    from_interruption = (interrupted_wake and row.get('autonomy_run_id') == interrupted_wake
+                                         and canonical_name != 'mcp__galatea_garden__list_notifications')
                     in_request = row.get('request_id') in active_requests
                     verified_for_recovery = (row.get('verified_by') in ('user', 'readback')
                                              and timeline_time(row.get('time')) > previous_finished)

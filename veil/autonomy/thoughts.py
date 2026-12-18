@@ -1,9 +1,4 @@
-"""Ticket 152: Peter's small index of thoughts that might carry on.
-
-Ombre keeps the experience and the reason; this file only keeps one line per thought, how often
-Peter came back to it and when. Passing thoughts fade on their own; ones he keeps returning to,
-or chooses to keep, stay. Nothing here is a to-do list, and nothing is injected into chat.
-"""
+"""One private note can leave a passing idea that outlives the feeling."""
 import json
 import os
 import random
@@ -26,18 +21,24 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
     'description': (
-        'Your own small index of thoughts that might carry on: a passing idea, something you are curious '
-        'about, a thing you might make. One short line each; the experience and the reason belong in memory '
-        '(hold), and memory_id links them. A thought you come back to three times, or keep, stays; passing '
-        'ones fade on their own after a few days. You can change a line, finish it, or let it go. It is not '
-        'a to-do list and nothing here has to be done. '
-        'Actions: note (new), touch (came back to it; optional new text), keep, done, drop, list.'),
+        'Manage ideas saved from your private notes. List them or use an ID to revisit '
+        '(touch, optionally revise text), keep, finish (done), or drop an idea.'),
     'parameters': {'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['note', 'touch', 'keep', 'done', 'drop', 'list']},
+        'action': {'type': 'string', 'enum': ['touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
-        'thought_id': {'type': 'string', 'description': 'ID from note or list.'},
+        'thought_id': {'type': 'string', 'description': 'ID from private context or list.'},
         'memory_id': {'type': 'string', 'description': 'Optional memory ID this thought came from.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
+
+
+def split_note(body):
+    """Only an explicit final + line can survive as a continuing idea."""
+    feeling, _, last = body.rpartition('\n')
+    if last.startswith('+ '):
+        idea = ' '.join(last[2:].split())
+        if idea and len(idea) <= MAX_TEXT_CHARACTERS:
+            return feeling.strip(), idea
+    return body, None
 
 
 def _now():
@@ -110,17 +111,55 @@ class ThoughtIndex:
             kept.remove(item)
         return kept
 
-    # ---- the tool -------------------------------------------------------
-    def invoke(self, args):
+    def remember(self, text, *, source=None, memory_id=None, sources=None):
+        """Commit an explicitly marked idea once, without extending its life on replay."""
+        text = ' '.join(text.split())
+        if not text or len(text) > MAX_TEXT_CHARACTERS:
+            return None
+        with self.lock:
+            stamp = self.clock()
+            thoughts = self._settle(self._read(), stamp)
+            for item in thoughts:
+                if (item['state'] in ('passing', 'kept') and item['text'] == text
+                        and self._visible(item, sources)):
+                    if item.get('source_request'):
+                        if source is None:
+                            # A later autonomous note is independent of the chat that first held it.
+                            item.pop('source_request')
+                            item.pop('other_source_requests', None)
+                            self._save(thoughts)
+                        elif source != item['source_request'] and source not in item.get('other_source_requests', []):
+                            item['other_source_requests'] = [*item.get('other_source_requests', []), source]
+                            self._save(thoughts)
+                    return item['id']
+            item = {'id': uuid.uuid4().hex[:8], 'text': text, 'state': 'passing', 'touches': 1,
+                    'created_at': stamp.isoformat(), 'last_touched': stamp.isoformat(),
+                    'memory_ids': [memory_id] if memory_id else []}
+            if source:
+                item['source_request'] = source
+            retained = self._settle([*thoughts, item], stamp)
+            if item not in retained:
+                raise UserError('The thought index is full.')
+            self._save(retained)
+            return item['id']
+
+    @staticmethod
+    def _visible(item, sources):
+        origin = item.get('source_request')
+        return (not origin or sources is None or origin in sources
+                or any(key in sources for key in item.get('other_source_requests', ())))
+
+    def invoke(self, args, *, sources=None):
         if not isinstance(args, dict):
             return 'A JSON object of arguments is required.', '被拒绝', 'thought'
         action = args.get('action')
         with self.lock:
             stamp = self.clock()
             thoughts = self._settle(self._read(), stamp)
+            active = [item for item in thoughts if self._visible(item, sources)]
             if action == 'list':
                 self._save(thoughts)
-                return self._list_text(thoughts, stamp), '成功', 'thought list'
+                return self._list_text(active, stamp), '成功', 'thought list'
             text = args.get('text')
             if text is not None:
                 if not isinstance(text, str) or not text.strip():
@@ -133,20 +172,10 @@ class ThoughtIndex:
             if memory_id is not None and (not isinstance(memory_id, str) or not memory_id.strip()
                                           or len(memory_id) > 80):
                 return 'memory_id must be a valid memory ID.', '被拒绝', 'thought'
-            if action == 'note':
-                if text is None:
-                    return 'A new thought needs text.', '被拒绝', 'thought'
-                item = {'id': uuid.uuid4().hex[:8], 'text': text, 'state': 'passing', 'touches': 1,
-                        'created_at': stamp.isoformat(), 'last_touched': stamp.isoformat(),
-                        'memory_ids': [memory_id.strip()] if memory_id else []}
-                thoughts.append(item)
-                thoughts = self._settle(thoughts, stamp)
-                self._save(thoughts)
-                return f'Noted thought {item["id"]}: {text}', '成功', f'thought {item["id"]}'
             if action not in ('touch', 'keep', 'done', 'drop'):
-                return 'Choose note, touch, keep, done, drop or list.', '被拒绝', 'thought'
+                return 'Choose touch, keep, done, drop or list.', '被拒绝', 'thought'
             target = args.get('thought_id')
-            item = next((entry for entry in thoughts if entry['id'] == target), None)
+            item = next((entry for entry in active if entry['id'] == target), None)
             if item is None:
                 return 'There is no such thought (it may have faded). List them or note it again.', '被拒绝', 'thought'
             if text is not None:
@@ -181,18 +210,19 @@ class ThoughtIndex:
                          + (f' (memory {", ".join(item["memory_ids"])})' if item['memory_ids'] else ''))
         return 'Your thoughts:\n' + '\n'.join(lines)
 
-    # ---- wake entry -----------------------------------------------------
-    def wake_text(self):
-        """At most two lines, only when something fits, never the same one twice in a day."""
+    def offer(self, channel, sources):
+        """One shared pool. Seeing an idea in chat cannot pre-empt the next wake."""
         with self.lock:
             stamp = self.clock()
             try:
                 thoughts = self._settle(self._read(), stamp)
-            except UserError:
-                return ''
+            except (UserError, OSError):
+                return {}
+            thoughts = [item for item in thoughts if self._visible(item, sources)]
+
             def fresh(item):
                 try:
-                    return stamp - _parse(item['shown_at']) > SHOWN_AGAIN_AFTER
+                    return stamp - _parse(item[channel]) > SHOWN_AGAIN_AFTER
                 except (KeyError, TypeError, ValueError):
                     return True
             picks = []
@@ -203,16 +233,17 @@ class ThoughtIndex:
             passing = [item for item in thoughts if item['state'] == 'passing' and fresh(item)]
             if passing:
                 picks.append(self.rng.choice(passing))
-            if not picks:
+            return {item['id']: (item['last_touched'], item['text']) for item in picks}
+
+    def confirm_shown(self, channel, offered):
+        with self.lock:
+            stamp = self.clock()
+            thoughts = self._settle(self._read(), stamp)
+            changed = False
+            for item in thoughts:
+                if (item['state'] in ('kept', 'passing')
+                        and offered.get(item['id']) == (item['last_touched'], item['text'])):
+                    item[channel] = stamp.isoformat()
+                    changed = True
+            if changed:
                 self._save(thoughts)
-                return ''
-            for item in picks:
-                item['shown_at'] = stamp.isoformat()
-            self._save(thoughts)
-        lines = []
-        for item in picks:
-            days = (stamp - _parse(item['last_touched'])).days
-            label = 'kept, untouched for ' + f'{days} day(s)' if item['state'] == 'kept' else 'passing'
-            lines.append(f'- {item["id"]} ({label}): {item["text"]}')
-        return ('Something from your thought index, in case it still interests you '
-                '(nothing here has to be done):\n' + '\n'.join(lines))

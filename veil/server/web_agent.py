@@ -1058,7 +1058,7 @@ def main(argv=None):
             voice = make_voice(config_root, cfg, store, budget)
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
             from veil.system.runtime_monitor import RuntimeMonitor
-            runtime_monitor = RuntimeMonitor(store, cfg.id, activity)
+            runtime_monitor = RuntimeMonitor(store, cfg.id, activity.enabled)
             use_memory = memory_available(cfg)
             hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
                       data_root=data_dir, config_root=config_root)

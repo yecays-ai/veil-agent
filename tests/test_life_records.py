@@ -332,6 +332,23 @@ class LifeRecordsTest(unittest.TestCase):
             with self.assertRaises(ValueError): records.write({'id':note['id'],'kind':'diary'},'Lan')
             self.assertEqual([r['title'] for r in json.loads(records.invoke({'action':'list'})[0])],['Visible'])
 
+    def test_life_list_filters_and_peter_can_delete_only_own_plan_and_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            records = LifeRecords(SimpleNamespace(root=Path(directory), mutex=threading.RLock()), 'peter')
+            plan = records.write({'kind': 'plan', 'title': 'Own plan'}, 'character')
+            other = records.write({'kind': 'plan', 'title': 'Lan plan'}, 'user')
+            due = records.write({'kind': 'deadline', 'title': 'Own date', 'date': '2027-01-03'}, 'character')
+            records.write({'kind': 'event', 'title': 'Own event', 'date': '2027-01-02'}, 'character')
+            plans, _, _ = records.invoke({'action': 'list', 'kind': 'plan'})
+            self.assertEqual([r['id'] for r in json.loads(plans)], [plan['id'], other['id']])
+            dates, _, _ = records.invoke({'action': 'list', 'kind': 'deadline'})
+            self.assertEqual([r['id'] for r in json.loads(dates)], [due['id']])
+            for item in (plan, due):
+                self.assertEqual(records.invoke({'action': 'delete', 'id': item['id']})[0], 'Deleted.')
+            self.assertNotEqual(records.invoke({'action': 'delete', 'id': other['id']})[0], 'Deleted.')
+            reopened = LifeRecords(records.store, 'peter')
+            self.assertEqual([r['title'] for r in reopened.read()], ['Lan plan', 'Own event'])
+
     def test_delete_keeps_a_copy_and_only_removes_events_and_notes(self):
         temp_root=Path.cwd() / '.task-test-temp'
         temp_root.mkdir(exist_ok=True)

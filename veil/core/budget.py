@@ -314,14 +314,25 @@ class Budget:
         rows = self.store.read_incremental('costs.jsonl')
         requests = {row['id'] for row in rows if row.get('type') == 'reserve'
                     and row.get('wake_id') == wake_id and row.get('character') == character}
+        not_sent = {row['id'] for row in rows if row.get('type') == 'settle'
+                    and row.get('accounting') in NOT_SENT_ACCOUNTINGS}
+        requests.difference_update(not_sent)
         return any(row.get('type') == 'dispatch' and row['id'] in requests for row in rows)
 
     @synchronized
-    def wake_cost(self, character, wake_id):
+    def wake_cost(self, character, wake_id, *, recover_legacy=False):
         rows = self.store.read_incremental('costs.jsonl')
         attempts = {row['id']: Decimal(row['amount']) for row in rows
                     if row.get('type') == 'reserve' and row.get('wake_id') == wake_id
                     and row.get('character') == character}
+        if not attempts and recover_legacy:
+            start = datetime.fromisoformat(wake_id)
+            # Old activity files preceded explicit wake IDs. An attributed attempt for
+            # another wake must never be picked up by this compatibility path.
+            attempts = {row['id']: Decimal(row['amount']) for row in rows
+                        if row.get('type') == 'reserve' and row.get('category') == 'autonomy'
+                        and row.get('character') == character and not row.get('wake_id')
+                        and datetime.fromisoformat(row['time']) >= start}
         settled = {row['id']: Decimal(row['amount']) for row in rows
                    if row.get('type') == 'settle' and row['id'] in attempts}
         dispatched = {row['id'] for row in rows if row.get('type') == 'dispatch'}

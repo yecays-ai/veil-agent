@@ -193,6 +193,48 @@ class StickerToolTests(unittest.TestCase):
         _, state = run_tool(self.library, {'pack': '我的', 'add': '图', 'file': 'lab/a.png'}, reader)
         self.assertEqual(state, '成功')
 
+    def test_owner_can_rename_and_delete_without_breaking_old_chats(self):
+        def invoke(**args):
+            return run_tool(self.library, args, author='peter')
+
+        self.assertIn('Saved', invoke(pack='own', add='dot', svg=SVG)[0])
+        original = self.library.find('own', 'dot')
+        self.library.add_bytes('own', 'taken', PNG, by='peter')
+        self.assertIn('own/taken 2', invoke(pack='own', rename='dot', name='taken')[0])
+        self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
+        self.assertIn('Renamed', invoke(pack='work', rename_pack='own')[0])
+        self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
+        self.assertIn('Removed', invoke(pack='work', delete='taken 2')[0])
+        self.assertIn('Removed', invoke(pack='work', delete_pack=True)[0])
+        self.assertEqual(self.library.names('work'), (None, []))
+        reloaded = StickerLibrary(self.library.root)
+        history = reloaded.snapshot()['history']
+        for pack, name in (('own', 'dot'), ('own', 'taken 2'), ('work', 'taken 2')):
+            file = history[stickers.marker(pack, name)]
+            self.assertEqual(file, original['file'])
+            self.assertIsNotNone(reloaded.read_file(file))
+        replacement = reloaded.add_bytes('own', 'dot', PNG, by='peter', create_pack=True)
+        self.assertNotEqual(replacement['name'], 'dot')
+
+    def test_own_item_in_mixed_pack_does_not_grant_pack_or_foreign_edit(self):
+        self.library.add_bytes('mixed', 'mine', PNG, by='peter', create_pack=True)
+        self.library.add_bytes('mixed', 'foreign', PNG, by='user')
+        checks = (
+            ({'rename_pack': 'renamed'}, 'packs you made'),
+            ({'delete_pack': True}, 'packs you made'),
+            ({'rename': 'foreign', 'name': 'changed'}, 'stickers you made'),
+            ({'delete': 'foreign'}, 'stickers you made'),
+        )
+        for args, expected in checks:
+            with self.subTest(args=args):
+                args['pack'] = 'mixed'
+                self.assertTrue(stickers.sticker_write_requested(args))
+                self.assertIn(expected, run_tool(self.library, args, author='peter')[0])
+        self.assertIn('Renamed', run_tool(self.library, {
+            'pack': 'mixed', 'rename': 'mine', 'name': 'mine2'}, author='peter')[0])
+        self.assertIsNotNone(self.library.find('mixed', 'foreign'))
+        self.assertFalse(stickers.sticker_write_requested({'pack': 'mixed', 'look': 'foreign'}))
+
     def test_bad_arguments_are_refused(self):
         for args in ({}, {'pack': 'x', 'add': 'y'}, {'pack': 'x', 'svg': SVG}, {'pack': 'x', 'bogus': 1}):
             self.assertEqual(run_tool(self.library, args)[1], '被拒绝')

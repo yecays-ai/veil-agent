@@ -176,6 +176,57 @@ class InvestigationCheckpointTests(unittest.TestCase):
         )
         self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
 
+    def test_sticker_edits_with_unknown_results_are_not_replayed(self):
+        from veil.core.facts import tool_arguments_hash
+
+        tool = 'stickers'
+        args = {'pack': 'own', 'delete': 'dot'}
+        stamp = '2026-12-09T19:30:00+08:00'
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': stamp, 'finished_at': '2026-12-09T19:39:00+08:00',
+            'result': '未完成',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'old', 'call_id': 'old-c1', 'tool': tool, 'canonical_name': tool,
+            'side_effect': True, 'autonomy_run_id': stamp,
+            'arguments_hash': tool_arguments_hash(args), 'state': '结果未确认',
+        })
+        guard = InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None,
+        )
+        self.assertIn('do not replay', guard(tool, args, tool, True))
+        self.assertIsNone(guard(tool, {'pack': 'own'}, tool, False))
+
+    def test_garden_can_poll_next_wake_after_a_confirmed_poll_not_an_unknown_one(self):
+        from veil.core.facts import tool_arguments_hash
+
+        tool = 'mcp__galatea_garden__list_notifications'
+        stamp = '2026-12-09T19:30:00+08:00'
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': stamp, 'finished_at': '2026-12-09T19:39:00+08:00',
+            'result': '部分完成',
+        })
+        row = {
+            'request_id': 'old', 'call_id': 'old-c1', 'tool': tool, 'canonical_name': tool,
+            'side_effect': True, 'autonomy_run_id': stamp,
+            'arguments_hash': tool_arguments_hash('{}'), 'state': '成功',
+        }
+        self.store.append('test/tools.jsonl', row)
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+
+        def verdict(current=()):
+            guard = checkpoint.tool_replay_guard(
+                autonomy=True, checkpoint_resuming=False, history_events=[], current_rows=current,
+                regeneration_parent_message_id=None, retry_of_request_id=None,
+            )
+            return guard(tool, {}, tool, True)
+
+        self.assertIsNone(verdict())
+        self.assertIn('do not replay', verdict([dict(row, request_id='current', call_id='current-c1')]))
+        self.store.append('test/tools.jsonl', dict(row, request_id='other', call_id='other-c1', state='结果未确认'))
+        self.assertIn('do not replay', verdict())
+
     def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
         from veil.autonomy.long_tasks import LongTaskStore
 

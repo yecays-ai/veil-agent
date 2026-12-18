@@ -14,7 +14,9 @@ from veil.chat.chat_search import lab_files_changed
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.tools import approvals
-from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.core.agent_types import (
+    BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
+)
 from veil.paths import atomic_write_bytes
 from veil.core.facts import (
     UNCONFIRMED_STATES, activity_view, autonomy_tool_refs,
@@ -176,9 +178,10 @@ class AutonomyController:
         if not isinstance(at, str) or not isinstance(cancel, str):
             return 'The at value must be a local ISO timestamp, or an empty string to cancel.', '被拒绝', 'set_next_wake'
         if not at.strip():
-            pending = self._pending_alarms()
             target = cancel.strip()
-            chosen = [alarm for alarm in pending if not target or target == 'all' or alarm['alarm_id'] == target]
+            if not target:
+                return 'To cancel a scheduled wake, give its ID or use cancel: all.', '被拒绝', 'set_next_wake'
+            chosen = [alarm for alarm in self._pending_alarms() if target == 'all' or alarm['alarm_id'] == target]
             if not chosen:
                 return 'There is no matching scheduled wake to cancel.', '成功', 'no scheduled wake'
             try:
@@ -416,19 +419,14 @@ class AutonomyController:
             if item['state'] in ('进行中', *UNCONFIRMED_STATES):
                 item['state'] = '结果未确认'
         files = lab_files_changed(tools, self.chat.canonical_tool_name)
-        events = self.chat.store.read('costs.jsonl')
-        run_ids = {event['id'] for event in events if event.get('type') == 'reserve'
-                   and event.get('category') == 'autonomy' and event.get('character') == self.chat.cfg.id
-                   and datetime.fromisoformat(event['time']) >= datetime.fromisoformat(active['started_at'])}
-        settled = {event['id']: Decimal(event['amount']) for event in events
-                   if event.get('type') == 'settle' and event.get('id') in run_ids}
+        cost = self.chat.budget.wake_cost(self.chat.cfg.id, wake_id, recover_legacy=True)
         self._append({'started_at': active['started_at'], 'finished_at': now(),
                       'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
                       'tools': tools, 'lab_files_changed': files,
                       'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认') for item in tools) else '失败',
                       'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
                       'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
-                      'cost_cny': str(sum(settled.values(), Decimal(0)))})
+                      'cost_cny': str(cost)})
         self.active_path.unlink(missing_ok=True)
 
     def quiet_enabled(self):
@@ -747,8 +745,12 @@ class AutonomyController:
                 self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
             with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
-                answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
-                self._mark_missed_reported()
+                if self.should_yield():
+                    self.chat.autonomy_interrupted = True
+                    answer = ''
+                else:
+                    answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
+                    self._mark_missed_reported()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
             run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
             if isinstance(run_snap, dict):
@@ -760,7 +762,7 @@ class AutonomyController:
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300] or (
-                '本次安静结束。' if getattr(self.chat, 'heart_note', None) is not None else '本次没有留下想法。')
+                '本次安静结束。' if getattr(self.chat, 'has_private_update', False) else '本次没有留下想法。')
             record['reason'] = ''
             if self.chat.autonomy_interrupted:
                 record['result'] = '被打断'
@@ -791,7 +793,7 @@ class AutonomyController:
             budget_exhausted = True
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
                 self._request_budget_approval()
-        except (RequestFailed, TooLong) as exc:
+        except (EmptyReplyError, RequestFailed, RequestNotSent, TooLong) as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             record['decision'] = '本次自主请求未完成。'
@@ -1078,7 +1080,7 @@ class GlanceController:
             row['result'] = '完成'  # The finally block records the confirmed tool results.
         except BudgetExceeded as exc:
             row['result_reason'] = str(exc)
-        except (RequestFailed, TooLong, UserError) as exc:
+        except (EmptyReplyError, RequestFailed, TooLong, UserError) as exc:
             row.update(result='失败', result_reason=str(exc)[:500])
             if getattr(self.chat, 'last_transient_image_rejected', False):
                 row['visual_status'] = 'rejected_by_model'

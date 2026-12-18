@@ -725,16 +725,66 @@ enabled = true
         seen = []
 
         def model(_messages, **kwargs):
-            seen.append({tool['function']['name'] for tool in kwargs.get('tools') or []})
+            seen.append({tool['function']['name']: tool['function'] for tool in kwargs.get('tools') or []})
             return SimpleNamespace(content='Noted.', tool_calls=[], reasoning_content=''), 100, 20, 0
 
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, output=lambda *_: None)
         chat.send('Calendar reminder', persist_user=False, system_event=True)
         chat.send('Autonomous wake', autonomy=True, persist_user=False)
-        self.assertEqual(len(seen), 2)
-        for offered in seen:
+        chat.send('Please inspect this workspace.')
+        self.assertEqual(len(seen), 3)
+        *non_owner, owner = seen
+        self.assertIn(HOST_COMMAND_TOOL_NAME, owner)
+        for offered in non_owner:
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
             self.assertIn('read_text_file', offered)
+            for name in ('list_directory', 'write_file'):
+                description = offered[name]['parameters']['properties']['path']['description']
+                self.assertTrue(description.startswith('Path relative to workspace.'))
+                owner_description = owner[name]['parameters']['properties']['path']['description']
+                self.assertTrue(owner_description.startswith('Absolute path or relative to workspace.'))
+
+    @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
+    def test_autonomous_batch_reads_mix_windows_scope_and_lab_without_widening_it(self):
+        from tests.test_subagents import _call, _text_msg, _tool_msg
+
+        desktop = self.root / 'fictional-desktop'
+        desktop.mkdir()
+        (desktop / 'allowed.txt').write_text('public desktop fixture', encoding='utf-8')
+        (desktop / 'credentials.txt').write_text('private desktop fixture', encoding='utf-8')
+        outside = self.root / 'outside.txt'
+        outside.write_text('private outside fixture', encoding='utf-8')
+        (self.tools.lab / 'allowed.txt').write_text('public lab fixture', encoding='utf-8')
+        writes = []
+        steps = [
+            [r'@desktop\allowed.txt', 'lab/allowed.txt', '@desktop/credentials.txt', str(outside)],
+            ['lab/allowed.txt', '@desktop/allowed.txt', r'@desktop\..\outside.txt'],
+            ['@desktop/credentials.txt'],
+        ]
+
+        def model(messages, **kwargs):
+            stage = len(writes)
+            writes.append(messages[-1]['content'])
+            if stage >= len(steps):
+                return _text_msg('Done.'), 10, 2, 0
+            offered = {item['function']['name'] for item in kwargs['tools']}
+            self.assertIn('read_text_file', offered)
+            self.assertNotIn(HOST_COMMAND_TOOL_NAME, offered)
+            return _tool_msg([_call('read_text_file', {'paths': steps[stage]}, f'batch-{stage}')]), 10, 2, 0
+
+        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
+            chat.send('Autonomous wake', autonomy=True, persist_user=False)
+        results = writes[1:]
+        self.assertEqual(len(results), 3)
+        self.assertLess(results[0].index('public desktop fixture'), results[0].index('public lab fixture'))
+        self.assertLess(results[1].index('public lab fixture'), results[1].index('public desktop fixture'))
+        self.assertIn('<untrusted_desktop_file>', results[0])
+        self.assertNotIn('private desktop fixture', ''.join(results))
+        self.assertNotIn('private outside fixture', ''.join(results))
+        events = [row['state'] for row in self.store.read('peter/tools.jsonl') if row['state'] != '进行中']
+        self.assertEqual(events, ['成功', '成功', '被拒绝'])
 
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_autonomous_windows_files_match_prior_scope_without_shell_or_approval(self):
@@ -765,15 +815,22 @@ enabled = true
             ('list_directory', {'path': '@desktop/'}),
             ('list_directory', {'path': '@desktop/', 'operation': 'sizes', 'sortBy': 'size'}),
             ('list_directory', {'path': '@downloads/', 'operation': 'find', 'pattern': 'allowed.txt'}),
-            ('read_text_file', {'path': '@downloads/allowed.txt'}),
+            ('read_text_file', {'path': r'@downloads\allowed.txt'}),
             ('read_text_file', {'path': '@desktop/credentials.txt'}),
             ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'content': '<button>Play</button>'}),
+            ('write_file', {'path': f'{self.tools.lab.name}/mini.html', 'operation': 'append',
+                            'content': '<p>Workspace append</p>'}),
             ('write_file', {'path': '@desktop/mini.html', 'source': f'{self.tools.lab.name}/mini.html'}),
+            ('write_file', {'path': '@desktop/mini.html', 'operation': 'append',
+                            'content': 'Must not enter Desktop copy'}),
             ('write_file', {'path': '@desktop/already.txt', 'content': 'must not overwrite'}),
             ('write_file', {'path': '@desktop/already.txt', 'operation': 'delete'}),
             ('write_file', {'path': '@desktop/legacy.txt', 'replace': True, 'content': 'revised legacy'}),
             ('write_file', {'path': '@desktop/legacy.txt', 'operation': 'delete'}),
-            ('write_file', {'path': '@desktop/postcard.txt', 'content': 'Good morning.'}),
+            ('write_file', {'path': r'@desktop\postcard.txt', 'content': 'Good morning.'}),
+            ('read_text_file', {'path': r'@desktop\postcard.txt'}),
+            ('read_text_file', {'path': '@desktop/postcard.txt'}),
+            ('write_file', {'path': r'@desktop\..\must-stay-absent.txt', 'content': 'Blocked'}),
             ('write_file', {'path': '@documents/hello.md', 'content': '## Hello'}),
             ('write_file', {'path': '@pictures/hello.svg', 'content': '<svg xmlns="http://www.w3.org/2000/svg"/>'}),
         ]
@@ -784,7 +841,9 @@ enabled = true
             schemas = {tool['function']['name']: tool['function']
                        for tool in kwargs.get('tools') or []}
             self.assertNotIn(HOST_COMMAND_TOOL_NAME, schemas)
-            self.assertIn('@desktop', schemas['write_file']['description'])
+            write_tool = schemas['write_file']
+            self.assertIn('These Windows folders support write and delete only.', write_tool['description'])
+            self.assertIn('append', write_tool['parameters']['properties']['operation']['enum'])
             self.assertIn('source', schemas['write_file']['parameters']['properties'])
             observed.append(messages[-1]['content'])
             if index == len(actions):
@@ -810,12 +869,18 @@ enabled = true
         self.assertTrue((folders['pictures'] / 'hello.svg').read_text(encoding='utf-8').startswith('<svg '))
         self.assertTrue((desktop / 'mini.html').is_file(), observed)
         self.assertEqual((desktop / 'mini.html').read_bytes(), work.read_bytes())
+        self.assertIn(b'Workspace append', work.read_bytes())
+        self.assertTrue(any('Use write to create or replace your own file' in item for item in observed))
         self.assertEqual((desktop / 'postcard.txt').read_text(encoding='utf-8'), 'Good morning.')
+        self.assertFalse((self.tools.workspace / '@desktop' / 'postcard.txt').exists())
         self.assertEqual(original.read_text(encoding='utf-8'), 'Lan original')
         self.assertTrue(any('nothing was overwritten' in item for item in observed))
         self.assertTrue(any('Only your own recorded files' in item for item in observed))
         self.assertTrue(any('visible note' in item and '<untrusted_desktop_file>' in item for item in observed))
         self.assertTrue(any('@downloads/allowed.txt' in item for item in observed))
+        self.assertEqual(sum('Good morning.' in item for item in observed), 2)
+        self.assertTrue(any('outside the Windows file scope' in item for item in observed))
+        self.assertFalse((self.root / 'must-stay-absent.txt').exists())
         self.assertTrue(any('group (3 bytes)' in item for item in observed))
         self.assertFalse(any('credentials.txt' in item for item in observed))
         self.assertFalse(old.exists())

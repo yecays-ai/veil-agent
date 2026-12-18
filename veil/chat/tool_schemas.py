@@ -322,15 +322,17 @@ class ChatToolsMixin:
         if self.tool_groups and not configurable:
             from veil.tools.tool_groups import effective_group, expand_schema
             kept, hidden = [], []
+            hidden_local_mcp = False
             for schema in schemas:
                 name = schema['function']['name']
                 group = effective_group(name, self.tool_groups, autonomy=self.autonomy_mode)
                 if group is not None and group not in self.expanded_groups:
                     if group not in hidden:
                         hidden.append(group)
+                    hidden_local_mcp |= name == 'mcp_local'
                 else:
                     kept.append(schema)
-            schemas = kept + ([expand_schema(hidden)] if hidden else [])
+            schemas = kept + ([expand_schema(hidden, local_mcp=hidden_local_mcp)] if hidden else [])
         from veil.tools.tools_agent import ALLOW, AUTONOMY_DIRECT, LAB_ONLY, NATIVE, OWN_WORK
         reserved_names = (ALLOW | AUTONOMY_DIRECT | LAB_ONLY | OWN_WORK | NATIVE | {
             'send_message', 'recall_message', 'message_interact', 'card_action', 'stay_silent', 'reply_later', 'screen_pop',
@@ -563,7 +565,7 @@ class ChatToolsMixin:
         canonical_name = self._resolve_tool_name(model_name, offered)
         if canonical_name is None:
             return _ToolExecution(
-                'The program rejected this call because the tool is unavailable for the current role.',
+                'That tool is not offered on this step. Use a listed tool or open an available group.',
                 '被拒绝', model_name)
         call = SimpleNamespace(id=getattr(call, 'id', None), function=SimpleNamespace(
             name=canonical_name, arguments=call.function.arguments))
@@ -659,7 +661,7 @@ class ChatToolsMixin:
                 args = json_arguments()
                 result, state, summary = self._request_approval(args)
             elif call.function.name == 'thought':
-                result, state, summary = self.thoughts.invoke(json_arguments())
+                result, state, summary = self.manage_thought(json_arguments())
             elif call.function.name == 'set_wake_rhythm':
                 args = json_arguments()
                 if self.autonomy_controller is None:

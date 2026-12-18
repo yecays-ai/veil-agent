@@ -12,7 +12,7 @@ from veil.core.character_config import identity_fields, semantic_role, preserve_
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
     'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
-    'List sticky; reply with id/content. Period is read-only, null end unrecorded. Never delete user records.'), inputSchema={
+    'List sticky; reply with id/content. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
         'type':'object','additionalProperties':False,
         'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply']},
             'id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},
@@ -305,9 +305,13 @@ class LifeRecords:
             rows=self.read()
             row=next((r for r in rows if r.get('id')==key),None)
             if not row: raise ValueError('record not found')
-            if row.get('kind') not in ('event','note','sticky'): raise ValueError('record cannot be deleted')
-            if actor=='character' and row.get('created_by')=='user':
+            if actor=='character' and row.get('created_by')!='character':
                 raise ValueError(identity_text('{user_name} wrote this record, so you cannot delete it. You may edit it, or ask her to delete it.', self.cfg))
+            deletable = ('event', 'note', 'sticky')
+            if actor == 'character':
+                deletable += ('plan', 'deadline')
+            if row.get('kind') not in deletable:
+                raise ValueError('record cannot be deleted')
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with self.path.with_name('life-records-deleted.jsonl').open('a',encoding='utf-8') as handle:
                 handle.write(json.dumps({'deleted_at':now(),'deleted_by':actor,'record':row},ensure_ascii=False)+'\n')
@@ -600,8 +604,12 @@ class LifeRecords:
                          'days_left': (calendar_date.fromisoformat(row['date']) - today).days}
                         for row in deadlines
                     ], ensure_ascii=False), '成功', 'deadlines'
+                if kind:
+                    rows = [row for row in rows if row.get('kind') == kind]
                 start,end=args.get('date_from'),args.get('date_to')
                 if start is not None or end is not None:
+                    if kind not in (None, 'event'):
+                        raise ValueError('date_from and date_to only apply to events')
                     if start is not None and not _ok_date(start) or end is not None and not _ok_date(end):
                         raise ValueError('date_from and date_to must be YYYY-MM-DD')
                     rows=[r for r in rows if r.get('kind')=='event' and (start is None or r.get('date','')>=start)
@@ -629,7 +637,9 @@ class LifeRecords:
             body={k:v for k,v in args.items() if k not in ('action','emoji','date_from','date_to')}
             row=self.write(body,'character')
             return json.dumps(row,ensure_ascii=False),'成功',row['title']
-        except (OSError,ValueError,UnicodeError) as exc:
+        except OSError:
+            return 'The life record operation did not confirm a result. Read the record before trying again.', '出错', 'life record'
+        except (ValueError, UnicodeError) as exc:
             return str(exc),'被拒绝','life record'
 
 
