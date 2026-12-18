@@ -154,6 +154,7 @@ class MemoryLookup:
         # Do not authorize historical text from an older cached visibility result.
         # Read the current record and its versions in one BrainRead snapshot.
         def _read_history(reader):
+            reader.connection.execute('BEGIN')
             entry = reader.memory(memory_id)
             if not self._public_memory(entry):
                 return entry, []

@@ -1000,7 +1000,9 @@ class EventMemory(EventStory):
             brain_events.append_ledger(db, 'event-op', {
                 'at': datetime.now().astimezone().isoformat(), 'op': 'move',
                 'stage': stage_id, 'from': source_id, 'to': to_event_id, 'why': why})
-        self.memory.brain_authority.write_event_rows(apply)
+        if not self.memory.brain_authority.write_event_rows(
+                apply, require_unlocked=(source.get('memory_id'), target.get('memory_id'))):
+            return False
         if archived_id:
             self.memory.bucket_details_cache.pop(archived_id, None)
             if callable(getattr(self.memory, 'refresh_visibility', None)):
@@ -1110,6 +1112,7 @@ class EventMemory(EventStory):
     def dream_pass(self, why='tick'):
         """agent-memory style claim/lease/watermark around recovery, so two ticks never run together."""
         from veil.brain.storage.brain_events import has_pending_recovery
+        self.memory.brain_authority._retry_pending(memory=self.memory)
         check_dupes = why == 'startup'
         if not has_pending_recovery(self.pending_stages(), self.events(), lambda: self._read_ledger('event-revision'), check_duplicates=check_dupes):
             return 0

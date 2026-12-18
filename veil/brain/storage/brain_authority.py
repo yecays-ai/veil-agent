@@ -94,22 +94,31 @@ class BrainAuthority:
             self._retry_pending(embed)
         return result
 
-    def _retry_pending(self, embed):
-        now = time.monotonic()
-        # 0 means "no retry has happened yet" (and tests use it to force a retry). A fresh
-        # runner can have monotonic() below the 60 s interval, so checking 0 as a timestamp
-        # would wrongly skip the first retry on the CI machine.
-        if self._last_pending_retry and now - self._last_pending_retry < self._pending_retry_seconds:
-            return
-        self._last_pending_retry = now
+    def _retry_pending(self, embed=None, *, memory=None):
+        # A retry is optional after commit. Skip a busy role instead of queuing another batch.
         try:
-            with closing(self._connect()) as connection:
-                brain_writer.retry_pending_vectors(connection, embed, model=self.embedding_model())
+            with write_lock(self.store, self.cfg.id, timeout=0), closing(self._connect()) as db:
+                now = time.monotonic()
+                if self._last_pending_retry and now - self._last_pending_retry < self._pending_retry_seconds:
+                    return
+                if not db.execute("SELECT 1 FROM memories WHERE vector_state='pending' "
+                                  "AND is_deleted=0 AND is_tombstone=0 LIMIT 1").fetchone():
+                    return
+                reservation = meter = rate = budget = None
+                if memory is not None:
+                    budget = memory.budget
+                    reservation, meter, rate, embed = plan_vector_billing(
+                        memory, 'retry_vectors', {}, budget=budget, cfg=self.cfg, writes_memory=True)
+                if embed is None:
+                    return
+                self._last_pending_retry = now
+                try:
+                    brain_writer.retry_pending_vectors(db, self._embed_callable(embed), model=self.embedding_model())
+                finally:
+                    settle_vector_billing(budget, reservation, meter, rate)
         except Exception:
-            # P6-S2 review: callers invoke this after their bundle already committed. A reconnect or
-            # schema failure here must not turn a committed write into a reported failure; the memory
-            # simply stays vector_state='pending' for the next retry.
-            pass
+            # The save already committed. Pending rows remain eligible on the next pass.
+            return
 
     def _hold(self, connection, args, embedder, operation_id):
         content = args.get('content') or ''
@@ -256,11 +265,16 @@ class BrainAuthority:
             date_from=date_from, date_to=date_to)
         return results
 
-    def write_event_rows(self, write):
+    def write_event_rows(self, write, *, require_unlocked=()):
         with write_lock(self.store, self.cfg.id), self.mutex, closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            for key in require_unlocked:
+                if db.execute('SELECT 1 FROM sidecar_state WHERE memory_id=? AND locked=1',
+                              (key,)).fetchone():
+                    return False
             write(db)
             brain_writer.apply_digest(db)
+            return True
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='',
                             importance=None, pinned=None, embedder=None,
@@ -380,10 +394,6 @@ class BrainAuthority:
                 finally:
                     connection.close()
         if embed is not None:
-            # Runs after this bundle committed, outside the role write lock (embedding is a network
-            # call). retry_pending_vectors re-checks body and vector_state inside its own write
-            # transaction, so a concurrent rewrite can never be indexed with a stale vector, and it
-            # never raises: a retry failure must not turn a committed write into a reported failure.
             self._retry_pending(embed)
         return {
             'memory_id': (result or {}).get('memory_id') or event.get('memory_id'),
@@ -537,7 +547,7 @@ def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
     when no embedder is available or no embedding request leaves this machine.
     """
     reservation = meter = rate = None
-    wants_vector = (name in {'hold', 'breath_search'}
+    wants_vector = (name in {'hold', 'breath_search', 'retry_vectors'}
                     or (name == 'trace' and (args.get('content') not in (None, '')
                         or any(args.get(key) for key in
                                ('old_str', 'new_str', 'meaning_append', 'meaning_replace')))))
