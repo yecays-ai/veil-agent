@@ -290,6 +290,56 @@ persistent_append_file = "growth-journal.md"
             self.assertEqual(self.move('lab/play/link.md', 'lab/archive/play/link.md')[1], '被拒绝')
         self.assertEqual(source.read_bytes(), b'original')
 
+    def test_missing_or_host_move_source_never_pauses_autonomy(self):
+        from veil.core.budget import ActivityState
+        from veil.system.runtime_monitor import RuntimeMonitor
+
+        activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        monitor = RuntimeMonitor(self.store, 'test', activity)
+        with patch.object(self.tools, '_ensure_lab_parent') as mkdir, \
+                patch('veil.tools.tools_agent._rename_noreplace') as rename:
+            for source in ('lab/missing.html', '@desktop/page.html', '@DESKTOP\\page.html'):
+                result, state, _ = self.move(source, 'lab/gallery/page.html')
+                monitor.observe_tool('move_lab_file', state, autonomy=True)
+                self.assertEqual(state, '被拒绝', result)
+                self.assertIn('No file was moved.', result)
+                self.assertTrue(activity.enabled())
+            mkdir.assert_not_called()
+            rename.assert_not_called()
+        self.assertEqual(monitor.current['code'], 'ready')
+
+    def test_unverified_result_after_move_still_pauses_autonomy(self):
+        from veil.core.budget import ActivityState
+        from veil.system.runtime_monitor import RuntimeMonitor
+
+        activity = ActivityState(self.store.root / 'test' / 'resident-state.json')
+        activity.set(True)
+        monitor = RuntimeMonitor(self.store, 'test', activity)
+        source, target = self.lab / 'source.html', self.lab / 'target.html'
+        source.write_bytes(b'original')
+        stat = Path.stat
+        renamed = False
+
+        def rename(src, dst):
+            nonlocal renamed
+            _rename_noreplace(src, dst)
+            renamed = True
+
+        def fail_verification(path, **kwargs):
+            if renamed and path == target:
+                raise FileNotFoundError('fixture: cannot verify destination after rename')
+            return stat(path, **kwargs)
+
+        with patch('veil.tools.tools_agent._rename_noreplace', side_effect=rename), \
+                patch.object(Path, 'stat', fail_verification):
+            result, state, _ = self.move('lab/source.html', 'lab/target.html')
+            monitor.observe_tool('move_lab_file', state, autonomy=True)
+        self.assertEqual(state, '出错', result)
+        self.assertEqual(target.read_bytes(), b'original')
+        self.assertFalse(activity.enabled())
+        self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')
+
     def test_move_rejects_hardlink_and_preserves_both_names(self):
         (self.lab / 'play').mkdir()
         source = self.lab / 'play/source.md'
