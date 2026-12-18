@@ -117,7 +117,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         assert.equal(body.request_id, `voice-send-${body.media.id}`);
       }
       if (body.media?.id === 'fictional-image' && imageSendAttempts++ === 0) {
-        json(res, { error: 'busy' }, 409); return;
+        events.push({ id: nextId++, kind: 'error', text: 'Fictional budget limit', request_id: body.request_id });
+        json(res, { ok: true }); return;
       }
       if (body.text === 'fictional hello') {
         sends++; events.push({ id: nextId++, message_id: body.request_id, kind: 'user', text: body.text, request_id: body.request_id, time: new Date().toISOString() });
@@ -478,12 +479,16 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript(`(async()=>{const canvas=document.createElement('canvas');canvas.width=1800;canvas.height=1800;const ctx=canvas.getContext('2d');const pixels=ctx.createImageData(1800,1800);let n=0x13579bdf;for(let i=0;i<pixels.data.length;i+=4){n^=n<<13;n^=n>>>17;n^=n<<5;pixels.data[i]=n&255;pixels.data[i+1]=(n>>>8)&255;pixels.data[i+2]=(n>>>16)&255;pixels.data[i+3]=255}ctx.putImageData(pixels,0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(blob.size<=5*1024*1024)throw new Error('fixture must exceed 5 MB');const file=new File([blob],'fictional.png',{type:'image/png'});const input=document.querySelector('#image-file');Object.defineProperty(input,'files',{configurable:true,value:[file]});return input.onchange()})()`);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden'), `image preview missing: ${JSON.stringify(await chat.webContents.executeJavaScript('(()=>({errors:[...document.querySelectorAll(".error")].map(e=>e.textContent),input:document.querySelector("#image-file").files?.[0]&&{name:document.querySelector("#image-file").files[0].name,type:document.querySelector("#image-file").files[0].type,size:document.querySelector("#image-file").files[0].size},preview:document.querySelector("#image-preview").textContent,hidden:document.querySelector("#image-preview").hidden}))()'))}`);
   const instantPhoto=await chat.webContents.executeJavaScript('(()=>{document.querySelector("#box").value="fictional image caption";document.querySelector("#send").click();return document.querySelector("#log .msg.user:not([data-message-id]) .msg-image")?.src||""})()');
-  assert.match(instantPhoto,/^blob:/,'photo should appear in the timeline before upload finishes');
+  assert.equal(instantPhoto,'','photo must not render before the server commits its chat event');
   await wait(() => images === 1, 'image was not uploaded');
-  await wait(() => imageSendAttempts === 1 && chat.webContents.executeJavaScript('!document.querySelector("#send").disabled && [...document.querySelectorAll(".error")].some(e=>e.textContent.includes("正在处理上一条消息"))'), 'busy image send did not preserve a retryable preview');
-  assert.equal(await chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden'), true, 'busy send must keep the selected image');
+  await wait(() => imageSendAttempts === 1 && chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && document.querySelector("#box").value === ""'), 'budget-blocked image send did not clear its draft');
   await chat.webContents.executeJavaScript('document.querySelector("#send").click()');
-  await wait(() => imageSendAttempts === 2 && sends === 2, 'busy image send retry did not complete');
+  assert.equal(imageSendAttempts,1,'send button must not retry the photo');
+  // A second send needs a deliberately selected new file.
+  await chat.webContents.executeJavaScript(`(async()=>{const canvas=document.createElement('canvas');canvas.width=32;canvas.height=32;const ctx=canvas.getContext('2d');ctx.fillStyle='red';ctx.fillRect(0,0,32,32);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));const input=document.querySelector('#image-file');Object.defineProperty(input,'files',{configurable:true,value:[new File([blob],'next.png',{type:'image/png'})]});input.onchange()})()`);
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden && !document.querySelector("#send").disabled'), 'new deliberate photo did not finish preparing');
+  await chat.webContents.executeJavaScript('document.querySelector("#box").value="new photo caption";document.querySelector("#send").click()');
+  await wait(() => imageSendAttempts === 2 && sends === 2, 'deliberately selected photo did not complete');
   await wait(() => chat.webContents.executeJavaScript('!!document.querySelector(".msg-image")'), 'uploaded image message missing');
 
   const voiceBase64=voiceFixture.toString('base64');

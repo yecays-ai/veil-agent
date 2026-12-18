@@ -444,8 +444,6 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if committed and media:
                 self.push('user', text, media=media, request_id=request_id, message_id=request_id)
-            elif not committed and isinstance(media, dict) and media.get('mime', '').startswith('image/'):
-                self.push('photo_uncommitted', '', request_id=request_id)
             if self.batch_flush_hold:
                 return
             buffered = self.deferred_outputs

@@ -72,14 +72,8 @@ function renderChatPhoto(node,media,text,group){
   const image=button.firstElementChild;
   image.alt=media.name||'图片';
   button.setAttribute('aria-label','查看图片：'+image.alt);
-  if(media.localUrl)image.src=media.localUrl;
-  else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{
-    const local=image.src;
-    if(local.startsWith('blob:')){
-      const remote=new Image();
-      remote.onload=()=>{image.src=url;refreshPhotoStack(group);URL.revokeObjectURL(local)};
-      remote.src=url;
-    }else{image.src=url;refreshPhotoStack(group)}
+  if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{
+    image.src=url;refreshPhotoStack(group);
   }).catch(()=>{image.alt='图片读不了'});
   node.querySelector('.msg-photo-caption')?.remove();
   if(text&&text!=='[图片]'){
@@ -113,41 +107,19 @@ function openPhotoGallery(image,bubbles){
 }
 
 async function uploadImage(image){
-  if(image.media)return image.media;
   const dataUrl=await fileAsDataUrl(image.file), comma=dataUrl.indexOf(',');
   const r=await api('/api/media',{mime:image.mime,name:image.file.name,upload_id:image.key.replaceAll('-',''),data:dataUrl.slice(comma+1)});
   const result=await r.json();
   if(!r.ok)throw Object.assign(new Error(result?.error||'image upload failed'),{result,status:r.status});
   if(!result?.media?.id)throw new Error('missing upload receipt');
-  image.media=result.media;return image.media;
+  return result.media;
 }
 async function sendOneImage(image,caption){
-  if(image.cancel)image.cancel.disabled=true;
-  const requestId=image.photoRequestId;
-  let submitted=false;
-  try{
-    const media=await uploadImage(image);
-    submitted=true;
-    const r=await api('/api/send',{text:caption,request_id:requestId,media:{id:media.id}});
-    let result={};try{result=await r.json()}catch(e){}
-    if(!r.ok)throw Object.assign(new Error(result.error||'send'),{result,status:r.status});
-    return result;
-  }catch(e){
-    if(findMessageBubble(requestId))return {};
-    const detail=e.result?.error;
-    const rejected=['invalid image','image storage failed','invalid media','storage','media_storage'].includes(detail);
-    let uncertain=submitted&&!rejected&&(!e.status||[502,503,504].includes(e.status));
-    if(uncertain){
-      try{
-        const r=await api('/api/events?photo_receipt='+encodeURIComponent(requestId),undefined,3500);
-        const state=r.ok?(await r.json()).photo_receipt:null;
-        if(state==='committed')return {};
-        if(state==='failed'||state==='cancelled')uncertain=false;
-      }catch(_){/* the ordinary event poll can still confirm this exact ID */}
-      if(findMessageBubble(requestId))return {};
-    }
-    if(detail==='invalid media')image.media=null;
-    throw Object.assign(e,{requestId,uncertain});
+  const media=await uploadImage(image);
+  const r=await api('/api/send',{text:caption,request_id:image.photoRequestId,media:{id:media.id}});
+  if(!r.ok){
+    const result=await r.json().catch(()=>({}));
+    throw Object.assign(new Error(result.error||'send'),{result,status:r.status});
   }
 }
 
@@ -158,72 +130,26 @@ function clearSentPhotoDraft(draftText,quote,fromBox,revision){
   }
 }
 
-function dropUncommittedPhoto(requestId){
-  const node=takePendingText(requestId),image=node?.photoDraft;
-  if(!image)return;
-  node.remove();detachPhotoBubble(node);syncMessageReceipt();
-  image.uncommitted=true;
-  image.discardDraft();
-  removeImage(image);
-}
-
 async function sendPhotoGroup(images,text,quote,fromBox){
   const draftValue=box.value,revision=photoDraftRevision;
-  const group=photosSendGroup(images);
-  const admitted=new Set();
-  const discardDraft=()=>{
-    if(!selectedImages.some(image=>!images.includes(image)))clearSentPhotoDraft(draftValue,quote,fromBox,revision);
-  };
-  const discardUnsent=()=>{
-    discardDraft();
-    for(const image of images)if(selectedImages.includes(image))removeImage(image);
-  };
+  photosSendGroup(images);
   imageUploading=true;syncComposing();
   try{
-    flushRevealQueue();
-    scrollIfFollowing(()=>images.forEach((image,index)=>{
-      const id=image.photoRequestId;
-      if(findMessageBubble(id)||pendingTextBubbles.has(id))return;
-      const caption=(index===images.length-1&&text)||'[图片]';
-      const put=()=>add('user',caption,null,new Date().toISOString(),
-        {kind:'image',id,localUrl:image.url,name:image.file.name},null,id,false,[],null,null,true);
-      if(!index)rememberBubbleOrigin(id,image.cancel?.previousElementSibling||box);
-      const preview=index?put():renderBubbleWithMotion({kind:'user',request_id:id},put,true);
-      preview.photoDraft=image;
-      image.discardDraft=discardDraft;
-      pendingTextBubbles.set(id,preview);
-    }));
     for(const image of images){
       if(!selectedImages.includes(image))continue;
       const last=images.filter(item=>selectedImages.includes(item)).at(-1)===image;
-      image.uncommitted=false;
-      let result;
-      try{result=await sendOneImage(image,(last&&text)||'[图片]')}
-      catch(error){
-        discardUnsent();
-        if(!error.uncertain&&!image.uncommitted){
-          const kind=error.result?.error;
-          const reason=['storage','media_storage'].includes(kind)?error.result.message:
-            kind==='busy'?'正在处理上一条消息':kind==='image storage failed'?'电脑没能保存图片':
-            ['invalid image','invalid media'].includes(kind)?'图片读不了':'图片没发送';
-          notify(reason||'图片没发送','error');
-        }
-        throw error;
-      }
-      if(image.uncommitted){discardUnsent();break}
-      admitted.add(image);
-      if(result.duplicate&&findMessageBubble(image.photoRequestId))takePendingText(image.photoRequestId)?.remove();
-      selectedImages=selectedImages.filter(item=>item!==image);
-      renderImagePreviews();
-      if(last)clearSentPhotoDraft(draftValue,quote,fromBox,revision);
+      if(image.cancel)image.cancel.disabled=true;
+      await sendOneImage(image,(last&&text)||'[图片]');
+      removeImage(image);
     }
-    if(!selectedImages.length){imageFile.value='';composer.classList.remove('image-drop-active')}
+  }catch(error){
+    const kind=error.result?.error;
+    if(kind&&kind!=='timeout'){
+      notify(error.result.message||(kind==='busy'?'正在处理上一条消息':'图片没发送'),'error');
+    }
   }finally{
-    for(const image of images){
-      if(!admitted.has(image))takePendingText(image.photoRequestId)?.remove();
-      if(image.cancel)image.cancel.disabled=false;
-    }
-    refreshPhotoStack(group);syncMessageReceipt();
+    if(!selectedImages.some(image=>!images.includes(image)))clearSentPhotoDraft(draftValue,quote,fromBox,revision);
+    for(const image of images)if(selectedImages.includes(image))removeImage(image);
     imageUploading=false;syncComposing();
   }
 }
@@ -348,7 +274,7 @@ async function chooseImages(files){
       let prepared;
       try{prepared=await prepareImage(file,mime)}catch(e){problem=e.message==='source too large'?'原图超过 25 MB':'图片读不了，换一张';continue}
       if(choice!==imageChoice)return;
-      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),media:null,mime:prepared.type,key:newMessageId()});
+      selectedImages.push({file:prepared,url:URL.createObjectURL(prepared),mime:prepared.type,key:newMessageId()});
       renderImagePreviews();
     }
     imageFile.value='';

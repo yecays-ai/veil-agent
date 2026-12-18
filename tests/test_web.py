@@ -1865,7 +1865,7 @@ output_cny_per_million = "8"
         self.assertEqual(len(charges), 2)
         self.assertEqual(charges[0]['amount'], charges[0]['reserved_amount'])
 
-    def test_budget_blocked_photo_publishes_a_terminal_receipt_without_dispatch_or_retry(self):
+    def test_budget_blocked_photo_never_enters_chat_or_retries(self):
         from decimal import Decimal
 
         photo_id = 'photo-' + 'a' * 32 + '_' + 'b' * 32
@@ -1880,10 +1880,11 @@ output_cny_per_million = "8"
             self.assertEqual(self.call('/api/send', {
                 'text': 'discard this photo and caption', 'request_id': photo_id, 'media': {'id': photo['id']},
             })[0], 200)
-            self.assertTrue(self.wait(lambda: any(e['kind'] == 'photo_uncommitted' and e.get('request_id') == photo_id
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'error' and e.get('request_id') == photo_id
                                                   for e in self.hub.snapshot(0)['events'])))
             self.assertEqual(self.model.call_count, 0)
-            self.assertEqual(self.call('/api/events?photo_receipt=' + photo_id)[1]['photo_receipt'], 'failed')
+            incoming = self.store.read('test/incoming-submissions.jsonl')
+            self.assertEqual([row['state'] for row in incoming if row.get('message_id') == photo_id][-1], 'failed')
             self.assertFalse(any(e.get('message_id') == photo_id and e['kind'] == 'user'
                                  for e in self.hub.snapshot(0)['events']))
             budget.daily = Decimal('10')

@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 import sqlite3
 import time
 from decimal import Decimal
@@ -93,9 +92,6 @@ class ApiRoutes:
 
     def _get_events(self, query):
         if self._header_guard():
-            if 'photo_receipt' in query:
-                self._get_photo_receipt(query['photo_receipt'])
-                return
             self.hub.last_client_seen = time.time()
             try:
                 after = max(0, int((query.get('after') or ['0'])[0]))
@@ -128,26 +124,6 @@ class ApiRoutes:
             context = (query.get('context') or ['full'])[0]
             snapshot = self.hub.snapshot(after, compact=compact, context=context)
             self._send(200, snapshot)
-
-    def _get_photo_receipt(self, ids):
-        if len(ids) != 1 or not re.fullmatch(r'photo-[a-f0-9-]{32,36}_[a-f0-9-]{32,36}', ids[0]):
-            self._send(400, {'error': 'invalid photo request'})
-            return
-        chat = self.hub.chat
-        if chat is None:
-            self._send(503, {'error': 'chat unavailable'})
-            return
-        try:
-            rows = chat.store.read_tail(f'{chat.cfg.id}/incoming-submissions.jsonl', 200)
-            state = next((row.get('state') for row in reversed(rows)
-                          if isinstance(row, dict) and row.get('message_id') == ids[0]), 'unconfirmed')
-        except (OSError, UserError):
-            self._send(503, {'error': 'receipt unavailable'})
-            return
-        # Report durability only; an admission/processing receipt is not a model reply.
-        if state not in ('received', 'processing', 'committed', 'failed', 'cancelled'):
-            state = 'unconfirmed'
-        self._send(200, {'photo_receipt': state})
 
     def _get_mcp(self, query):
         if not self._header_guard():

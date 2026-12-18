@@ -152,7 +152,6 @@ function showEvent(e,motion=false){
     }
     return;
   }
-  if(e.kind==='photo_uncommitted'){dropUncommittedPhoto(e.request_id);return}
   if(e.kind==='message_removed'){
     removeMessageBubble(e.message_id);refreshMessageQuotes(e.message_id,null);
     return;
@@ -257,7 +256,6 @@ function showEvent(e,motion=false){
   }
   const pending=e.kind==='user'&&takePendingText(e.request_id||e.message_id);
   if(pending){
-    delete pending.photoDraft;
     scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,pending,e));
   }else{
     renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
@@ -287,7 +285,7 @@ function flushRevealQueue(){
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
-  if(['message_read','message_processing','photo_uncommitted'].includes(e.kind)){showEvent(e);return}
+  if(e.kind==='message_read'||e.kind==='message_processing'){showEvent(e);return}
   if(initial||e.history){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;

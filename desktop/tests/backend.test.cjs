@@ -179,12 +179,6 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/events?after=0&context=full', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none&compact=1', 'GET'), false);
   assert.equal(allowed('/api/events?after=0', 'GET', 'unknown-window'), false);
-  const receipt = '/api/events?photo_receipt=photo-' + 'a'.repeat(32) + '_' + 'b'.repeat(32);
-  assert.equal(allowed(receipt, 'GET'), true);
-  assert.equal(allowed(receipt, 'GET', 'chat'), true);
-  assert.equal(allowed(receipt, 'GET', 'activity'), false);
-  assert.equal(allowed(receipt + '&after=0', 'GET'), false);
-  assert.equal(allowed('/api/events?photo_receipt=no', 'GET'), false);
   assert.equal(allowed('/api/mcp?retry=1', 'GET', 'mcp'), true);
   assert.equal(allowed('/api/mcp?retry=1', 'GET', 'more'), false);
   assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), true);

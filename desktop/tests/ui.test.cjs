@@ -223,100 +223,23 @@ test('a saved voice deleted on restart gets a re-record prompt instead of a fals
   assert.equal(button.removed, true);
 });
 
-test('a confirmed timeline receipt wins over a late photo HTTP failure', async () => {
+test('clearing a sent photo caption preserves a newer identical draft', async () => {
   const vm = require('node:vm');
   const script = await read('chat-photos.js');
-  const confirmed = new Set();
-  const requests = [];
-  let response;
-  const ctx = {
-    uploadImage: async () => ({id:'uploaded-photo'}),
-    findMessageBubble: id => confirmed.has(id) ? {dataset:{messageId:id}} : null,
-    api: async (_path, body) => { requests.push(body); return response; },
-  };
-  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
-  const pending = {photoRequestId:'pending-photo',media:{id:'uploaded-photo'}};
-  response = {ok:false,status:503,json:async () => ({error:'storage'})};
-  await assert.rejects(ctx.sendOneImage(pending,'first caption'), /storage/);
-  response = {ok:true,json:async () => ({})};
-  await ctx.sendOneImage(pending,'edited retry');
-  assert.equal(requests[1].request_id, requests[0].request_id);
-  assert.equal(requests[1].text, 'edited retry');
-  const delivered = {photoRequestId:'received-photo',media:{id:'uploaded-photo'}};
-  let release;
-  const body = new Promise(resolve => { release = resolve; });
-  response = {ok:false,status:503,json:() => body};
-  const send = ctx.sendOneImage(delivered,'keep this caption');
-  await Promise.resolve();
-  await Promise.resolve();
-  confirmed.add('received-photo');
-  release({error:'storage'});
-  await send;
-  assert.equal(requests.at(-1).text, 'keep this caption');
-});
-
-
-test('an accepted photo with a lost send reply reconciles the durable receipt without resubmitting', async () => {
-  const vm = require('node:vm');
-  const script = await read('chat-photos.js');
-  const calls = [];
-  let receipt = 'received';
-  const ctx = {
-    uploadImage: async () => ({id:'uploaded-photo'}),
-    findMessageBubble: () => null,
-    api: async (url, body) => {
-      calls.push([url, body]);
-      return url.startsWith('/api/events?') ?
-        {ok:true,json:async()=>({photo_receipt:receipt})} :
-        {ok:false,status:504,json:async()=>({error:'timeout'})};
-    },
-  };
-  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
-  const image = {photoRequestId:'local-photo'};
-  await assert.rejects(ctx.sendOneImage(image, 'One caption'), {uncertain:true});
-  receipt = 'failed';
-  await assert.rejects(ctx.sendOneImage(image, 'One caption'), {uncertain:false});
-  receipt = 'processing';
-  await assert.rejects(ctx.sendOneImage(image, 'Do not change an uncertain request'), {uncertain:true});
-  receipt = 'committed';
-  await ctx.sendOneImage(image, 'Still the original caption');
-  assert.deepEqual(calls.map(([url])=>url), Array(4).fill(['/api/send', '/api/events?photo_receipt=local-photo']).flat());
-  assert.equal(calls[0][1].request_id, 'local-photo');
-  assert.equal(calls[0][1].text, 'One caption');
-});
-
-test('a terminal photo refusal removes the transient bubble without clearing a newer identical draft', async () => {
-  const vm = require('node:vm');
-  const script = await read('chat-photos.js');
-  const box = {value:'same'};
-  const quote = {text:'original'};
-  let clearCount = 0;
+  const box = {value:'same'}, quote = {text:'original'};
+  let cleared = 0;
   const context = {
     box, pendingQuote:quote, photoDraftRevision:2, draftActive:true,
-    resizeBox() {}, syncComposing() {}, renderImagePreviews() {},
-    clearQuote: () => { clearCount++; },
-    window: {},
+    resizeBox() {}, syncComposing() {}, clearQuote: () => { cleared++; }, window: {},
   };
   vm.runInNewContext(script.slice(script.indexOf('function clearSentPhotoDraft('),
     script.indexOf('async function sendPhotoGroup(')), context);
-  const image = {photoRequestId:'old',
-    discardDraft:() => context.clearSentPhotoDraft('same', quote, true, 1)};
-  let removed = 0, removedImage;
-  let bubble = {photoDraft:image, remove(){removed++}};
-  context.takePendingText = id => { assert.equal(id, 'old'); const node=bubble; bubble=null; return node; };
-  context.detachPhotoBubble = () => {};
-  context.syncMessageReceipt = () => {};
-  context.removeImage = item => { removedImage=item; };
-  context.dropUncommittedPhoto('old');
-  context.dropUncommittedPhoto('old');
-  assert.equal(removed,1);
-  assert.equal(removedImage,image);
-  assert.equal(image.uncommitted,true);
-  assert.equal(box.value, 'same');
-  assert.equal(clearCount, 0);
-  context.clearSentPhotoDraft('same', quote, true, 2);
-  assert.equal(box.value, '');
-  assert.equal(clearCount, 1);
+  context.clearSentPhotoDraft('same',quote,true,1);
+  assert.equal(box.value,'same');
+  assert.equal(cleared,0);
+  context.clearSentPhotoDraft('same',quote,true,2);
+  assert.equal(box.value,'');
+  assert.equal(cleared,1);
 });
 
 test('an acknowledged text with a late HTTP error does not restore the draft or reuse its ID', async () => {

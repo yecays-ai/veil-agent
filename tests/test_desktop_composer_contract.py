@@ -87,18 +87,13 @@ class DesktopComposerContract(unittest.TestCase):
         const start = script.indexOf('async function send(text)');
         const end = script.indexOf("$('new-chat').onclick=", start);
         assert.ok(start >= 0 && end > start, 'send()');
-        const posts = [], receipts = [], errors = [], notices = [], responses = [], origins = [];
+        const posts = [], errors = [], notices = [], responses = [], origins = [];
         let uuid = 0;
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
         const ctx = vm.createContext({
           crypto: {randomUUID: () => 'fx' + (++uuid)},
           newMessageId: () => 'fx' + (++uuid),
           api: async (path, body) => {
-            if (path.startsWith('/api/events?photo_receipt=')) {
-              assert.equal(body, undefined, 'receipt lookup is read-only');
-              receipts.push(decodeURIComponent(path.split('=')[1]));
-              return {ok: true, status: 200, json: async () => ({photo_receipt: 'unconfirmed'})};
-            }
             assert.equal(path, '/api/send');
             posts.push({path, body});
             const next = responses.shift() || {ok: true};
@@ -135,7 +130,7 @@ class DesktopComposerContract(unittest.TestCase):
         ctx.refreshPhotoStack = ctx.renderImagePreviews = () => {};
         ctx.uploadImage = async image => {
           if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
-          return image.media ||= {id: 'media-' + image.key};
+          return {id: 'media-' + image.key};
         };
         vm.runInContext(script.slice(start, end), ctx);
         (async () => {
@@ -149,7 +144,6 @@ class DesktopComposerContract(unittest.TestCase):
           responses.push(new Error('network timeout'));
           await vm.runInContext('send()', ctx);
           assert.equal(posts.length, 1, 'the network-lost attempt only posted once');
-          assert.deepEqual(receipts, [posts[0].body.request_id], 'look up the exact admitted photo');
           assert.equal(ctx.selectedImages.length, 0, 'the photo must leave the tray');
           assert.equal(ctx.pendingTextBubbles.size, 0, 'no unconfirmed photo blocks new timeline entries');
           assert.equal(ctx.box.value, '', 'the matching caption is discarded');
@@ -158,7 +152,7 @@ class DesktopComposerContract(unittest.TestCase):
           assert.equal(posts.length, 1, 'pressing send again must not send the old photo');
           assert.equal(posts[0].body.text, 'look at this');
           assert.match(posts[0].body.request_id, /^photo-[a-z0-9-]+_[a-z0-9-]+$/);
-          assert.deepEqual(origins, posts.map(post => ({id: post.body.request_id, source: ctx.box})));
+          assert.deepEqual(origins, [], 'photos never create fake chat bubbles');
 
           posts.length = 0; errors.length = 0; responses.length = 0;
           const rejected = photo('r1');
