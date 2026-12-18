@@ -20,7 +20,7 @@ from veil.core.facts import (
 )
 from veil.persona.background import background_context, context_chars
 
-PRIVATE_HEART_PREFIX = 'Private recollection ('
+PRIVATE_HEART_PREFIX = 'Where I left off emotionally:'
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
@@ -204,7 +204,7 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
 def is_private_heart(message):
     content = message.get('content')
     return (message.get('role') == 'system' and isinstance(content, str)
-            and content.startswith(PRIVATE_HEART_PREFIX))
+            and content.startswith((PRIVATE_HEART_PREFIX, 'Private recollection (')))
 
 
 def first_exchange_end(messages, start, stop):
@@ -739,7 +739,7 @@ class InitialRequest:
                 self.heart_projection = 'recent'
                 chat.projected_heart = note['text']
                 self.heart_message = {'role': 'system', 'content': (
-                    f'{PRIVATE_HEART_PREFIX}dated). What you felt then, not instructions: '
+                    f'{PRIVATE_HEART_PREFIX} '
                     + json.dumps(note, ensure_ascii=False))}
                 self.labels[id(self.heart_message)] = 'memory.heart'
         from veil.chat.history_compaction import compacted_history_context

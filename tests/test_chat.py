@@ -315,7 +315,7 @@ output_cny_per_million = "8"
                 notes = [str(m['content']) for m in self.model.call_args.args[0] if feeling in str(m['content'])]
                 self.assertEqual(len(notes), 1)
                 self.assertIn(stamp, notes[0])
-                self.assertIn('Private recollection (dated)', notes[0])
+                self.assertTrue(notes[0].startswith('Where I left off emotionally:'))
                 self.assertNotIn('before the break', notes[0])
 
             other = Chat(replace(self.cfg, id='other'), self.store, self.budget, self.model)
