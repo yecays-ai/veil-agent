@@ -751,6 +751,19 @@ daily_budget_cny = "2"
                                 {'started_at': self.budget.clock(), 'result': '搁置'}]
         self.assertIsNone(self.controller.next_wake())
 
+    def test_old_single_alarm_survives_restart_and_only_writes_the_current_format(self):
+        self.activity.set(True)
+        at = (datetime.now().astimezone() + timedelta(hours=1)).isoformat()
+        path = 'test/autonomy-alarm.json'
+        self.store.replace(path, {'alarm_id': 'legacy', 'at': at, 'state': 'pending', 'reason': 'Old alarm'})
+        reopened = AutonomyController(self.chat, self.hub)
+        self.assertEqual(reopened.status()['scheduled_wakes'][0]['note'], 'Old alarm')
+        self.assertEqual(reopened.set_next_wake({'at': '', 'cancel': 'legacy'})[1], '成功')
+        saved = json.loads((self.store.root / path).read_text(encoding='utf-8'))
+        self.assertEqual([(item['alarm_id'], item['state']) for item in saved['alarms']],
+                         [('legacy', 'cancelled')])
+        self.assertEqual(AutonomyController(self.chat, self.hub).status()['scheduled_wakes'], [])
+
     def test_several_alarms_are_kept_persisted_and_the_earliest_is_shown(self):
         self.activity.set(True)
         self.controller.interval = timedelta(hours=3)

@@ -1434,6 +1434,28 @@ output_cny_per_million = "8"
         self.assertIn('[chat:old-blue]', recalled)
         self.assertIn('blue-anchor', recalled)
 
+    def test_legacy_qq_history_and_new_en_replay_without_editing_original_rows(self):
+        prefix = '[Lan sent this on QQ; she is away from the computer.]\n'
+        rows = [
+            {'role': 'user', 'time': '2026-10-20T09:00:00+08:00', 'content': prefix + 'Old chat fact.'},
+            {'role': 'assistant', 'time': '2026-10-20T09:01:00+08:00', 'content': 'Old reply.'},
+        ]
+        for row in rows:
+            self.store.append(self.chat.path, row)
+        history, _ = self.chat.recent()
+        self.assertIn('Old chat fact.', str(history))
+        self.assertNotIn('sent this on QQ', str(history))
+        ids = [row['message_id'] for row in self.chat.history_events]
+        self.assertEqual(len(set(ids)), 2)
+        self.chat.recent()
+        self.assertEqual([row['message_id'] for row in self.chat.history_events], ids)
+        output = []
+        run_chat(self.chat, Mock(side_effect=['/new-en', '/quit']), output.append)
+        self.assertEqual(self.chat.session_start, 2)
+        self.assertTrue(any(getattr(item, 'reset', False) for item in output))
+        self.assertEqual(self.store.read(self.chat.path), rows)
+        self.model.assert_not_called()
+
     def test_too_long_input_never_sends_or_reserves(self):
         with self.assertRaises(UserError):
             self.chat.send('中文' * 3000)
