@@ -260,6 +260,7 @@ function showEvent(e,motion=false){
   }else{
     renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
   }
+  if(e.kind==='user'&&e.media?.kind!=='voice'&&e.media?.id)confirmLatePhoto(e.message_id||e.request_id);
   if(e.kind==='approval'&&e.id!==pendingApproval)finishApproval(e.id);
   else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
 }
@@ -605,12 +606,15 @@ async function send(text){
     }
   }catch(e){
     if(restore())return;
+    if(attached.length&&(e.uncertain||attached.every(image=>!selectedImages.includes(image))))return;
     const errMsg = attached.length
       ?(e.status===409&&e.result?.error==='busy'
         ?'正在处理上一条消息，没发送'
         :((e.result?.error==='storage'||e.result?.error==='media_storage')&&e.result?.message
           ?'消息没存上，输入已保留'+e.result.message
-          :(e.result?.error==='invalid media'?'图片读不了，未发送':'网络未确认，图片仍在发送区')))
+          :(['invalid media','invalid image'].includes(e.result?.error)?'图片读不了，未发送'
+            :e.result?.error==='image storage failed'?'电脑没能保存图片，图片保留在发送区'
+            :'图片提交未完成，请检查发送区')))
       :'结果未确认，输入已保留';
     add('error',errMsg,null,null,null,null,e.requestId||requestId);
   }

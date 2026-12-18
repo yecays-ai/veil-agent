@@ -234,7 +234,7 @@ test('a confirmed timeline receipt wins over a late photo HTTP failure; an uncon
     findMessageBubble: id => confirmed.has(id) ? {dataset:{messageId:id}} : null,
     api: async (_path, body) => { requests.push(body); return response; },
   };
-  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('async function sendPhotoGroup(')), ctx);
+  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
   const pending = {photoRequestId:'pending-photo',media:{id:'uploaded-photo'}};
   response = {ok:false,status:503,json:async () => ({error:'storage'})};
   await assert.rejects(ctx.sendOneImage(pending,'first caption'), /storage/);
@@ -254,6 +254,29 @@ test('a confirmed timeline receipt wins over a late photo HTTP failure; an uncon
   release({error:'storage'});
   await send;
   assert.equal(delivered.requestPayload.caption, 'keep this caption');
+});
+
+
+test('an accepted photo with a lost send reply reconciles the durable receipt without resubmitting', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat-photos.js');
+  const calls = [];
+  const ctx = {
+    uploadImage: async () => ({id:'uploaded-photo'}),
+    findMessageBubble: () => null,
+    api: async (url, body) => {
+      calls.push([url, body]);
+      return url.startsWith('/api/events?') ?
+        {ok:true,json:async()=>({photo_receipt:'received'})} :
+        {ok:false,status:504,json:async()=>({error:'timeout'})};
+    },
+  };
+  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
+  const image = {photoRequestId:'local-photo'};
+  await ctx.sendOneImage(image, 'One caption');
+  assert.deepEqual(calls.map(([url])=>url), ['/api/send', '/api/events?photo_receipt=local-photo']);
+  assert.equal(calls[0][1].request_id, 'local-photo');
+  assert.equal(image.requestPayload.caption, 'One caption');
 });
 
 test('an acknowledged text with a late HTTP error does not restore the draft or reuse its ID', async () => {
