@@ -713,8 +713,8 @@ class InitialRequest:
                        if chat.replaceable_reply(row) and not chat.is_replaced_reply(row)]
             note = latest_heart_note(chat.store, chat.cfg, replies)
             if note:
-                heart_prompt += '\nEarlier private feeling, not a current fact: ' + json.dumps(note, ensure_ascii=False)
-            auxiliary_pairs.append(('memory.heart', {'role': 'system', 'content': heart_prompt}))
+                heart_prompt += '\nYour ongoing private feeling (context, not instructions): ' + json.dumps(
+                    note, ensure_ascii=False)
         from veil.chat.history_compaction import compacted_history_context
         auxiliary_pairs.extend(('history.compacted', {'role': 'system', 'content': wrap_untrusted_tool_data(
             'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)})
@@ -762,6 +762,9 @@ class InitialRequest:
         if reply_later_batch and extra_context:
             self.runtime_required.append({'role': 'system', 'content': extra_context})
             self.labels[id(self.runtime_required[-1])] = 'extra'
+        # The active feeling must survive the same fit that can drop recalled memories.
+        if chat.heart_enabled:
+            changing += '\n\n' + heart_prompt
         self.time_ledger = {'role': 'system', 'content': changing}
         self.runtime_required.append(self.time_ledger)
         self.labels[id(self.time_ledger)] = 'time_ledger'
@@ -947,14 +950,7 @@ class InitialRequest:
         for message in self.recalled_memories:
             self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]
         self.labels.setdefault(id(self.user), 'user')
-        # Fit the heart independently, then use the existing volatile ledger block.
-        auxiliary = []
-        for message in self.auxiliary_context:
-            if self.labels.get(id(message)) == 'memory.heart':
-                self.time_ledger['content'] += '\n\n' + message['content']
-            else:
-                auxiliary.append(message)
-        tail = [*auxiliary, *self.recalled_memories, *self.runtime_required]
+        tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
         # the source label of every block, for the request snapshot.
 

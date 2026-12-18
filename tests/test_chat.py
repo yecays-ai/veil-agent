@@ -226,6 +226,45 @@ output_cny_per_million = "8"
         self.assertNotIn(note, str(self.model.call_args))
         self.assertEqual(self.model.call_count, 4)
 
+    def test_unresolved_heart_survives_optional_context_trimming(self):
+        from veil.chat.request_context import fit_initial_context
+
+        feeling = 'I am still hurt about the disagreement; we have not talked it through.'
+        self.model.side_effect = [
+            ('I heard you.<heart>' + feeling + '</heart>', 110, 20, 0),
+            ('The package is by the door.', 110, 20, 0),
+            ('We can talk about it.<heart/>', 110, 20, 0),
+            ('Okay.', 110, 20, 0),
+        ]
+        self.assertEqual(self.chat.send('I am upset about what happened.'), 'I heard you.')
+
+        def no_optional_context(*args):
+            # Exercise the real fitter under the same budget pressure as a recalled request.
+            return fit_initial_context(*args[:5], 0, *args[6:])
+
+        with patch('veil.chat.request_context.fit_initial_context', side_effect=no_optional_context):
+            self.assertEqual(self.chat.send('Where is the package?'), 'The package is by the door.')
+            self.assertIn(feeling, str(self.model.call_args))
+            self.assertEqual(self.chat.send('Can we clear the air now?'), 'We can talk about it.')
+            self.assertIn(feeling, str(self.model.call_args))
+            self.assertEqual(self.chat.send('Thank you.'), 'Okay.')
+            self.assertNotIn(feeling, str(self.model.call_args))
+
+    def test_heart_carries_after_restart_across_chat_glance_and_autonomy(self):
+        feeling = 'Still a little hurt about the disagreement, but glad we are talking.'
+        self.model.return_value = ('I hear you.<heart>' + feeling + '</heart>', 110, 20, 0)
+        self.chat.send('I am still upset.')
+        restarted = Chat(self.cfg, self.store, self.budget, self.model)
+        self.model.return_value = ('All right.', 110, 20, 0)
+
+        for glance, autonomy in ((True, True), (False, True), (False, False)):
+            restarted.glance_mode = glance
+            self.assertEqual(
+                restarted.send('Something unrelated.', autonomy=autonomy, persist_user=not autonomy),
+                'All right.',
+            )
+            self.assertIn(feeling, str(self.model.call_args))
+
     def test_replaced_heart_does_not_follow_regeneration(self):
         from test_free_reply import _text_message, _tool_message
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
@@ -277,7 +316,7 @@ output_cny_per_million = "8"
         chat.history, chat.rounds = chat.recent()
         for text in ('And now?', 'Another topic.', 'Anything new?'):
             chat.send(text)
-            self.assertNotIn('Earlier private feeling, not a current fact:', str(self.model.call_args))
+            self.assertNotIn('Your ongoing private feeling', str(self.model.call_args))
 
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots
