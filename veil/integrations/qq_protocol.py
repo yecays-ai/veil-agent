@@ -69,7 +69,9 @@ class QQProtocol:
 
     def call(self, operation, parameters, *, write=False):
         try:
-            response = self.client.post(operation, json=parameters)
+            # Space fetches can take over 20s on a live QQ session; ordinary calls keep the short deadline.
+            options = {'timeout': httpx.Timeout(35, connect=5)} if not write and operation.startswith('get_qzone_') else {}
+            response = self.client.post(operation, json=parameters, **options)
             if response.status_code in (401, 403, 404, 405):
                 error = UnsupportedOperation if response.status_code in (404, 405) else ProtocolError
                 raise error(f'{operation}: HTTP {response.status_code}, refused or unsupported.')

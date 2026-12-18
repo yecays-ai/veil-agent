@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import threading
 from unittest.mock import patch
 
 from tests.qq_fixture import QQFixture, eventually
@@ -59,3 +61,39 @@ class QQAdapterReliabilityTest(QQFixture):
         eventually(lambda: len(self.requests) == 1)
         self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
                               if row.get('message_id') == key]), 1)
+
+    def test_slow_space_read_does_not_hold_the_qq_switch(self):
+        started, release = threading.Event(), threading.Event()
+        qq = self.hub.qq
+        original = qq.protocol.client.post
+        old_receiver = qq.receiver
+
+        def slow_post(op, **kwargs):
+            if op == 'get_qzone_feeds':
+                self.assertGreater(kwargs['timeout'].read, 21)
+                started.set()
+                if not release.wait(5):
+                    raise AssertionError('The QQ switch is still waiting for the Space request')
+            else:
+                self.assertNotIn('timeout', kwargs)
+            return original(op, **kwargs)
+
+        self.endpoint.responses['get_qzone_feeds'] = lambda _: {'feeds': []}
+        with patch.object(qq.protocol.client, 'post', side_effect=slow_post), ThreadPoolExecutor() as pool:
+            request = pool.submit(
+                self.chat.mcp_services.invoke, 'mcp__qq__space', {'action': 'feeds'}, None, host_task=False
+            )
+            try:
+                self.assertTrue(started.wait(5))
+                self.chat.mcp_services.save(
+                    {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]}
+                )
+                self.assertFalse(qq.active())
+                old_receiver.thread.join(2)
+                self.assertFalse(old_receiver.thread.is_alive())
+                self.assertFalse(request.done())
+            finally:
+                release.set()
+            result, status, _ = request.result(timeout=5)
+        self.assertIn('turned off during the read', result)
+        self.assertNotEqual(status, '成功')

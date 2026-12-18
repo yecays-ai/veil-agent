@@ -128,9 +128,14 @@ class QQAdapter(Social):
     def read(self, operation, params):
         self.protocol.verify()
         with self.lock:
-            if not self.active():
+            receiver = self.receiver
+            if receiver is None:
                 raise ProtocolError('QQ is off.')
-            return self.protocol.call(operation, params)
+        result = self.protocol.call(operation, params)
+        with self.lock:
+            if self.receiver is not receiver:
+                raise ProtocolError('QQ was turned off during the read.')
+        return result
 
     def write(
         self, operation, params, *, peer=None, parts=(), asset_rows=(), message=False, project=False, main=None
