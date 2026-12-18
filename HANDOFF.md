@@ -1,5 +1,24 @@
 # HANDOFF
 
+## QQ #653 小号联调（未部署、未签收）
+
+只使用已有、获准使用的 OneBot 本机协议服务。首次联调先用独立角色资料目录，不覆盖正式 Peter；两边都用测试账号。协议服务的 HTTP 和 WebSocket 必须可从 VEIL 所在电脑通过回环地址访问，并已开启令牌认证。在该角色的 `data/<role>/qq-account.json` 填写下例（账号、地址、端口和令牌都是占位，不提交此文件）：
+
+```json
+{
+  "account": "10001",
+  "owner": "10002",
+  "http": "http://127.0.0.1:3100",
+  "ws": "ws://127.0.0.1:3101",
+  "http_token": "HTTP_ACCESS_TOKEN",
+  "ws_token": "WS_ACCESS_TOKEN"
+}
+```
+
+`account` 是 Peter 的小号号，`owner` 是 Lan 发消息用的另一个号。端口和路径以现有服务为准；不要把令牌放到 URL。如两种协议使用同一令牌，两项填同一值。首次加文件或改绑定后重启该测试实例；在现有 MCP 服务列表打开 QQ。先核对连接和登录身份，再做 [实机验收](docs/ACCEPTANCE.md#qq--三端与自主社交)。最后关闭 QQ MCP，确认不再收取新事件、QQ 工具不再可用，桌面和手机仍可聊天。
+
+[SnowLuma SDK](https://github.com/SnowLuma/SnowLuma/blob/main/packages/sdk/README.md) 公布的是既有服务的协议契约，不是这台电脑上的实测结论。它公开的好友请求示例是处理收到的申请；未找到可核实的主动发申请入口。先保留为未交付项，不用猜测接口或把「接受」标成「主动发起」。
+
 P7 代码与架构收尾全部集中在 `#649`（`p7/final-closeout`，基于 `#648`）：全仓 15 个原巨型生产文件 + `model_settings.py` 已全部归位到既有模块并降到 1,200 行以下（≥1,200 行生产文件为 0），Brain 首页/列表/详情生命周期已拆开，请求组装改按候选能力取值，原生 Electron `smoke.cjs`、Node 90/90 与受影响 Python 单测通过。正式源码仍是 `#647`，本 PR 未部署。逐项状态和条件边界只看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 顶部。剩余仅条件删除正式库只读核查、部署与现场/P6 F 签收。
 
 P7-03：实际存储入口看 BrainRead、brain_writer 和 brain_events；页面区间查询由 brain_growth 负责，Dream 通过 dream_profile 返回明确的写入结果。复验使用一份合成的旧库和冷备，核对原文换行、锁、版本、历史证据及删除恢复；保留历史反馈读取只供冷恢复，真实冷恢复不依赖已退役热备。正式库不直接试跑迁移，付费和 P6 F 另验。

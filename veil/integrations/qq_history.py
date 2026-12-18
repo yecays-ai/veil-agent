@@ -77,7 +77,7 @@ class QQHistory:
                 r
                 for r in reversed(self._index().values())
                 if r['kind'] in ('message', 'sent', 'friend_request')
-                and r['peer'] != owner
+                and (r['peer'] != owner or r['kind'] == 'friend_request')
                 and (not peer or r['peer'] == peer)
                 and (not unread or r['state'] == 'unread')
                 and (before is None or r['stamp'] <= int(before))
