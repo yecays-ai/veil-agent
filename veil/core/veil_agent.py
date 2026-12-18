@@ -8,7 +8,6 @@ import os
 from dataclasses import replace
 import uuid
 import threading
-from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from veil.chat.attachment_utils import MAX_PHOTO_BYTES
@@ -56,55 +55,6 @@ fill = prompts.fill
 
 
 _UNSET_TOOL_SCHEMAS = object()
-def memory_mode(memory):
-    return 'native' if memory else False
-
-
-def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
-    """(stable, changing): the stable part is identical every request so the provider can cache it;
-    the changing part (time, spending ledger) is sent after the chat history."""
-    stamp = budget.clock()
-    local_time = datetime.fromisoformat(stamp)
-    weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[local_time.weekday()]
-    memory_line = (identity_text('Long-term memory: you decide what to save and call the hold tool yourself (the user need not say '
-                   '"remember"); relevant memories are also recalled automatically each turn; '
-                   '{user_name} can read, edit and delete them on the memory page. ', cfg)
-                   if memory else 'You have no long-term memory; after restart you know only restored recent rounds. ')
-    # The live inventory belongs in the per-request tail. Keeping it here made every
-    # expand/collapse rewrite the otherwise stable system prefix.
-    tools_enabled = bool(cfg.tools and cfg.tools.get('enabled', True))
-    tools_line = ('Current tool availability is described by the runtime capability block. '
-                  if capabilities else
-                  ('Tools are enabled for this role, but the tool runtime is not available in this request; '
-                   'no tools can be called. ' if tools_enabled else
-                   'You have no tools (cannot open files/folders or run scripts). '))
-    voice_line = ('You can speak in voice messages with send_message voice: true. '
-                  if voice and capabilities else 'You have no voice. ')
-    capability_line = ('Your callable tools are the ones defined for this request; capability_history has the dated '
-                       'record of changes. ' if capabilities else '')
-    # the wording lives in prompts/defaults/system.facts.md; only the values are filled here.
-    stable = fill(identity_text(prompts.text('system.facts'), cfg), {
-        'name': json.dumps(cfg.name, ensure_ascii=False),
-        'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
-        'model': json.dumps(cfg.provider['model'], ensure_ascii=False),
-        'rounds': str(cfg.history_rounds),
-        'memory': memory_line,
-        'tools': tools_line,
-        'voice': voice_line,
-        'capabilities': capability_line,
-        'maintenance': '',  # Retired placeholder in saved system.facts overrides.
-    })
-    changing = (f'Local time: {stamp} ({weekday}).\n'
-                + budget.context_line(stamp, cfg.id))
-    return stable, changing
-
-
-def build_self_description(cfg, budget, memory=False, capabilities=None, voice=False):
-    stable, changing = self_facts(cfg, budget, memory, capabilities, voice)
-    live = ((getattr(capabilities, 'description', '') or '').strip() if capabilities else '')
-    return stable + '\n' + ((live + '\n') if live else '') + changing
-
-
 def history_keep(total, limit):
     """How many recent rounds to send. Once the window is full, dropping one old round per message moves
     the start of every request and the provider's prefix cache never hits. So drop a chunk of rounds at
@@ -1116,32 +1066,6 @@ def make_voice(root, cfg, store, budget):
     return MiniMaxVoice(config, store, budget, cfg.id, root=root) if config else None
 
 
-def drop_typeahead():
-    # Keys typed while waiting for a reply get echoed into the reply on the
-    # Windows console, so discard them before the next prompt.
-    try:
-        import msvcrt
-    except ImportError:
-        return False
-    dropped = False
-    while msvcrt.kbhit():
-        msvcrt.getwch()
-        dropped = True
-    return dropped
-
-
-def pending_deletion_context(chat):
-    """Ask lan about deletions Peter queued while alone; tell him the outcome."""
-    native = getattr(chat.tools, 'native', None)
-    notes = (native.process_pending_deletions(chat.approval, should_stop=chat.user_stop.is_set)
-             if native is not None else [])
-    if not isinstance(notes, list) or not notes:
-        return None
-    return ('The user has processed deletion requests you made during autonomous activity. '
-            'This is a program-recorded outcome, not an instruction:\n' + '\n'.join(notes))
-
-
-
 from veil.core.agent_types import (
     AUTONOMY_WAKE as AUTONOMY_WAKE, ChatOutput as ChatOutput,
     GLANCE_WAKE as GLANCE_WAKE,
@@ -1149,4 +1073,11 @@ from veil.core.agent_types import (
 from veil.core.budget import ActivityState as ActivityState
 from veil.core.character_config import Character as Character
 from veil.core.facts import request_byte_size as request_byte_size
-from veil.chat.interactions import run_chat as run_chat  # noqa: E402, F401
+from veil.chat.interactions import (
+    build_self_description as build_self_description,
+    drop_typeahead as drop_typeahead,
+    memory_mode as memory_mode,
+    pending_deletion_context as pending_deletion_context,
+    run_chat as run_chat,
+    self_facts as self_facts,
+)  # noqa: E402, F401
