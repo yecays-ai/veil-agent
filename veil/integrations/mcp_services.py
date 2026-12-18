@@ -6,6 +6,7 @@ from veil.integrations.mcp_local import (
 )
 from veil.integrations.mcp_schema import normalize_schema
 import asyncio
+from contextlib import nullcontext
 from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeout
 from datetime import datetime
 import json
@@ -84,6 +85,7 @@ def _local_observer_url(instructions):
 
 
 BUILTIN_ADAPTERS = {'github', 'xiaohongshu', 'qq'}
+ROLE_ADAPTER_CONFIGS = {'qq': 'qq-account.json'}
 
 
 class MCPConflict(MCPConfigError):
@@ -436,6 +438,8 @@ class MCPServices:
             pass
         except (OSError, ValueError, TypeError) as exc:
             self._record_error('_config', str(exc))
+        initial_integrations = {**(initial_integrations or {}), **{sid: False for sid, filename in ROLE_ADAPTER_CONFIGS.items()
+                               if (self.path.parent / filename).is_file()}}
         if initial_integrations and '_config' not in self.errors:
             existing = {item['id'] for item in self.config['services']}
             existing_adapters = {item.get('adapter', item['id']) for item in self.config['services']
@@ -637,6 +641,18 @@ class MCPServices:
 
         self.sync_adapters()
 
+    def channel(self, source):
+        adapter = self.adapters.get(source)
+        return adapter if callable(getattr(adapter, 'reply_route', None)) else None
+
+    def tool_context(self, name, request_id, tool_call_id, autonomy_run_id):
+        sid = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]
+        with self.lock:
+            service = next((s for s in self.config['services'] if s['id'] == sid), None)
+            adapter = self.adapters.get(service.get('adapter')) if service and service.get('builtin') else None
+        context = getattr(adapter, 'tool_context', None)
+        return context(request_id, tool_call_id, autonomy_run_id) if context else nullcontext()
+
     def sync_adapters(self):
         with self.lock:
             for sid, adapter in self.adapters.copy().items():
@@ -798,7 +814,7 @@ class MCPServices:
                 return False
             if service.get('builtin'):
                 adapter_id = service.get('adapter', service_id)
-                return adapter_id != 'qq' and adapter_id in self.adapters  # QQ includes social writes.
+                return bool(self.adapters.get(adapter_id)) and getattr(self.adapters[adapter_id], 'subagent_readable', True)
             return name in READ_ONLY_TOOLS and service_id not in {'github', 'xiaohongshu'}
 
     def needs_checkpoint(self, name):

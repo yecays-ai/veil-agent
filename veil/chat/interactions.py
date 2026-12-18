@@ -8,7 +8,7 @@ import uuid
 from veil.core.facts import decode_tool_arguments
 from veil import prompts
 from veil.prompts import fill
-from veil.core.agent_types import UserError, identity_text, now, user_name
+from veil.core.agent_types import UserError, identity_text, now, user_name, external_chat_source
 
 PROCESSING_LOG = 'message-processing.jsonl'
 MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
@@ -706,6 +706,26 @@ def read_receipts(chat):
     return receipts
 
 
+def autonomy_message_note(message, facts):
+    """Render the fixed self-initiated contact facts once per wake, including its delivery channel."""
+    if message['role'] != 'assistant' or not message.get('autonomy_run_id') or message.get('recalled'):
+        return ''
+    fact = facts.get(message.get('message_id'))
+    if fact is None:
+        return ''
+    from veil.life.life_state import local_time_label
+    last_user, wake_count = fact
+    origin = message.get('autonomy_origin')
+    place = f', after: {origin}' if isinstance(origin, str) and origin else ''
+    channel = f" via {message['source'].upper()}" if external_chat_source(message.get('source')) else ''
+    note = f'\n[p.s. you sent this on your own during an autonomous wake{channel}{place}'
+    if last_user:
+        times = 'time' if wake_count == 1 else 'times'
+        note += (f'; she had not written since {local_time_label(last_user)}'
+                 f'; you had woken and messaged her {wake_count} {times} since')
+    return note + ']'
+
+
 def project_open_read_receipts(chat, history, events):
     """A new human reply closes the earlier run of outgoing messages."""
     from veil.life.life_state import local_time_label
@@ -720,7 +740,7 @@ def project_open_read_receipts(chat, history, events):
                 and isinstance(message.get('content'), str)):
             seen = receipts.get(event.get('message_id'))
             status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
-                      'QQ accepted; remote read status unknown' if event.get('source') == 'qq' else f'Unread by {reader}')
+                      f"{event['source'].upper()} accepted; remote read status unknown" if external_chat_source(event.get('source')) else f'Unread by {reader}')
             message['content'] += f'\n[{status}]'
 
 

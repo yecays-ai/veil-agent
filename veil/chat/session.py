@@ -32,7 +32,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
     from veil.core.budget import ActivityState
     from veil.core.agent_types import (
         BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed,
-        RequestNotSent, TooLong, UserError,
+        RequestNotSent, TooLong, UserError, external_chat_source,
     )
     from veil.core.agent_types import AUTONOMY_WAKE, GLANCE_WAKE
     from veil.tools import user_notices
@@ -110,19 +110,20 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 continue
             text = raw_text.strip()
             command_output = output
-            is_qq_command = text.startswith('/') and getattr(raw_text, 'source', None) == 'qq'
-            if is_qq_command:
-                qq = getattr(chat, 'qq', None)
-                if qq is None or not qq.active():
-                    chat.cancel_incoming([message_id], reason='qq_disabled')
-                    output(ChatOutput('QQ 已关闭，这条排队命令未执行。', request_id=message_id, is_error=True))
+            source = getattr(raw_text, 'source', None)
+            external_command = text.startswith('/') and external_chat_source(source)
+            if external_command:
+                channel = chat.mcp_services.channel(source)
+                if not channel or not channel.active():
+                    chat.cancel_incoming([message_id], reason=f'{source}_disabled')
+                    output(ChatOutput(f'{source.upper()} 已关闭，这条排队命令未执行。', request_id=message_id, is_error=True))
                     continue
                 # The existing intake ledger reconciles a crash before execution or marks a started
                 # command uncertain. Never re-execute an operation whose outcome is unknown.
                 chat.mark_incoming_processing([message_id])
-                command_output = qq.command_output(message_id, output)
+                command_output = channel.command_output(message_id, output)
             if text == '/quit':
-                if is_qq_command:
+                if external_command:
                     chat.commit_incoming([message_id])
                 break
             if text == '/new-en':
@@ -130,14 +131,14 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 callback = getattr(raw_text, 'complete', None)
                 if callable(callback):
                     callback(False)
-                if is_qq_command:
+                if external_command:
                     chat.commit_incoming([message_id])
                 continue
             if text == '/new':
                 chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
                 command_output(ChatOutput(notice, reset=True))
-                if is_qq_command:
+                if external_command:
                     chat.commit_incoming([message_id])
                 continue
             if text == '/pause':
@@ -226,7 +227,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 chat.emit_reply_bubbles(output, reply)
                 calendar_agreements.consider(text,str(reply))
                 notify_dropped()
-            if is_qq_command:
+            if external_command:
                 chat.commit_incoming([message_id])
     except (KeyboardInterrupt, EOFError):
         output('\n已退出，已保存的记录仍在；未完成请求的预留额可用 /cost 查看。')

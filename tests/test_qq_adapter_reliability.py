@@ -9,7 +9,7 @@ from veil.integrations.qq_history import QQHistory, event_key
 
 class QQAdapterReliabilityTest(QQFixture):
     def test_incoming_archive_retry_does_not_drop_the_dequeued_event(self):
-        real = self.hub.qq.history.add
+        real = self.qq.history.add
         denied = []
 
         def fail_once(*args, **kwargs):
@@ -18,7 +18,7 @@ class QQAdapterReliabilityTest(QQFixture):
                 raise UserError('fixture storage temporarily unavailable')
             return real(*args, **kwargs)
 
-        with patch.object(self.hub.qq.history, 'add', side_effect=fail_once):
+        with patch.object(self.qq.history, 'add', side_effect=fail_once):
             self.endpoint.emit(1200, 801, 'Durable after reconnect.')
             eventually(lambda: len(self.requests) == 1)
         events = [row for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
@@ -38,7 +38,7 @@ class QQAdapterReliabilityTest(QQFixture):
         with patch.object(self.hub, 'submit', side_effect=fail_once):
             self.endpoint.emit(1200, 802, 'Reattempt local admission.')
             key = event_key('1001', '1200', 'message', 802)
-            eventually(lambda: (self.hub.qq.history.by_key(key) or {}).get('state') == 'admitted')
+            eventually(lambda: (self.qq.history.by_key(key) or {}).get('state') == 'admitted')
         eventually(lambda: len(self.requests) == 1)
         self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
                               if row.get('message_id') == key]), 1)
@@ -64,7 +64,7 @@ class QQAdapterReliabilityTest(QQFixture):
 
     def test_slow_space_read_does_not_hold_the_qq_switch(self):
         started, release = threading.Event(), threading.Event()
-        qq = self.hub.qq
+        qq = self.qq
         original = qq.protocol.client.post
         old_receiver = qq.receiver
 
@@ -97,3 +97,54 @@ class QQAdapterReliabilityTest(QQFixture):
             result, status, _ = request.result(timeout=5)
         self.assertIn('turned off during the read', result)
         self.assertNotEqual(status, '成功')
+
+    def test_slow_owner_photo_does_not_block_receiving_friend_message(self):
+        from tests.qq_fixture import PNG
+
+        started, release = threading.Event(), threading.Event()
+
+        def slow_image(url):
+            started.set()
+            if not release.wait(5):
+                raise AssertionError('fixture did not release photo')
+            return PNG, 'image/png'
+
+        with patch('veil.integrations.qq_adapter.external_image', side_effect=slow_image):
+            try:
+                self.endpoint.emit(1200, 804, 'A slow drawing.', extra=[
+                    {'type': 'image', 'data': {'url': 'https://example.invalid/large.png'}}])
+                self.assertTrue(started.wait(5))
+                self.endpoint.emit(2002, 805, 'Friend while downloading.')
+                key = event_key('1001', '2002', 'message', 805)
+                eventually(lambda: self.qq.history.by_key(key), seconds=2)
+                self.assertFalse(self.requests)
+            finally:
+                release.set()
+            eventually(lambda: len(self.requests) == 1)
+        self.assertIn('image_url', str(self.requests[0][0]))
+
+    def test_qq_download_accepts_chat_size_without_raising_sticker_limit(self):
+        from io import BytesIO
+        from random import Random
+        from PIL import Image
+        from veil.chat.stickers import download_image, StickerError
+        from veil.integrations.qq_social import external_image
+
+        buf = BytesIO()
+        Image.frombytes('RGB', (1024, 1024), Random(77).randbytes(1024 * 1024 * 3)).save(buf, format='PNG')
+        raw = buf.getvalue()
+        self.assertGreater(len(raw), 2 * 1024 * 1024)
+        self.assertLess(len(raw), 5 * 1024 * 1024)
+        url = 'https://example.invalid/large.png'
+        with patch('veil.chat.stickers.urllib.request.getproxies', return_value={}), \
+                patch('veil.chat.stickers._public_addresses'), \
+                patch('veil.chat.stickers.urllib.request.build_opener') as opener:
+            opener.return_value.open.side_effect = lambda *a, **k: BytesIO(raw)
+            with self.assertRaises(StickerError):
+                download_image(url)
+            self.assertEqual(external_image(url), (raw, 'image/png'))
+            self.endpoint.emit(1200, 806, 'My large drawing.', extra=[
+                {'type': 'image', 'data': {'url': url}}])
+            eventually(lambda: len(self.requests) == 1)
+        self.assertIn('image_url', str(self.requests[0][0]))
+        self.assertNotIn('unavailable', self.store.read(self.chat.path)[0]['content'])

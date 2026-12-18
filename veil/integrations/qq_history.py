@@ -1,6 +1,7 @@
 """Role-local QQ event archive using the existing durable Store; not a second chat or Brain."""
 
 import json
+from itertools import islice
 from hashlib import sha256
 
 
@@ -13,27 +14,41 @@ class QQHistory:
     def __init__(self, store, role, account):
         self.store, self.path, self.account = store, f'{role}/qq-social.jsonl', account
         self.rows, self.generation, self.offset = {}, None, 0
+        self.pending_keys = {}
+        self.unconfirmed_keys = set()
 
     def _index(self):
         state, extra = self.store.incremental_state(self.path)
         if not state:
             self.rows, self.generation, self.offset = {}, None, 0
-            return {}
+            self.pending_keys.clear()
+            self.unconfirmed_keys.clear()
+            return self.rows
         if state['gen'] != self.generation:
             self.rows, self.offset, self.generation = {}, 0, state['gen']
-        for row in state['rows'][self.offset :]:
-            if row.get('account') == self.account:
-                self.rows[row['key']] = {**self.rows.get(row['key'], {}), **row}
+            self.pending_keys.clear()
+            self.unconfirmed_keys.clear()
+        for row in state['rows'][self.offset:]:
+            key = row['key']
+            merged = self.rows[key] = {**self.rows.get(key, {}), **row}
+            if merged.get('main') and merged['state'] in ('unknown', 'pending'):
+                self.unconfirmed_keys.add(key)
+            else:
+                self.unconfirmed_keys.discard(key)
+            if merged['account'] == self.account:
+                if merged['state'] in ('pending', 'submitting'):
+                    self.pending_keys[key] = None
+                else:
+                    self.pending_keys.pop(key, None)
         self.offset = len(state['rows'])
         if extra:
             result = self.rows.copy()
             for row in extra:
-                if row.get('account') == self.account:
-                    result[row['key']] = {**result.get(row['key'], {}), **row}
+                result[row['key']] = {**result.get(row['key'], {}), **row}
             return result
         return self.rows
 
-    def add(self, key, peer, kind, remote, timestamp, nickname, parts, state, *, main=None):
+    def add(self, key, peer, kind, remote, timestamp, nickname, parts, state, *, main=None, autonomy=None):
         with self.store.mutex:
             old = self._index().get(key)
             if old and (kind != 'post' or (old['parts'] == parts and old['stamp'] == timestamp)):
@@ -51,6 +66,7 @@ class QQHistory:
                     'parts': parts,
                     'state': state,
                     **({'main': main} if main else {}),
+                    **({'autonomy': autonomy} if autonomy else {}),
                 },
             )
             return True
@@ -69,20 +85,23 @@ class QQHistory:
 
     def pending(self):
         with self.store.mutex:
-            return [r for r in self._index().values() if r['state'] in ('pending', 'submitting')][:20]
+            rows = self._index()
+            if rows is self.rows:
+                return [rows[key] for key in islice(self.pending_keys, 20)]
+            return list(islice((r for r in rows.values() if r['account'] == self.account
+                                and r['state'] in ('pending', 'submitting')), 20))
 
     def browse(self, *, peer=None, unread=False, before=None, limit=30, owner):
         with self.store.mutex:
-            rows = [
+            rows = list(islice((
                 r
                 for r in reversed(self._index().values())
-                if r['kind'] in ('message', 'sent', 'friend_request')
+                if r['account'] == self.account and r['kind'] in ('message', 'sent', 'friend_request')
                 and (r['peer'] != owner or r['kind'] == 'friend_request')
                 and (not peer or r['peer'] == peer)
                 and (not unread or r['state'] == 'unread')
                 and (before is None or r['stamp'] <= int(before))
-            ]
-            rows = rows[: min(100, max(1, limit))]
+            ), min(100, max(1, limit))))
             if unread:
                 for row in rows:
                     self.state(row['key'], 'seen')
@@ -90,23 +109,23 @@ class QQHistory:
 
     def by_key(self, key):
         with self.store.mutex:
-            return self._index().get(key)
+            row = self._index().get(key)
+            return row if row and row['account'] == self.account else None
 
     def reply_route(self, message_id):
         """Find the original private route, including after an account change."""
-        for row in self.store.read_incremental(self.path):
-            if row.get('key') == message_id and row.get('kind') == 'message':
-                return row['account'], row['peer']
-        return None
+        with self.store.mutex:
+            row = self._index().get(message_id)
+            return (row['account'], row['peer']) if row and row.get('kind') == 'message' else None
 
     def reply_uncertain(self, request_id, binding):
         """Find an ordinary reply whose local or remote receipt remains unresolved."""
         if not request_id or not binding:
             return False
         account, peer = binding
-        rows = {}
-        for row in self.store.read_incremental(self.path):
-            if row.get('account') == account:
-                rows.setdefault(row['key'], {}).update(row)
-        return any(row.get('peer') == peer and (row.get('main') or {}).get('request_id') == request_id
-                   and row.get('state') in ('unknown', 'pending') for row in rows.values())
+        with self.store.mutex:
+            rows = self._index()
+            candidates = (rows[key] for key in self.unconfirmed_keys) if rows is self.rows else rows.values()
+            return any(row['account'] == account and row.get('peer') == peer
+                       and (row.get('main') or {}).get('request_id') == request_id
+                       and row.get('state') in ('unknown', 'pending') for row in candidates)

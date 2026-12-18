@@ -223,7 +223,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download_image(url):
+def download_image(url, *, max_bytes=MAX_IMAGE_BYTES):
     """One public http(s) picture: pinned to a validated address, redirects re-checked, no cookies,
     size-capped and under a total time limit. Raises StickerError."""
     proxied = bool(urllib.request.getproxies())
@@ -255,7 +255,7 @@ def download_image(url):
         try:
             with opener.open(request, timeout=DOWNLOAD_TIMEOUT) as response:
                 raw = b''
-                while len(raw) <= MAX_IMAGE_BYTES:
+                while len(raw) <= max_bytes:
                     if time.monotonic() > deadline:
                         raise StickerError('download took too long')
                     chunk = response.read(65536)
@@ -269,8 +269,8 @@ def download_image(url):
             raise StickerError(f'HTTP {exc.code}') from exc
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
             raise StickerError('download failed') from exc
-        if not raw or len(raw) > MAX_IMAGE_BYTES:
-            raise StickerError('empty or larger than 2 MB')
+        if not raw or len(raw) > max_bytes:
+            raise StickerError(f'empty or larger than {max_bytes // (1024 * 1024)} MB')
         if not sniff(raw):
             raise StickerError('not a png/jpg/gif/webp picture')
         return raw

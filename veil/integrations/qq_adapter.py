@@ -14,9 +14,13 @@ from veil.integrations.qq_protocol import EventReceiver, ProtocolError, QQProtoc
 from veil.integrations.qq_social import Social, compact_parts, encode_image, external_image, space_request
 
 call_identity = contextvars.ContextVar('qq_tool_call', default=None)
+autonomous_message = contextvars.ContextVar('qq_autonomous_message', default=None)
+stop_requested = contextvars.ContextVar('qq_stop_requested', default=None)
 
 
 class QQAdapter(Social):
+    subagent_readable = False
+
     def __init__(self, hub, path):
         self.hub = hub
         self.protocol = QQProtocol(path)
@@ -25,21 +29,24 @@ class QQAdapter(Social):
         self.space_comment_page = None
         self.lock = threading.RLock()
         self.projection = threading.Lock()
+        self.drain_lock = threading.Lock()
         self.receiver = None
         self.error = 'QQ is off.'
 
     @contextmanager
-    def tool_context(self, request_id, tool_call_id):
+    def tool_context(self, request_id, tool_call_id, autonomy_run_id=None):
         identity = call_identity.set(f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
         scope = space_request.set(request_id or None)
+        autonomous = autonomous_message.set(
+            {'autonomy_run_id': autonomy_run_id, 'autonomy_tool_call_id': tool_call_id} if autonomy_run_id else None)
         try:
             yield
         finally:
             call_identity.reset(identity)
             space_request.reset(scope)
+            autonomous_message.reset(autonomous)
 
     def set_enabled(self, enabled):
-        previous = None
         with self.lock:
             if enabled and self.receiver is None:
                 self.error = 'Connecting to the configured QQ account.'
@@ -77,7 +84,26 @@ class QQAdapter(Social):
             state = 'pending' if peer == self.protocol.owner and kind == 'message' else 'unread'
             self.history.add(key, peer, kind, remote, stamp, nickname, parts, state)
 
+    def reply_route(self, message_id):
+        return ['qq', *(self.history.reply_route(message_id) or ())]
+
+    def check_reply(self, route, request_id):
+        binding = tuple(route[1:])
+        if binding != (self.protocol.account, self.protocol.owner):
+            raise RequestFailed('原 QQ 回复没有发送：原绑定账号已变更或未连接。')
+        if not self.active():
+            raise RequestFailed('QQ 已关闭，未运行这条 QQ 回复。')
+        if self.history.reply_uncertain(request_id, binding):
+            raise RequestFailed('这条 QQ 回复的回执还没确认，没有重发。')
+
     def drain(self, receiver=None):
+        with self.drain_lock:
+            self._drain(receiver)
+            with self.lock:
+                if self.error.startswith('QQ local delivery unavailable:'):
+                    self.status('', receiver)
+
+    def _drain(self, receiver):
         for row in self.history.pending():
             if not self.active() or (receiver is not None and self.receiver is not receiver):
                 return
@@ -144,7 +170,11 @@ class QQAdapter(Social):
             if receiver is None:
                 raise ProtocolError('QQ is off.')
         self.protocol.verify()
+        self.check_stop()
+        if self.receiver is not receiver:
+            raise ProtocolError('QQ was turned off during the read.')
         result = self.protocol.call(operation, params)
+        self.check_stop()
         with self.lock:
             if self.receiver is not receiver:
                 raise ProtocolError('QQ was turned off during the read.')
@@ -163,6 +193,7 @@ class QQAdapter(Social):
             if receiver is None:
                 raise ProtocolError('QQ is off.')
         self.protocol.verify()
+        self.check_stop()
         with self.lock:
             if self.receiver is not receiver:
                 raise ProtocolError('QQ was turned off before sending.')
@@ -176,6 +207,7 @@ class QQAdapter(Social):
                 [*parts, *({'type': 'attachment', 'data': row} for row in asset_rows)],
                 'unknown',
                 main=main,
+                autonomy=autonomous_message.get() if project else None,
             ):
                 old = self.history.by_key(key)
                 if old['state'] in ('accepted', 'pending', 'projected'):
@@ -183,22 +215,22 @@ class QQAdapter(Social):
                 raise UnknownDelivery(
                     'This operation was already attempted; inspect the original receipt instead of resending.'
                 )
-            try:
-                data = self.protocol.call(operation, params, write=True)
-                mid = data.get('message_id') if isinstance(data, dict) else None
-                if message and (isinstance(mid, bool) or not isinstance(mid, (str, int)) or not str(mid)):
-                    raise UnknownDelivery('The QQ endpoint gave no message ID; do not resend.')
-            except UnknownDelivery:
-                raise
-            except ProtocolError:
-                self.history.state(key, 'failed')
-                raise
-            try:
-                self.history.state(
-                    key, 'pending' if project or main else 'accepted', str(mid) if mid is not None else None
-                )
-            except (OSError, UserError) as exc:
-                raise UnknownDelivery('QQ accepted the operation but the local receipt could not be saved; do not resend.') from exc
+        try:
+            data = self.protocol.call(operation, params, write=True)
+            mid = data.get('message_id') if isinstance(data, dict) else None
+            if message and (isinstance(mid, bool) or not isinstance(mid, (str, int)) or not str(mid)):
+                raise UnknownDelivery('The QQ endpoint gave no message ID; do not resend.')
+        except UnknownDelivery:
+            raise
+        except ProtocolError:
+            self.history.state(key, 'failed')
+            raise
+        try:
+            self.history.state(
+                key, 'pending' if project or main else 'accepted', str(mid) if mid is not None else None
+            )
+        except (OSError, UserError) as exc:
+            raise UnknownDelivery('QQ accepted the operation but the local receipt could not be saved; do not resend.') from exc
         if project:
             try:
                 self.project(self.history.by_key(key))
@@ -211,7 +243,7 @@ class QQAdapter(Social):
                 }
         return {'receipt': 'accepted', 'data': data, 'reference': key}
 
-    def send_dm(self, peer, text, parts, assets, *, project=True, main=None):
+    def send_dm(self, peer, parts, assets, *, project=True, main=None):
         if not any(p['type'] == 'text' for p in parts) and not assets:
             raise ProtocolError('An empty message cannot be sent.')
         owner = peer == self.protocol.owner
@@ -247,7 +279,6 @@ class QQAdapter(Social):
             try:
                 self.send_dm(
                     self.protocol.owner,
-                    str(value),
                     [{'type': 'text', 'data': {'text': str(value)}}],
                     [],
                     project=False,
@@ -259,7 +290,9 @@ class QQAdapter(Social):
 
         return publish
 
-    def deliver_reply(self, event):
+    def deliver_reply(self, event, reply_origin=None):
+        if reply_origin is not None:
+            event['reply_origin'] = reply_origin
         token = call_identity.set('reply:' + event['message_id'])
         try:
             text = event['content']
@@ -288,7 +321,6 @@ class QQAdapter(Social):
             try:
                 result = self.send_dm(
                     self.protocol.owner,
-                    text,
                     [] if found else [{'type': 'text', 'data': {'text': text}}],
                     pictures,
                     project=False,
@@ -330,6 +362,7 @@ class QQAdapter(Social):
                         'message_id': key,
                         'request_id': key,
                         'qq_message_id': row['remote'],
+                        **(row.get('autonomy') or {}),
                     }
                     if attachments:
                         event['attachments'] = attachments
@@ -338,7 +371,13 @@ class QQAdapter(Social):
             if main:
                 (chat.store.root / chat.cfg.id / 'qq-pending' / (row['key'] + '.json')).unlink(missing_ok=True)
 
+    @staticmethod
+    def check_stop():
+        if (stopping := stop_requested.get()) and stopping():
+            raise ProtocolError('QQ operation stopped.')
+
     def invoke(self, name, args, approval, *, should_stop=None):
+        token = stop_requested.set(should_stop)
         try:
             if not self.active() or (should_stop and should_stop()):
                 raise ProtocolError('QQ operation stopped before dispatch.')
@@ -352,14 +391,17 @@ class QQAdapter(Social):
             return str(exc), '结果未知', 'qq:' + name
         except (OSError, KeyError, TypeError, ValueError, UserError) as exc:
             return str(exc), '出错', 'qq:' + name
+        finally:
+            stop_requested.reset(token)
 
 
-def bind_qq(hub, chat, path):
-    if not (chat.cfg.tools or {}).get('enabled', True):
+def bind_qq(hub, chat):
+    path = chat.store.root / chat.cfg.id / 'qq-account.json'
+    if not path.is_file() or not (chat.cfg.tools or {}).get('enabled', True):
         return
     try:
-        hub.qq = chat.qq = QQAdapter(hub, path)
+        adapter = QQAdapter(hub, path)
     except (OSError, KeyError, TypeError, ValueError):
         chat.mcp_services._record_error('qq', 'Invalid private QQ account configuration; connection not started.')
         return
-    chat.mcp_services.register_adapter('qq', hub.qq)
+    chat.mcp_services.register_adapter('qq', adapter)

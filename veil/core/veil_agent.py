@@ -29,7 +29,8 @@ from veil.persona.background import append_context_log, context_chars, request_k
 
 from veil.autonomy import long_tasks
 from veil.chat import delivery as chat_delivery
-from veil.core.agent_types import (identity_text, BudgetExceeded, EmptyReplyError,
+from veil.core.agent_types import (
+    external_chat_source, identity_text, BudgetExceeded, EmptyReplyError,
                          LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, now, timeline_time)
 from veil.chat.chat_search import (
@@ -99,8 +100,6 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         filesystem_tools = getattr(tools, 'files', tools)
         legacy_web = getattr(cfg, 'web', None) or {}
         tools_enabled = bool(filesystem_tools and getattr(filesystem_tools, 'enabled', False))
-        if (store.root / cfg.id / 'qq-account.json').is_file():
-            integrations['qq'] = False
         integrations['github'] = bool(tools_enabled and legacy_web.get('github_readonly') is True)
         integrations['xiaohongshu'] = bool(tools_enabled and legacy_web.get('enabled') is True
                                            and legacy_web.get('xiaohongshu_readonly') is True)
@@ -475,11 +474,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
 
     def reply_route_for_user(self, event):
         source = event.get('source')
-        if source != 'qq':
-            return [source]
-        bridge = getattr(self, 'qq', None)
-        binding = bridge.history.reply_route(event.get('message_id')) if bridge is not None else None
-        return ['qq', *(binding or ())]
+        channel = self.mcp_services.channel(source) if external_chat_source(source) else None
+        return channel.reply_route(event.get('message_id')) if channel else [source]
 
     def reply_route_for_request(self, request_id):
         if request_id:
@@ -493,16 +489,14 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         self.reply_route = route
         self.reply_source = route[0]
 
-    def qq_reply_bridge(self):
-        bridge = getattr(self, 'qq', None)
-        binding = tuple(self.reply_route[1:])
-        if bridge is None or binding != (bridge.protocol.account, bridge.protocol.owner):
-            raise RequestFailed('原 QQ 回复没有发送：原绑定账号已变更或未连接。')
-        if not bridge.active():
-            raise RequestFailed('QQ 已关闭，未运行这条 QQ 回复。')
-        if self.reply_origin and bridge.history.reply_uncertain(self.reply_origin, binding):
-            raise RequestFailed('这条 QQ 回复的回执还没确认，没有重发。')
-        return bridge
+    def reply_channel(self):
+        if self.autonomy_mode or not external_chat_source(getattr(self, 'reply_source', None)):
+            return None
+        channel = self.mcp_services.channel(self.reply_source)
+        if channel is None:
+            raise RequestFailed('原聊天入口未连接，未发送回复。')
+        channel.check_reply(self.reply_route, self.reply_origin)
+        return channel
 
     def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
@@ -866,8 +860,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 route = self.reply_route_for_request(retry_of_request_id)
         self.set_reply_route(route)
         self.reply_origin = reply_origin or retry_of_request_id
-        if not persist_user and self.reply_source == 'qq':
-            self.qq_reply_bridge()
+        if not persist_user:
+            self.reply_channel()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id

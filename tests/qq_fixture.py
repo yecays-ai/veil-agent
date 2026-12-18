@@ -156,6 +156,10 @@ class QQEndpoint:
 class QQFixture(unittest.TestCase):
     use_brain = False
 
+    @property
+    def qq(self):
+        return self.chat.mcp_services.channel('qq')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

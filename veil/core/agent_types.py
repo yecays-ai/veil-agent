@@ -9,6 +9,10 @@ AUTONOMY_WAKE = object()
 GLANCE_WAKE = object()
 
 
+def external_chat_source(source):
+    return source not in (None, '', 'desktop', 'phone')
+
+
 class SubagentResult(str):
     """Untrusted background subagent data returned through either status tool."""
 

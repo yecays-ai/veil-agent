@@ -58,8 +58,8 @@ class QQBridgeTest(QQFixture):
             except AssertionError:
                 self.fail(
                     str([(e['kind'], e.get('text', '')[:240]) for e in self.hub.events])
-                    + str([(v['kind'], v['state']) for v in self.hub.qq.history._index().values()])
-                    + self.hub.qq.error
+                    + str([(v['kind'], v['state']) for v in self.qq.history._index().values()])
+                    + self.qq.error
                 )
         self.assertEqual(len(self.requests), 1)
         parts = [
@@ -139,7 +139,7 @@ class QQBridgeTest(QQFixture):
         self.chat.mcp_services.save(
             {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]}
         )
-        self.assertFalse(self.hub.qq.active())
+        self.assertFalse(self.qq.active())
         self.assertNotIn(
             'mcp__qq__private_message', [t['function']['name'] for t in self.chat.mcp_services.schemas()]
         )
@@ -172,7 +172,7 @@ class QQBridgeTest(QQFixture):
                 'comment': 'Would you add me?',
             }
         )
-        eventually(lambda: self.hub.qq.history.browse(owner='1200'))
+        eventually(lambda: self.qq.history.browse(owner='1200'))
         request = json.loads(call('browse', {'view': 'unread'}))[0]
         call('friend', {'action': 'accept', 'ref': request['ref']})
         post = json.loads(call('space', {'action': 'timeline', 'peer': request['peer']}))['posts'][0]
@@ -217,7 +217,7 @@ class QQBridgeTest(QQFixture):
         with patch.object(self.store, 'append', side_effect=interrupted):
             self.endpoint.emit(1200, 68, 'A reply during a disk failure.')
             self.assertTrue(stopped.wait(8))
-        bridge = self.hub.qq
+        bridge = self.qq
         bridge.set_enabled(False)
         bridge.history = QQHistory(Store(self.store.root), 'test', '1001')
         bridge.set_enabled(True)
@@ -258,7 +258,7 @@ class QQBridgeTest(QQFixture):
         from tests.test_free_reply import _tool_message
 
         self.endpoint.emit(2002, 80, 'An orange postcard from Robin.')
-        eventually(lambda: self.hub.qq.history.browse(owner='1200'))
+        eventually(lambda: self.qq.history.browse(owner='1200'))
         self.assertFalse(self.requests)
         steps = []
 
@@ -286,6 +286,51 @@ class QQBridgeTest(QQFixture):
         self.assertIn('done', steps, str(controller.rows[-1]))
         self.assertFalse(any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
         self.assertFalse(any(r.get('role') == 'user' for r in self.store.read(self.chat.path)))
+
+    def test_autonomous_qq_replies_to_friend_and_owner_then_remembers_its_own_action(self):
+        from veil.autonomy.autonomy import AutonomyController
+        from tests.test_free_reply import _tool_message
+
+        self.endpoint.emit(2002, 81, 'Robin says hi.')
+        eventually(lambda: self.qq.history.browse(owner='1200'))
+        steps = []
+
+        def script(messages, tools):
+            names = [t['function']['name'] for t in tools]
+            step = len(steps)
+            if step == 0:
+                name, args = 'expand_capability', {'groups': ['mcp_qq']}
+            elif step == 1:
+                name, args = 'mcp__qq__browse', {'view': 'unread'}
+            elif step == 2:
+                self.assertIn('Robin says hi.', str(messages))
+                self.assertIn('2002', str(messages))
+                name, args = 'mcp__qq__private_message', {'peer': '2002', 'text': 'Hi Robin!'}
+            elif step == 3:
+                self.assertIn('accepted', str(messages))
+                name, args = 'mcp__qq__private_message', {'peer': 'owner', 'text': 'Thinking of you.'}
+            else:
+                self.assertIn('accepted', str(messages))
+                steps.append('done')
+                return SimpleNamespace(content='Decided to catch up with Robin and say hi.', tool_calls=[])
+            self.assertIn(name, names)
+            steps.append(name)
+            return _tool_message((str(len(steps)), name, args))
+
+        self.script = script
+        self.hub.activity.set(True)
+        AutonomyController(self.chat, self.hub).run()
+        self.assertIn('done', steps)
+        rows = [r for r in self.store.read(self.chat.path) if r.get('source') == 'qq']
+        self.assertEqual([r['content'] for r in rows], ['Thinking of you.'])
+        self.assertTrue(rows[0]['autonomy_run_id'])
+        self.assertTrue(rows[0]['autonomy_tool_call_id'].endswith(':4'))
+        sends = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        self.assertEqual([p['user_id'] for p in sends], [2002, 1200])
+        self.script = None
+        self.hub.submit('What did you do?', 'next-desktop', source='desktop')
+        eventually(lambda: any('What did you do?' in str(request[0]) for request in self.requests))
+        self.assertIn('during an autonomous wake via QQ', str(self.requests[-1][0]))
 
     def test_owner_sticker_is_an_image_in_both_protocol_and_timeline(self):
         from veil.chat.mcp_turn import invoke_mcp
@@ -321,7 +366,7 @@ class QQBridgeTest(QQFixture):
         eventually(lambda: len(sent()) == 2)
         self.assertEqual({p['user_id'] for p in sent()}, {1200})
         self.assertFalse(self.requests)
-        self.assertEqual([r['peer'] for r in self.hub.qq.history.browse(owner='1200')], ['2002'])
+        self.assertEqual([r['peer'] for r in self.qq.history.browse(owner='1200')], ['2002'])
 
     def test_latest_input_in_one_batch_owns_reply_not_other_sources(self):
         # Drive the same compositor manually, so two sources can enter its queue before polling.
@@ -331,8 +376,8 @@ class QQBridgeTest(QQFixture):
             for index, source in enumerate(sources):
                 message_id = f'mixed-{seq}-{index}'
                 if source == 'qq':
-                    self.hub.qq.receive((message_id, '1200', 'message', '901', 1711000000, '', []))
-                    self.hub.qq.history.state(message_id, 'admitted')
+                    self.qq.receive((message_id, '1200', 'message', '901', 1711000000, '', []))
+                    self.qq.history.state(message_id, 'admitted')
                 self.assertEqual(compositor.submit(f'part {index}', message_id, source=source), 'accepted')
             batch = compositor._chat_batch(compositor.inbox.get_nowait())
             self.chat.send(str(batch), user_events=batch.user_events)
@@ -353,7 +398,7 @@ class QQBridgeTest(QQFixture):
             digest = sha256(text.encode() + b'\0' + ','.join(media_id).encode()).digest()
             save = self.hub.media.commit_uploads(media_id, key, digest)
             saved_ids.extend([save['id'], save['album'][0]['id']])
-            self.hub.qq.receiver.stop_event.set()
+            self.qq.receiver.stop_event.set()
             stopped.set()
             raise OSError('fixture: loss of process before durable admission')
 
@@ -375,8 +420,8 @@ class QQBridgeTest(QQFixture):
                 self.fail(
                     str(
                         (
-                            self.hub.qq.error,
-                            [r['state'] for r in self.hub.qq.history._index().values()],
+                            self.qq.error,
+                            [r['state'] for r in self.qq.history._index().values()],
                             self.hub.media.index,
                             [(e['kind'], str(e.get('text', ''))[:100]) for e in self.hub.events],
                         )
@@ -399,7 +444,7 @@ class QQBridgeTest(QQFixture):
 
         def admitted(text, key, media_id=None, **kw):
             self.chat.persist_incoming(text, key, source=kw['source'])
-            self.hub.qq.receiver.stop_event.set()
+            self.qq.receiver.stop_event.set()
             stopped.set()
             raise OSError('fixture: admission on disk, command not dispatched')
 
@@ -448,7 +493,7 @@ class QQBridgeTest(QQFixture):
     def test_receipt_recovery_uses_the_prepared_local_event_not_the_public_qq_payload(self):
         from veil.core.agent_types import RequestFailed
 
-        bridge = self.hub.qq
+        bridge = self.qq
         event = {
             'message_id': 'private-state-fixture',
             'request_id': 'request-xyz',
@@ -482,14 +527,14 @@ class QQBridgeTest(QQFixture):
             [p['message'] for p in remote], [[{'type': 'text', 'data': {'text': 'Visible postcard.'}}]]
         )
         self.assertNotIn(
-            'fictional curiosity', (self.store.root / self.hub.qq.history.path).read_text(encoding='utf-8')
+            'fictional curiosity', (self.store.root / self.qq.history.path).read_text(encoding='utf-8')
         )
         eventually(lambda: not list((self.store.root / 'test/qq-pending').glob('*.json')))
 
     def test_protocol_default_audience_stays_unspecified_when_not_configured(self):
         from veil.chat.mcp_turn import invoke_mcp
 
-        self.hub.qq.audience = None
+        self.qq.audience = None
         _, status, _ = invoke_mcp(
             self.chat,
             'mcp__qq__space',
@@ -540,7 +585,7 @@ class QQBridgeTest(QQFixture):
         def from_fixture(url):
             calls.append(url)
             if url == second and calls.count(second) == 1:
-                self.hub.qq.receiver.stop_event.set()
+                self.qq.receiver.stop_event.set()
                 stop.set()
                 raise KeyError('fixture: process stopped before reading the second picture')
             return PNG, 'image/png'

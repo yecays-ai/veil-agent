@@ -10,7 +10,7 @@ from threading import current_thread, main_thread
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now, user_name
+from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now, user_name, external_chat_source
 
 
 @contextmanager
@@ -256,10 +256,8 @@ class MessageDelivery:
             self.attachment_discarder(event['attachments'][0])
 
     def append_reply(self, event):
-        if getattr(self, 'reply_source', None) == 'qq' and not self.autonomy_mode:
-            bridge = self.qq_reply_bridge()
-            event['reply_origin'] = self.reply_origin
-            bridge.deliver_reply(event)
+        if channel := self.reply_channel():
+            channel.deliver_reply(event, self.reply_origin)
             return True  # remote acceptance already projected this bubble
         self.store.append(self.path, event)
         return False
@@ -273,7 +271,7 @@ class MessageDelivery:
                 else:
                     self.store.append(self.path, event)
             except BaseException:
-                if not event.get('qq_message_id'):  # accepted QQ deliveries still need their recovery assets
+                if not external_chat_source(event.get('source')):  # external receipt owns recovery assets
                     self._discard_prepared_message(event)
                 raise
             if track:
@@ -481,7 +479,7 @@ class MessageDelivery:
 
     def emit_reply_bubbles(self, output, reply):
         """Emit each saved natural bubble for an ordinary assistant reply."""
-        if self.reply_displayed or getattr(self, 'reply_source', None) == 'qq':
+        if self.reply_displayed or external_chat_source(getattr(self, 'reply_source', None)):
             return
         bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
         for part, msg_id in bubbles:
@@ -762,8 +760,8 @@ class MessageDelivery:
                 if pending and key in pending:
                     return queued
             voice_requested = args.get('voice') is True
-            if voice_requested and not autonomy and getattr(self, 'reply_source', None) == 'qq':
-                return 'QQ voice is unavailable. Nothing was sent; use text or an image.', '被拒绝', 'send_message'
+            if voice_requested and not autonomy and external_chat_source(getattr(self, 'reply_source', None)):
+                return f'{self.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'send_message'
             attachment_snapshot = None
             if 'file' in args:
                 try:

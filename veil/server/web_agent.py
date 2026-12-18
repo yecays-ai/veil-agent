@@ -22,7 +22,7 @@ from veil.chat.attachment_utils import MediaFiles, MEDIA_ID_PATTERN
 from veil.core.model_settings import SettingsError
 from veil.chat import chat_search, voice_output
 from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, timeline_attachments
-from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now
+from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.model_client import make_model
@@ -308,17 +308,17 @@ class Hub(ScreenPopMixin):
                 item = self.inbox.queue.popleft()
                 self.inbox.not_full.notify()
             rows.append(item)
-        qq = getattr(self.chat, 'qq', None)
-        if qq is None or not qq.active():
-            allowed = []
-            for row in rows:
-                if isinstance(row, tuple) and len(row) > 5 and row[5] == 'qq':
-                    # The intake ledger keeps the original; don't replay an item whose channel is off.
-                    self.chat.cancel_incoming([row[3]], reason='qq_disabled')
-                    self.push('error', 'QQ 已关闭，这条排队消息未处理。', request_id=row[3])
-                else:
-                    allowed.append(row)
-            rows = allowed
+        allowed = []
+        for row in rows:
+            source = row[5] if isinstance(row, tuple) and len(row) > 5 else None
+            if external_chat_source(source):
+                channel = self.chat.mcp_services.channel(source)
+                if not channel or not channel.active():
+                    self.chat.cancel_incoming([row[3]], reason=f'{source}_disabled')
+                    self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row[3])
+                    continue
+            allowed.append(row)
+        rows = allowed
         converted = [self._chat_input(row) for row in rows]
         converted = [row for row in converted if row is not None]
         if not converted:
@@ -413,7 +413,7 @@ class Hub(ScreenPopMixin):
             voice = self.media.register_voice_media(media)
             safe_attachments = timeline_attachments(self, attachments)
             settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
-                      **({'source': 'qq'} if source == 'qq' else {}),
+                      **({'source': source} if external_chat_source(source) else {}),
                       **({'media': voice} if voice else {}),
                       **({'attachments': safe_attachments} if safe_attachments else {}),
                       **({'reply_to': reply_to} if reply_to else {}),
@@ -644,7 +644,7 @@ class Hub(ScreenPopMixin):
         return self.refresh_models()
 
     def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None, received=None):
-        ids = media_id if source == 'qq' and isinstance(media_id, list) else [media_id] if media_id is not None else []
+        ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
         if any(not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) for mid in ids):
             return 'media'
         digest_input = text.encode('utf-8') + b'\0' + ','.join(ids).encode()
@@ -674,7 +674,7 @@ class Hub(ScreenPopMixin):
             if media_id is not None and not media:
                 return 'media'
             persisted = False
-            if self.chat is not None and (source == 'qq' or not text.lstrip().startswith('/')):
+            if self.chat is not None and (external_chat_source(source) or not text.lstrip().startswith('/')):
                 try:
                     self.chat.persist_incoming(text, request_id, media, source, **({'received':received} if received else {}))
                     persisted = True
@@ -705,8 +705,8 @@ class Hub(ScreenPopMixin):
                     else:
                         self.busy = True
             if stopped:
-                # A durable QQ submission is recovered by the next service process.
-                if persisted and self.chat is not None and source != 'qq':
+                # A durable external submission is recovered by the next service process.
+                if persisted and self.chat is not None and not external_chat_source(source):
                     try:
                         self.chat.fail_incoming([request_id], reason='stopped')
                     except OSError:
@@ -999,10 +999,8 @@ def serve_chat(chat, hub, acceptance=False):
     hub.current_capabilities = chat.current_capability_snapshot
     if chat.runtime_monitor:
         hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)
-    qq_settings = chat.store.root / chat.cfg.id / 'qq-account.json'
-    if qq_settings.is_file():
-        from veil.integrations.qq_adapter import bind_qq
-        bind_qq(hub, chat, qq_settings)
+    from veil.integrations.qq_adapter import bind_qq
+    bind_qq(hub, chat)
     try:
         run_chat(chat, input_fn=hub.input_fn, output=hub.output, drop=lambda: False,
                  activity=hub.activity, autonomy=None if acceptance else hub.autonomy,

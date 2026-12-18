@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import time
 import threading
 from urllib.parse import urlsplit
 
@@ -68,6 +70,7 @@ class QQProtocol:
         )
 
     def call(self, operation, parameters, *, write=False):
+        started = time.monotonic()
         try:
             # Space fetches can take over 20s on a live QQ session; ordinary calls keep the short deadline.
             options = {'timeout': httpx.Timeout(35, connect=5)} if not write and operation.startswith('get_qzone_') else {}
@@ -88,6 +91,8 @@ class QQProtocol:
         except (ValueError, httpx.HTTPError) as exc:
             err = UnknownDelivery if write else ProtocolError
             raise err(f'{operation}: no confirmed result ({type(exc).__name__}).') from exc
+        finally:
+            logging.getLogger(__name__).debug('QQ %s completed in %.3fs', operation, time.monotonic() - started)
 
     def verify(self):
         account = self.call('get_login_info', {})
@@ -134,10 +139,32 @@ class EventReceiver:
     def close(self):
         self.stop_event.set()
 
+    async def drain_pending(self, wake):
+        await wake.wait()
+        while not self.stop_event.is_set():
+            wake.clear()
+            try:
+                await asyncio.to_thread(self.drain)
+            except (OSError, KeyError, TypeError, ValueError, UserError) as exc:
+                self.status(f'QQ local delivery unavailable: {type(exc).__name__}')
+            try:
+                await asyncio.wait_for(wake.wait(), timeout=1)
+            except asyncio.TimeoutError:
+                pass
+
     async def run(self):
+        wake = asyncio.Event()
+        delivery = asyncio.create_task(self.drain_pending(wake))
+        try:
+            await self.listen(wake)
+        finally:
+            delivery.cancel()
+            await asyncio.gather(delivery, return_exceptions=True)
+
+    async def listen(self, wake):
         import aiohttp
 
-        timeout = aiohttp.ClientTimeout(total=8, sock_connect=5)
+        timeout = aiohttp.ClientTimeout(total=8, sock_connect=5, sock_read=8)
         pending = None
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
             while not self.stop_event.is_set():
@@ -145,6 +172,7 @@ class EventReceiver:
                     if pending is not None:
                         await asyncio.to_thread(self.receive, pending)
                         pending = None
+                        wake.set()
                     await asyncio.to_thread(self.protocol.verify)
                     if self.stop_event.is_set():
                         return
@@ -153,8 +181,8 @@ class EventReceiver:
                         timeout=aiohttp.ClientWSTimeout(ws_receive=None, ws_close=2),
                     ) as ws:
                         self.status('')
+                        wake.set()
                         while not self.stop_event.is_set():
-                            await asyncio.to_thread(self.drain)
                             try:
                                 msg = await ws.receive(timeout=1)
                             except asyncio.TimeoutError:
@@ -166,6 +194,7 @@ class EventReceiver:
                                 pending = event
                                 await asyncio.to_thread(self.receive, event)
                                 pending = None
+                                wake.set()
                 except (OSError, aiohttp.ClientError, KeyError, TypeError, ValueError, TimeoutError, UserError) as exc:
                     self.status(f'QQ event stream unavailable: {type(exc).__name__}')
                 await asyncio.to_thread(self.stop_event.wait, 3)

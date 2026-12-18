@@ -23,7 +23,7 @@ class QQFriendRequestTest(QQFixture):
         eventually(
             lambda: any(
                 row['kind'] == 'friend_request'
-                for row in self.hub.qq.history.browse(owner='1200')
+                for row in self.qq.history.browse(owner='1200')
             )
         )
         result, status, _ = self.chat.mcp_services.invoke(

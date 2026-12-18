@@ -5,7 +5,7 @@ import re
 from contextvars import ContextVar
 from types import SimpleNamespace
 
-from veil.chat.attachment_utils import CaptureToolResult, read_attachment
+from veil.chat.attachment_utils import CaptureToolResult, MAX_PHOTO_BYTES, read_attachment
 from veil.chat.stickers import MIME_BY_SUFFIX, download_image, sniff
 from veil.integrations.qq_history import event_key
 from veil.integrations.qq_protocol import ProtocolError, UnsupportedOperation, identifier
@@ -121,7 +121,7 @@ def external_image(value):
     # Only use a URL from a received protocol record. Never open a protocol-provided filesystem path.
     if not isinstance(value, str) or not value.startswith('https://'):
         raise ProtocolError('The QQ endpoint did not supply a downloadable HTTPS photo.')
-    raw = download_image(value)
+    raw = download_image(value, max_bytes=MAX_PHOTO_BYTES)
     suffix = sniff(raw)
     if suffix not in ('png', 'jpg', 'webp', 'gif'):
         raise ProtocolError('Unsupported QQ photo format.')
@@ -232,7 +232,7 @@ class Social:
             assets.append(self.sticker_picture(sticker))
         if args.get('picture'):
             assets.append(self.lab_picture(args['picture']))
-        return self.send_dm(peer, text, parts, assets)
+        return self.send_dm(peer, parts, assets)
 
     def sticker_picture(self, sticker):
         value = self.hub.sticker_library.read_file(sticker['file']) if sticker else None
@@ -285,9 +285,9 @@ class Social:
 
     def space(self, args):
         action = args['action']
-        peer = self.peer(args.get('peer') or self.protocol.account)
         offset = args.get('offset', 0)
         if action in ('feeds', 'timeline'):
+            peer = self.peer(args.get('peer') or self.protocol.account) if action == 'timeline' else None
             operation, params, field = (
                 ('get_qzone_feeds', {'cursor': args['cursor']} if args.get('cursor') else {}, 'feeds')
                 if action == 'feeds'

@@ -80,6 +80,6 @@ class QQOffTest(QQFixture):
         self.assert_cancelled([mid for mid, _ in commands])
         self.assertEqual([(r['message_id'], r['content']) for r in self.store.read(self.intake)
                           if r.get('state') == 'received'], commands)
-        self.assertIsNone(getattr(self.hub, 'qq', None))
+        self.assertIsNone(self.chat.mcp_services.channel('qq'))
         self.assertFalse(self.requests)
         self.assert_local_chat_works()

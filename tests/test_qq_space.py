@@ -11,6 +11,7 @@ from tests.qq_fixture import PNG, QQFixture
 from tests.test_free_reply import _tool_message
 from veil.autonomy.autonomy import AutonomyController
 from veil.chat.mcp_turn import invoke_mcp
+from veil.chat.attachment_utils import MAX_PHOTO_BYTES
 from veil.tools.tools_agent import FilesystemTools
 
 
@@ -114,7 +115,7 @@ class QQSpaceTest(QQFixture):
         with patch('veil.integrations.qq_social.download_image', return_value=PNG) as download:
             controller.run()
         self.assertIn('done', names, str(controller.rows[-1]))
-        download.assert_called_once_with(IMAGE)
+        download.assert_called_once_with(IMAGE, max_bytes=MAX_PHOTO_BYTES)
         calls = [(op, params) for op, params in self.endpoint.calls if op != 'get_login_info']
         self.assertIn(('get_qzone_feed_detail', {'tid': POST}), calls)
         self.assertEqual(sum(op == 'get_qzone_msg_detail' for op, _ in calls), 1)
@@ -184,7 +185,7 @@ class QQSpaceTest(QQFixture):
         self.assertEqual(page['posts'][0]['pictures'], 0)
         with patch('veil.integrations.qq_social.download_image', return_value=PNG) as download:
             photo = self.call_space('picture', {'ref': ref})
-        download.assert_called_once_with(IMAGE)
+        download.assert_called_once_with(IMAGE, max_bytes=MAX_PHOTO_BYTES)
         self.assertEqual(base64.b64decode(photo.image_data_uris[0].split(',', 1)[1]), PNG)
         self.assertIn(('get_qzone_feeds', {'cursor': 'old-page'}), self.endpoint.calls)
         self.assertIn(('get_qzone_msg_list', {'target_uin': 2002, 'pos': 0, 'num': 10}), self.endpoint.calls)
