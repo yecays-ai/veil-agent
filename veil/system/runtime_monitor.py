@@ -12,9 +12,9 @@ class RuntimeMonitor:
     _VALID_CLASSIFICATIONS = {'healthy', 'safe_recovery', 'safe_to_retry', 'unknown'}
     _MEMORY_MUTATIONS = {'hold', 'trace'}
 
-    def __init__(self, store, character_id, activity):
+    def __init__(self, store, character_id, activity_enabled):
         self.store = store
-        self.activity = activity
+        self.activity_enabled = activity_enabled
         self.path = store.root / character_id / 'runtime-status.json'
         self.lock = threading.RLock()
         self.current = self._load() or self._row(
@@ -39,7 +39,15 @@ class RuntimeMonitor:
     def _load(self):
         try:
             row = json.loads(self.path.read_text(encoding='utf-8'))
-            return row if self._valid(row) else None
+            if not self._valid(row):
+                return None
+            if row['state'] == 'paused' or row['code'] in ('memory_pause_failed', 'side_effect_pause_failed'):
+                row.update(state='attention', action='Verify this specific operation before repeating it.')
+                if row['code'] == 'memory_pause_failed':
+                    row['code'] = 'memory_result_unknown'
+                elif row['code'] == 'side_effect_pause_failed':
+                    row['code'] = 'side_effect_result_unknown'
+            return row
         except (FileNotFoundError, OSError, ValueError, UnicodeError):
             return None
 
@@ -60,19 +68,9 @@ class RuntimeMonitor:
                 except (OSError, UnboundLocalError):
                     pass
 
-    def _pause(self):
-        try:
-            self.activity.set(False)
-            return not self.activity.enabled()
-        except Exception:
-            return False
-
-    def _save_unknown_memory(self, code, action, operation_id):
-        paused = self._pause()
-        row = self._row('memory', 'paused' if paused else 'attention', 'unknown',
-                             code if paused else 'memory_pause_failed',
-                             action if paused else
-                             'The uncertain write was not replayed, but automatic pause could not be confirmed; disable autonomy and verify memory state before continuing.')
+    def _unknown(self, module, code, operation_id):
+        row = self._row(module, 'attention', 'unknown', code,
+                        'Verify this specific operation before repeating it.')
         if operation_id:
             row['operation_id'] = operation_id
         self._save(row)
@@ -83,7 +81,7 @@ class RuntimeMonitor:
             return
         code, stage, tool = facts.get('code'), facts.get('stage'), facts.get('tool')
         if (self.current.get('module') == 'memory' and self.current.get('classification') == 'unknown'
-                and self.current.get('code') in {'memory_result_unknown', 'memory_pause_failed'}
+                and self.current.get('code') == 'memory_result_unknown'
                 and code != 'memory_operation_verified'):
             return  # Read/recovery events cannot resolve a different uncertain write.
         if code == 'retry_succeeded' and stage == 'mcp_verified':
@@ -123,10 +121,7 @@ class RuntimeMonitor:
             mutation = tool in self._MEMORY_MUTATIONS
             uncertain = facts.get('error_code') in {'unknown', 'timeout'}
             if mutation and uncertain:
-                self._save_unknown_memory(
-                    'memory_result_unknown',
-                    'Verify memory state before retrying; do not repeat the operation.',
-                    facts.get('operation_id'))
+                self._unknown('memory', 'memory_result_unknown', facts.get('operation_id'))
             elif mutation:
                 self._save(self._row('memory', 'attention', 'safe_to_retry',
                                      'memory_operation_not_confirmed',
@@ -136,9 +131,9 @@ class RuntimeMonitor:
                                      'memory_unavailable',
                                      'The read was not confirmed; retry only from the original user action.'))
 
-    def observe_tool(self, name, state, autonomy=False, checkpoint_verified=False, side_effect=None, receipt=None, **_ignored):
-        if not isinstance(name, str):
-            return
+    def observe_tool(self, name, state, checkpoint_verified=False, side_effect=None, receipt=None, **_ignored):
+        if not isinstance(name, str) or name in self._MEMORY_MUTATIONS:
+            return  # Memory writes have their own operation IDs and recovery events.
         if (state == '成功' and name == 'long_task_update' and checkpoint_verified is True
                 and self.current.get('module') == 'long_task'):
             self._save(self._row('long_task', 'recovered', 'safe_recovery',
@@ -156,28 +151,11 @@ class RuntimeMonitor:
             side_effect = state in ('结果未知', '结果不确定', '结果未确认', '部分完成')
         if state != '出错' and not (side_effect and state in ('结果未知', '结果不确定', '结果未确认', '部分完成')):
             return
-        # The replay guard already blocks the affected unknown write.
-        if state != '出错':
-            row = self._row('long_task', 'attention', 'unknown', 'side_effect_result_unknown',
-                            'Inspect the saved tool receipt and target before continuing; do not repeat the operation.')
-            if receipt:
-                row['operation_id'] = receipt
-            self._save(row)
-            return
-        paused = self._pause() if side_effect and autonomy else True
-        row = self._row(
-            'long_task' if side_effect and autonomy else 'file_tools',
-            'paused' if side_effect and autonomy and paused else 'attention',
-            'unknown' if side_effect else 'safe_to_retry',
-            ('side_effect_result_unknown' if paused else 'side_effect_pause_failed') if side_effect else 'tool_unavailable',
-            ('Inspect the saved checkpoint and target before continuing; do not repeat the operation.'
-             if side_effect and paused else
-             'The outcome is unknown; automatic pause could not be confirmed. Disable autonomy manually, then inspect the saved checkpoint and target.'
-             if side_effect else
-             'Retry only when the user asks or the service becomes available.'))
-        if side_effect and receipt and receipt.startswith('foreground:'):
-            row['operation_id'] = receipt
-        self._save(row)
+        if side_effect:
+            self._unknown('long_task', 'side_effect_result_unknown', receipt)
+        else:
+            self._save(self._row('file_tools', 'attention', 'safe_to_retry', 'tool_unavailable',
+                                 'Retry only when the user asks or the service becomes available.'))
 
     def verify_tool_receipt(self, receipt):
         with self.lock:
@@ -212,7 +190,7 @@ class RuntimeMonitor:
         labels = {
             'healthy': '运行正常。',
             'recovered': '故障已安全恢复，没有重放结果不确定的操作。',
-            'attention': '有操作未确认；请按提示处理，不会自动重复执行。',
+            'attention': '有操作需要核对；其他自主活动不受此提示影响。',
             'paused': '已暂停高风险后台操作；请先核对状态，不要重试。',
         }
         return {**row, 'message': labels[row['state']], 'components': {
@@ -220,6 +198,6 @@ class RuntimeMonitor:
                        else 'attention' if row['module'] == 'memory' and row['state'] != 'healthy'
                        else 'available'),
             'file_tools': file_state,
-            'autonomy': 'enabled' if self.activity.enabled() else 'paused',
+            'autonomy': 'enabled' if self.activity_enabled() else 'paused',
             'long_task': task_state,
         }}

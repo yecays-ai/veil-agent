@@ -27,7 +27,7 @@ from veil.core.agent_types import (identity_text,
 from veil.core.model_routing import messages_have_images
 from veil.persona.background import append_context_log
 from veil.tools.tool_access import current_execution_task, execution_task
-from veil.tools.tool_access import replay_has_side_effect
+from veil.tools.tool_access import WINDOWS_WRITES, replay_has_side_effect
 from veil.tools.tool_aliases import alias_system_messages
 
 
@@ -130,7 +130,7 @@ class ToolTurn:
             if call_id and not self.replay_task_id and (self.autonomy or metadata.get('foreground_unknown')):
                 prefix = 'receipt' if self.autonomy else 'foreground'
                 receipt = f'{prefix}:{self.request_id}:{call_id}'
-            chat.runtime_monitor.observe_tool(canonical, state, autonomy=self.autonomy, receipt=receipt, **metadata)
+            chat.runtime_monitor.observe_tool(canonical, state, receipt=receipt, **metadata)
 
     def sync_trim_note(self):
         chat = self.chat
@@ -826,6 +826,11 @@ class ToolTurn:
                                                   '结果未知', summary, note,
                                                   self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
                     raise
+            # Non-Windows writes that return a generic failure have not proved no mutation.
+            # Preserve only this call in the existing receipt/replay guard, not the scheduler switch.
+            if (self.autonomy and side_effect and execution.state == '出错'
+                    and checkpoint_name not in WINDOWS_WRITES | {'hold', 'trace'}):
+                execution = replace(execution, state='结果未确认')
             if record_investigation and (not replay_block or refused):
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,

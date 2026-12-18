@@ -1100,6 +1100,41 @@ daily_budget_cny = "2"
         self.assertTrue(any(row.get('state') == '被拒绝' and 'do not replay' in row.get('detail', '')
                             for row in self.store.read('test/tools.jsonl')))
 
+    def test_one_tool_error_keeps_next_wake_and_blocks_only_the_same_write(self):
+        from test_tools import ToolLoopTests
+        from veil.core.agent_types import _ToolExecution
+        from veil.system.runtime_monitor import RuntimeMonitor
+
+        helper = ToolLoopTests()
+        controller, model, tools = self.progress_chat(
+            (SimpleNamespace(content='I will leave that for now.', tool_calls=[]), 100, 20, 0))
+        chat = controller.chat
+        chat.cfg.provider['max_input_tokens'] = 12_000
+        chat.runtime_monitor = RuntimeMonitor(self.store, self.cfg.id, self.activity.enabled)
+        tools.preview_summary.side_effect = lambda name, args: args.get('path', name)
+        chat._execute_tool_call = Mock(side_effect=[
+            _ToolExecution('fictional failure after dispatch', '出错', 'lab/progress.md'),
+            _ToolExecution('saved independently', '成功', 'lab/other.md'),
+        ])
+        controller.run()
+        self.assertTrue(self.activity.enabled())
+        self.assertEqual(chat.runtime_monitor.snapshot()['code'], 'side_effect_result_unknown')
+        same = helper.tool_call('write_file',
+            '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'same')
+        other = helper.tool_call('write_file',
+            '{"operation":"append","path":"lab/other.md","content":"something new"}', 'other')
+        model.side_effect = [
+            (helper.message([same, other]), 100, 20, 0),
+            (SimpleNamespace(content='Did something else instead.', tool_calls=[]), 100, 20, 0),
+        ]
+        AutonomyController(chat, self.hub).run()
+        self.assertTrue(self.activity.enabled())
+        self.assertEqual(chat._execute_tool_call.call_count, 2)
+        rows = self.store.read('test/tools.jsonl')
+        self.assertTrue(any(row['state'] == '被拒绝' and 'do not replay' in row.get('detail', '')
+                            for row in rows))
+        self.assertTrue(any(row['state'] == '成功' and row['path'] == 'lab/other.md' for row in rows))
+
     def test_length_stop_keeps_saved_file_and_is_not_a_personal_decision(self):
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
@@ -1330,7 +1365,7 @@ daily_budget_cny = "2"
         row = controller.rows[-1]
         self.assertEqual(row['result'], '失败')
         self.assertEqual(row['lab_files_changed'], [])
-        self.assertIn('write_file（出错）', row['result_reason'])
+        self.assertIn('write_file（结果未确认）', row['result_reason'])
 
     def test_full_lab_does_not_cut_previous_progress_or_final_format(self):
         self.controller.run()

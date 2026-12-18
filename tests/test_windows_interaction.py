@@ -1,18 +1,14 @@
 import contextlib
-import concurrent.futures
-import time
 import json
 import os
 import tempfile
-import threading
 import unittest
-import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.windows.desktop_access import desktop_access
-from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
+from veil.tools.tools_agent import permitted_tools, tool_policy
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
@@ -25,7 +21,7 @@ from veil.windows.windows_interaction import (
     load_application_allowlist,
     validate_applications,
 )
-from veil.windows.windows_observer import ObservationError, WINDOW_TOOL_SCHEMAS, WindowsToolResult
+from veil.windows.windows_observer import ObservationError
 
 
 WINDOW_ID = 'w-' + '1' * 24
@@ -423,7 +419,7 @@ class WindowsInteractionTests(unittest.TestCase):
             (root / 'persona').mkdir()
             (root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
             (role / 'windows-apps.toml').write_text('[applications.notepad]\n', encoding='utf-8')
-            (role / 'character.toml').write_text(f'''name = "Test"
+            (role / 'character.toml').write_text('''name = "Test"
 provider = "fake"
 persona = "persona/test.md"
 history_rounds = 20
@@ -678,7 +674,7 @@ idle_seconds = 3
                 self.assertIn('status: unconfirmed', search_tool_history(
                     rows, name, '', sanitize=safe_tool_activity_detail, wrap_result=str))
                 self.assertEqual([uncertain for _, uncertain in side_effect_receipts(rows)], [True])
-                monitor = RuntimeMonitor(store, 'test', None)
+                monitor = RuntimeMonitor(store, 'test', lambda: True)
                 monitor.observe_tool(name, outcome, side_effect=flag)
                 self.assertEqual(monitor.current['code'], 'side_effect_result_unknown')
                 rejected = dict(rows[-1], state='被拒绝')
