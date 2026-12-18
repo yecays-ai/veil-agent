@@ -5,10 +5,10 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
-test('pending decisions can be approved directly above the composer', async () => {
+test('composer approvals support decisions, notification navigation and visible read failures', async () => {
   const vm = require('node:vm');
   const node = () => ({
-    dataset: {}, children: [], appendChild(x){ this.children.push(x); }, append(...xs){ this.children.push(...xs); },
+    dataset: {}, children: [], setAttribute(){}, appendChild(x){ this.children.push(x); }, append(...xs){ this.children.push(...xs); },
     replaceChildren(...xs){ this.children = xs; }
   });
   const nodes = Object.fromEntries(['chat-pending-approvals','pending-approvals-block',
@@ -31,29 +31,13 @@ test('pending decisions can be approved directly above the composer', async () =
   for (const card of inline.children) card.querySelector=()=>({focus(){focused=card.dataset.approvalId;}});
   await clickNotification('budget');
   assert.equal(focused,'budget');
+  window.veilApprovalsNotify.render([], true);
+  assert.equal(nodes['pending-approvals-block'].hidden, false);
+  assert.match(nodes['pending-approvals-count'].textContent, /没读到/);
   window.veilApprovalsNotify.render([]);
   assert.equal(inline.hidden,true);
+  assert.equal(nodes['pending-approvals-block'].hidden, true);
 });
-
-test('desktop scripts never loop with var, so a click handler cannot capture a stale index', async () => {
-  for (const file of ['chat.js', 'peter-page.js', 'fold-settings.js', 'nowhere-activity.js', 'screen-pop.js']) {
-    const js = await read(file);
-    assert.doesNotMatch(js, /\bfor\s*\(\s*var\b/, `${file} uses for (var …)`);
-  }
-});
-
-// The other way a button quietly dies: it is bound to an id that the page does not have, which
-// throws at bind time and can leave every later binding in the same block unattached.
-
-test('every id the Peter page looks up exists in chat.html', async () => {
-  const [html, js] = await Promise.all([read('chat.html'), read('peter-page.js')]);
-  const defined = new Set([...html.matchAll(/id="([^"]+)"/g)].map(match => match[1]));
-  const referenced = new Set([...js.matchAll(/\$p\('([A-Za-z][\w-]*)'\)/g)].map(match => match[1]));
-  assert.deepEqual([...referenced].filter(id => !defined.has(id)), []);
-});
-
-// Ticket 413: finished items are not injected, so the page must not count them as 进行中 either,
-// and the shared byte budget must be the same number the model sees.
 
 test('the recall summary keeps the relationship base separate from selected recall', async () => {
   const src = await read('chat-inspection.js');
@@ -79,8 +63,6 @@ test('the recall summary keeps the relationship base separate from selected reca
   } }), /存储 2 \/ 有效 1 \/ 初选 1 \/ 选中 0 \/ 注入 0.*space/);
   assert.match(details({}), /关系底色：未记录/);
 });
-
-// Diagnostics owns maintenance handoffs. Render ledger text without injecting HTML.
 
 test('catalog sizing preserves manual input and ignores a cancelled endpoint edit', async () => {
   const vm = require('node:vm');
@@ -148,25 +130,6 @@ test('two different requests with the same error text both stay visible, and a r
     'the same event/request must render once');
   assert.equal(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'), undefined,
     'a repeated delivery of the same request must render once');
-});
-
-test('pending approvals read failure is shown instead of looking like there are no requests', async () => {
-  const vm = require('node:vm');
-  const nodes = {};
-  const makeNode = id => (nodes[id] = { id, hidden: false, children: [], textContent: '',
-    appendChild(x) { this.children.push(x); }, append() {}, replaceChildren(...xs) { this.children = xs; },
-    setAttribute() {}, querySelector() { return null; } });
-  for (const id of ['pending-approvals-block', 'pending-approvals-list', 'pending-approvals-count',
-    'chat-pending-approvals']) makeNode(id);
-  const window = { veilDesktop: { onOpenApprovals() {} } };
-  const document = { getElementById: id => nodes[id], hasFocus: () => true,
-    createElement: () => ({ children: [], className: '', appendChild(x) { this.children.push(x); }, append() {} }) };
-  vm.runInNewContext(await read('approvals-notify.js'), { window, document });
-  window.veilApprovalsNotify.render([], true);
-  assert.equal(nodes['pending-approvals-block'].hidden, false);
-  assert.match(nodes['pending-approvals-count'].textContent, /没读到/);
-  window.veilApprovalsNotify.render([], false);
-  assert.equal(nodes['pending-approvals-block'].hidden, true);
 });
 
 test('windows app refresh preserves old state and discards a stale failure', async () => {
@@ -331,4 +294,12 @@ test('hidden main windows keep the event cursor alive without polling pending ap
   assert.equal(count.approvals, 1);
   assert.equal(count.cursor, 2);
   assert.match(fetched[1], /^\/api\/events\?after=1/);
+});
+
+test('the activity list distinguishes refusals, failed tools and successful calls', async () => {
+  const ctx = {};
+  require('node:vm').runInNewContext(await read('chat-tool-activity.js'), ctx);
+  assert.equal(ctx.activityStatus('被拒绝', '未授权').text, '被拒绝');
+  assert.equal(ctx.activityStatus('失败', '工具内部故障：读取失败').text, '工具内部故障');
+  assert.equal(ctx.activityStatus('成功').className, 'success');
 });

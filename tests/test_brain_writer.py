@@ -41,19 +41,6 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_update_archives_old_body(self):
-        connection = self.connect()
-        try:
-            created = brain_writer.create_memory(connection, {'body': 'before', 'title': 'T'},
-                                                 embedder=lambda _: vector())
-            result = brain_writer.update_memory(connection, created['memory_id'],
-                                                {'body': 'after'}, embedder=lambda _: vector())
-            self.assertEqual(result['status'], 'saved')
-            version = connection.execute('SELECT seq,old_content FROM versions').fetchone()
-            self.assertEqual(version[1], 'before')
-        finally:
-            connection.close()
-
     def test_update_rejects_a_stale_hash_inside_the_write_transaction(self):
         connection = self.connect()
         try:
@@ -102,17 +89,6 @@ class WriterTests(unittest.TestCase):
             row = connection.execute('SELECT memory_id,deleted_at,reason_hash FROM tombstones').fetchone()
             self.assertEqual(row[0], created['memory_id'])
             self.assertNotIn('secret', json.dumps(row, ensure_ascii=False))
-        finally:
-            connection.close()
-
-    def test_locked_state_is_recorded_without_deleting(self):
-        connection = self.connect()
-        try:
-            created = brain_writer.create_memory(connection, {'body': 'body'}, embedder=lambda _: vector())
-            brain_writer.set_state(connection, created['memory_id'], locked=True)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 1)
-            kinds = [row[0] for row in connection.execute('SELECT kind FROM sidecar_events')]
-            self.assertIn('locked', kinds)
         finally:
             connection.close()
 

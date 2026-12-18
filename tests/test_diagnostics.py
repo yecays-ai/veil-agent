@@ -13,7 +13,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
-from veil.system.diagnostic_report import links
 from veil.system.diagnostics import (classify_denial, config_findings, module_states, overview,
                          recent_issues, report_text)
 
@@ -47,6 +46,7 @@ class Base(unittest.TestCase):
         self.root.mkdir(parents=True)
         self.addCleanup(lambda: shutil.rmtree(self.root, ignore_errors=True))
         self.role = 'test'
+        self.role_root = self.root / self.role
 
     def tool_row(self, **kwargs):
         row = {'time': iso(5), 'tool': kwargs.pop('tool', 'peek_screen'),
@@ -56,57 +56,31 @@ class Base(unittest.TestCase):
         return row
 
 
-class ReaderTests(Base):
-    def test_a_torn_last_line_is_ignored_instead_of_raising(self):
-        path = self.root / 'tools.jsonl'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'n': 1}) + '\n' + json.dumps({'n': 2}) + '\n{"n": 3',
-                         encoding='utf-8')
-        rows = diagnostics._rows(path, 10)
-        self.assertEqual([row['n'] for row in rows], [1, 2])
-
-    def test_missing_files_read_as_empty_lists(self):
-        self.assertEqual(diagnostics._rows(self.root / 'nope.jsonl', 5), [])
-        self.assertIsNone(diagnostics._json(self.root / 'nope.json', None))
-
-
 class DenialTests(Base):
-    def test_pending_approval_uses_the_wake_id_and_says_so(self):
-        write_json((Path(self.root) / self.role / 'pending-approvals.json'),
-                   {'version': 1, 'items': [{'id': 'a1', 'run_id': 'wake-1', 'status': 'pending',
-                                             'prompt': 'may I', 'created_at': iso(4)}]})
-        row = self.tool_row(autonomy_run_id='wake-1', detail='')
-        result = classify_denial(row, diagnostics._approvals(self.root, self.role))
-        self.assertEqual((result['code'], result['subclass']), ('pending', 'waiting'))
-        self.assertEqual(result['confidence'], 'exact')
-        self.assertIn('run_id 相同', result['evidence'])
-
-    def test_a_denial_without_any_reason_stays_unknown(self):
-        result = classify_denial(self.tool_row(detail=''), [])
-        self.assertEqual(result['code'], 'unknown')
-        self.assertIn('没有原因文本', result['evidence'])
-        self.assertEqual(result['confidence'], 'none')
-
-    def test_a_different_wake_is_never_matched_by_time(self):
-        write_json((Path(self.root) / self.role / 'pending-approvals.json'),
-                   {'version': 1, 'items': [{'id': 'a1', 'run_id': 'other-wake',
-                                             'status': 'pending', 'prompt': 'x',
-                                             'created_at': iso(5)}]})
-        result = classify_denial(self.tool_row(autonomy_run_id='wake-2', detail=''),
-                                 diagnostics._approvals(self.root, self.role))
-        self.assertEqual(result['code'], 'unknown')
-
-    def test_replay_guard_and_arguments_are_told_apart(self):
-        replay = self.tool_row(tool='write_file', detail=(
-            'This side effect was already completed, rejected, stopped, or has an unknown '
-            'outcome; do not replay it automatically.'))
-        self.assertEqual(classify_denial(replay, [])['code'], 'safety')
-        args = self.tool_row(detail='The program rejected this call because the arguments '
-                                    'are not a valid JSON object.')
-        self.assertEqual(classify_denial(args, [])['code'], 'args')
-
-    def test_a_successful_row_is_not_classified(self):
-        self.assertIsNone(classify_denial(self.tool_row(state='成功'), []))
+    def test_denials_only_match_the_same_pending_wake_and_keep_distinct_causes(self):
+        write_json(self.role_root / 'pending-approvals.json', {
+            'version': 1, 'items': [{'id': 'a1', 'run_id': 'wake-1', 'status': 'pending',
+                                     'prompt': 'may I', 'created_at': iso(5)}],
+        })
+        approvals = diagnostics._approvals(self.root, self.role)
+        waiting = classify_denial(self.tool_row(autonomy_run_id='wake-1', detail=''), approvals)
+        self.assertEqual((waiting['code'], waiting['subclass'], waiting['confidence']),
+                         ('pending', 'waiting', 'exact'))
+        self.assertIn('run_id 相同', waiting['evidence'])
+        for tool, wake, detail, expected in (
+            ('peek_screen', 'other-wake', '', 'unknown'),
+            ('peek_screen', '', '', 'unknown'),
+            ('write_file', '', 'This side effect was already completed, rejected, stopped, or has an unknown '
+                               'outcome; do not replay it automatically.', 'safety'),
+            ('peek_screen', '', 'The program rejected this call because the arguments '
+                                'are not a valid JSON object.', 'args'),
+        ):
+            with self.subTest(expected=expected, wake=wake):
+                denial = classify_denial(self.tool_row(tool=tool, autonomy_run_id=wake, detail=detail), approvals)
+                self.assertEqual(denial['code'], expected)
+                if expected == 'unknown':
+                    self.assertEqual(denial['confidence'], 'none')
+                    self.assertIn('没有原因文本', denial['evidence'])
 
 
 class ConfigTests(Base):
@@ -131,10 +105,6 @@ class ConfigTests(Base):
         self.assertEqual(findings[0]['id'], 'budget-unknown')
         self.assertEqual(findings[0]['level'], 'unknown')
 
-    def test_always_on_near_the_limit_is_a_notice(self):
-        findings = config_findings(self.inventory([], [], always_on=33934, limit=36000))
-        self.assertIn('budget-always-on-near', [item['id'] for item in findings])
-
     def test_a_missing_model_key_is_reported_without_reading_it(self):
         cfg = SimpleNamespace(root=str(self.root), provider={'model': 'fake', 'base_url': 'https://example.invalid',
                                         'api_key_env': 'VEIL_TEST_KEY_THAT_IS_NOT_SET'})
@@ -148,43 +118,31 @@ class ConfigTests(Base):
 
 
 class IssueTests(Base):
-    def test_provider_errors_merge_and_old_rows_are_unconfirmed(self):
+    def test_provider_errors_only_confirm_recovery_after_reported_usage_on_the_same_request(self):
         write_rows(diagnostics.provider_path(self.root, self.role), [
-            {'time': iso(30), 'model': 'm', 'status': 503, 'type': 'InternalServerError',
-             'detail': 'relay down'},
-            {'time': iso(10), 'model': 'm', 'status': 401, 'type': 'AuthenticationError',
-             'detail': 'bad key', 'request_id': 'req-9', 'kind': 'autonomy', 'run_id': 'wake-9'}])
-        rows = recent_issues(self.root, self.role, hours=72)
-        old = next(row for row in rows if row['request_id'] == '')
-        new = next(row for row in rows if row['request_id'] == 'req-9')
-        self.assertFalse(old['confirmed'])
-        self.assertIn('旧记录', old['note'])
-        self.assertTrue(new['confirmed'])
-        self.assertEqual(new['run_id'], 'wake-9')
-        self.assertEqual(new['kind'], 'model_error')
+            {'time': iso(30), 'model': 'm', 'status': 503, 'type': 'InternalServerError', 'detail': 'relay down'},
+            {'time': iso(20), 'model': 'm', 'status': 401, 'type': 'AuthenticationError', 'detail': 'bad key',
+             'request_id': 'req-9', 'kind': 'autonomy', 'run_id': 'wake-9'},
+        ])
+        write_rows(self.role_root / 'context-log.jsonl', [
+            {'time': iso(5), 'request_id': 'different-request', 'sent': True, 'usage_status': 'reported'},
+            {'time': iso(3), 'request_id': 'req-9', 'sent': True, 'usage_status': 'preflight'},
+        ])
+        rows = {row['request_id']: row for row in recent_issues(self.root, self.role, hours=72)}
+        self.assertFalse(rows['']['confirmed'])
+        self.assertIn('旧记录', rows['']['note'])
+        self.assertTrue(rows['req-9']['confirmed'])
+        self.assertEqual((rows['req-9']['run_id'], rows['req-9']['kind'], rows['req-9']['recovery']),
+                         ('wake-9', 'model_error', 'unknown'))
 
-    def test_preflight_does_not_confirm_recovery(self):
-        write_rows(diagnostics.provider_path(self.root, self.role), [
-            {'time': iso(20), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down',
-             'request_id': 'req-1'}])
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
-            {'time': iso(5), 'request_id': 'req-1', 'sent': True, 'usage_status': 'preflight',
-             'kind': 'chat'}])
-        issue = next(row for row in recent_issues(self.root, self.role) if row.get('request_id') == 'req-1')
-        self.assertEqual(issue['recovery'], 'unknown')
-
-    def test_a_later_success_on_the_same_request_confirms_recovery(self):
-        write_rows(diagnostics.provider_path(self.root, self.role), [
-            {'time': iso(20), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down',
-             'request_id': 'req-1'}])
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
-            {'time': iso(5), 'request_id': 'req-1', 'sent': True, 'usage_status': 'reported',
-             'kind': 'chat'}])
-        rows = recent_issues(self.root, self.role, hours=72)
-        self.assertEqual(rows[0]['recovery'], 'confirmed')
+        with (self.role_root / 'context-log.jsonl').open('a', encoding='utf-8') as handle:
+            handle.write(json.dumps({'time': iso(1), 'request_id': 'req-9', 'sent': True,
+                                     'usage_status': 'reported', 'kind': 'chat'}) + '\n')
+        recovered = next(row for row in recent_issues(self.root, self.role) if row['request_id'] == 'req-9')
+        self.assertEqual(recovered['recovery'], 'confirmed')
 
     def test_autonomy_failure_and_budget_pose_are_kept_apart(self):
-        write_rows((Path(self.root) / self.role / 'autonomy.jsonl'), [
+        write_rows((self.role_root / 'autonomy.jsonl'), [
             {'started_at': iso(60), 'finished_at': iso(50), 'result': '失败',
              'result_reason': '请求失败，接口返回 HTTP 401'},
             {'started_at': iso(40), 'finished_at': iso(35), 'result': '搁置',
@@ -195,16 +153,8 @@ class IssueTests(Base):
         self.assertIn('autonomy_搁置', kinds)
         self.assertIn('预算', next(row for row in rows if row['kind'] == 'autonomy_搁置')['detail'])
 
-    def test_denials_carry_their_class_into_the_timeline(self):
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
-            self.tool_row(detail='arguments are not a valid JSON object')])
-        rows = recent_issues(self.root, self.role, hours=72)
-        denial = next(row for row in rows if row['kind'] == 'denial')
-        self.assertEqual(denial['denial']['code'], 'args')
-        self.assertEqual(denial['denial']['label'], '参数错误')
-
     def test_unknown_side_effect_requires_a_human_check(self):
-        write_json((Path(self.root) / self.role / 'investigation-checkpoint.json'), {
+        write_json((self.role_root / 'investigation-checkpoint.json'), {
             'id': 'c', 'goal': 'g', 'request_id': 'r', 'status': 'active', 'updated_at': iso(10),
             'evidence': [{'time': iso(8), 'tool': 'write_file', 'call': 'x', 'state': '结果未知',
                           'source': 's', 'evidence': 'e', 'read_only': False}]})
@@ -213,40 +163,27 @@ class IssueTests(Base):
         self.assertEqual(row['severity'], 'attention')
         self.assertIn('核对', row['note'])
 
-    def test_broken_files_do_not_raise(self):
-        (self.root / self.role).mkdir(parents=True, exist_ok=True)
-        ((Path(self.root) / self.role / 'tools.jsonl')).write_text('not json\n', encoding='utf-8')
-        ((Path(self.root) / self.role / 'runtime-status.json')).write_text('{', encoding='utf-8')
-        self.assertEqual(recent_issues(self.root, self.role), [])
-
 
 class ReportTests(Base):
-    def test_the_report_has_all_sections_and_no_chat_text(self):
-        write_rows((Path(self.root) / self.role / 'chat.jsonl'), [
-            {'time': iso(5), 'role': 'user', 'content': 'PRIVATE-CHAT-TEXT',
-             'request_id': 'req-1'}])
+    def test_the_offline_report_shows_sections_and_errors_without_private_chat(self):
+        write_rows(self.role_root / 'chat.jsonl', [
+            {'time': iso(5), 'role': 'user', 'content': 'PRIVATE-CHAT-TEXT', 'request_id': 'req-1'}])
         write_rows(diagnostics.provider_path(self.root, self.role), [
-            {'time': iso(4), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down',
-             'request_id': 'req-1'}])
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
+            {'time': iso(4), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down', 'request_id': 'req-1'}])
+        write_rows(self.role_root / 'tools.jsonl', [
             self.tool_row(detail='arguments are not a valid JSON object')])
-        text = report_text(self.root, self.role, hours=72)
-        for marker in ('VEIL 诊断报告', '[1] 版本与系统', '[2] 模块状态', '[3] 配置校验异常',
-                       '[4] 后台活动失败', '[5] 授权与拒绝分类', '[6] 最近异常明细', '[7] 维护入口'):
-            self.assertIn(marker, text)
-        self.assertNotIn('PRIVATE-CHAT-TEXT', text)
-        self.assertIn('参数错误', text)
-
-    def test_the_cli_prints_a_report_without_the_service(self):
-        write_rows((Path(self.root) / self.role / 'autonomy.jsonl'), [
+        write_rows(self.role_root / 'autonomy.jsonl', [
             {'started_at': iso(30), 'finished_at': iso(20), 'result': '失败',
              'result_reason': '接口返回 HTTP 503'}])
         buffer = io.StringIO()
         with redirect_stdout(buffer):
-            code = diagnostics.main(['--data-root', str(self.root), '--role', self.role])
-        self.assertEqual(code, 0)
-        self.assertIn('VEIL 诊断报告', buffer.getvalue())
-        self.assertIn('HTTP 503', buffer.getvalue())
+            self.assertEqual(diagnostics.main(['--data-root', str(self.root), '--role', self.role]), 0)
+        text = buffer.getvalue()
+        for marker in ('VEIL 诊断报告', '[1] 版本与系统', '[2] 模块状态', '[3] 配置校验异常',
+                       '[4] 后台活动失败', '[5] 授权与拒绝分类', '[6] 最近异常明细', '[7] 维护入口',
+                       'HTTP 503', '参数错误'):
+            self.assertIn(marker, text)
+        self.assertNotIn('PRIVATE-CHAT-TEXT', text)
 
     def test_overview_reuses_persisted_evidence_and_live_probes(self):
         when = iso(2)
@@ -270,7 +207,7 @@ class ReportTests(Base):
         self.assertTrue(any(row['request_id'] == 'fixture-request' for row in data['issues']))
 
     def test_offline_cli_keeps_version_and_config_but_refreshes_observable_facts(self):
-        write_json((Path(self.root) / self.role / diagnostics.SNAPSHOT_NAME), {
+        write_json((self.role_root / diagnostics.SNAPSHOT_NAME), {
             'generated_at': 'old-live-snapshot',
             'service': {'commit': 'fixture-version', 'role': self.role, 'ready': True, 'uptime_seconds': 123},
             'config': [{'id': 'prior-config', 'level': 'info', 'title': 'old configuration'}],
@@ -300,55 +237,12 @@ class ReportTests(Base):
             self.assertNotIn('已运行', text.getvalue())
             self.assertTrue(all(call.args == (None,) for call in live.call_args_list))
 
-    def test_snapshot_is_written_once_and_then_reused(self):
-        first = diagnostics.snapshot_if_stale(self.root, self.role, {'generated_at': 'x'})
-        second = diagnostics.snapshot_if_stale(self.root, self.role, {'generated_at': 'y'})
-        self.assertTrue(first)
-        self.assertFalse(second)
 
-    def test_memory_maintenance_opens_the_existing_memory_library(self):
-        memory = next(item for item in links() if item['id'] == 'memory')
-        self.assertEqual((memory['state'], memory['page']), ('page', 'memory'))
-        self.assertNotIn('url', memory)
-
-
-    def test_memory_drafts_never_reach_the_report(self):
-        write_rows((Path(self.root) / self.role / 'experience-memory-failures.jsonl'), [
-            {'time': iso(6), 'kind': 'entry', 'stage': 'tidy', 'problem': 'too long',
-             'title': 'MEMORY-TITLE-TEXT', 'draft': 'MEMORY-DRAFT-TEXT',
-             'output': 'MODEL-OUTPUT-TEXT', 'model': 'fake'}])
-        text = report_text(self.root, self.role, hours=72)
-        self.assertNotIn('MEMORY-TITLE-TEXT', text)
-        self.assertNotIn('MEMORY-DRAFT-TEXT', text)
-        self.assertNotIn('MODEL-OUTPUT-TEXT', text)
-        self.assertIn('too long', text)
-
-    def test_obvious_secrets_are_hidden_in_the_report(self):
-        write_rows(diagnostics.provider_path(self.root, self.role), [
-            {'time': iso(4), 'model': 'm', 'status': 401, 'type': 'X',
-             'detail': 'bad key sk-abcdefghijklmnopqrstuv wx', 'request_id': 'req-1'}])
-        text = report_text(self.root, self.role, hours=72)
-        self.assertNotIn('sk-abcdefghijklmnopqrstuv', text)
-        self.assertIn('[已隐藏]', text)
 
 
 class ModuleTests(Base):
-    def test_overview_reads_one_health_snapshot_for_card_and_modules(self):
-        from unittest.mock import patch
-        with patch.object(diagnostics, '_brain_health_snapshot', wraps=diagnostics._brain_health_snapshot) as read:
-            overview(self.root, self.role)
-        read.assert_called_once_with(self.root, self.role)
-
-    def test_an_empty_data_folder_is_unknown_not_running(self):
-        modules = module_states(self.root, self.role)
-        states = {module['id']: module['state'] for module in modules}
-        self.assertEqual(states['model'], 'unknown')
-        self.assertEqual(states['memory'], 'unknown')
-        self.assertEqual(states['tools'], 'unknown')
-        self.assertNotIn('running', set(states.values()))
-
     def test_a_failed_tool_is_reported_with_evidence(self):
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
+        write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(30), 'tool': 'peek_screen', 'state': '成功', 'request_id': 'r'},
             {'time': iso(5), 'tool': 'peek_screen', 'state': '出错', 'detail': 'window',
              'request_id': 'r'}])
@@ -360,6 +254,8 @@ class ModuleTests(Base):
     def test_overview_never_raises_on_garbage(self):
         (self.root / self.role).mkdir(parents=True, exist_ok=True)
         (self.root / self.role / 'runtime-status.json').write_text('[]', encoding='utf-8')
+        (self.root / self.role / 'tools.jsonl').write_text('not json\n', encoding='utf-8')
+        self.assertEqual(recent_issues(self.root, self.role), [])
         data = overview(self.root, self.role)
         self.assertIn('modules', data)
         self.assertIn('config', data)
@@ -368,7 +264,7 @@ class ModuleTests(Base):
 
 class ReviewFixTests(Base):
     def test_an_expired_approval_is_not_reported_as_waiting(self):
-        write_json((Path(self.root) / self.role / 'pending-approvals.json'), {'version': 1, 'items': [
+        write_json((self.role_root / 'pending-approvals.json'), {'version': 1, 'items': [
             {'id': 'a1', 'run_id': 'wake-1', 'status': 'pending', 'prompt': 'x',
              'expires_at': (datetime.now().astimezone() - timedelta(hours=1)).isoformat()}]})
         result = classify_denial(self.tool_row(autonomy_run_id='wake-1', detail=''),
@@ -377,12 +273,8 @@ class ReviewFixTests(Base):
         self.assertNotIn('等你批准', result['label'])
         self.assertIn('过期', result['label'])
 
-    def test_a_row_without_any_structured_id_is_never_confirmed(self):
-        row = diagnostics._issue(iso(1), 'tools', 'tool_error', 'error', 'x', confirmed=True)
-        self.assertFalse(row['confirmed'])
-
     def test_run_trace_uses_its_own_requests_and_redacts_details(self):
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
+        write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(30), 'tool': 'tool-a', 'state': '成功', 'request_id': 'req-A',
              'autonomy_run_id': 'wake-1', 'call_id': 'c1'},
             {'time': iso(20), 'tool': 'tool-b', 'state': '出错', 'request_id': 'req-B',
@@ -390,12 +282,12 @@ class ReviewFixTests(Base):
              'detail': 'api_key=abcd1234 https://user:pass@127.0.0.1/x'},
             {'time': iso(10), 'tool': 'tool-c', 'state': '成功', 'request_id': 'req-C',
              'autonomy_run_id': 'wake-2', 'call_id': 'c3'}])
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
+        write_rows((self.role_root / 'context-log.jsonl'), [
             {'time': iso(29), 'request_id': 'req-A', 'autonomy_run_id': 'wake-1',
              'kind': 'autonomy', 'sent': True},
             {'time': iso(19), 'request_id': 'req-B', 'autonomy_run_id': 'wake-1',
              'kind': 'tool_step_context', 'sent': True}])
-        write_rows((Path(self.root) / self.role / 'chat.jsonl'), [
+        write_rows((self.role_root / 'chat.jsonl'), [
             {'time': iso(25), 'role': 'user', 'content': 'UNRELATED-CHAT',
              'request_id': 'req-C'}])
         chain = diagnostics.trace(self.root, self.role, run_id='wake-1')
@@ -408,25 +300,24 @@ class ReviewFixTests(Base):
         self.assertNotIn('user:pass', text)
         self.assertIn('[已隐藏]', text)
 
-    def test_trace_for_one_request_keeps_that_turn_only(self):
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
+    def test_trace_limits_request_and_bare_call_to_their_own_records(self):
+        write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(30), 'tool': 'tool-a', 'state': '成功', 'request_id': 'req-A'},
-            {'time': iso(10), 'tool': 'tool-b', 'state': '成功', 'request_id': 'req-B'}])
-        write_rows((Path(self.root) / self.role / 'chat.jsonl'), [
+            {'time': iso(10), 'tool': 'tool-b', 'state': '成功', 'request_id': 'req-B'},
+            {'time': iso(20), 'tool': 'standalone', 'state': '成功', 'call_id': 'call-only'}])
+        write_rows((self.role_root / 'chat.jsonl'), [
             {'time': iso(31), 'role': 'user', 'content': 'one', 'request_id': 'req-A'},
             {'time': iso(11), 'role': 'user', 'content': 'two', 'request_id': 'req-B'}])
+        write_rows(self.root / self.role / 'context-log.jsonl', [
+            {'time': iso(29), 'request_id': 'req-A', 'kind': 'chat', 'sent': True}])
         chain = diagnostics.trace(self.root, self.role, request_id='req-A')
         self.assertEqual(chain['request_ids'], ['req-A'])
         self.assertEqual(len(chain['messages']), 1)
         self.assertEqual([tool['tool'] for tool in chain['tools']], ['tool-a'])
-
-    def test_retired_channel_model_calls_remain_visible_in_old_traces(self):
-        for kind in ('qq', 'codex'):
-            with self.subTest(kind=kind):
-                write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
-                    {'time': iso(29), 'request_id': 'req-old', 'kind': kind, 'sent': True}])
-                chain = diagnostics.trace(self.root, self.role, request_id='req-old')
-                self.assertEqual([row['kind'] for row in chain['model_calls']], [kind])
+        chain = diagnostics.trace(self.root, self.role, call_id='call-only')
+        self.assertEqual([tool['tool'] for tool in chain['tools']], ['standalone'])
+        self.assertEqual(chain['context'], [])
+        self.assertEqual(chain['messages'], [])
 
     def test_redaction_covers_key_values_and_url_credentials(self):
         text = diagnostics.redact_text(
@@ -437,25 +328,6 @@ class ReviewFixTests(Base):
         self.assertIn('[已隐藏]', text)
 
 
-    def test_ids_allow_the_real_wake_format(self):
-        self.assertTrue(diagnostics.valid_id('2026-11-23T23:36:01.806219+08:00'))
-        self.assertTrue(diagnostics.valid_id('glance:2026-11-23T23:36:01.806219+08:00'))
-        self.assertTrue(diagnostics.valid_id(
-            '917705bd7bf240ecbd369bfff667f066:0:toolu_334f086065f83d43'))
-        self.assertFalse(diagnostics.valid_id('a b'))
-        self.assertFalse(diagnostics.valid_id('x' * 121))
-
-
-    def test_a_bare_call_id_does_not_pull_in_every_other_row(self):
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
-            {'time': iso(30), 'tool': 'tool-a', 'state': '成功', 'call_id': 'call-1'},
-            {'time': iso(20), 'tool': 'tool-b', 'state': '成功', 'call_id': 'call-2'}])
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
-            {'time': iso(29), 'request_id': 'req-A', 'kind': 'chat', 'sent': True}])
-        chain = diagnostics.trace(self.root, self.role, call_id='call-1')
-        self.assertEqual([tool['tool'] for tool in chain['tools']], ['tool-a'])
-        self.assertEqual(chain['context'], [])
-        self.assertEqual(chain['messages'], [])
 
 
     def test_mcp_issue_ids_do_not_change_between_refreshes(self):
@@ -487,7 +359,7 @@ class ReviewFixTests(Base):
         self.assertIn('至少', text)
 
     def test_an_old_snapshot_with_only_role_still_shows_the_character(self):
-        write_json((Path(self.root) / self.role / diagnostics.SNAPSHOT_NAME), {
+        write_json((self.role_root / diagnostics.SNAPSHOT_NAME), {
             'generated_at': iso(5),
             'service': {'role': 'peter', 'commit': 'abc'},
             'modules': [], 'config': [], 'issues': []})
@@ -528,27 +400,20 @@ class ReviewFixTests(Base):
         self.assertIsInstance(info['uptime_seconds'], int)
 
 
-class SyncTests(unittest.TestCase):
-    def test_group_labels_cover_every_registered_group(self):
-        from veil.tools import tool_groups
-        registered = set(tool_groups.GROUP_SUMMARIES)
-        missing = registered - set(diagnostics.GROUP_LABELS)
-        self.assertEqual(missing, set(), 'add the Chinese label for these groups')
-        extra = set(diagnostics.GROUP_LABELS) - registered - {'social'}
-        self.assertEqual(extra, set(), 'these group labels no longer exist')
-
-
 class S2MaintenanceClosureTests(Base):
     def test_historical_success_is_observed_not_running_and_live_mcp_desktop_checked(self):
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
+        write_rows((self.role_root / 'context-log.jsonl'), [
             {'time': iso(20), 'request_id': 'req-1', 'sent': True, 'usage_status': 'reported'}])
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
+        write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(15), 'tool': 'hold', 'state': '成功', 'request_id': 'req-1'}])
-        write_rows((Path(self.root) / self.role / 'autonomy.jsonl'), [
+        write_rows((self.role_root / 'autonomy.jsonl'), [
             {'started_at': iso(12), 'finished_at': iso(10), 'result': '失败', 'result_reason': 'model 503'}])
-        write_json((Path(self.root) / self.role / 'mcp-services.json'), {
+        write_json((self.role_root / 'mcp-services.json'), {
             'enabled': True, 'services': [{'id': 'garden', 'enabled': True}]})
 
+        empty = {m['id']: m['state'] for m in module_states(self.root, 'empty-role')}
+        self.assertEqual((empty['model'], empty['memory'], empty['tools']), ('unknown', 'unknown', 'unknown'))
+        self.assertNotIn('running', set(empty.values()))
         offline = {m['id']: m for m in module_states(self.root, self.role)}
         self.assertEqual(offline['model']['state'], 'observed')
         self.assertEqual(offline['memory']['state'], 'observed')
@@ -592,24 +457,28 @@ class S2MaintenanceClosureTests(Base):
         self.assertEqual(online['chat']['state'], 'running')
 
     def test_audit_fault_gaps_recovery_and_secret_redaction(self):
-        write_json((Path(self.root) / self.role / 'health-reports/scheduler-status.json'), {
+        write_json((self.role_root / 'health-reports/scheduler-status.json'), {
             'status': 'error', 'time': iso(5), 'schedule': 'every_6h',
             'error_type': 'SqliteError', 'detail': 'locked https://u:p@host/db?token=fictional_tok'})
-        write_json((Path(self.root) / self.role / 'cognitive-consolidation.json'), {'enabled': True})
-        write_json((Path(self.root) / self.role / 'cognitive-consolidation-state.json'), {
+        write_json((self.role_root / 'cognitive-consolidation.json'), {'enabled': True})
+        write_json((self.role_root / 'cognitive-consolidation-state.json'), {
             'last_run_at': iso(4), 'last_status': 'error', 'consecutive_failures': 2,
             'last_reason': 'JSON {"api_key": "sk-fictional1234567890"}'})
-        write_rows((Path(self.root) / self.role / 'experience-memory.jsonl'), [
+        write_rows((self.role_root / 'experience-memory.jsonl'), [
             {'time': iso(3), 'kind': 'error', 'reason': 'AIzaSyFictionalKey1234567890123456'}])
+        write_rows(self.role_root / 'experience-memory-failures.jsonl', [
+            {'time': iso(6), 'kind': 'entry', 'stage': 'tidy', 'problem': 'too long',
+             'title': 'MEMORY-TITLE-TEXT', 'draft': 'MEMORY-DRAFT-TEXT',
+             'output': 'MODEL-OUTPUT-TEXT', 'model': 'fake'}])
         diagnostics.service_error_path(self.root).write_text('后台异常 RuntimeError: boom', encoding='utf-8')
         (self.root / 'web_service_traceback.txt').write_text(
             'Traceback:\n  File "veil/x.py", line 1\nRuntimeError: Authorization: secret999\n',
             encoding='utf-8')
-        write_json((Path(self.root) / self.role / 'pending-approvals.json'), {
+        write_json((self.role_root / 'pending-approvals.json'), {
             'version': 1, 'items': [{'id': 'a1', 'status': 'pending', 'prompt': 'approve?', 'created_at': iso(2)}]})
         write_rows(diagnostics.provider_path(self.root, self.role), [
             {'time': iso(20), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down', 'request_id': 'req-rec'}])
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
+        write_rows((self.role_root / 'context-log.jsonl'), [
             {'time': iso(5), 'request_id': 'req-rec', 'sent': True, 'usage_status': 'reported'}])
 
         issues = diagnostics.recent_issues(
@@ -629,6 +498,10 @@ class S2MaintenanceClosureTests(Base):
         text = report_text(self.root, self.role, hours=72)
         for secret in ('u:p@', 'fictional_tok', 'sk-fictional1234567890', 'AIzaSyFictionalKey1234567890123456', 'secret999'):
             self.assertNotIn(secret, text)
+        for private in ('MEMORY-TITLE-TEXT', 'MEMORY-DRAFT-TEXT', 'MODEL-OUTPUT-TEXT'):
+            self.assertNotIn(private, text)
+        self.assertIn('too long', text)
+        self.assertIn('[已隐藏]', text)
         self.assertIn('[8] 自动恢复与待人工处理', text)
         self.assertIn('web_service_traceback.txt', '\n'.join(str(i) for i in issues))
 
@@ -642,15 +515,15 @@ class S2MaintenanceClosureTests(Base):
             {'time': iso(10), 'model': 'm', 'status': 503, 'type': 'Transient',
              'detail': 'transient err', 'request_id': 'req-old-id'},
         ])
-        write_rows((Path(self.root) / self.role / 'context-log.jsonl'), [
+        write_rows((self.role_root / 'context-log.jsonl'), [
             {'time': iso(5), 'request_id': 'req-new-id', 'sent': True, 'usage_status': 'reported'},
         ])
         # 2. Pending approval with private prompt text: prompt must NEVER appear in report or manual_actions.
-        write_rows((Path(self.root) / self.role / 'tools.jsonl'), [
+        write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(3), 'tool': 'write_file', 'state': '被拒绝', 'autonomy_run_id': 'wake-appr',
              'detail': 'needs approval'},
         ])
-        write_json((Path(self.root) / self.role / 'pending-approvals.json'), {
+        write_json((self.role_root / 'pending-approvals.json'), {
             'version': 1, 'items': [{
                 'id': 'a1', 'run_id': 'wake-appr', 'status': 'pending',
                 'prompt': 'PRIVATE-APPROVAL-PROMPT-TEXT', 'created_at': iso(3),

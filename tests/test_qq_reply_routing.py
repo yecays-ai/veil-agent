@@ -128,6 +128,7 @@ class QQReplyRoutingTest(QQFixture):
         self.endpoint.emit(1200, 135, 'This delivery will be uncertain.')
         eventually(self.sent)
         eventually(lambda: any('QQ 回执' in str(e.get('text', '')) for e in self.hub.events))
+        self.assertFalse(any(row['role'] == 'assistant' for row in self.store.read(self.chat.path)))
         self.restart_product()
         requests = len(self.requests)
         request_reply(self.chat, {}, self.hub.output)

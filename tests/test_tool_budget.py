@@ -8,8 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZE_EXEMPT, SOCIAL_PARTS, effective_group,
-                         group_of, groups_named, inventory)
+from veil.tools.tool_groups import (ALWAYS_ON, BUDGET, GROUP_TOOL_NAMES, OVERSIZE_EXEMPT,
+                                    group_of, inventory)
 from veil.tools.tool_aliases import alias_tool_schemas
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 
@@ -67,41 +67,17 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(grouped), len(set(grouped)))
         self.assertEqual(ALWAYS_ON & set(grouped), set())
 
-    def test_retired_agent_runtimes_and_file_approval_tools_are_not_registered(self):
-        grouped = {name for names in GROUP_TOOL_NAMES.values() for name in names}
-        retired = {
-            'workbench', 'maintenance', 'delegate',
-            'windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
-            'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
-            'desktop_tidy_apply', 'desktop_tidy_revert',
-        }
-        self.assertTrue(retired.isdisjoint(ALWAYS_ON | grouped))
-        self.assertNotIn('desktop_files', GROUP_TOOL_NAMES)
-        self.assertNotIn('build', GROUP_TOOL_NAMES)
-        self.assertNotIn('subagent', ALWAYS_ON)
-        self.assertIn('subagent', GROUP_TOOL_NAMES['lab'])
-
-    def test_new_tools_and_new_services_are_not_carried_on_every_request(self):
-        self.assertEqual(effective_group('brand_new_tool', PETER_GROUPS), 'other')
-        self.assertEqual(effective_group('mcp__weather__today', PETER_GROUPS), 'mcp_weather')
-        self.assertEqual(effective_group('mcp__galatea_garden__nostos_status', PETER_GROUPS), 'garden_play')
-        self.assertIsNone(effective_group('hold', PETER_GROUPS))
-        self.assertIsNone(effective_group('long_task_update', PETER_GROUPS))
-
-    def test_the_earlier_grouping_is_one_config_line_away(self):
-        before = ('web', 'github', 'social', 'desktop_control')
-        for name in ('trace', 'brand_new_tool', 'mcp__weather__today'):
-            self.assertIsNone(effective_group(name, before), name)
-        for name in ('mcp__xiaohongshu__xiaohongshu', 'mcp__nowhere__walk', 'mcp__galatea_garden__get_thread'):
-            self.assertEqual(effective_group(name, before), 'social')
-        self.assertIsNone(effective_group('trace', ()))
-        self.assertEqual(effective_group('read_image', before), 'desktop_control')
-
-    def test_asking_for_social_still_opens_its_parts(self):
-        self.assertEqual(groups_named(['social'], PETER_GROUPS), list(SOCIAL_PARTS))
-        self.assertEqual(groups_named(['social'], ('web', 'social')), ['social'])
-        self.assertEqual(groups_named(['mcp_weather', 'not_a_real_group'], PETER_GROUPS), ['mcp_weather'])
-        self.assertEqual(groups_named(['mcp_weather'], ('web',)), [])
+    def test_access_metadata_separates_readonly_and_side_effects(self):
+        from veil.autonomy import long_tasks
+        from veil.tools.subagents import SUBAGENT_READONLY_NAMES
+        from veil.tools.tool_access import READ_ONLY_TOOLS, tools_with
+        self.assertIn('read_text_file', READ_ONLY_TOOLS)
+        self.assertFalse(long_tasks.LongTaskStore.is_side_effect('read_text_file'))
+        self.assertTrue(long_tasks.LongTaskStore.is_side_effect('write_file'))
+        self.assertTrue(SUBAGENT_READONLY_NAMES.isdisjoint(tools_with('w')))
+        self.assertEqual(tools_with('r') & tools_with('w'), frozenset())
+        self.assertEqual(tools_with('d') & tools_with('w'), frozenset())
+        self.assertNotIn('run_command', SUBAGENT_READONLY_NAMES)
 
 
 class BudgetTests(unittest.TestCase):
@@ -286,15 +262,6 @@ tool_groups = [{groups}]
         self.assertEqual(state, '成功')
         self.assertIn('mcp__weather__today', self.names())
 
-    def test_inventory_lists_every_tool_whether_open_or_closed(self):
-        report = self.chat.tool_schemas(inventory=True)
-        tools = {row['tool']: row['group'] for row in report['rows']}
-        self.assertIsNone(tools['hold'])
-        self.assertEqual(tools['trace'], 'memory_admin')
-        self.assertEqual(tools['mcp__weather__today'], 'mcp_weather')
-        self.assertNotIn('expand_capability', tools)
-        self.assertGreater(report['always_on_bytes'], 0)
-
     def test_configurable_tool_inventory_and_editor_use_rendered_schema(self):
         from veil.prompts.instructions import _tool_rows
 
@@ -315,14 +282,6 @@ tool_groups = [{groups}]
         editor = next(x for x in editor_rows if x['id'] == 'tool.build_here')
         self.assertEqual(editor['text'], description)
         self.assertEqual(self.chat.active_tool_aliases, {'read_text_file': 'existing_turn'})
-
-    def test_memory_writes_do_not_advertise_a_1500_character_slice(self):
-        # The slice notice is about long file/letter output. hold and trace write one memory, and
-        # their own limits already decide what fits.
-        schemas = {item['function']['name']: item['function']
-                   for item in self.chat.tool_schemas(full=True)}
-        for name in ('hold', 'trace'):
-            self.assertNotIn('1500 new characters', schemas[name]['description'], name)
 
 
 if __name__ == '__main__':

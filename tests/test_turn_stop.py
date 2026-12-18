@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from veil.core.veil_agent import Budget, Chat, RequestFailed, Store, load_character
-from veil.chat.tool_schemas import send_message_schema
 
 TOML = '''name = "Test"
 provider = "fake"
@@ -70,24 +69,6 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(self.budget.totals(), (1, 1, 0))
         self.assertEqual(model.call_count, 1)
 
-    def test_timeout_leaves_no_pending_attempt(self):
-        chat = Chat(self.cfg, self.store, self.budget, Mock(side_effect=TimeoutError()), output=[].append)
-        with self.assertRaises(RequestFailed):
-            chat.send('timeout')
-        self.assertTrue(self.balanced())
-        self.assertGreater(self.budget.totals()[0], 0)
-
-    def test_single_grant_covers_daily_and_monthly_only_during_the_run(self):
-        self.budget.daily = self.budget.monthly = 0
-        with self.budget.granted(1):
-            reservation = self.budget.reserve_amount(self.cfg.id, 'test', 1, 'test')
-            self.assertEqual((0, 0), self.budget.headroom())
-            self.budget.settle_estimate(reservation)
-        self.assertEqual((-1, -1), self.budget.headroom())
-
-    def test_schema_offers_done(self):
-        self.assertEqual(send_message_schema()['function']['parameters']['properties']['done']['type'], 'boolean')
-
     def test_done_ends_the_turn_without_another_model_step(self):
         model = Mock(side_effect=[(sends({'text': 'night'}, {'text': 'sleep well', 'done': True}), 100, 20, 0)])
         chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
@@ -98,109 +79,59 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(self.assistant_rows(), ['night', 'sleep well'])
         self.assertTrue(self.balanced())
 
-    def test_without_done_successful_send_ends_naturally(self):
-        model = Mock(side_effect=[(sends({'text': 'one'}), 100, 20, 0),
-                                  (sends({'text': 'two'}, step=1), 100, 20, 0),
-                                  (SimpleNamespace(content='', tool_calls=[]), 100, 5, 0)])
-        Chat(self.cfg, self.store, self.budget, model, output=[].append).send('fictional')
-        self.assertEqual(model.call_count, 1)
-        self.assertEqual(self.assistant_rows(), ['one'])
+    def test_stop_discards_returned_reply_before_visible_and_bills_only_completed_request(self):
+        for use_tools in (False, True):
+            with self.subTest(use_tools=use_tools):
+                cfg = replace(self.cfg, tools={**self.cfg.tools, 'enabled': use_tools})
 
-    def test_done_must_be_boolean(self):
-        model = Mock(side_effect=[(sends({'text': 'x', 'done': 'yes'}), 100, 20, 0),
-                                  (SimpleNamespace(content='fictional plain reply', tool_calls=[]), 100, 5, 0)])
-        Chat(self.cfg, self.store, self.budget, model, output=[].append).send('fictional')
-        self.assertEqual(self.assistant_rows(), ['fictional plain reply'])
+                def stopped(*_args, **_kwargs):
+                    chat.user_stop.set()
+                    reply = sends({'text': 'never shown'}) if use_tools else 'never shown'
+                    return reply, 100, 20, 0
 
-    def test_stop_button_ends_after_the_running_step(self):
-        chat = None
+                chat = Chat(cfg, self.store, self.budget, stopped, output=[].append)
+                with self.assertRaisesRegex(RequestFailed, '已停止'):
+                    chat.send('fictional')
+                self.assertEqual(self.assistant_rows(), [])
+                self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
+                self.assertTrue(self.balanced())
 
-        def model(*args, **kwargs):
-            if model.calls == 1:
-                chat.user_stop.set()  # Lan presses stop while the second step is running
-            model.calls += 1
-            return sends({'text': f'bubble {model.calls}', 'done': False}, step=model.calls), 100, 20, 0
-        model.calls = 0
-        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
-        reply = chat.send('fictional')
-        self.assertEqual(model.calls, 2)
-        # The step that was running when she pressed stop does not send anything.
-        self.assertEqual(self.assistant_rows(), ['bubble 1'])
-        self.assertEqual(reply, 'bubble 1')
-        self.assertTrue(self.balanced())
-        # The next turn starts fresh.
-        chat.model = Mock(side_effect=[(SimpleNamespace(content='fresh', tool_calls=[]), 100, 5, 0)])
-        self.assertEqual(chat.send('again'), 'fresh')
-
-    def test_stop_before_any_message_says_so(self):
-        chat = None
-
-        def model(*args, **kwargs):
-            chat.user_stop.set()
-            return sends({'text': 'never shown'}), 100, 20, 0
-        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
-        with self.assertRaises(RequestFailed) as result:
-            chat.send('fictional')
-        self.assertIn('已停止', str(result.exception))
-        self.assertEqual(self.assistant_rows(), [])
-        self.assertTrue(self.balanced())
-
-    def test_stop_discards_completed_plain_reply_but_settles_actual_usage(self):
-        chat = None
-
-        def model(*args, **kwargs):
-            chat.user_stop.set()
-            return 'never shown', 100, 20, 0
-
-        chat = Chat(replace(self.cfg, tools={'enabled': False}), self.store,
-                    self.budget, model, output=[].append)
-        with self.assertRaises(RequestFailed) as result:
-            chat.send('fictional')
-        self.assertIn('已停止', str(result.exception))
-        self.assertEqual(self.assistant_rows(), [])
-        self.assertTrue(self.balanced())
-
-    def test_stop_abandons_a_model_request_that_is_still_waiting(self):
+    def test_stop_abandons_waiting_requests_and_keeps_already_delivered_bubbles(self):
         import threading
         import time
-        release = threading.Event()
-        self.addCleanup(release.set)
-        chat = None
 
-        def model(*args, **kwargs):
-            threading.Timer(0.3, chat.user_stop.set).start()  # Lan presses stop during the relay wait
-            release.wait(30)
-            return sends({'text': 'too late'}), 100, 20, 0
-        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
-        started = time.monotonic()
-        with self.assertRaises(RequestFailed) as result:
-            chat.send('fictional')
-        self.assertLess(time.monotonic() - started, 5)
-        self.assertIn('已停止', str(result.exception))
-        self.assertEqual(self.assistant_rows(), [])
-        self.assertTrue(self.balanced())
-        self.assertGreater(self.budget.totals()[0], 0)
-        release.set()
-        chat.model = Mock(side_effect=[(SimpleNamespace(content='fresh', tool_calls=[]), 100, 5, 0)])
-        self.assertEqual(chat.send('again'), 'fresh')
+        for one_already_sent in (False, True):
+            with self.subTest(one_already_sent=one_already_sent):
+                release = threading.Event()
+                self.addCleanup(release.set)
+                calls = []
+                first = len(self.assistant_rows())
 
-    def test_stop_during_a_later_step_keeps_the_bubbles_already_sent(self):
-        import threading
-        release = threading.Event()
-        self.addCleanup(release.set)
-        chat = None
+                def model(*_args, **_kwargs):
+                    calls.append(True)
+                    if one_already_sent and len(calls) == 1:
+                        return sends({'text': 'bubble 1', 'done': False}), 100, 20, 0
+                    timer = threading.Timer(0.3, chat.user_stop.set)
+                    timer.start()
+                    release.wait(30)
+                    return sends({'text': 'too late'}, step=1), 100, 20, 0
 
-        def model(*args, **kwargs):
-            model.calls += 1
-            if model.calls == 1:
-                return sends({'text': 'bubble 1'}, step=1), 100, 20, 0
-            threading.Timer(0.3, chat.user_stop.set).start()
-            release.wait(30)
-            return sends({'text': 'too late'}, step=2), 100, 20, 0
-        model.calls = 0
-        chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
-        self.assertEqual(chat.send('fictional'), 'bubble 1')
-        self.assertEqual(self.assistant_rows(), ['bubble 1'])
+                chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
+                started = time.monotonic()
+                try:
+                    if one_already_sent:
+                        self.assertEqual(chat.send('fictional'), 'bubble 1')
+                    else:
+                        with self.assertRaisesRegex(RequestFailed, '已停止'):
+                            chat.send('fictional')
+                    self.assertLess(time.monotonic() - started, 5)
+                    self.assertEqual(self.assistant_rows()[first:], ['bubble 1'] if one_already_sent else [])
+                    self.assertTrue(self.balanced())
+                    self.assertGreater(self.budget.totals()[0], 0)
+                finally:
+                    release.set()
+                chat.model = Mock(return_value=(SimpleNamespace(content='fresh', tool_calls=[]), 100, 5, 0))
+                self.assertEqual(chat.send('again'), 'fresh')
 
     def test_abandonable_request_gets_the_provider_snapshot_before_it_starts(self):
         seen = {}

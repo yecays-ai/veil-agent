@@ -30,20 +30,6 @@ class LabGameTests(unittest.TestCase):
         row.update(changes)
         return json.dumps(row).encode()
 
-    def test_playable_page_and_two_durable_rounds(self):
-        body, mime = self.service.resource(self.capability, 'index.html')
-        self.assertIn(b'veil-score.js', body)
-        self.assertEqual(mime, 'text/html')
-        self.assertEqual(self.service.save(self.capability, self.score()), {'ok': True, 'duplicate': False})
-        self.assertEqual(self.service.save(self.capability, self.score()), {'ok': True, 'duplicate': True})
-        self.assertEqual(self.service.save(self.capability, self.score('round_0002', score=20)),
-                         {'ok': True, 'duplicate': False})
-        rows = [json.loads(line) for line in (self.game / 'scores.jsonl').read_text().splitlines()]
-        self.assertEqual([row['score'] for row in rows], [10, 20])
-        restarted = LabGames(self.lab.parent, 9001)
-        new_capability = urlsplit(restarted.open('lab/spider/index.html')).path.split('/')[2]
-        self.assertEqual(restarted.save(new_capability, self.score()), {'ok': True, 'duplicate': True})
-
     def test_nested_static_resources_stay_in_game_folder(self):
         scripts = self.game / 'js'
         scripts.mkdir()
@@ -121,6 +107,7 @@ class LabGameTests(unittest.TestCase):
         url = hub.game_manager.open('lab/spider/index.html')
         try:
             with urlopen(url) as response:
+                self.assertEqual(response.headers.get_content_type(), 'text/html')
                 self.assertIn(b'veil-score.js', response.read())
         except URLError as exc:
             if isinstance(exc.reason, PermissionError):
@@ -143,7 +130,19 @@ class LabGameTests(unittest.TestCase):
         with self.assertRaises(HTTPError) as error:
             urlopen(wrong)
         self.assertEqual(error.exception.code, 403)
-        self.assertEqual(len((self.game / 'scores.jsonl').read_text().splitlines()), 1)
+        log = self.game / 'scores.jsonl'
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        second = Request(score_url, self.score('round_0002', score=20), request.headers, method='POST')
+        with urlopen(second) as response:
+            self.assertEqual(json.load(response), {'ok': True, 'duplicate': False})
+
+        # A new service instance must read the pre-existing scores, not duplicate them.
+        hub.game_manager = LabGames(self.lab.parent, server.server_address[1])
+        new_url = hub.game_manager.open('lab/spider/index.html').rsplit('/', 1)[0] + '/score'
+        replay = Request(new_url, self.score(), request.headers, method='POST')
+        with urlopen(replay) as response:
+            self.assertEqual(json.load(response), {'ok': True, 'duplicate': True})
+        self.assertEqual([json.loads(line)['score'] for line in log.read_text().splitlines()], [10, 20])
 
 
 if __name__ == '__main__':

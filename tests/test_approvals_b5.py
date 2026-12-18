@@ -10,7 +10,7 @@ from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT, UserError
+from veil.core.agent_types import NOT_ASKED, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 from veil.tools import approvals

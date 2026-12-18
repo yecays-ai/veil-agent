@@ -26,28 +26,13 @@ class UndoVoiceRulesTests(unittest.TestCase):
         original = 'Fictional intro\n\nFictional outro\n'
         block = f'\n{BEGIN}\n## Fictional rules\n1. Fictional rule\n{END}\n'
         with tempfile.TemporaryDirectory() as tmp:
-            root = self.make_root(tmp, original + block)
+            edited = original.replace('Fictional outro', block.lstrip('\n') + 'Fictional outro') + block
+            root = self.make_root(tmp, edited)
             self.assertEqual(self.run_undo(root).returncode, 0)
             self.assertEqual((root / 'persona' / 'peter.md').read_bytes().decode('utf-8'), original)
             copies = list((root / 'persona').glob('peter.before-undo-voice-rules-*.md'))
             self.assertEqual(len(copies), 1)
-            self.assertEqual(copies[0].read_bytes(), (original + block).encode('utf-8'))
-
-    def test_block_in_the_middle_keeps_text_after_it(self):
-        text = f'Fictional intro\n\n{BEGIN}\n## Fictional rules\n{END}\nFictional outro\n'
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.make_root(tmp, text)
-            self.assertEqual(self.run_undo(root).returncode, 0)
-            self.assertEqual((root / 'persona' / 'peter.md').read_bytes().decode('utf-8'),
-                             'Fictional intro\n\nFictional outro\n')
-
-    def test_block_added_twice_is_removed_both_times(self):
-        original = 'Fictional intro\n'
-        block = f'\n{BEGIN}\n## Fictional rules\n{END}\n'
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self.make_root(tmp, original + block + block)
-            self.assertEqual(self.run_undo(root).returncode, 0)
-            self.assertEqual((root / 'persona' / 'peter.md').read_bytes().decode('utf-8'), original)
+            self.assertEqual(copies[0].read_bytes(), edited.encode('utf-8'))
 
     def test_incomplete_block_fails_and_changes_nothing(self):
         text = f'Fictional intro\n\n{BEGIN}\n## Fictional rules\n'

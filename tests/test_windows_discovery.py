@@ -1,6 +1,6 @@
 import os
 import unittest
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from veil.windows.windows_discovery import (
     WindowsAppDiscovery,

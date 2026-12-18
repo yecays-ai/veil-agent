@@ -94,6 +94,37 @@ max_output_tokens = 128
 '''
 
 
+def _fixture_reply(model, text):
+    return httpx.Response(200, json=_completion_json(model, text))
+
+
+def _ok_reply(request, text):
+    return _fixture_reply(request['model'], text)
+
+
+def _reasoning_cutoff(model, field, *, completion_tokens):
+    result = _completion_json(model, completion_tokens=completion_tokens)
+    choice, = result['choices']
+    choice['finish_reason'] = 'length'
+    choice['message'][field] = 'Fictional interrupted reasoning, not a reply.'
+    return httpx.Response(200, json=result)
+
+
+def _offline_until_recovered(reply):
+    ready = False
+
+    def recover():
+        nonlocal ready
+        ready = True
+
+    def endpoint(request):
+        if ready:
+            return _ok_reply(request, reply)
+        return httpx.Response(503, json={'error': {'message': 'fictional outage'}})
+
+    return FakeProviderHarness({'fake-primary': endpoint, 'fake-backup': endpoint}), recover
+
+
 def _completion_json(model, content='', tool_calls=None, prompt_tokens=100, completion_tokens=20):
     msg = {'role': 'assistant', 'content': content}
     if tool_calls:
@@ -191,14 +222,23 @@ class G202ModelRoutingTests(unittest.TestCase):
     def _clock(self):
         return self.now_dt
 
+    def _write_character(self, content):
+        path = self.root / 'characters' / 'test' / 'character.toml'
+        path.write_text(content, encoding='utf-8')
+
+    def _primary_provider(self, model, url='https://primary.example.invalid/v1', *options):
+        fields = '\n'.join((f'model = "{model}"', *options))
+        self._write_character(CHARACTER_TOML.replace('model = "fake-primary"', fields)
+                              .replace('https://primary.example.invalid/v1', url))
+
     def _advance(self, seconds):
         self.now_dt += timedelta(seconds=seconds)
 
-    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False):
+    def _make_chat(self, harness, *, authorized=('builtin:backup',), daily=Decimal('10'), tools=None, plain=False, data_dir='data'):
         cfg = load_character(self.root, 'test')
         if authorized is not None:
             cfg.models.save({'authorized_models': list(authorized)})
-        store = Store(self.root / 'data')
+        store = Store(self.root / data_dir)
         budget = Budget(store, daily=daily, monthly=Decimal('300'), clock=lambda: self.now_dt.isoformat())
         budget.bind_model_settings(cfg.models)
         if daily != Decimal('10'):
@@ -227,7 +267,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
                     _tool_call(f'write-{current}', 'write_file', {'path': f'part-{current}.txt', 'content': 'done'}),
                 ]))
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Finished.'))
+            return _fixture_reply('fake-primary', 'Finished.')
 
         harness = FakeProviderHarness({'fake-primary': reply})
         cfg, store, _, chat, _ = self._make_chat(harness, authorized=[])
@@ -247,7 +287,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         def reply(_request):
             current = len(harness.calls)
             if current == 10:
-                return httpx.Response(200, json=_completion_json('fake-primary', 'Gave up.'))
+                return _fixture_reply('fake-primary', 'Gave up.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
                 _tool_call(f'read-{current}', 'read_text_file', {'path': 'unchanged.txt'}),
             ]))
@@ -280,7 +320,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 if current >= 3:
                     self.assertTrue(any('positive seconds' in str(m.get('content')) for m in request['messages']))
                 if current >= 10:
-                    return httpx.Response(200, json=_completion_json('fake-primary', 'Gave up.'))
+                    return _fixture_reply('fake-primary', 'Gave up.')
                 calls = [_tool_call(f'command-{current}', 'run_command', {'command': 'unused', 'timeout': 0})]
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=calls))
 
@@ -296,21 +336,15 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_reasoning_only_autonomy_cutoff_recovers_with_one_tool_free_receipt(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
-                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com'),
-                          encoding='utf-8')
+        self._primary_provider("deepseek-flash", "https://api.deepseek.com")
 
         def primary(request):
             if len(harness.calls) == 1:
-                cut = _completion_json('deepseek-flash', completion_tokens=128)
-                cut['choices'][0]['finish_reason'] = 'length'
-                cut['choices'][0]['message']['reasoning_content'] = 'fixture reasoning, no visible reply'
-                return httpx.Response(200, json=cut)
+                return _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=128)
             self.assertIsNone(request['tools'])
             self.assertEqual(request['thinking'], {'type': 'disabled'})
             self.assertLessEqual(request['max_tokens'], 512)
-            return httpx.Response(200, json=_completion_json('deepseek-flash', 'No files changed.'))
+            return _fixture_reply('deepseek-flash', 'No files changed.')
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[])
@@ -322,10 +356,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(budget.totals()[2], Decimal(0))
 
     def test_tight_deepseek_wake_can_run_a_tool_before_closing(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash')
-                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com'),
-                          encoding='utf-8')
+        self._primary_provider("deepseek-flash", "https://api.deepseek.com")
         tools = FakeTools()
 
         def primary(request):
@@ -338,7 +369,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     _tool_call(f'save-{step}', 'write_file', {'path': f'note-{step}.txt', 'content': 'done'}),
                 ]))
             self.assertLessEqual(request['max_tokens'], 512)
-            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Saved the notes.'))
+            return _fixture_reply('deepseek-flash', 'Saved the notes.')
 
         harness = FakeProviderHarness({'deepseek-flash': primary})
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=[], tools=tools)
@@ -351,15 +382,11 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), 3)
 
     def test_truncated_autonomy_receipt_does_not_pay_for_provider_failover(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash'), encoding='utf-8')
+        self._primary_provider("deepseek-flash")
 
         def primary(request):
             if len(harness.calls) == 1:
-                cut = _completion_json('deepseek-flash')
-                cut['choices'][0]['message']['reasoning_content'] = 'Internal work cut off.'
-                cut['choices'][0]['finish_reason'] = 'length'
-                return httpx.Response(200, json=cut)
+                return _reasoning_cutoff('deepseek-flash', 'reasoning_content', completion_tokens=20)
             self.assertIsNone(request['tools'])
             self.assertLessEqual(request['max_tokens'], 512)
             return httpx.Response(429, json={'error': {'message': 'rate limited'}})
@@ -376,8 +403,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len([row for row in store.read('costs.jsonl') if row['type'] == 'dispatch']), 2)
 
     def test_glance_truncation_does_not_send_a_second_request(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('fake-primary', 'deepseek-flash'), encoding='utf-8')
+        self._primary_provider("deepseek-flash")
 
         def primary(_):
             if harness.calls and len(harness.calls) > 1:
@@ -407,7 +433,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 ]))
             self.assertTrue(any(row['role'] == 'system' and 'Tool steps are finished' in row['content']
                                 for row in request['messages']))
-            return httpx.Response(200, json=_completion_json('fake-backup', 'Saved after switching.'))
+            return _fixture_reply('fake-backup', 'Saved after switching.')
 
         harness = FakeProviderHarness({
             'fake-primary': lambda _: httpx.Response(429, json={'error': {'message': 'rate limited'}}),
@@ -433,7 +459,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
                                                  '[providers.primary]\nmax_output_tokens = 9000\n'), encoding='utf-8')
         harness = FakeProviderHarness({
-            'fake-primary': lambda _: httpx.Response(200, json=_completion_json('fake-primary', 'Done.')),
+            'fake-primary': lambda _: _fixture_reply('fake-primary', 'Done.'),
         })
         _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[])
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -457,7 +483,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 hub.submit('One more detail.', 'supplement')
                 return httpx.Response(200, json=_completion_json('fake-primary', 'Old draft.', completion_tokens=250))
             self.assertIn('One more detail.', str(request['messages'][-1]['content']))
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Updated reply.'))
+            return _fixture_reply('fake-primary', 'Updated reply.')
 
         harness = FakeProviderHarness({'fake-primary': primary})
         _, store, budget, chat, _ = self._make_chat(harness, daily=Decimal('0.03'), authorized=[], plain=True)
@@ -481,7 +507,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         config.write_text(CHARACTER_TOML.replace('[providers.primary]\n',
                                                  '[providers.primary]\nmax_output_tokens = 16000\n'), encoding='utf-8')
         harness = FakeProviderHarness({
-            'fake-primary': lambda _: httpx.Response(200, json=_completion_json('fake-primary', 'No new work.')),
+            'fake-primary': lambda _: _fixture_reply('fake-primary', 'No new work.'),
         })
         cfg, store, budget, chat, _ = self._make_chat(harness, authorized=[])
         chat.autonomy_run_id = 'fixture-wake'
@@ -519,7 +545,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             tool_reply('fake-primary', 'first', 'reasoning_content'),
             httpx.Response(503, json={'error': {'message': 'offline'}}),
             tool_reply('fake-backup', 'second', 'reasoning'),
-            httpx.Response(200, json=_completion_json('fake-backup', 'Done.')),
+            _fixture_reply('fake-backup', 'Done.'),
         ])
         harness = FakeProviderHarness({name: lambda _: next(replies) for name in ('fake-primary', 'fake-backup')})
         cfg, _, _, chat, _ = self._make_chat(harness)
@@ -534,65 +560,48 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertTrue(any(m.get('tool_call_id') == 'first' for m in request['messages']))
         self.assertTrue(any(m.get('reasoning') == 'second-fixture' for m in harness.calls[3]['messages']))
 
-    def test_plain_reply_settles_before_route_health_write(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.split('[tools]')[0], encoding='utf-8')
-        harness = FakeProviderHarness({
-            'fake-primary': lambda _: httpx.Response(200, json=_completion_json('fake-primary', 'Done.')),
-        })
-        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], plain=True)
-        self.assertFalse(chat.tool_mode)
-        with (patch('openai.OpenAI', side_effect=harness.openai_factory),
-              patch.object(chat.model_router, 'record_success', side_effect=OSError('route state unavailable')),
-              self.assertRaisesRegex(OSError, 'route state unavailable')):
-            chat.send('Plain reply')
-        rows = store.read('costs.jsonl')
-        request_id = next(row['id'] for row in rows if row['type'] == 'dispatch')
-        settles = [row for row in rows if row['type'] == 'settle' and row['id'] == request_id]
-        self.assertEqual(len(settles), 1)
-        self.assertEqual(settles[0]['prompt_tokens'], 100)
-        self.assertGreater(Decimal(settles[0]['amount']), 0)
-        self.assertEqual(budget.totals()[2], 0)
-
-    def test_plain_reply_with_unknown_usage_is_delivered_after_estimated_settlement(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.split('[tools]')[0], encoding='utf-8')
-        response = _completion_json('fake-primary', 'Done.')
-        response.pop('usage')
-        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(200, json=response)})
-        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], plain=True)
-        with patch('openai.OpenAI', side_effect=harness.openai_factory):
-            self.assertEqual(chat.send('Plain reply'), 'Done.')
-        self.assertEqual([row['content'] for row in store.read(chat.path) if row['role'] == 'assistant'],
-                         ['Done.'])
-        settles = [row for row in store.read('costs.jsonl') if row['type'] == 'settle']
-        self.assertEqual([row['accounting'] for row in settles], ['request-usage-unknown'])
-        self.assertGreater(budget.totals()[0], 0)
-        self.assertEqual(budget.totals()[2], 0)
-
-    def test_cancel_between_response_and_settlement_is_not_released_at_zero(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.split('[tools]')[0], encoding='utf-8')
-        harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(
-            200, json=_completion_json('fake-primary', 'Done.'))})
-        _, store, budget, chat, _ = self._make_chat(harness, authorized=[], plain=True)
-        with (patch('openai.OpenAI', side_effect=harness.openai_factory),
-              patch.object(budget, 'settle_response', side_effect=KeyboardInterrupt),
-              self.assertRaises(KeyboardInterrupt)):
-            chat.send('Interrupt me.')
-        rows = store.read('costs.jsonl')
-        dispatched, = [row['id'] for row in rows if row['type'] == 'dispatch']
-        settled, = [row for row in rows if row['type'] == 'settle' and row['id'] == dispatched]
-        self.assertEqual(settled['accounting'], 'request-usage-unknown')
-        self.assertGreater(budget.totals()[0], 0)
-        self.assertEqual(budget.totals()[2], 0)
+    def test_sent_plain_reply_is_accounted_once_even_without_usage_or_when_interrupted(self):
+        self._write_character(CHARACTER_TOML.split('[tools]')[0])
+        for case in ('status-write-error', 'no-provider-usage', 'interrupt-settlement'):
+            with self.subTest(case=case):
+                reply = _completion_json('fake-primary', 'Done.')
+                if case == 'no-provider-usage':
+                    reply.pop('usage')
+                harness = FakeProviderHarness({'fake-primary': lambda _: httpx.Response(200, json=reply)})
+                _, store, budget, chat, _ = self._make_chat(
+                    harness, authorized=[], plain=True, data_dir=case)
+                self.assertFalse(chat.tool_mode)
+                with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                    if case == 'status-write-error':
+                        with (patch.object(chat.model_router, 'record_success',
+                                           side_effect=OSError('route state unavailable')),
+                              self.assertRaisesRegex(OSError, 'route state unavailable')):
+                            chat.send('Plain reply')
+                    elif case == 'interrupt-settlement':
+                        with (patch.object(budget, 'settle_response', side_effect=KeyboardInterrupt),
+                              self.assertRaises(KeyboardInterrupt)):
+                            chat.send('Plain reply')
+                    else:
+                        self.assertEqual(chat.send('Plain reply'), 'Done.')
+                        rows = store.read(chat.path)
+                        self.assertEqual([r['content'] for r in rows if r['role'] == 'assistant'], ['Done.'])
+                costs = store.read('costs.jsonl')
+                dispatched, = [r['id'] for r in costs if r['type'] == 'dispatch']
+                settled, = [r for r in costs if r['type'] == 'settle']
+                self.assertEqual(settled['id'], dispatched)
+                if case == 'status-write-error':
+                    self.assertEqual(settled['prompt_tokens'], 100)
+                else:
+                    self.assertEqual(settled['accounting'], 'request-usage-unknown')
+                self.assertGreater(Decimal(settled['amount']), 0)
+                self.assertEqual(budget.totals()[2], 0)
 
     def test_connection_refusal_releases_reserve_before_failover(self):
         def refuse(_):
             raise httpx.ConnectError('fixture refused before connection')
         harness = FakeProviderHarness({
             'fake-primary': refuse,
-            'fake-backup': lambda _: httpx.Response(200, json=_completion_json('fake-backup', 'Done.')),
+            'fake-backup': lambda _: _fixture_reply('fake-backup', 'Done.'),
         })
         _, store, budget, chat, _ = self._make_chat(harness)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -614,7 +623,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         def next_reply(req):
             self.assertTrue(any(m.get('reasoning_content') == 'continuation-fixture'
                                 for m in req['messages']))
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Done.'))
+            return _fixture_reply('fake-primary', 'Done.')
 
         replies = iter([first, next_reply])
         harness = FakeProviderHarness({'fake-primary': lambda req: next(replies)(req)})
@@ -669,7 +678,7 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_1_transient_rate_limit_switches_once_with_independent_ledger_entries(self):
         harness = FakeProviderHarness({
             'fake-primary': lambda _: httpx.Response(429, json={'error': {'message': 'rate limited'}}),
-            'fake-backup': lambda _: httpx.Response(200, json=_completion_json('fake-backup', 'Recovered after 429.')),
+            'fake-backup': lambda _: _fixture_reply('fake-backup', 'Recovered after 429.'),
         })
         _, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
 
@@ -697,7 +706,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             text = json.dumps(req['messages'], ensure_ascii=False)
             assert 'Test persona: concise companion.' in text
             assert 'Need continuity' in text
-            return httpx.Response(200, json=_completion_json('fake-backup', 'Served by backup.'))
+            return _fixture_reply('fake-backup', 'Served by backup.')
 
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
@@ -729,7 +738,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             self.assertTrue(req['tools'])
             self.assertEqual([(msg['tool_call_id'], msg['content']) for msg in req['messages'] if msg['role'] == 'tool'],
                              [('write', 'Wrote safe.txt')])
-            return httpx.Response(200, json=_completion_json('fake-unknown-caps', 'Backup ok.'))
+            return _fixture_reply('fake-unknown-caps', 'Backup ok.')
 
         harness = FakeProviderHarness({'fake-primary': primary, 'fake-unknown-caps': backup})
         tools = FakeTools()
@@ -765,9 +774,9 @@ class G202ModelRoutingTests(unittest.TestCase):
     def test_4_unauthorized_and_revoked_keys_are_rejected(self):
         harness = FakeProviderHarness({
             'fake-primary': lambda _r: httpx.Response(503, json={'error': {'message': 'down'}}),
-            'fake-unauth': lambda _r: httpx.Response(200, json=_completion_json('fake-unauth', 'SHOULD NOT RUN')),
+            'fake-unauth': lambda _r: _fixture_reply('fake-unauth', 'SHOULD NOT RUN'),
             'fake-unknown-caps': lambda _r: httpx.Response(401, json={'error': {'message': 'invalid key'}}),
-            'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Authorized backup ok.')),
+            'fake-backup': lambda _r: _fixture_reply('fake-backup', 'Authorized backup ok.'),
         })
         # Authorize unknown_caps (tools capability unknown!) and backup; leave keyed_unauth unauthorized!
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:unknown_caps', 'builtin:backup'])
@@ -806,8 +815,8 @@ class G202ModelRoutingTests(unittest.TestCase):
 
     def test_5_budget_insufficient_skips_expensive_or_blocks_all(self):
         harness = FakeProviderHarness({
-            'fake-expensive': lambda _r: httpx.Response(200, json=_completion_json('fake-expensive', 'Too pricey')),
-            'fake-backup': lambda _r: httpx.Response(200, json=_completion_json('fake-backup', 'Cheap backup ok.')),
+            'fake-expensive': lambda _r: _fixture_reply('fake-expensive', 'Too pricey'),
+            'fake-backup': lambda _r: _fixture_reply('fake-backup', 'Cheap backup ok.'),
         })
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], daily=Decimal('1'))
         cfg.models.use('peter', 'builtin:expensive')
@@ -844,8 +853,8 @@ class G202ModelRoutingTests(unittest.TestCase):
                 tool_msgs = [m for m in req['messages'] if m.get('role') == 'tool']
                 assert any('Wrote note.txt' in str(m.get('content', '')) for m in tool_msgs)
                 # Backup finishes cleanly from step 1 without re-running write_file.
-                return httpx.Response(200, json=_completion_json('fake-backup', 'Finished on backup after note.txt.'))
-            return httpx.Response(200, json=_completion_json('fake-backup', 'Done.'))
+                return _fixture_reply('fake-backup', 'Finished on backup after note.txt.')
+            return _fixture_reply('fake-backup', 'Done.')
 
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         _, store, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], tools=tools)
@@ -878,7 +887,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                 # Backup attempts to replay the unknown-outcome write_file!
                 return httpx.Response(200, json=_completion_json(
                     'fake-backup', tool_calls=[_tool_call('u2', 'write_file', {'path': 'uncertain.txt', 'content': 'x'})]))
-            return httpx.Response(200, json=_completion_json('fake-backup', 'Blocked replay as expected.'))
+            return _fixture_reply('fake-backup', 'Blocked replay as expected.')
 
         harness2 = FakeProviderHarness({'fake-primary': primary_unknown, 'fake-backup': backup_tries_replay})
         _, _, _, chat2, _ = self._make_chat(harness2, authorized=['builtin:backup'], tools=tools2)
@@ -902,7 +911,7 @@ class G202ModelRoutingTests(unittest.TestCase):
 
         def endpoint(req):
             if phase['ordinary']:
-                return httpx.Response(200, json=_completion_json('fake-primary', 'Back to ordinary chat.'))
+                return _fixture_reply('fake-primary', 'Back to ordinary chat.')
             if not phase['ready']:
                 return httpx.Response(503, json={'error': {'message': 'offline until after wake'}})
             if not phase['called']:
@@ -914,7 +923,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     _tool_call('resume-send', 'bubble_up', {'text': 'A real resumed bubble.'})
                 ]))
             self.assertTrue(any(m.get('role') == 'tool' and 'queued' in str(m.get('content')) for m in req['messages']))
-            return httpx.Response(200, json=_completion_json(req['model'], 'Finished the wake.'))
+            return _fixture_reply(req['model'], 'Finished the wake.')
 
         def primary(req):
             if not phase['ordinary']:
@@ -990,7 +999,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             if state['primary_calls'] == 4:
                 return httpx.Response(200, json=_completion_json(
                     'fake-primary', tool_calls=[_tool_call('p2', 'write_file', {'path': 'saved.txt', 'content': 'ok'})]))
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Resumed and completed original task.'))
+            return _fixture_reply('fake-primary', 'Resumed and completed original task.')
 
         def backup_handler(_req):
             state['backup_calls'] += 1
@@ -1106,14 +1115,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
         marker = 'fixture: retract this'
-        ready = False
-
-        def provider(req):
-            if ready:
-                return httpx.Response(200, json=_completion_json(req['model'], 'Recovered.'))
-            return httpx.Response(503, json={'error': {'message': 'fixture provider down'}})
-
-        harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
+        harness, recover = _offline_until_recovered('Recovered.')
         _, store, _, chat, _ = self._make_chat(harness)
         # The recall window in production uses real time; the fake clock must be near it so the
         # stored row time (ticket 597 writes the request clock) is inside the two-minute window.
@@ -1123,7 +1125,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         hub = Hub('Test', ActivityState(store.root / 'test/runtime-test.json'))
         hub.chat, hub.busy = chat, False
         self.assertEqual(message_action(hub, 'recall', message_id='recall-test'), '消息已撤回。')
-        ready = True
+        recover()
         self._advance(3600)
         _, _, _, restarted, _ = self._make_chat(harness, authorized=None)
         action, due = user_notices.claim_due_scheduled_work(restarted)
@@ -1134,9 +1136,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), attempts)
         self.assertEqual(restarted.paused_tasks.paused_task()['status'], 'cancelled')
 
-    def test_manual_reply_ends_old_automatic_resume(self):
-        from veil.chat import delivery
-
+    def test_already_claimed_automatic_resume_stops_after_manual_reply(self):
         harness = FakeProviderHarness({})
         _, store, _, chat, _ = self._make_chat(harness)
         store.append(chat.path, {'role': 'user', 'request_id': 'original',
@@ -1145,20 +1145,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             'batch_id': 'original', 'message_ids': ['original'], 'state': 'failed',
             'request_id': 'original', 'at': self.now_dt.isoformat()})
         chat.history_events = store.read(chat.path)
-        chat.paused_tasks.save_paused_task(
-            chat, role='peter', autonomy=False, request_id='original',
-            goal='Please reply', input_text='Please reply', completed_results=[],
-            failure_reason='provider unavailable',
-            failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
-        batch = delivery.failed_chat_batch(chat, 'original')
-        self.assertIsNotNone(batch)
-        delivery.settle_chat_reply(chat, batch)
-        self.assertEqual(chat.paused_tasks.paused_task()['status'], 'cancelled')
-        self._advance(3600)
-        self.assertIsNone(chat.paused_tasks.claim_due_paused_task(chat))
-        self.assertEqual(harness.calls, [])
 
-        # A task already claimed before the delivery must also stop before dispatch.
         task = chat.paused_tasks.save_paused_task(
             chat, role='peter', autonomy=False, request_id='original',
             goal='Please reply', input_text='Please reply', completed_results=[],
@@ -1176,19 +1163,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(chat.paused_tasks.paused_task(task['id'])['status'], 'cancelled')
 
     def test_failed_message_manual_reply_does_not_auto_reply_again(self):
-        ready = {'value': False}
-
-        def provider(req):
-            if not ready['value']:
-                return httpx.Response(503, json={'error': {'message': 'fictional outage'}})
-            return httpx.Response(200, json=_completion_json(req['model'], 'One recovered reply.'))
-
-        harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
+        harness, recover = _offline_until_recovered('One recovered reply.')
         _, store, _, chat, _ = self._make_chat(harness)
         with patch('openai.OpenAI', side_effect=harness.openai_factory), self.assertRaises(RequestFailed):
             chat.send('Please answer once.', message_id='original')
         self.assertEqual(chat.paused_tasks.paused_task()['status'], 'waiting')
-        ready['value'] = True
+        recover()
         self._advance(3600)
         replies = []
         inputs = iter([ChatAction('request_reply', {}), '/quit'])
@@ -1205,14 +1185,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(len(harness.calls), calls)
 
     def test_failed_request_reply_does_not_turn_button_press_into_auto_resume(self):
-        ready = False
-
-        def provider(req):
-            if not ready:
-                return httpx.Response(503, json={'error': {'message': 'fictional outage'}})
-            return httpx.Response(200, json=_completion_json(req['model'], 'One manual reply.'))
-
-        harness = FakeProviderHarness({'fake-primary': provider, 'fake-backup': provider})
+        harness, recover = _offline_until_recovered('One manual reply.')
         _, store, _, chat, _ = self._make_chat(harness)
 
         def press():
@@ -1224,7 +1197,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         press()
         self.assertTrue(harness.calls)
         self.assertIsNone(chat.paused_tasks.paused_task())
-        ready = True
+        recover()
         self._advance(3600)
         press()
         _, _, _, reopened, _ = self._make_chat(harness, authorized=None)
@@ -1316,6 +1289,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.autonomy_run_id = 'glance:test-image'
         kwargs = ({'transient_images': [photo], 'autonomy': True} if chat.glance_mode else
                   {'media': {'filename': 'fake.png', 'mime': 'image/png'}})
+        before_dispatched = {r['id'] for r in budget.store.read('costs.jsonl') if r['type'] == 'dispatch'}
         with (patch.object(chat, '_photo_content', return_value=[
                     {'type': 'text', 'text': 'photo'},
                     {'type': 'image_url', 'image_url': {'url': photo}}]),
@@ -1328,50 +1302,51 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
         self.assertIsNone(chat.paused_tasks.paused_task())
+        if refused:
+            rows = budget.store.read('costs.jsonl')
+            dispatched = [r['id'] for r in rows if r['type'] == 'dispatch' and r['id'] not in before_dispatched]
+            self.assertEqual(len(dispatched), 1)
+            res_amt = Decimal(next(r['amount'] for r in rows if r['type'] == 'reserve' and r['id'] == dispatched[0]))
+            set_amt = Decimal(next(r['amount'] for r in rows if r['type'] == 'settle' and r['id'] == dispatched[0]))
+            self.assertEqual(set_amt, res_amt)
+            self.assertEqual(budget.totals()[2], 0)
 
     def test_image_fallback_skips_explicit_text_only_without_charging_it(self):
-        harness = FakeProviderHarness({
-            'fake-primary': lambda _: httpx.Response(503, json={'error': {'message': 'offline'}}),
-            'fake-unknown-caps': lambda _: httpx.Response(200, json=_completion_json('fake-unknown-caps', 'OK')),
-        })
-        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup', 'builtin:unknown_caps'])
-        cfg.models.save({'builtin_overrides': {'backup': {'input_modalities': ['text']}}})
-        content = [{'type': 'text', 'text': 'photo'},
-                   {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AAAA'}}]
-        with (patch.object(chat, '_photo_content', return_value=content),
-              patch('openai.OpenAI', side_effect=harness.openai_factory)):
-            self.assertEqual(chat.send('Look', media={'filename': 'fake.png', 'mime': 'image/png'}), 'OK')
-        self.assertEqual([c['model'] for c in harness.calls], ['fake-primary', 'fake-unknown-caps'])
-        self.assertEqual(sum(r['type'] == 'dispatch' for r in store.read('costs.jsonl')), 2)
-        self.assertEqual(budget.totals()[2], 0)
+        import base64
 
-    def test_fallback_tries_the_same_photo_without_image_capability_metadata(self):
-        photo = 'data:image/png;base64,AAAA'
+        raw = bytes.fromhex('89504e470d0a1a0a') + b'fictional image'
+        photo = 'data:image/png;base64,' + base64.b64encode(raw).decode()
 
         def with_photo(response):
-            def handler(req):
-                self.assertTrue(any(part.get('type') == 'image_url' and part['image_url']['url'] == photo
-                                    for msg in req['messages'] if isinstance(msg['content'], list)
-                                    for part in msg['content']))
+            def handler(request):
+                parts = [part for msg in request['messages'] if isinstance(msg['content'], list)
+                         for part in msg['content'] if part.get('type') == 'image_url']
+                self.assertEqual([part['image_url']['url'] for part in parts], [photo])
                 return response
             return handler
 
         harness = FakeProviderHarness({
             'fake-primary': with_photo(httpx.Response(400, json={'error': {'message': 'image input unsupported'}})),
-            'fake-unknown-caps': with_photo(httpx.Response(200, json=_completion_json('fake-unknown-caps', 'Photo received.'))),
+            'fake-unknown-caps': with_photo(_fixture_reply('fake-unknown-caps', 'Photo received.')),
         })
-        _, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:unknown_caps'])
-        content = [{'type': 'text', 'text': 'photo'}, {'type': 'image_url', 'image_url': {'url': photo}}]
-        with (patch.object(chat, '_photo_content', return_value=content),
-              patch('openai.OpenAI', side_effect=harness.openai_factory)):
-            self.assertEqual(chat.send('Look', media={'filename': 'fake.png', 'mime': 'image/png'}), 'Photo received.')
-        self.assertEqual([item['model'] for item in harness.calls], ['fake-primary', 'fake-unknown-caps'])
+        cfg, store, budget, chat, _ = self._make_chat(harness, authorized=['builtin:backup', 'builtin:unknown_caps'])
+        cfg.models.save({'builtin_overrides': {'backup': {'input_modalities': ['text']}}})
+        image = store.root / chat.cfg.id / 'media' / 'fixture.png'
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(raw)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Look', media={'filename': image.name, 'mime': 'image/png'}), 'Photo received.')
+        self.assertEqual([call['model'] for call in harness.calls], ['fake-primary', 'fake-unknown-caps'])
+        rows = store.read('costs.jsonl')
+        self.assertEqual(sum(r['type'] == 'dispatch' for r in rows), 2)
+        self.assertNotIn('fake-backup', {r.get('model') for r in rows})
+        self.assertEqual(budget.totals()[2], 0)
 
     def test_failover_stops_after_three_distinct_routes_without_background_retry(self):
         unavailable = lambda _req: httpx.Response(503, json={'error': {'message': 'down'}})
         harness = FakeProviderHarness({
             'fake-primary': unavailable, 'fake-backup': unavailable, 'fake-unknown-caps': unavailable,
-            'fake-unauth': lambda _req: httpx.Response(200, json=_completion_json('fake-unauth', 'Last backup worked.')),
+            'fake-unauth': lambda _req: _fixture_reply('fake-unauth', 'Last backup worked.'),
         })
         _, _, _, chat, _ = self._make_chat(
             harness, authorized=['builtin:backup', 'builtin:unknown_caps', 'builtin:keyed_unauth'])
@@ -1390,7 +1365,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         def primary(req):
             self.assertTrue(any(tool['function']['name'] == 'write_file' for tool in req['tools']))
             if any(msg['role'] == 'tool' for msg in req['messages']):
-                return httpx.Response(200, json=_completion_json('fake-primary', 'Done.'))
+                return _fixture_reply('fake-primary', 'Done.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
                 _tool_call('write', 'write_file', {'path': 'safe.txt', 'content': 'hello'}),
             ]))
@@ -1405,7 +1380,7 @@ class G202ModelRoutingTests(unittest.TestCase):
         def primary(req):
             self.assertTrue(req['tools'])
             if any(msg.get('role') == 'tool' for msg in req['messages']):
-                return httpx.Response(200, json=_completion_json('fake-primary', 'Continued.'))
+                return _fixture_reply('fake-primary', 'Continued.')
             return httpx.Response(200, json=_completion_json('fake-primary', tool_calls=[
                 _tool_call('pick', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup'})]))
 
@@ -1524,11 +1499,11 @@ class G202ModelRoutingTests(unittest.TestCase):
                 return httpx.Response(200, json=_completion_json(
                     'fake-primary', tool_calls=[_tool_call(
                         'm2', 'model_routing', {'action': 'select', 'model_id': 'builtin:backup', 'reason': 'lower cost'})]))
-            return httpx.Response(200, json=_completion_json('fake-primary', 'Next turn back on default.'))
+            return _fixture_reply('fake-primary', 'Next turn back on default.')
 
         def backup_handler(_req):
             step['backup'] += 1
-            return httpx.Response(200, json=_completion_json('fake-backup', 'Answered from selected backup.'))
+            return _fixture_reply('fake-backup', 'Answered from selected backup.')
 
         harness = FakeProviderHarness({'fake-primary': primary_handler, 'fake-backup': backup_handler})
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'])
@@ -1548,51 +1523,32 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(reply2, 'Next turn back on default.')
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
 
-    def test_exhausted_paused_task_leaves_one_visible_failure_result(self):
-        harness = FakeProviderHarness({})
-        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+    def test_terminal_pause_reaches_the_user_once_except_on_user_stop(self):
+        _, _, _, chat, _ = self._make_chat(FakeProviderHarness({}), authorized=[])
         router = chat.paused_tasks
-        router.save_paused_task(chat, role='peter', autonomy=False, request_id='exhausted-1',
-                                goal='test', input_text='test', completed_results=[],
-                                failure_reason='连续失败', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
-        self._advance(3600)
-        with patch('veil.autonomy.long_tasks._can_auto_resume', return_value=False):
-            self.assertIsNone(router.claim_due_paused_task(chat))
-        action, payload = user_notices.claim_due_scheduled_work(chat)
-        self.assertEqual(action, 'scheduled_notice')
-        self.assertIn('自动续跑失败', str(payload))
-        self.assertIn('没有完成', str(payload))
-        self.assertEqual(payload.request_id, 'exhausted-1')
-        self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
-
-    def test_lost_authorization_paused_task_leaves_one_visible_result(self):
-        harness = FakeProviderHarness({})
-        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        router = chat.paused_tasks
-        router.save_paused_task(chat, role='peter', autonomy=False, request_id='revoked-1',
-                                goal='test', input_text='test', completed_results=[],
-                                failure_reason='暂时不可用', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
-        self._advance(3600)
-        with patch.object(chat.model_router, '_candidates_for_role', return_value=[]):
-            self.assertIsNone(router.claim_due_paused_task(chat))
-        action, payload = user_notices.claim_due_scheduled_work(chat)
-        self.assertEqual(action, 'scheduled_notice')
-        self.assertIn('没有完成', str(payload))
-        self.assertIn('授权', str(payload))
-        self.assertEqual(payload.request_id, 'revoked-1')
-
-    def test_user_stopped_paused_task_does_not_add_a_terminal_notice(self):
-        harness = FakeProviderHarness({})
-        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-        router = chat.paused_tasks
-        router.save_paused_task(chat, role='peter', autonomy=False, request_id='stopped-1',
-                                goal='test', input_text='test', completed_results=[],
-                                failure_reason='暂时不可用', failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}])
-        self._advance(3600)
-        chat.user_stop.set()
-        self.assertIsNone(router.claim_due_paused_task(chat))
-        self.assertIsNone(router.last_terminal_notice)
-        self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
+        for req, stage, text in (
+                ('exhausted', patch('veil.autonomy.long_tasks._can_auto_resume', return_value=False), '自动续跑失败'),
+                ('revoked', patch.object(chat.model_router, '_candidates_for_role', return_value=[]), '授权'),
+                ('stopped', nullcontext(), None)):
+            with self.subTest(req=req):
+                router.save_paused_task(
+                    chat, role='peter', autonomy=False, request_id=req,
+                    goal='test', input_text='test', completed_results=[], failure_reason='暂时不可用',
+                    failed_candidates=[{'id': 'builtin:primary', 'reason': 'timeout'}],
+                )
+                self._advance(3600)
+                if text is None:
+                    chat.user_stop.set()
+                with stage:
+                    self.assertIsNone(router.claim_due_paused_task(chat))
+                if text is None:
+                    self.assertIsNone(router.last_terminal_notice)
+                else:
+                    action, payload = user_notices.claim_due_scheduled_work(chat)
+                    self.assertEqual((action, payload.request_id), ('scheduled_notice', req))
+                    self.assertIn('没有完成', str(payload))
+                    self.assertIn(text, str(payload))
+                self.assertIsNone(user_notices.claim_due_scheduled_work(chat))
 
     def test_corrupt_paused_task_state_is_reported_once(self):
         harness = FakeProviderHarness({})
@@ -1619,37 +1575,13 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertTrue(all(row.get('candidate_id') == 'builtin:primary' for row in errors))
 
 
-    def test_deepseek_relay_system_notice_begins_a_new_protocol_turn(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        for model_id, expects_boundary in (('deepseek-flash', True), ('fake-primary', False)):
-            with self.subTest(model_id=model_id):
-                config.write_text(CHARACTER_TOML.replace('model = "fake-primary"',
-                                                       f'model = "{model_id}"'), encoding='utf-8')
-                harness = FakeProviderHarness({
-                    model_id: lambda _: httpx.Response(200, json=_completion_json(model_id, 'Done.')),
-                })
-                _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-                marker = 'Background execution has completed.'
-                with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                    chat.send('Start the job.')
-                    chat.send(marker, system_event=True, persist_user=False)
-                messages = harness.calls[-1]['messages']
-                self.assertTrue(any(m['role'] == 'system' and marker in m['content'] for m in messages))
-                self.assertEqual(messages[-1]['role'], 'user' if expects_boundary else 'system')
-                if expects_boundary:
-                    self.assertIn('not a user message', messages[-1]['content'])
-                self.assertFalse(chat.host_turn.host_access())
-
     def test_foreground_deepseek_leaves_budget_for_active_work(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('model = "fake-primary"', 'model = "deepseek-flash"')
-                          .replace('https://primary.example.invalid/v1', 'https://api.deepseek.com/v1'),
-                          encoding='utf-8')
+        self._primary_provider("deepseek-flash", "https://api.deepseek.com/v1")
 
         observed = []
         def reply(_request):
             observed.append(min(budget.headroom()))
-            return httpx.Response(200, json=_completion_json('deepseek-flash', 'Done.'))
+            return _fixture_reply('deepseek-flash', 'Done.')
 
         harness = FakeProviderHarness({'deepseek-flash': reply})
         _, _, budget, chat, _ = self._make_chat(harness, authorized=[], daily=Decimal('0.05'))
@@ -1686,78 +1618,40 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self.assertEqual(chat.send('Check progress.'), 'Done.')
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
 
-    def test_candidate_capabilities_compare_official_ported_and_relay_endpoints(self):
+    def test_candidate_image_cost_defaults_and_relay_override(self):
         from veil.core.facts import (
-            DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, disable_thinking_for_story,
-            image_tokens_for_provider, is_deepseek_official, native_token_limits,
-            requires_user_wake_after_system, thinking_enabled,
+            DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS,
+            estimate_message_tokens, image_tokens_for_provider,
         )
 
-        official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1', 'thinking': 'enabled'}
-        ported = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com:8443/v1', 'thinking': 'disabled'}
-        local_port = {'model': 'custom-think', 'base_url': 'http://127.0.0.1:8080/v1', 'thinking': 'enabled'}
-        relay_thinking = {'model': 'custom-think', 'base_url': 'https://relay.example.invalid/v1', 'thinking': 'enabled'}
-        relay_plain = {'model': 'deepseek-flash', 'base_url': 'https://relay.example.invalid/v1', 'thinking': 'disabled'}
-        relay_override = {
-            'model': 'custom-think',
-            'base_url': 'https://relay.example.invalid/v1',
-            'thinking': 'enabled',
-            'image_tokens': 512,
-            'story_thinking': 'disabled',
-            'requires_user_wake': False,
-        }
-
-        # 1. Only official HTTPS default-port endpoint gets official DeepSeek defaults
-        self.assertTrue(is_deepseek_official(official))
-        self.assertEqual(native_token_limits(official), (393_216, 1_048_576))
+        official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1'}
+        relay = {**official, 'base_url': 'https://api.deepseek.com:8443/v1'}
         self.assertEqual(image_tokens_for_provider(official), DEEPSEEK_IMAGE_TOKENS)
-        self.assertTrue(disable_thinking_for_story(official))
-
-        for non_official in (ported, local_port, relay_thinking, relay_plain):
-            with self.subTest(base_url=non_official['base_url']):
-                self.assertFalse(is_deepseek_official(non_official))
-                self.assertEqual(native_token_limits(non_official), (None, None))
-                self.assertEqual(image_tokens_for_provider(non_official), DEFAULT_IMAGE_TOKENS)
-                self.assertFalse(disable_thinking_for_story(non_official))
-
-        # 2. Explicit candidate capability overrides work on relays/ports regardless of model name
-        self.assertEqual(image_tokens_for_provider(relay_override), 512)
-        self.assertTrue(disable_thinking_for_story(relay_override))
-        self.assertFalse(requires_user_wake_after_system(relay_override))
-
-        # 3. Thinking & user-wake follow declared candidate capability, not just model name
-        self.assertTrue(thinking_enabled(relay_thinking))
-        self.assertTrue(thinking_enabled(local_port))
-        self.assertFalse(thinking_enabled(ported))
-        self.assertFalse(thinking_enabled(relay_plain))
-        self.assertTrue(requires_user_wake_after_system(official))
-        self.assertTrue(requires_user_wake_after_system(relay_thinking))
-        self.assertTrue(requires_user_wake_after_system(local_port))
-        self.assertFalse(requires_user_wake_after_system(ported))
-        self.assertFalse(requires_user_wake_after_system(relay_plain))
+        self.assertEqual(image_tokens_for_provider(relay), DEFAULT_IMAGE_TOKENS)
+        self.assertEqual(image_tokens_for_provider({**relay, 'image_tokens': 512}), 512)
+        img_msg = [{'role': 'user', 'content': [
+            {'type': 'text', 'text': 'hi'},
+            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,iVBORw0KGgo='}},
+        ]}]
+        ds_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(official))
+        relay_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(relay))
+        self.assertLess(ds_est, relay_est)
+        self.assertGreaterEqual(relay_est - ds_est, DEFAULT_IMAGE_TOKENS - DEEPSEEK_IMAGE_TOKENS - 5)
 
     def test_custom_thinking_model_on_relay_uses_capability_not_model_name(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(
-            CHARACTER_TOML.replace(
-                'model = "fake-primary"',
-                'model = "custom-think"\nthinking = "enabled"\nreasoning_field = "reasoning"',
-            ).replace('https://primary.example.invalid/v1', 'https://relay.example.invalid/v1'),
-            encoding='utf-8',
+        self._primary_provider(
+            "custom-think", "https://relay.example.invalid/v1", 'thinking = "enabled"', 'reasoning_field = "reasoning"',
         )
 
         def primary(request):
             if len(harness.calls) == 1:
-                cut = _completion_json('custom-think', completion_tokens=128)
-                cut['choices'][0]['finish_reason'] = 'length'
-                cut['choices'][0]['message']['reasoning'] = 'internal reasoning on relay'
-                return httpx.Response(200, json=cut)
+                return _reasoning_cutoff('custom-think', 'reasoning', completion_tokens=128)
             if len(harness.calls) == 2:
                 self.assertIsNone(request['tools'])
                 self.assertEqual(request['thinking'], {'type': 'disabled'})
                 self.assertLessEqual(request['max_tokens'], 512)
-                return httpx.Response(200, json=_completion_json('custom-think', 'Relay done.'))
-            return httpx.Response(200, json=_completion_json('custom-think', 'Noted.'))
+                return _fixture_reply('custom-think', 'Relay done.')
+            return _fixture_reply('custom-think', 'Noted.')
 
         harness = FakeProviderHarness({'custom-think': primary})
         _, _, _, chat, _ = self._make_chat(harness, authorized=[])
@@ -1770,13 +1664,9 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
     def test_official_openai_request_never_gets_the_relay_thinking_field(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace(
-            'model = "fake-primary"',
-            'model = "fake-primary"\nthinking = "enabled"',
-        ).replace('https://primary.example.invalid/v1', 'https://api.openai.com/v1'), encoding='utf-8')
+        self._primary_provider("fake-primary", "https://api.openai.com/v1", 'thinking = "enabled"')
         harness = FakeProviderHarness({
-            'fake-primary': lambda _request: httpx.Response(200, json=_completion_json('fake-primary', 'Ack.')),
+            'fake-primary': lambda _request: _fixture_reply('fake-primary', 'Ack.'),
         })
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -1792,14 +1682,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertTrue(all(call['url'].startswith('https://api.openai.com/') for call in harness.calls))
 
     def test_official_deepseek_json_rejection_settles_zero_without_failover(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        config.write_text(CHARACTER_TOML.replace('https://primary.example.invalid/v1', 'https://api.deepseek.com/v1'),
-                          encoding='utf-8')
+        self._primary_provider("fake-primary", "https://api.deepseek.com/v1")
         bad = {'error': {'message': 'Failed to deserialize the JSON body into the target type: fixture block',
                          'type': 'invalid_request_error', 'code': 'invalid_request_error'}}
         harness = FakeProviderHarness({
             'fake-primary': lambda _request: httpx.Response(422, json=bad),
-            'fake-backup': lambda _request: httpx.Response(200, json=_completion_json('fake-backup', 'Not used')),
+            'fake-backup': lambda _request: _fixture_reply('fake-backup', 'Not used'),
         })
         _, store, budget, chat, _ = self._make_chat(harness)
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -1837,58 +1725,37 @@ class G202ModelRoutingTests(unittest.TestCase):
         from veil.core.facts import native_token_limits
 
         cfg = load_character(self.root, 'test')
+        routes = (
+            ('official', 'https://api.deepseek.com/v1', 'deepseek-flash', True, True),
+            ('ported', 'https://api.deepseek.com:8443/v1', 'deepseek-flash', False, False),
+            ('relay', 'https://relay.example.invalid/v1', 'relay-think', True, False),
+            ('relay-ds', 'https://relay-ds.example.invalid/v1', 'deepseek-flash', True, True),
+        )
+        saved = cfg.models.save({'endpoints': [
+            {'name': label, 'base_url': url, 'key': f'fixture-{label}'}
+            for label, url, *_ in routes
+        ], 'models': [], 'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
+        endpoints = {item['name']: {k: item[k] for k in ('id', 'name', 'base_url')}
+                     for item in saved['endpoints']}
+        pricing = {'billing': 'tokens', 'input_cny_per_million': '2',
+                   'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'}
         saved = cfg.models.save({
-            'endpoints': [
-                {'name': 'DeepSeek Official', 'base_url': 'https://api.deepseek.com/v1', 'key': 'fixture-official'},
-                {'name': 'DeepSeek Ported', 'base_url': 'https://api.deepseek.com:8443/v1', 'key': 'fixture-ported'},
-                {'name': 'Custom Relay', 'base_url': 'https://relay.example.invalid/v1', 'key': 'fixture-relay'},
-            ],
-            'models': [],
-            'limits': {'daily_cny': '30', 'monthly_cny': '600'},
+            'endpoints': list(endpoints.values()),
+            'models': [{**pricing, 'endpoint': endpoints[label]['id'], 'model': model, 'label': label,
+                        'thinking': thinking, **({'requires_user_wake': False, 'story_thinking': 'disabled'}
+                                                 if label == 'relay' else {})}
+                       for label, _, model, thinking, _ in routes],
         })
-        ep_by_name = {item['name']: item['id'] for item in saved['endpoints']}
-        saved = cfg.models.save({
-            'endpoints': [
-                {'id': ep_by_name['DeepSeek Official'], 'name': 'DeepSeek Official',
-                 'base_url': 'https://api.deepseek.com/v1'},
-                {'id': ep_by_name['DeepSeek Ported'], 'name': 'DeepSeek Ported',
-                 'base_url': 'https://api.deepseek.com:8443/v1'},
-                {'id': ep_by_name['Custom Relay'], 'name': 'Custom Relay',
-                 'base_url': 'https://relay.example.invalid/v1'},
-            ],
-            'models': [
-                {'endpoint': ep_by_name['DeepSeek Official'], 'model': 'deepseek-flash', 'label': 'Official DS',
-                 'thinking': True, 'billing': 'tokens',
-                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
-                {'endpoint': ep_by_name['DeepSeek Ported'], 'model': 'deepseek-flash', 'label': 'Ported DS',
-                 'thinking': False, 'billing': 'tokens',
-                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
-                {'endpoint': ep_by_name['Custom Relay'], 'model': 'relay-think', 'label': 'Relay Think',
-                 'thinking': True, 'billing': 'tokens',
-                 'requires_user_wake': False, 'story_thinking': 'disabled',
-                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
-            ],
-            'limits': {'daily_cny': '30', 'monthly_cny': '600'},
-        })
-        model_by_label = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
-
-        cases = [
-            ('Official DS', 'https://api.deepseek.com/v1/chat/completions', 'Bearer fixture-official',
-             None, True, (393_216, 1_048_576)),
-            ('Ported DS', 'https://api.deepseek.com:8443/v1/chat/completions', 'Bearer fixture-ported',
-             {'type': 'disabled'}, False, (None, None)),
-            ('Relay Think', 'https://relay.example.invalid/v1/chat/completions', 'Bearer fixture-relay',
-             None, False, (None, None)),
-        ]
-        for label, expected_url, expected_auth, expected_thinking, expect_wake, expected_limits in cases:
+        ids = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
+        for label, url, model, thinking, expect_wake in routes:
             with self.subTest(label=label):
-                cfg.models.use('peter', model_by_label[label])
+                expected_url = url + '/chat/completions'
+                expected_limits = (393_216, 1_048_576) if label == 'official' else (None, None)
+                expected_thinking = None if thinking else {'type': 'disabled'}
+                cfg.models.use('peter', ids[label])
                 reloaded = load_character(self.root, 'test')
                 self.assertEqual(native_token_limits(reloaded.provider), expected_limits)
-                harness = FakeProviderHarness({
-                    'deepseek-flash': lambda _: httpx.Response(200, json=_completion_json('deepseek-flash', 'OK.')),
-                    'relay-think': lambda _: httpx.Response(200, json=_completion_json('relay-think', 'OK.')),
-                })
+                harness = FakeProviderHarness({model: lambda r: _ok_reply(r, 'OK.')})
                 store = Store(self.root / 'data')
                 budget = Budget(store, *reloaded.models.limits())
                 with patch('openai.OpenAI', side_effect=harness.openai_factory):
@@ -1897,7 +1764,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                     chat = Chat(reloaded, store, budget, call)
                     self.assertEqual(chat.send(f'Hello {label}.'), 'OK.')
                     chat.send('Background task finished.', system_event=True, persist_user=False)
-                    if label == 'Relay Think':
+                    if label == 'relay':
                         model = next(m for m in reloaded.models.public()['models'] if m['label'] == label)
                         self.assertIs(model['requires_user_wake'], False)
                         self.assertEqual(model['story_thinking'], 'disabled')
@@ -1905,14 +1772,14 @@ class G202ModelRoutingTests(unittest.TestCase):
                         events._event_model([{'role': 'user', 'content': 'Synthesize this event.'}],
                                             'event-story', 512)
                 first, second, *story = harness.calls
-                if label == 'Relay Think':
+                if label == 'relay':
                     self.assertEqual(len(story), 1)
                     self.assertEqual(story[0]['url'], expected_url)
                     self.assertEqual(story[0]['thinking'], {'type': 'disabled'})
                 else:
                     self.assertEqual(story, [])
                 self.assertEqual(first['url'], expected_url)
-                self.assertEqual(first['auth'], expected_auth)
+                self.assertEqual(first['auth'], f'Bearer fixture-{label}')
                 self.assertEqual(first['thinking'], expected_thinking)
                 if expect_wake:
                     self.assertEqual(second['messages'][-1]['role'], 'user')

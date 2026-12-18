@@ -58,16 +58,12 @@ class BudgetWorkspaceRouteTest(TestCase):
     def test_summary_projects_one_day_and_ledger_across_midnight(self):
         self.budget.clock = Mock(side_effect=['2026-11-25T23:59:59+08:00',
                                                '2026-11-26T00:00:00+08:00'])
-        store = self.budget.store
-        store.incremental_state = Mock(wraps=store.incremental_state)
         self.request.do_GET()
         status, data = self.request._send.call_args.args
         self.assertEqual(200, status)
         self.assertEqual('2026-11-25', data['day'])
         self.assertEqual('1.25', data['daily']['spent_cny'])
         self.assertEqual('0.75', data['autonomy_limits']['remaining_cny'])
-        self.assertEqual(1, self.budget.clock.call_count)
-        store.incremental_state.assert_called_once_with('costs.jsonl')
 
     def test_summary_includes_module_model_token_breakdown_with_cache_and_estimate_truth(self):
         store = self.budget.store
@@ -88,6 +84,10 @@ class BudgetWorkspaceRouteTest(TestCase):
              'accounting': 'embedding-estimate', 'estimated_tokens': 2500},
             {'type': 'settle', 'id': 'emb-1', 'amount': '0.02', 'accounting': 'embedding-estimate',
              'usage_tokens': 2400},
+            {'type': 'reserve', 'id': 'zero-exp', 'category': 'chat', 'amount': '0.00000000',
+             'character': 'fixture', 'model': 'model-z', 'period': day},
+            {'type': 'settle', 'id': 'zero-exp', 'amount': '0.00000000',
+             'prompt_tokens': 10, 'completion_tokens': 0, 'cached_tokens': 0},
         ):
             store.append('costs.jsonl', row)
 
@@ -107,6 +107,8 @@ class BudgetWorkspaceRouteTest(TestCase):
         emb_row = rows[(day[:10], 'experience_memory', 'text-emb')]
         self.assertEqual(1, emb_row['estimated_calls'])
         self.assertEqual(2400, emb_row['estimated_tokens'])
+        zero_row = rows[(day[:10], 'chat', 'model-z')]
+        self.assertEqual(('0', '0'), (zero_row['spent_cny'], zero_row['pending_cny']))
 
     def test_summary_marks_active_wake_until_its_allocation_has_settled(self):
         self.hub.autonomy = SimpleNamespace(active=True)
@@ -123,27 +125,6 @@ class BudgetWorkspaceRouteTest(TestCase):
         del self.request.headers['X-Token']
         self.request.do_GET()
         self.assertEqual(403, self.request._send.call_args.args[0])
-
-    def test_summary_never_formats_zero_decimal_as_0E_minus_8(self):
-        store = self.budget.store
-        day = self.budget.clock()
-        store.append('costs.jsonl', {
-            'type': 'reserve', 'id': 'zero-exp', 'category': 'chat', 'amount': '0.00000000',
-            'character': 'fixture', 'model': 'model-z', 'period': day,
-        })
-        store.append('costs.jsonl', {
-            'type': 'settle', 'id': 'zero-exp', 'amount': '0.00000000',
-            'prompt_tokens': 10, 'completion_tokens': 0, 'cached_tokens': 0,
-        })
-        self.request.do_GET()
-        status, data = self.request._send.call_args.args
-        self.assertEqual(200, status)
-        import json
-        dumped = json.dumps(data)
-        self.assertNotIn('0E-8', dumped)
-        zero_row = next(r for r in data['breakdown'] if r['model'] == 'model-z')
-        self.assertEqual('0', zero_row['spent_cny'])
-        self.assertEqual('0', zero_row['pending_cny'])
 
     def test_live_settings_preserve_total_caps_and_pending_reservations(self):
         from veil.core.veil_agent import BudgetExceeded

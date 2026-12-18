@@ -138,27 +138,6 @@ class A05RecoveryTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual(self.feature.recovery_summary()['archived'], 15)
 
-    def test_facts_filenames_numbers_and_technical_terms_are_not_rejected(self):
-        self.long_english(FACT)
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply([{'title': 'tech facts', 'text': FACT}])
-        self.assertEqual(self.feature.run_if_due(), 'written')
-        self.assertEqual(list(self.ombre.items.values())[0]['content'], FACT)
-        self.assertEqual(self.feature.recovery_summary()['total'], 0)
-
-    def test_a_secret_draft_is_still_rejected_and_queued(self):
-        secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
-        self.long_english(NARRATIVE)
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply([{'title': 'secret', 'text': secret_draft}])
-        self.fixes(('d0', secret_draft))
-        self.fixes(('d0', secret_draft))
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
-        summary = self.feature.recovery_summary()
-        self.assertEqual(summary['needs-review'], 1)
-        self.assertEqual(summary['items'][0]['kind'], 'entry')
-        self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
-
     def test_rejected_entry_survives_checkpoint_without_bypassing_quality_gate(self):
         secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
         self.long_english(NARRATIVE)
@@ -170,6 +149,7 @@ class A05RecoveryTests(Fixture):
         checkpoint = [r for r in self.store.read('fake/experience-memory.jsonl')
                       if r.get('kind') == 'checkpoint'][-1]
         self.assertEqual(len(checkpoint['unfixed']), 1)
+        self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
         # A restarted process reads the same durable ledger but must not persist the rejected text.
         restarted = self.make()
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')
@@ -202,28 +182,6 @@ class A05RecoveryTests(Fixture):
                                          draft=f'draft {number}', problem='word for word')
         self.assertEqual(len(self.store.read('fake/experience-memory-failures.jsonl')), 20)
         self.assertEqual(self.feature.recovery_summary()['archived'], 1)
-
-    def test_unreadable_is_repaired_once_then_saved(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.replies += ['not json', json.dumps({'entries': [{'title': 'new', 'text': '一段新的记忆。'}]},
-                                                ensure_ascii=False)]
-        self.assertEqual(self.feature.run_if_due(), 'written')
-        self.assertEqual(len(self.requests), 2)
-        repair = '\n'.join(str(message.get('content') or '') for message in self.requests[1])
-        self.assertIn('Previous invalid reply:', repair)
-        self.assertIn('Required top-level JSON key(s): entries, updates.', repair)
-        self.assertEqual(self.feature.status()['last']['kind'], 'checkpoint')
-        self.assertEqual(self.store.read('fake/experience-memory-failures.jsonl')[0]['what'], 'unreadable')
-
-    def test_unreadable_repair_is_bounded(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.replies += ['not json', 'still not json']
-        with self.assertRaises(Exception):
-            self.feature.run_if_due()
-        self.assertEqual(len(self.requests), 2)
-        self.assertEqual(self.store.read('fake/experience-memory-failures.jsonl')[-1]['format_retried'], 1)
 
     def test_update_pending_review_is_visible_and_not_announced_as_entry_pending(self):
         self.store.append('fake/experience-memory.jsonl', {

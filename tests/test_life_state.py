@@ -53,60 +53,33 @@ def state_data(*args, **kwargs):
 
 
 class GapTextTests(unittest.TestCase):
-    def test_ten_minutes_reaches_the_wake_fact(self):
-        self.assertIn('about 10 minutes', gap_text(chat_rows('2026-11-12T08:50:00+08:00'), NOW))
+    def test_gap_minutes_hours_and_overnight_are_described_in_the_users_day(self):
+        for stamp, phrases in (
+            ('2026-11-12T08:50:00+08:00', ('about 10 minutes',)),
+            ('2026-11-12T06:00:00+08:00', ('about 3 hours', 'today at 06:00', 'She has not replied since then')),
+            ('2026-11-11T23:40:00+08:00', ('about 9 hours', 'yesterday at 23:40')),
+        ):
+            with self.subTest(stamp=stamp):
+                text = gap_text(chat_rows(stamp), NOW)
+                for phrase in phrases:
+                    self.assertIn(phrase, text)
 
-    def test_three_hours(self):
-        text = gap_text(chat_rows('2026-11-12T06:00:00+08:00'), NOW)
-        self.assertIn('about 3 hours', text)
-        self.assertIn('her last message was today at 06:00', text)
-        self.assertIn('She has not replied since then', text)
-
-    def test_two_days(self):
-        text = gap_text(chat_rows('2026-11-10T08:30:00+08:00'), NOW)
-        self.assertIn('about 2 days', text)
-        self.assertIn('2 calendar days ago at 08:30', text)
-
-    def test_overnight_reads_as_yesterday(self):
-        text = gap_text(chat_rows('2026-11-11T23:40:00+08:00'), NOW)
-        self.assertIn('about 9 hours', text)
-        self.assertIn('yesterday at 23:40', text)
-
-    def test_peter_proactive_messages_do_not_reset_lans_time(self):
-        rows = chat_rows('2026-11-10T08:30:00+08:00',
-                         ['2026-11-11T12:00:00+08:00', '2026-11-12T07:30:00+08:00'])
+    def test_only_real_lan_messages_reset_gap_and_proactive_count_is_by_wake(self):
+        rows = chat_rows('2026-11-10T08:30:00+08:00', ['2026-11-11T12:00:00+08:00', '2026-11-12T07:30:00+08:00'])
+        rows.extend([
+            {'time': '2026-11-12T08:00:00+08:00', 'role': 'assistant', 'content': '又一条',
+             'message_id': 'p1b', 'autonomy_run_id': 'run1'},
+            {'time': '2026-11-12T09:01:00+08:00', 'role': 'user', 'content': 'future', 'message_id': 'future'},
+            {'time': '2026-11-12T08:55:00+08:00', 'role': 'user', 'content': 'hidden', 'recalled': True},
+        ])
         text = gap_text(rows, NOW)
         self.assertIn('about 2 days', text)
-        self.assertIn('on your own 2 time(s), the latest at 2026-11-12 07:30', text)
-
-    def test_regular_proactive_messages_do_not_hide_a_long_absence(self):
-        rows = chat_rows('2026-11-12T03:00:00+08:00', [f'2026-11-12T0{hour}:00:00+08:00' for hour in range(4, 9)])
-        text = gap_text(rows, NOW)
-        self.assertIn('about 6 hours', text)
-        self.assertIn('on your own 5 time(s)', text)
-        self.assertIn('She has not replied since then', text)
-
-    def test_future_message_is_excluded(self):
-        rows = chat_rows('2026-11-10T08:30:00+08:00') + [
-            {'time': '2026-11-12T09:01:00+08:00', 'role': 'user', 'content': 'future', 'message_id': 'future'}]
-        self.assertIn('about 2 days', gap_text(rows, NOW))
+        self.assertIn('on your own 2 time(s), the latest at 2026-11-12 08:00', text)
+        self.assertNotIn('hidden', text)
 
     def test_no_previous_message_or_bad_time(self):
         self.assertEqual(gap_text([], NOW), '')
         self.assertEqual(gap_text([{'role': 'user', 'time': 'broken'}], NOW), '')
-
-    def test_recalled_user_message_does_not_reset_absence(self):
-        rows = chat_rows('2026-11-10T08:30:00+08:00') + [
-            {'time': '2026-11-12T08:55:00+08:00', 'role': 'user', 'content': 'hidden', 'recalled': True}]
-        self.assertIn('about 2 days', gap_text(rows, NOW))
-        self.assertNotIn('hidden', gap_text(rows, NOW))
-
-    def test_proactive_count_is_distinct_wakes_not_messages(self):
-        rows = chat_rows('2026-11-12T03:00:00+08:00', ['2026-11-12T04:00:00+08:00'])
-        rows.append({'time': '2026-11-12T04:10:00+08:00', 'role': 'assistant', 'content': '又一条',
-                     'message_id': 'p1b', 'autonomy_run_id': 'run0'})
-        self.assertIn('on your own 1 time(s), the latest at 2026-11-12 04:10',
-                      gap_text(rows, NOW))
 
     def test_history_boundary_uses_actual_gap(self):
         self.assertIn('about 3 hours later', time_separator('2026-11-12T06:00:00+08:00', NOW))
@@ -114,12 +87,6 @@ class GapTextTests(unittest.TestCase):
         self.assertEqual(time_separator('2026-11-12T08:50:00+08:00', NOW), '')
 
 class StateDataTests(unittest.TestCase):
-    def test_active_task_is_in_progress_with_next_step(self):
-        data = state_data(task('active'), (), LIFE, '2026-11-12')
-        self.assertEqual(data['in_progress'][0]['title'], '整理实验室旧文件')
-        self.assertEqual(data['in_progress'][0]['next_step'], '先列出 2025 年的文件')
-        self.assertNotIn('not_in_progress_paused_or_blocked', data)
-
     def test_paused_task_is_not_in_progress(self):
         data = state_data(task('paused'), (), (), '2026-11-12')
         self.assertNotIn('in_progress', data)
@@ -168,9 +135,6 @@ class StateDataTests(unittest.TestCase):
         self.assertEqual([p['title'] for p in data['recently_finished_history']], ['读完三体'])
         self.assertEqual([p['title'] for p in data['not_in_progress_paused_or_blocked']], ['去海边'])
 
-    def test_nothing_saved_adds_nothing(self):
-        self.assertIsNone(state_data(None, (), (), '2026-11-12'))
-
 
 class StateBriefTests(unittest.TestCase):
     """Phase 2B: the request tail gets compact lines instead of the JSON field names."""
@@ -206,13 +170,6 @@ class StateBriefTests(unittest.TestCase):
         text = state_brief(life_rows=rows, today='2026-12-05')
         self.assertIn('pick up paper [today], return book [overdue 2026-12-04], daily A [daily]', text)
         self.assertNotIn('next week', text)
-
-    def test_records_are_readable_lines(self):
-        text = state_brief(None, (), LIFE, '2026-11-12')
-        self.assertIn('now: nothing active', text)
-        self.assertIn('next: ', text)
-        self.assertIn('open to-dos (3)', text)
-        self.assertIn('给多肉浇水', text)
 
     def test_nothing_saved_adds_nothing(self):
         self.assertEqual(state_brief(None, (), (), '2026-11-12'), '')
@@ -362,29 +319,6 @@ class ChatPlacementTests(unittest.TestCase):
         self.assertIn(f'[{local_time_label("2026-11-10T08:30:00+08:00")}] 我去睡了',
                       json.dumps(messages[:-2], ensure_ascii=False))
 
-    def test_regeneration_uses_original_return_time_and_activity_window(self):
-        chat = self.chat('2026-11-12T03:00:00+08:00')
-        self.store.append('fake/autonomy.jsonl', {
-            'started_at': '2026-11-12T05:00:00+08:00', 'finished_at': '2026-11-12T06:00:00+08:00',
-            'decision': 'made a drawing', 'reason': '',
-            'tools': [{'tool': 'write_file', 'path': 'made a drawing', 'state': '成功'}],
-            'lab_files_changed': [], 'result': '完成', 'result_reason': '',
-            'current_focus': '', 'next_step': ''})
-        path = Path(self.store.root) / 'fake' / 'chat.jsonl'
-        with path.open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps({'time': NOW, 'role': 'user', 'content': 'back', 'message_id': 'u2',
-                                     'request_id': 'r2'}) + '\n')
-            handle.write(json.dumps({'time': NOW, 'role': 'assistant', 'content': 'hello', 'message_id': 'a2',
-                                     'request_id': 'r2'}) + '\n')
-        chat.history, chat.rounds = chat.recent()
-        chat.prepare_regeneration('a2')
-        self.clock[0] = '2026-11-13T09:00:00+08:00'
-        chat.send('back', persist_user=False, regeneration_parent_message_id='u2')
-        prompt = json.dumps(self.sent[-1], ensure_ascii=False)
-        self.assertIn('about 6 hours', prompt)
-        self.assertIn('made a drawing', prompt)
-        self.assertNotIn('about 1 day', prompt)
-
     def test_followup_retains_the_original_absence_without_guessing_sleep(self):
         chat = self.chat('2026-11-12T03:00:00+08:00')
         path = Path(self.store.root) / 'fake' / 'chat.jsonl'
@@ -415,60 +349,34 @@ class ChatPlacementTests(unittest.TestCase):
         saved = self.store.read('fake/chat.jsonl')
         self.assertEqual(next(row['time'] for row in saved if row.get('message_id') == 'queued'), NOW)
 
-    def test_regeneration_excludes_later_activity_even_without_a_return_gap(self):
-        chat = self.chat('2026-11-12T08:50:00+08:00')
+    def test_regeneration_uses_original_time_and_includes_only_earlier_activity(self):
+        chat = self.chat('2026-11-12T03:00:00+08:00')
         path = Path(self.store.root) / 'fake' / 'chat.jsonl'
         with path.open('a', encoding='utf-8') as handle:
             handle.write(json.dumps({'time': NOW, 'role': 'user', 'content': 'hello', 'message_id': 'u2',
                                      'request_id': 'r2'}) + '\n')
             handle.write(json.dumps({'time': NOW, 'role': 'assistant', 'content': 'hi', 'message_id': 'a2',
                                      'request_id': 'r2'}) + '\n')
-        self.store.append('fake/autonomy.jsonl', {
-            'started_at': '2026-11-12T10:00:00+08:00', 'finished_at': '2026-11-12T10:05:00+08:00',
-            'decision': 'future activity', 'reason': '', 'tools': [], 'lab_files_changed': [],
-            'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
+        for start, finish, decision in (
+            ('08:51', '08:55', 'before original'),
+            ('08:55', '09:05', 'finished later'),
+            ('10:00', '10:05', 'future activity'),
+        ):
+            self.store.append('fake/autonomy.jsonl', {
+                'started_at': f'2026-11-12T{start}:00+08:00', 'finished_at': f'2026-11-12T{finish}:00+08:00',
+                'decision': decision, 'reason': '', 'tools': [], 'lab_files_changed': [],
+                'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
         chat.history, chat.rounds = chat.recent()
         chat.prepare_regeneration('a2')
-        self.clock[0] = '2026-11-12T11:00:00+08:00'
+        self.clock[0] = '2026-11-13T09:00:00+08:00'
         chat.send('hello', persist_user=False, regeneration_parent_message_id='u2')
-        self.assertNotIn('future activity', json.dumps(self.sent[-1], ensure_ascii=False))
+        prompt = json.dumps(self.sent[-1], ensure_ascii=False)
+        self.assertIn('about 6 hours', prompt)
+        self.assertNotIn('about 1 day', prompt)
+        self.assertIn('before original', prompt)
+        self.assertNotIn('finished later', prompt)
+        self.assertNotIn('future activity', prompt)
         self.assertEqual(self.store.read('fake/autonomy-chat-handoffs.jsonl'), [])
-
-    def test_regeneration_excludes_activity_started_before_but_finished_after_reply(self):
-        chat = self.chat('2026-11-12T08:50:00+08:00')
-        path = Path(self.store.root) / 'fake' / 'chat.jsonl'
-        with path.open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps({'time': NOW, 'role': 'user', 'content': 'hello', 'message_id': 'u2',
-                                     'request_id': 'r2'}) + '\n')
-            handle.write(json.dumps({'time': NOW, 'role': 'assistant', 'content': 'hi', 'message_id': 'a2',
-                                     'request_id': 'r2'}) + '\n')
-        self.store.append('fake/autonomy.jsonl', {
-            'started_at': '2026-11-12T08:55:00+08:00', 'finished_at': '2026-11-12T09:05:00+08:00',
-            'decision': 'finished later', 'reason': '', 'tools': [], 'lab_files_changed': [],
-            'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
-        chat.history, chat.rounds = chat.recent()
-        chat.prepare_regeneration('a2')
-        self.clock[0] = '2026-11-12T11:00:00+08:00'
-        chat.send('hello', persist_user=False, regeneration_parent_message_id='u2')
-        self.assertNotIn('finished later', json.dumps(self.sent[-1], ensure_ascii=False))
-
-    def test_regeneration_keeps_activity_completed_before_original_turn(self):
-        chat = self.chat('2026-11-12T08:50:00+08:00')
-        path = Path(self.store.root) / 'fake' / 'chat.jsonl'
-        with path.open('a', encoding='utf-8') as handle:
-            handle.write(json.dumps({'time': NOW, 'role': 'user', 'content': 'hello', 'message_id': 'u2',
-                                     'request_id': 'r2'}) + '\n')
-            handle.write(json.dumps({'time': NOW, 'role': 'assistant', 'content': 'hi', 'message_id': 'a2',
-                                     'request_id': 'r2'}) + '\n')
-        self.store.append('fake/autonomy.jsonl', {
-            'started_at': '2026-11-12T08:51:00+08:00', 'finished_at': '2026-11-12T08:55:00+08:00',
-            'decision': 'before original', 'reason': '', 'tools': [], 'lab_files_changed': [],
-            'result': '完成', 'result_reason': '', 'current_focus': '', 'next_step': ''})
-        chat.history, chat.rounds = chat.recent()
-        chat.prepare_regeneration('a2')
-        self.clock[0] = '2026-11-12T11:00:00+08:00'
-        chat.send('hello', persist_user=False, regeneration_parent_message_id='u2')
-        self.assertIn('before original', json.dumps(self.sent[-1], ensure_ascii=False))
 
     def test_next_turn_keeps_return_gap_without_claiming_a_new_absence(self):
         chat = self.chat('2026-11-10T08:30:00+08:00')

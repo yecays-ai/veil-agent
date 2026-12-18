@@ -12,7 +12,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.system import backup_restore
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.veil_agent import AUTONOMY_WAKE, ActivityState, Budget, Chat, Store, load_character, run_chat
 from veil.server.web_agent import Hub, serve_chat, start_server
@@ -122,76 +121,6 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             self.assertIsNone(AutonomyController(chat, hub).next_wake())
             self.assertEqual(len(store.read("fixture/autonomy.jsonl")), 1)
             model.assert_called_once()
-
-
-class FictionalBackupRestoreCloseoutTests(unittest.TestCase):
-    def test_backup_restore_preserves_two_role_datasets_and_failed_restore_keeps_target(self):
-        with tempfile.TemporaryDirectory(dir=REPO) as directory:
-            base = Path(directory)
-            source = base / "source"
-            backup_root = base / "backups"
-            target = base / "restored"
-            (source / "data" / "costs.jsonl").parent.mkdir(parents=True)
-            cost_value = '{"fixture":"cost"}\n'
-            env_value = "FIXTURE_ONLY_KEY=fictional\n"
-            (source / "data" / "costs.jsonl").write_text(cost_value, encoding="utf-8")
-            (source / ".env").write_text(env_value, encoding="utf-8")
-            (source / "persona").mkdir()
-            shared_expected = {"data/costs.jsonl": cost_value, ".env": env_value}
-            expected = {}
-            for role_id, label in (("fixture", "FICTIONAL_A"), ("ghost", "FICTIONAL_B")):
-                role_data = source / "data" / role_id
-                (role_data / "memory" / "_agent").mkdir(parents=True)
-                (role_data / "workspace").mkdir()
-                (source / "characters" / role_id).mkdir(parents=True)
-                persona_value = "Fictional identity for " + label
-                character_value = f'name = "{label}"\npersona = "persona/{role_id}.md"\n'
-                (source / "persona" / (role_id + ".md")).write_text(
-                    persona_value, encoding="utf-8")
-                (source / "characters" / role_id / "character.toml").write_text(
-                    character_value, encoding="utf-8")
-                shared_expected["persona/" + role_id + ".md"] = persona_value
-                shared_expected["characters/" + role_id + "/character.toml"] = character_value
-                values = {
-                    "chat.jsonl": '{"role":"user","content":"' + label + ' chat"}\n',
-                    "memory/fiction.md": label + " memory\n",
-                    "long-tasks.json": '{"goal":"' + label + ' task"}\n',
-                    "append-grant.json": '{"path":"' + label + '-grant.txt"}\n',
-                    "workspace/project.md": label + " workspace\n",
-                }
-                for relative, content in values.items():
-                    path = role_data / relative
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(content, encoding="utf-8")
-                expected[role_id] = values
-
-            backup, _ = backup_restore.create_backup(source, backup_root)
-            backup_restore.verify_backup(backup)
-            manifest = backup_restore.verify_backup(backup); backup_restore.restore_backup(backup, target)
-            self.assertIn(manifest["components"], (
-            list(backup_restore.PAYLOAD_ROOTS),
-            list(backup_restore.PAYLOAD_ROOTS) + [backup_restore.DESKTOP_COMPONENT],
-        ))
-            for relative, content in shared_expected.items():
-                self.assertEqual((target / relative).read_text(encoding="utf-8"), content)
-            for role_id, values in expected.items():
-                for relative, content in values.items():
-                    self.assertEqual((target / "data" / role_id / relative).read_text(encoding="utf-8"),
-                                     content)
-            self.assertNotEqual(
-                (target / "data" / "fixture" / "memory" / "fiction.md").read_text(encoding="utf-8"),
-                (target / "data" / "ghost" / "memory" / "fiction.md").read_text(encoding="utf-8"))
-
-            keep = target / "data" / "fixture" / "workspace" / "local-keep.txt"
-            keep.write_text("preserve this target", encoding="utf-8")
-            (backup / "payload" / "data" / "ghost" / "chat.jsonl").write_text(
-                "corrupted fictional backup", encoding="utf-8")
-            with self.assertRaises(backup_restore.BackupError):
-                backup_restore.restore_backup(backup, target)
-            self.assertEqual(keep.read_text(encoding="utf-8"), "preserve this target")
-            self.assertEqual(
-                (target / "data" / "ghost" / "chat.jsonl").read_text(encoding="utf-8"),
-                expected["ghost"]["chat.jsonl"])
 
 
 def desktop_gate_ready():

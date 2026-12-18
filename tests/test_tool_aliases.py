@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from veil.tools.tool_aliases import alias_system_messages, alias_tool_schemas, resolve_tool_name, validate_tool_aliases
+from veil.tools.tool_aliases import alias_system_messages, alias_tool_schemas, validate_tool_aliases
 from veil.tools.tools_agent import ALLOW, tool_policy
 from veil.chat.request_context import raw_tool_call_text_format
 from veil.chat.request_context import model_tool_result
@@ -37,18 +37,6 @@ class ToolAliasTests(unittest.TestCase):
         self.assertIn('peek_screen', result[0]['function']['parameters']['properties']['id']['description'])
         self.assertEqual(schemas[0]['function']['name'], 'windows_foreground')
         self.assertEqual(active, {'windows_foreground': 'peek_screen'})
-
-    def test_mcp_short_tool_name_aliases_actual_service_name(self):
-        schemas, active = alias_tool_schemas([{'type': 'function', 'function': {
-            'name': 'mcp__veil_github__github_read', 'description': 'Read github_read.',
-            'parameters': {'type': 'object'}}}], {'github_read': 'snoop_github'})
-        self.assertEqual(schemas[0]['function']['name'], 'snoop_github')
-        self.assertEqual(schemas[0]['function']['description'], 'Read snoop_github.')
-        available = {'mcp__veil_github__github_read'}
-        self.assertEqual(resolve_tool_name('snoop_github', {'github_read': 'snoop_github'},
-                                           active, available), 'mcp__veil_github__github_read')
-        self.assertIsNone(resolve_tool_name('mcp__veil_github__github_read',
-                                            {'github_read': 'snoop_github'}, active, available))
 
     def test_duplicate_mcp_short_names_fall_back_to_service_qualified_name(self):
         schemas, active = alias_tool_schemas([

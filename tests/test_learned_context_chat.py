@@ -4,25 +4,14 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.tools.learned_tools import ONGOING_TOOL
+from tests.test_free_reply import TOML, _text_message, _tool_message
 from tests.test_learned_context import add_note
 
 
-CONFIG = '''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
+CONFIG = TOML + '''
 [profile]
 file = "learned-context.json"
 learned = true
@@ -56,22 +45,6 @@ class LearnedContextChatTests(unittest.TestCase):
             return ('ok', 10, 1, 0)
         return Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=fake_model), output=lambda _: None)
 
-    def test_user_persona_and_learned_context_are_injected(self):
-        chat = self.chat()
-        add_note(chat.profile, 'growth', 'Anger needs repair, not a report.')
-        chat.profile.invoke('ongoing_update', {'action': 'add', 'text': 'Lan is angry and has not replied.'})
-        chat.send('hello')
-        messages = self.prompts[0][0]
-        contents = [m['content'] for m in messages if isinstance(m.get('content'), str)]
-        self.assertEqual(contents[0], 'Fictional persona')
-        self.assertIn('LAN\'S OWN SETTINGS', contents[1])
-        self.assertTrue(any('RELATIONSHIP GROWTH' in c and 'Anger needs repair' in c for c in contents))
-        self.assertTrue(any('IMPORTANT FACTS' in c and 'Lan likes blue.' in c for c in contents))
-        self.assertTrue(any('ONGOING' in c and 'Lan is angry' in c for c in contents))
-        ongoing_index = next(i for i, m in enumerate(messages) if 'ONGOING' in str(m.get('content')))
-        user_index = next(i for i, m in enumerate(messages) if m.get('role') == 'user')
-        self.assertLess(ongoing_index, user_index)
-
     def test_about_user_learns_and_replaces_a_routine_via_the_chat_tools(self):
         self.cfg.tools = {**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4,
                           'tool_groups': ['memory_admin']}
@@ -83,15 +56,8 @@ class LearnedContextChatTests(unittest.TestCase):
         ]
 
         def response(content='', name=None, args=None):
-            wire = {'role': 'assistant', 'content': content}
-            calls = []
-            if name:
-                call_id = name + '-about-user'
-                arguments = json.dumps(args)
-                f = {'name': name, 'arguments': arguments}
-                calls.append(SimpleNamespace(id=call_id, function=SimpleNamespace(**f)))
-                wire['tool_calls'] = [{'id': call_id, 'type': 'function', 'function': f}]
-            return SimpleNamespace(content=content, tool_calls=calls, model_dump=lambda **_: wire), 10, 1, 0
+            message = _tool_message((name + '-about-user', name, args)) if name else _text_message(content)
+            return message, 10, 1, 0
 
         def model(messages, **kwargs):
             self.requests.append(messages)
@@ -135,51 +101,26 @@ class LearnedContextChatTests(unittest.TestCase):
             self.assertNotIn('chat:routine-', system)
             self.assertIn('Do not infer their current state', system)
 
-    def test_deleting_only_relationship_source_downgrades_next_request_after_restart(self):
+    def test_reloaded_relationship_context_keeps_settings_and_downgrades_deleted_source(self):
         chat = self.chat()
         agreement = '以后别猜我的心情，直接问。'
         chat.send(agreement, message_id='source1')
         add_note(chat.profile, 'relationship', agreement, status='confirmed', sources=['chat:source1'])
+        add_note(chat.profile, 'growth', 'Anger needs repair, not a report.')
+        chat.profile.invoke('ongoing_update', {'action': 'add', 'text': 'Lan is angry and has not replied.'})
         self.assertEqual(chat.profile.relationship_items()[0]['status'], 'confirmed')
+        (self.root / 'persona/test.md').write_text('A new persona', encoding='utf-8')
+        chat.reload_persona()
+        chat.send('早。')
+        system = [row['content'] for row in self.prompts[-1][0] if row['role'] == 'system']
+        self.assertEqual(system[0], 'A new persona')
+        text = '\n'.join(system)
+        for setting in (agreement, 'Lan is a designer.', 'Lan likes blue.', 'Anger needs repair', 'Lan is angry'):
+            self.assertIn(setting, text)
 
         chat.delete_messages(['source1'])
         reopened = self.chat()
         self.assertEqual(reopened.profile.relationship_items()[0]['status'], 'uncertain')
-        reopened.send('早。')
-        context = [m['content'] for m in self.prompts[-1][0] if m['role'] == 'system'
-                   and isinstance(m['content'], str) and agreement in m['content']]
-        self.assertTrue(context)
-        self.assertTrue(all('(not confirmed yet) ' + agreement in block for block in context))
-
-    def test_persona_reload_applies_next_request(self):
-        chat = self.chat()
-        chat.send('hello')
-        (self.root / 'persona' / 'test.md').write_text('A new persona', encoding='utf-8')
-        chat.reload_persona()
-        self.assertEqual(chat.cfg.persona, 'A new persona')
-        chat.send('again')
-        self.assertEqual(self.prompts[-1][0][0]['content'], 'A new persona')
-
-    def test_tool_call_identity_distinguishes_a_retry_from_a_new_todo(self):
-        chat = self.chat()
-
-        def run(call_id):
-            call = SimpleNamespace(
-                id=call_id,
-                function=SimpleNamespace(
-                    name='ongoing_update',
-                    arguments=json.dumps({'action': 'add', 'text': 'Buy stamps.'}),
-                ),
-            )
-            return chat._execute_tool_call(call, 'req-1', f'0:{call_id}', False, [ONGOING_TOOL])
-
-        first = run('call-a')
-        retry = run('call-a')
-        second = run('call-b')
-        self.assertEqual('成功', first.state)
-        self.assertEqual(first.result, retry.result)
-        self.assertEqual('成功', second.state)
-        self.assertNotEqual(first.result, second.result)
-        active = [row for row in chat.profile.read()['ongoing']['items'] if row['status'] == 'active']
-        self.assertEqual(2, len(active))
-        self.assertEqual({'Buy stamps.'}, {row['text'] for row in active})
+        reopened.send('还记得吗？')
+        text = '\n'.join(row['content'] for row in self.prompts[-1][0] if row['role'] == 'system')
+        self.assertIn('(not confirmed yet) ' + agreement, text)

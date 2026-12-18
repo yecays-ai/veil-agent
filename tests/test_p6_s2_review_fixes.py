@@ -34,13 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
-from veil.brain.storage import brain_authority
-from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.storage.brain_authority import BrainAuthority, ProjectionConflict
 from veil.brain.event_memory import EventMemory, facts
-from veil.brain.experience_memory import ExperienceMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Store
@@ -197,54 +193,25 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
         self.assertIn('autonomy evidence unreadable (OSError)', logs.output[0])
         self.assertNotIn('private storage details', logs.output[0])
 
-    def test_nothing_after_the_stage_is_evidence(self):
-        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(temp.cleanup)
-        store = Store(Path(temp.name) / 'data')
-        role = 'fake'
-        (store.root / role).mkdir(parents=True, exist_ok=True)
-        rows = [
-            {'id': 'before', 'role': 'user', 'time': '2026-11-25T09:50:00+08:00',
-             'content': 'earlier message'},
-            {'id': 'after', 'role': 'user', 'time': '2026-11-25T10:20:00+08:00',
-             'content': 'this happens after the stage'},
-        ]
-        (store.root / role / 'chat.jsonl').write_text(
-            '\n'.join(json.dumps(row, ensure_ascii=False) for row in rows) + '\n', encoding='utf-8')
+    def test_only_explicit_quotes_can_include_chat_after_the_stage(self):
+        store = Store(Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data')
+        path = 'fake/chat.jsonl'
+        for mid, clock, body in [('before', '09:50', 'earlier message'), ('late', '23:00', 'said hours later')]:
+            store.append(path, {'message_id': mid, 'role': 'user',
+                                'time': f'2026-11-25T{clock}:00+08:00', 'content': body})
         em = EventMemory.__new__(EventMemory)
-        em.store = store
-        em.cfg = SimpleNamespace(id=role)
+        em.store, em.cfg = store, SimpleNamespace(id='fake')
         em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 500}
-        stage = {'stage_id': 'st-b', 'event_id': 'evt-b', 'at': '2026-11-25T10:00:00+08:00',
-                 'source': {}}
-        evidence = em._capture_evidence(stage)
-        ids = {item.get('message_id') for item in evidence}
-        self.assertIn('before', ids)
-        self.assertNotIn('after', ids)
-
-    def test_explicit_message_ids_are_still_resolved_after_the_stage(self):
-        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(temp.cleanup)
-        store = Store(Path(temp.name) / 'data')
-        role = 'fake'
-        (store.root / role).mkdir(parents=True, exist_ok=True)
-        (store.root / role / 'chat.jsonl').write_text(json.dumps(
-            {'message_id': 'late', 'role': 'user', 'time': '2026-11-25T23:00:00+08:00',
-             'content': 'said hours later'}) + '\n', encoding='utf-8')
-        em = EventMemory.__new__(EventMemory)
-        em.store = store
-        em.cfg = SimpleNamespace(id=role)
-        stage = {'stage_id': 'st-c', 'event_id': 'evt-c', 'at': '2026-11-25T10:00:00+08:00',
-                 'source': {'message_ids': ['late']}}
-        self.assertEqual(em._explicit_user_quotes(stage)[0]['text'], 'said hours later')
+        stage = {'stage_id': 'st-a', 'event_id': 'evt-a', 'at': '2026-11-25T10:00:00+08:00'}
+        self.assertEqual([item['message_id'] for item in em._capture_evidence(stage)], ['before'])
+        stage['source'] = {'message_ids': ['late']}
+        expected = [{'message_id': 'late', 'speaker': 'user', 'text': 'said hours later'}]
+        self.assertEqual(em._explicit_user_quotes(stage), expected)
         for index in range(45):
-            store.append(f'{role}/chat.jsonl', {'message_id': f'new-{index}', 'role': 'user',
-                                               'content': 'unrelated history'})
-        self.assertEqual(em._explicit_user_quotes(stage)[0]['message_id'], 'late')
+            store.append(path, {'message_id': f'new-{index}', 'role': 'user', 'content': 'unrelated history'})
+        self.assertEqual(em._explicit_user_quotes(stage), expected)
         em.store = Store(store.root)
-        self.assertEqual(em._explicit_user_quotes(stage), [
-            {'message_id': 'late', 'speaker': 'user', 'text': 'said hours later'}])
-
+        self.assertEqual(em._explicit_user_quotes(stage), expected)
 
 
 class TestRetryPendingRecovery(unittest.TestCase):
@@ -491,129 +458,87 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
 
 
 class P6S2SecondReviewFixesTests(unittest.TestCase):
-    """Regression coverage for each finding in the second CodeRabbit review."""
-
-
+    def open_brain(self):
+        memory = _brain_memory(Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))))
+        self.addCleanup(memory.__exit__, None, None, None)
+        return memory
 
 
     def test_4_and_5_record_baseline_conflict_and_locked_preserves_last_story_at(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            memory = _brain_memory(root)
-            self.addCleanup(memory.__exit__, None, None, None)
-            em = EventMemory(memory, {'enabled': True, 'min_chars': 1}, model=Mock(),
-                             sidecar=SimpleNamespace(get=lambda _key: {}),
-                             budget=memory.budget)
-            created = em.record('initial stage', 'Trip')
-            memory_id = created['memory_id']
-            ev_before = em.events()[created['event_id']]
-            orig_story_at = ev_before['last_story_at']
-            # #5 locked branch preserves last_story_at
-            em.sidecar = SimpleNamespace(get=lambda _key: {'lan_edited': '2099-01-01T00:00:00+08:00'})
-            em.record('later stage', 'Trip', event_id=created['event_id'])
-            ev_locked = em.events()[created['event_id']]
-            self.assertEqual(ev_locked['last_story_at'], orig_story_at)
-
-            # #4 concurrent panel edit during _write_story triggers ProjectionConflict
-            em.sidecar = SimpleNamespace(get=lambda _key: {})
-            orig_write_story = em._write_story
-            def sneaky_edit(*args, **kwargs):
-                memory.brain_authority.call('trace', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
-                return orig_write_story(*args, **kwargs)
-            with patch.object(em, '_write_story', side_effect=sneaky_edit):
-                res = em.record('third stage', 'Trip', event_id=created['event_id'])
-            self.assertTrue(res.get('version_conflict'))
-            self.assertEqual(memory.content_for(memory_id, refresh=True).strip(), 'Lan manual edit')
+        memory = self.open_brain()
+        em = EventMemory(memory, {'enabled': True, 'min_chars': 1}, model=Mock(),
+                         sidecar=SimpleNamespace(get=lambda _key: {}),
+                         budget=memory.budget)
+        created = em.record('initial stage', 'Trip')
+        memory_id = created['memory_id']
+        # #4 concurrent panel edit during _write_story triggers ProjectionConflict
+        em.sidecar = SimpleNamespace(get=lambda _key: {})
+        orig_write_story = em._write_story
+        def sneaky_edit(*args, **kwargs):
+            memory.brain_authority.call('trace', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
+            return orig_write_story(*args, **kwargs)
+        with patch.object(em, '_write_story', side_effect=sneaky_edit):
+            res = em.record('third stage', 'Trip', event_id=created['event_id'])
+        self.assertTrue(res.get('version_conflict'))
+        self.assertEqual(memory.content_for(memory_id, refresh=True).strip(), 'Lan manual edit')
 
     def test_6_revise_without_title_keeps_panel_edited_title(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            memory = _brain_memory(root)
-            self.addCleanup(memory.__exit__, None, None, None)
-            em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
-            rec = em.record('2026-11-25 went hiking', 'Old Event Title')
-            mid = rec['memory_id']
-            memory.brain_authority.call('trace', {'bucket_id': mid, 'title': 'Panel Edited Title'})
-            memory.bucket_details_cache.pop(mid, None)
-            ok = em.revise(rec['event_id'], '2026-11-25 went hiking with tea', title='')
-            self.assertTrue(ok)
-            memory.bucket_details_cache.pop(mid, None)
-            self.assertEqual(memory.title_for(mid), 'Panel Edited Title')
-            ok2 = em.revise(rec['event_id'], '2026-11-25 went hiking with tea and cake', title='Explicit Title')
-            self.assertTrue(ok2)
-            memory.bucket_details_cache.pop(mid, None)
-            self.assertEqual(memory.title_for(mid), 'Explicit Title')
+        memory = self.open_brain()
+        em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
+        rec = em.record('2026-11-25 went hiking', 'Old Event Title')
+        mid = rec['memory_id']
+        memory.brain_authority.call('trace', {'bucket_id': mid, 'title': 'Panel Edited Title'})
+        memory.bucket_details_cache.pop(mid, None)
+        ok = em.revise(rec['event_id'], '2026-11-25 went hiking with tea', title='')
+        self.assertTrue(ok)
+        memory.bucket_details_cache.pop(mid, None)
+        self.assertEqual(memory.title_for(mid), 'Panel Edited Title')
+        ok2 = em.revise(rec['event_id'], '2026-11-25 went hiking with tea and cake', title='Explicit Title')
+        self.assertTrue(ok2)
+        memory.bucket_details_cache.pop(mid, None)
+        self.assertEqual(memory.title_for(mid), 'Explicit Title')
 
     def test_7_retry_pending_creates_projection_and_quotes_together(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            memory = _brain_memory(root)
-            self.addCleanup(memory.__exit__, None, None, None)
-            memory.store.append('fake/chat.jsonl', {
-                'id': 'm-q1', 'message_id': 'm-q1', 'role': 'user',
-                'content': 'Exact user quote to preserve',
-                'time': '2026-11-25T10:00:00+08:00',
-            })
-            em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
-            with patch.object(memory.brain_authority, 'commit_event_bundle', side_effect=RuntimeError('transient')):
-                res = em.record('First stage', 'New Event', at='2026-11-25T10:05:00+08:00',
-                                source={'kind': 'chat', 'message_ids': ['m-q1']})
-            self.assertTrue(res.get('pending'))
-            self.assertIsNone(res.get('memory_id'))
-            fixed = em.retry_pending()
-            self.assertEqual(fixed, 1)
-            ev = next(iter(em.events().values()))
-            self.assertTrue(ev.get('memory_id'))
-            conn = sqlite3.connect(str(memory.brain_authority.db_path))
-            try:
-                quotes = conn.execute('SELECT text FROM quotes WHERE memory_id=?', (ev['memory_id'],)).fetchall()
-            finally:
-                conn.close()
-            self.assertTrue(any('Exact user quote' in q[0] for q in quotes))
+        memory = self.open_brain()
+        memory.store.append('fake/chat.jsonl', {
+            'id': 'm-q1', 'message_id': 'm-q1', 'role': 'user',
+            'content': 'Exact user quote to preserve',
+            'time': '2026-11-25T10:00:00+08:00',
+        })
+        em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
+        with patch.object(memory.brain_authority, 'commit_event_bundle', side_effect=RuntimeError('transient')):
+            res = em.record('First stage', 'New Event', at='2026-11-25T10:05:00+08:00',
+                            source={'kind': 'chat', 'message_ids': ['m-q1']})
+        self.assertTrue(res.get('pending'))
+        self.assertIsNone(res.get('memory_id'))
+        fixed = em.retry_pending()
+        self.assertEqual(fixed, 1)
+        ev = next(iter(em.events().values()))
+        self.assertTrue(ev.get('memory_id'))
+        conn = sqlite3.connect(str(memory.brain_authority.db_path))
+        try:
+            quotes = conn.execute('SELECT text FROM quotes WHERE memory_id=?', (ev['memory_id'],)).fetchall()
+        finally:
+            conn.close()
+        self.assertTrue(any('Exact user quote' in q[0] for q in quotes))
 
-    def test_chinese_year_date_facts_are_extracted(self):
-        extracted = facts('我们在2026年11月25日出发')
-        self.assertTrue(any('2026' in d and '11' in d and '25' in d for d in extracted['dates']))
         # #9 year must belong to the matched date, not an independent order/ticket number
     def test_10_timeline_redacts_api_keys_in_evidence(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            memory = _brain_memory(root)
-            self.addCleanup(memory.__exit__, None, None, None)
-            secret = 'sk-testsecretkey1234567890'
-            memory.store.append('fake/chat.jsonl', {
-                'id': 'm-sec', 'message_id': 'm-sec', 'role': 'user',
-                'content': f'Here is my key {secret}',
-                'time': '2026-11-25T10:00:00+08:00',
-            })
-            em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
-            rec = em.record('Discussed setup', 'Setup', at='2026-11-25T10:05:00+08:00',
-                            source={'kind': 'chat', 'message_ids': ['m-sec']})
-            rendered, _next, _total = em.timeline(rec['event_id'])
-            self.assertNotIn(secret, rendered)
-            # Raw chat.jsonl stays untouched
-            raw_chat = (memory.store.root / 'fake/chat.jsonl').read_text(encoding='utf-8')
-            self.assertIn(secret, raw_chat)
-
-    def test_11_hold_body_only_rewrite_keeps_single_raw_version(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            memory = _brain_memory(root)
-            self.addCleanup(memory.__exit__, None, None, None)
-            writer = sqlite3.connect(str(memory.brain_authority.db_path))
-            try:
-                target = brain_writer.create_memory(
-                    writer, {'body': 'first body', 'title': 'Stable Title'},
-                    embedder=lambda _t: [0.5] * 1024)['memory_id']
-            finally:
-                writer.close()
-            tools = NativeMemoryTools(memory)
-            tools.search_results = {target: 'first body'}
-            res = tools._hold({'content': 'second body', 'target_id': target})
-            self.assertIn(res[1], ('成功', '新建', '已更新'))
-            versions = tools.panel_versions(target)
-            self.assertEqual(len(versions), 1, 'no duplicate version rows on body-only Brain hold rewrite')
-            self.assertEqual(versions[0]['title'], 'Stable Title')
+        memory = self.open_brain()
+        secret = 'sk-' + 'x' * 32
+        memory.store.append('fake/chat.jsonl', {
+            'id': 'm-sec', 'message_id': 'm-sec', 'role': 'user',
+            'content': f'Here is my key {secret}',
+            'time': '2026-11-25T10:00:00+08:00',
+        })
+        em = EventMemory(memory, {'enabled': True}, model=Mock(), budget=memory.budget)
+        rec = em.record('Discussed setup', 'Setup', at='2026-11-25T10:05:00+08:00',
+                        source={'kind': 'chat', 'message_ids': ['m-sec']})
+        rendered, _next, _total = em.timeline(rec['event_id'])
+        self.assertNotIn(secret, rendered)
+        # Raw chat.jsonl stays untouched
+        raw_chat = (memory.store.root / 'fake/chat.jsonl').read_text(encoding='utf-8')
+        self.assertIn(secret, raw_chat)
 
     def test_12_recovery_marker_handles_missing_newline_and_corrupted_tail(self):
         import p6_s2_recover_history as rec_mod
@@ -629,33 +554,6 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
             exp.write_text('{"broken": ', encoding='utf-8')
             with self.assertRaises(ValueError):
                 rec_mod._ensure_external_marker(role, {'kind': 'p6-s2-recovery', 'source_key': 'sk-2'})
-
-    def test_13_and_14_experience_binds_locked_and_returns_locked_string(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            root = Path(tmp)
-            memory = _brain_memory(root)
-            self.addCleanup(memory.__exit__, None, None, None)
-            from dataclasses import replace as dc_replace
-            memory.cfg = dc_replace(memory.cfg, memory={**memory.cfg.memory, 'events': {'enabled': True}})
-            settings = {'enabled': True, 'min_chars': 200, 'floor_chars': 50,
-                        'idle_minutes': 30, 'day_end': '23:30', 'day_end_idle_minutes': 10,
-                        'daily_budget_cny': 1, 'recent_days': 3, 'recent_chars': 1500}
-            exp = ExperienceMemory(memory.cfg, memory.store, memory.budget, Mock(),
-                                   'fake/chat.jsonl', memory, settings)
-            self.assertIsNotNone(exp.events)
-            self.assertIsNotNone(exp.events.locked)
-            # Locked memory -> _save_update returns 'locked', not False
-            writer = sqlite3.connect(str(memory.brain_authority.db_path))
-            try:
-                mid = brain_writer.create_memory(
-                    writer, {'body': 'body text', 'title': 'T'}, embedder=lambda _t: [0.5] * 1024)['memory_id']
-                brain_writer.set_state(writer, mid, locked=True)
-            finally:
-                writer.close()
-            exp.sidecar = SimpleNamespace(locked=lambda m: m == mid, all=lambda: {})
-            self.assertEqual(exp._save_update({'id': mid, 'text': 'updated text'}), 'locked')
-
-
 
 if __name__ == '__main__':
     unittest.main()

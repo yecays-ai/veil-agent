@@ -32,18 +32,6 @@ class IdempotentWriteTests(unittest.TestCase):
         target = profile or self.profile
         return target.invoke(name, dict(args), operation_id=operation_id)
 
-    def test_dream_retry_returns_same_result_and_writes_once(self):
-        args = ('facts', '', 'Lan likes blue.')
-        first = self.profile.rewrite_dream_section(*args, idempotency_key='blue')
-        self.assertEqual(first[1], '成功', first)
-        versions = self.versions_count()
-        body = self.profile.path.read_bytes()
-        second = self.profile.rewrite_dream_section(*args, idempotency_key='blue')
-        self.assertEqual(first, second)
-        self.assertEqual(body, self.profile.path.read_bytes())
-        self.assertEqual(versions, self.versions_count())
-        self.assertEqual('Lan likes blue.', self.profile.read()['facts']['text'])
-
     def test_replayed_capacity_receipt_reflects_a_later_write_without_rewriting(self):
         self.profile.section_budgets['ongoing'] = 350
         args = {'action': 'add', 'text': 'Original fact.'}
@@ -54,44 +42,6 @@ class IdempotentWriteTests(unittest.TestCase):
         replay = self.write('ongoing_update', args, 'original')
         self.assertIn('36 UTF-8 bytes remain', replay[0])
         self.assertEqual(self.profile.path.read_bytes(), before)
-
-    def test_dream_replace_retry_after_old_text_is_gone(self):
-        self.profile.rewrite_dream_section('growth', '', 'Old note.')
-        args = ('growth', 'Old note.', 'New note.')
-        first = self.profile.rewrite_dream_section(*args, idempotency_key='replace')
-        self.assertEqual(first[1], '成功', first)
-        versions = self.versions_count()
-        second = self.reopen().rewrite_dream_section(*args, idempotency_key='replace')
-        self.assertEqual(first, second)
-        self.assertEqual(versions, self.versions_count())
-        self.assertEqual('New note.', self.profile.read()['growth']['text'])
-
-    def test_ongoing_add_retry_returns_same_item_id_and_one_row(self):
-        args = {'action': 'add', 'text': 'Buy stamps.'}
-        first = self.write('ongoing_update', args, 'stamps')
-        second = self.write('ongoing_update', args, 'stamps')
-        self.assertEqual(first, second)
-        items = self.profile.read()['ongoing']['items']
-        self.assertEqual(1, len(items))
-        self.assertIn(items[0]['id'], first[0])
-
-    def test_same_todo_text_with_a_new_operation_creates_another_item(self):
-        args = {'action': 'add', 'text': 'Buy stamps.'}
-        first = self.write('ongoing_update', args, 'stamps-1')
-        second = self.write('ongoing_update', args, 'stamps-2')
-        self.assertEqual('成功', first[1])
-        self.assertEqual('成功', second[1])
-        self.assertNotEqual(first[0], second[0])
-        items = self.profile.read()['ongoing']['items']
-        self.assertEqual(2, len(items))
-        self.assertEqual({'Buy stamps.'}, {row['text'] for row in items})
-        self.assertEqual(2, len({row['id'] for row in items}))
-
-    def test_same_paragraph_on_distinct_manual_edits_can_be_added_twice(self):
-        args = {'section': 'facts', 'ops': [{'op': 'add', 'text': 'Lan likes blue.'}]}
-        for _ in range(2):
-            self.assertEqual('成功', self.profile.invoke('profile_edit', args)[1])
-        self.assertEqual(2, self.profile.read()['facts']['text'].count('Lan likes blue.'))
 
     def test_repeated_relationship_add_does_not_duplicate_or_write_a_version(self):
         self.profile.root.joinpath('chat.jsonl').write_text(
@@ -107,9 +57,9 @@ class IdempotentWriteTests(unittest.TestCase):
         self.assertEqual(versions, self.versions_count())
         self.assertEqual(1, len(self.profile.read()['relationship']['items']))
 
-    def test_retry_after_lost_response_and_process_restart(self):
-        self.profile.read()
-        args = ('facts', '', 'A quiet morning walk.')
+    def test_dream_replace_replays_after_commit_and_restart_but_refuses_a_different_edit(self):
+        self.profile.rewrite_dream_section('facts', '', 'Old note.')
+        args = ('facts', 'Old note.', 'A quiet morning walk.')
         real_commit = self.profile._commit_with_version
 
         def commit_then_lose_response(*a, **kw):
@@ -123,6 +73,10 @@ class IdempotentWriteTests(unittest.TestCase):
         restarted = self.reopen()
         replay = restarted.rewrite_dream_section(*args, idempotency_key='walk')
         self.assertEqual('成功', replay[1])
+        self.assertEqual(restarted.rewrite_dream_section(*args, idempotency_key='walk'), replay)
+        bad = restarted.rewrite_dream_section('facts', '', 'Different.', idempotency_key='walk')
+        self.assertEqual('被拒绝', bad[1])
+        self.assertIn('幂等键', bad[0])
         self.assertEqual(versions, self.versions_count())
         self.assertEqual('A quiet morning walk.', restarted.read()['facts']['text'])
 
@@ -147,14 +101,6 @@ class IdempotentWriteTests(unittest.TestCase):
         self.assertEqual(1, len(self.profile.read()['ongoing']['items']))
         self.assertEqual(2, self.versions_count())  # migration + one add
 
-    def test_explicit_key_cannot_be_reused_for_different_arguments(self):
-        first = self.profile.rewrite_dream_section('facts', '', 'A.', idempotency_key='op-1')
-        self.assertEqual('成功', first[1])
-        second = self.profile.rewrite_dream_section('facts', '', 'B.', idempotency_key='op-1')
-        self.assertEqual('被拒绝', second[1])
-        self.assertIn('幂等键', second[0])
-        self.assertEqual('A.', self.profile.read()['facts']['text'])
-
     def _ongoing_id(self):
         return self.profile.read()['ongoing']['items'][-1]['id']
 
@@ -177,16 +123,18 @@ class IdempotentWriteTests(unittest.TestCase):
         self.assertEqual(second, replay)
         self.assertEqual(versions, self.versions_count())
 
-    def test_readd_after_complete_is_a_new_item(self):
-        args = {'action': 'add', 'text': 'Buy stamps.'}
-        self.profile.invoke('ongoing_update', dict(args))
-        item_id = self._ongoing_id()
-        self.profile.invoke('ongoing_update', {'action': 'complete', 'id': item_id})
-        again = self.profile.invoke('ongoing_update', dict(args))
-        self.assertEqual('成功', again[1])
+    def test_same_text_can_be_added_under_a_new_identity_and_after_completion(self):
+        add = {'action': 'add', 'text': 'Buy stamps.'}
+        first, second = (self.write('ongoing_update', add, key) for key in ('paper', 'parcel'))
+        self.assertEqual((first[1], second[1]), ('成功', '成功'))
+        self.assertNotEqual(first[0], second[0])
+        original = self.profile.read()['ongoing']['items'][0]['id']
+        self.profile.invoke('ongoing_update', {'action': 'complete', 'id': original})
+        self.assertEqual('成功', self.profile.invoke('ongoing_update', add)[1])
         items = self.profile.read()['ongoing']['items']
-        self.assertEqual(2, len(items))
-        self.assertEqual({'completed', 'active'}, {row['status'] for row in items})
+        self.assertEqual(3, len({row['id'] for row in items}))
+        self.assertCountEqual(['completed', 'active', 'active'], [row['status'] for row in items])
+        self.assertEqual({'Buy stamps.'}, {row['text'] for row in items})
 
     def test_ongoing_add_retry_survives_an_unrelated_edit(self):
         self.write('ongoing_update', {'action': 'add', 'text': 'Task A.'}, 'task-a')

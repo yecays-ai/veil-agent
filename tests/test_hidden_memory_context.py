@@ -51,12 +51,6 @@ class LegacyHiddenContextTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_legacy_dont_surface_is_ignored_by_context_and_visibility(self):
-        self._update_brain_row('legacy', dont_surface=1)
-        self.assertIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
-        self.assertTrue(self.memory.refresh_visibility('legacy'))
-        self.assertFalse(self.memory.is_hidden('legacy'))
-
     def test_a_removed_hide_tool_argument_cannot_hide_a_memory(self):
         native = NativeMemoryTools(self.memory)
         native._trace({'bucket_id': 'legacy', 'dont_surface': True}, None)
@@ -83,10 +77,19 @@ class LegacyHiddenContextTests(unittest.TestCase):
             conn.commit()
         finally:
             conn.close()
+        from veil.brain.storage.brain_read import BrainRead
         self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.context())
+        self.assertFalse(self.memory.refresh_visibility('legacy'))
         self.assertTrue(self.memory.is_hidden('legacy'))
+        self.assertNotIn('FICTIONAL_LEGACY_HIDDEN_MARKER', self.memory.brain_authority.breath())
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            self.assertTrue(reader.memory('legacy')['delete_pending'])
+            self.assertTrue(next(r for r in reader.panel_entries() if r['memory_id'] == 'legacy')['delete_pending'])
 
     def test_actual_model_request_keeps_legacy_hidden_marker(self):
+        self._update_brain_row('legacy', dont_surface=1)
+        self.assertTrue(self.memory.refresh_visibility('legacy'))
+        self.assertFalse(self.memory.is_hidden('legacy'))
         chat_store = Store(Path(self.temp.name) / 'chat-copy')
         model = Mock(return_value=('fictional reply', 100, 20, 0))
         chat = Chat(self.cfg, chat_store, Budget(chat_store), model, self.memory)

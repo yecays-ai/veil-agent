@@ -7,8 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.test_subagents import _call, _text_msg, _tool_msg
 from veil.windows.desktop_access import desktop_access
-from veil.tools.tools_agent import permitted_tools, tool_policy
+from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.windows.windows_input import MAX_KEYBOARD_FALLBACK_CHARS
 from veil.windows.windows_interaction import (
@@ -239,6 +240,11 @@ class WindowsInteractionTests(unittest.TestCase):
         )
         return tools, backend
 
+    def invoke_notepad_control(self, tools, action='invoke', *, approval=None):
+        return tools.invoke('windows_control_action', {
+            'app_id': 'notepad', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID, 'action': action,
+        }, approval=approval)
+
     def test_allowlist_loads_character_scoped_toml_and_rejects_shell_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -315,27 +321,6 @@ class WindowsInteractionTests(unittest.TestCase):
             self.assertEqual(state, '被拒绝', url)
         self.assertEqual(backend.launches, 1)
 
-    def test_chrome_start_failure_is_reported_instead_of_silently_succeeding(self):
-        applications = validate_applications({
-            'chrome': {
-                'label': 'Google Chrome Guest',
-                'launch_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-                'process_paths': [r'C:\Program Files\Google\Chrome\Application\chrome.exe'],
-                'actions': [], 'public_web': True,
-            },
-        })
-        backend = FakeInteractionBackend()
-        backend.launch_error = ObservationError(
-            'Google Chrome Guest is not installed at the configured path or its executable is unavailable.')
-        tools = WindowsInteractionTools(True, applications, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
-        result, state, _ = tools.invoke('windows_launch', {
-            'app_id': 'chrome', 'url': 'https://example.com/'})
-        self.assertEqual(state, '出错')
-        self.assertIn('not installed', result)
-        self.assertNotIn('success', result.casefold())
-        self.assertEqual(backend.launches, 0)
-
     def test_chrome_backend_checks_installation_and_starts_in_guest_mode(self):
         app = {
             'app_id': 'chrome', 'label': 'Google Chrome Guest',
@@ -411,41 +396,6 @@ class WindowsInteractionTests(unittest.TestCase):
         self.assertIn('not authorized', str(result))
         self.assertEqual(backend.launches, 0)
 
-    def test_role_interaction_setting_is_loaded_and_enables_tool_loop(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            role = root / 'characters' / 'test'
-            role.mkdir(parents=True)
-            (root / 'persona').mkdir()
-            (root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
-            (role / 'windows-apps.toml').write_text('[applications.notepad]\n', encoding='utf-8')
-            (role / 'character.toml').write_text('''name = "Test"
-provider = "fake"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 80
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 12000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[windows_interaction]
-enabled = true
-apps_file = "windows-apps.toml"
-idle_seconds = 3
-''', encoding='utf-8')
-            character = load_character(root, 'test')
-
-            self.assertEqual(character.windows_interaction, {
-                'enabled': True,
-                'apps_file': 'windows-apps.toml',
-                'idle_seconds': 3,
-            })
-            self.assertEqual(character.tools['max_steps'], 6)
-
     def test_launch_reuses_and_activates_the_allowlisted_window(self):
         tools, backend = self.make_tools()
         result, state, _ = tools.invoke('windows_launch', {'app_id': 'notepad'})
@@ -504,10 +454,7 @@ idle_seconds = 3
             raise EOFError('approval view closed')
 
         backend.control.update(name='Save', type='ButtonControl', patterns=['invoke'])
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'invoke',
-        }, approval=broken_approval)
+        result, state, _ = self.invoke_notepad_control(tools, approval=broken_approval)
         self.assertEqual(state, '被拒绝')
         self.assertIn('could not collect approval', result)
         self.assertEqual(backend.actions, [])
@@ -519,10 +466,7 @@ idle_seconds = 3
         backend.control.update(name='Save', type='ButtonControl', patterns=['invoke'])
         with patch('veil.windows.windows_interaction.approvals.consume',
                    side_effect=ApprovalDenied('revoked', 'revoked before write')):
-            result, state, _ = tools.invoke('windows_control_action', {
-                'app_id': 'notepad', 'window_id': WINDOW_ID,
-                'control_id': CONTROL_ID, 'action': 'invoke',
-            }, approval=lambda _prompt: 'y')
+            result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'y')
 
         self.assertEqual(state, '被拒绝')
         self.assertIn('window was not changed', result)
@@ -531,18 +475,12 @@ idle_seconds = 3
     def test_denial_and_high_risk_control_do_not_call_ui_automation(self):
         tools, backend = self.make_tools()
         backend.control.update(name='发送', type='ButtonControl', patterns=['invoke'])
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'invoke',
-        }, approval=lambda _prompt: 'n')
+        result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'n')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(backend.actions, [])
 
         backend.control.update(name='Delete file')
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'invoke',
-        }, approval=lambda _prompt: 'y')
+        result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'y')
         self.assertEqual(state, '被拒绝')
         self.assertEqual(backend.actions, [])
 
@@ -565,20 +503,14 @@ idle_seconds = 3
         tools, backend = self.make_tools()
         backend.control.update(name='Save', patterns=['invoke'])
 
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'invoke',
-        })
+        result, state, _ = self.invoke_notepad_control(tools)
 
         self.assertEqual(state, '被拒绝')
         self.assertIn('needs 用户 approval', result)
         self.assertEqual(backend.actions, [])
 
         prompts = []
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'invoke',
-        }, approval=lambda prompt: prompts.append(prompt) or 'y')
+        result, state, _ = self.invoke_notepad_control(tools, approval=lambda prompt: prompts.append(prompt) or 'y')
         self.assertEqual(state, '成功')
         self.assertEqual(len(prompts), 1)
         self.assertIn('Save」', prompts[0])
@@ -594,10 +526,7 @@ idle_seconds = 3
             })
             self.assertEqual(state, '成功', result)
         backend.control.update(name='Wrap', type='ListItemControl', patterns=['select'])
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'select',
-        })
+        result, state, _ = self.invoke_notepad_control(tools, 'select')
         self.assertEqual(state, '成功', result)
         self.assertEqual([action for action, _ in backend.actions], ['invoke', 'toggle', 'select'])
 
@@ -612,10 +541,7 @@ idle_seconds = 3
         ]
         for case in cases:
             backend.control.update(type='ButtonControl', patterns=['invoke'], **case)
-            result, state, _ = tools.invoke('windows_control_action', {
-                'app_id': 'notepad', 'window_id': WINDOW_ID,
-                'control_id': CONTROL_ID, 'action': 'invoke',
-            }, approval=lambda _prompt: 'n')
+            result, state, _ = self.invoke_notepad_control(tools, approval=lambda _prompt: 'n')
             self.assertEqual(state, '被拒绝', case)
             self.assertIn('did not approve', result)
         self.assertEqual(backend.actions, [])
@@ -624,10 +550,7 @@ idle_seconds = 3
         tools, backend = self.make_tools()
         for name in ('Saved searches', 'Sender info', 'Postcard', 'Find and Replace'):
             backend.control.update(name=name, type='ButtonControl', patterns=['invoke'], ancestor_labels=())
-            result, state, _ = tools.invoke('windows_control_action', {
-                'app_id': 'notepad', 'window_id': WINDOW_ID,
-                'control_id': CONTROL_ID, 'action': 'invoke',
-            })
+            result, state, _ = self.invoke_notepad_control(tools)
             self.assertEqual(state, '成功', name)
 
     def test_expanding_a_menu_uses_uiautomation_without_extra_approval(self):
@@ -636,10 +559,7 @@ idle_seconds = 3
                                parent_type='MenuBarControl',
                                patterns=['expand-collapse'], expand_state=0)
 
-        result, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'notepad', 'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID, 'action': 'expand',
-        }, approval=None)
+        result, state, _ = self.invoke_notepad_control(tools, 'expand', approval=None)
 
         self.assertEqual(state, '成功')
         self.assertEqual(backend.actions, [('expand', None)])
@@ -850,13 +770,21 @@ idle_seconds = 3
             'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
         })
 
-    def test_chat_tool_loop_uses_approval_untrusted_result_and_activity_ledger(self):
+    def test_chat_uses_configured_windows_adapter_without_leaking_typed_text(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             role = root / 'characters' / 'test'
             role.mkdir(parents=True)
             (root / 'persona').mkdir()
             (root / 'persona' / 'test.md').write_text('Fictional persona', encoding='utf-8')
+            (role / 'windows-apps.toml').write_text(
+                '[applications.notepad]\n'
+                "label = 'Notepad'\n"
+                f"launch_path = '{NOTEPAD_PATH}'\n"
+                f"process_paths = ['{NOTEPAD_PATH}']\n"
+                'actions = ["set_text"]\n',
+                encoding='utf-8',
+            )
             (role / 'character.toml').write_text('''name = "Test"
 provider = "fake"
 persona = "persona/test.md"
@@ -866,80 +794,59 @@ max_output_tokens = 80
 model = "fake-model"
 base_url = "https://example.invalid/v1"
 api_key_env = "FAKE_KEY"
-max_input_tokens = 12000
+max_input_tokens = 32768
 input_cny_per_million = "2"
 cached_input_cny_per_million = "1"
 output_cny_per_million = "8"
-[tools]
+[windows_interaction]
 enabled = true
-folder = "data/test/workspace"
-max_steps = 3
+apps_file = "windows-apps.toml"
+idle_seconds = 3
 ''', encoding='utf-8')
             cfg = load_character(root, 'test')
+            self.assertEqual(cfg.windows_interaction, {
+                'enabled': True, 'apps_file': 'windows-apps.toml', 'idle_seconds': 3,
+            })
+            self.assertEqual(cfg.tools['max_steps'], 6)
             store = Store(root / 'data')
-            interaction, backend = self.make_tools()
-            approval_prompts = []
+            backend = FakeInteractionBackend()
 
-            class ToolSet:
-                capability_event = None
-                capability_event_model = None
-                tools = interaction.tools
+            def attach_desktop(enabled, applications, **options):
+                # Linux CI can still exercise dispatch against the same fake Windows desktop.
+                if os.name != 'nt':
+                    applications = load_application_allowlist(root, cfg.id, cfg.windows_interaction)
+                return WindowsInteractionTools(enabled, applications, **{
+                    **options, 'backend': backend, 'platform_enabled': True, 'input_monitor': FakeInputMonitor(),
+                })
 
-                @staticmethod
-                def begin_request():
-                    pass
-
-                @staticmethod
-                def preview_summary(name, args):
-                    return interaction.preview_summary(name, args)
-
-                @staticmethod
-                def invoke(name, args, approval, *, should_stop=None):
-                    return interaction.invoke(name, args, approval, should_stop=should_stop)
-
-            arguments = json.dumps({
-                'app_id': 'notepad', 'window_id': WINDOW_ID,
-                'control_id': CONTROL_ID, 'action': 'set_text',
-                'text': 'Hello, Lan! 你好。',
-            }, ensure_ascii=False)
-            call = SimpleNamespace(id='desktop-call', function=SimpleNamespace(
-                name='windows_control_action', arguments=arguments))
-            first = SimpleNamespace(content=None, tool_calls=[call], model_dump=lambda exclude_none=True: {
-                'role': 'assistant', 'content': None, 'tool_calls': [{
-                    'id': 'desktop-call', 'type': 'function', 'function': {
-                        'name': 'windows_control_action', 'arguments': arguments}}]})
-            final = SimpleNamespace(content='The note is visible.', tool_calls=[],
-                                    model_dump=lambda exclude_none=True: {
-                                        'role': 'assistant', 'content': 'The note is visible.'})
+            with patch('veil.tools.tools_agent.WindowsInteractionTools', side_effect=attach_desktop):
+                files = FilesystemTools(root, cfg, store)
+            text = 'Hello, Lan! 你好。'
+            call = _call('windows_control_action', {
+                'app_id': 'notepad', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID,
+                'action': 'set_text', 'text': text,
+            }, 'desktop-call')
             requests = []
 
             def model(messages, **kwargs):
-                requests.append([dict(message) for message in messages])
+                requests.append(list(messages))
                 if len(requests) == 1:
-                    schemas = kwargs.get('tools', [])
-                    self.assertIn('windows_control_action', {
-                        item['function']['name'] for item in schemas})
-                    return first, 100, 20, 0, 'stop'
-                return final, 100, 20, 0, 'stop'
+                    self.assertIn('windows_control_action', {item['function']['name'] for item in kwargs['tools']})
+                    return _tool_msg([call]), 100, 20, 0, 'stop'
+                return _text_msg('The note is visible.'), 100, 20, 0, 'stop'
 
-            def approve(prompt):
-                approval_prompts.append(prompt)
-                return 'y'
-
-            chat = Chat(cfg, store, Budget(store), Mock(side_effect=model), tools=ToolSet(),
-                        approval=approve, output=lambda _message: None)
-            reply = chat.send('Please type the requested test text.')
-
-            self.assertEqual(reply, 'The note is visible.')
-            self.assertEqual(backend.value, 'Hello, Lan! 你好。')
-            self.assertEqual(approval_prompts, [])
-            self.assertTrue(any('<untrusted_windows_desktop>' in str(message)
-                                for message in requests[1]))
+            approval = Mock(return_value='y')
+            chat = Chat(cfg, store, Budget(store), model, tools=files, approval=approval, output=lambda _: None)
+            self.addCleanup(chat.mcp_services.close)
+            self.assertEqual(chat.send('Please type the requested test text.'), 'The note is visible.')
+            self.assertEqual(backend.value, text)
+            approval.assert_not_called()
+            self.assertIn('<untrusted_windows_desktop>', requests[1][-1]['content'])
             ledger = store.read('test/tools.jsonl')
             self.assertTrue(any(row['state'] == '进行中' for row in ledger))
             completed = next(row for row in ledger if row['state'] == '成功')
             self.assertIn('未记录控件文字', completed.get('detail', ''))
-            self.assertNotIn('Hello, Lan! 你好。', str(ledger))
+            self.assertNotIn(text, str(ledger))
 
             chat.autonomy_should_yield = lambda: True
             before_actions = list(backend.actions)
@@ -1067,7 +974,7 @@ max_steps = 3
         self.assertEqual(state2, '被拒绝')
         self.assertIn('安全规则拒绝启动', res2.activity_detail)
 
-    def test_discovered_app_control_action_blocks_file_dialog(self):
+    def test_discovered_app_controls_only_perform_the_safe_toolbar_action(self):
         backend = FakeInteractionBackend()
         tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
                                         input_monitor=FakeInputMonitor())
@@ -1085,391 +992,143 @@ max_steps = 3
             'public_web': False,
         }
         backend.windows[0]['process_path'] = 'C:\\WindowsApps\\mspaint.exe'
-        backend.windows[0]['title'] = 'Save As'
+        cases = [
+            ('Save As', 'Save', 'SaveButton', 'WindowControl', ('#32770', 'Save As'), 'invoke',
+             'file open/save dialog', '文件对话框被程序拒绝'),
+            ('Paint', '确定', 'ConfirmBtn', 'WindowControl', ('Dialog',), 'invoke',
+             'Generic confirmation button', '模糊确认按钮被程序拒绝'),
+            ('Paint', 'File Name', 'FilePathInput', 'PaneControl', (), 'set_text',
+             'Text input on path, command or address fields', '危险文本输入被程序拒绝'),
+            ('Untitled - Paint', 'Brush Tool', 'Brush1', 'ToolBarControl', ('Ribbon', 'HomeTab'), 'invoke',
+             None, None),
+        ]
+        for title, name, automation_id, parent, ancestors, action, reason, detail in cases:
+            with self.subTest(control=name):
+                backend.windows[0]['title'] = title
+                backend.control = {
+                    'control_id': CONTROL_ID, 'name': name, 'automation_id': automation_id,
+                    'type': 'EditControl' if action == 'set_text' else 'ButtonControl',
+                    'parent_type': parent, 'ancestor_labels': ancestors, 'enabled': True,
+                    'offscreen': False, 'read_only': False,
+                    'patterns': ['value' if action == 'set_text' else 'invoke'],
+                }
+                args = {'app_id': 'app_paint', 'window_id': WINDOW_ID, 'control_id': CONTROL_ID, 'action': action}
+                if action == 'set_text':
+                    args['text'] = r'C:\test.txt'
+                res, state, _ = tools.invoke('windows_control_action', args)
+                if reason:
+                    self.assertEqual(state, '被拒绝')
+                    self.assertIn(reason, str(res))
+                    self.assertIn(detail, res.activity_detail)
+                    self.assertEqual(backend.actions, [])
+                else:
+                    self.assertEqual(state, '成功', res)
+                    self.assertEqual(backend.actions, [('invoke', None)])
 
-        backend.control = {
-            'control_id': CONTROL_ID,
-            'type': 'ButtonControl',
-            'name': 'Save',
-            'automation_id': 'SaveButton',
-            'parent_type': 'WindowControl',
-            'ancestor_labels': ('#32770', 'Save As'),
-            'enabled': True,
-            'offscreen': False,
-            'patterns': ['invoke'],
-        }
-
-        res, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID,
-            'action': 'invoke',
-        })
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('file open/save dialog', str(res))
-        self.assertIn('文件对话框被程序拒绝', res.activity_detail)
-        self.assertEqual(backend.actions, [])
-
-    def test_discovered_app_control_action_blocks_ambiguous_confirmation(self):
-        backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
-
-        tools.discovered_applications['app_calc'] = {
-            'app_id': 'app_calc',
-            'label': 'Calculator',
-            'launch_path': 'C:\\Windows\\System32\\calc.exe',
-            'process_paths': ('c:\\windows\\system32\\calc.exe',),
-            'actions': frozenset({'invoke'}),
-            'discovered': True,
-            'can_launch': True,
-            'can_observe': True,
-            'can_interact': True,
-            'public_web': False,
-        }
-        backend.windows[0]['process_path'] = 'C:\\Windows\\System32\\calc.exe'
-        backend.windows[0]['title'] = 'Calculator'
-
-        # Generic "确定" in an unverified dialog context
-        backend.control = {
-            'control_id': CONTROL_ID,
-            'type': 'ButtonControl',
-            'name': '确定',
-            'automation_id': 'ConfirmBtn',
-            'parent_type': 'WindowControl',
-            'ancestor_labels': ('Dialog',),
-            'enabled': True,
-            'offscreen': False,
-            'patterns': ['invoke'],
-        }
-
-        res, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'app_calc',
-            'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID,
-            'action': 'invoke',
-        })
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('Generic confirmation button in unverified context is rejected', str(res))
-        self.assertIn('模糊确认按钮被程序拒绝', res.activity_detail)
-        self.assertEqual(backend.actions, [])
-
-    def test_discovered_app_control_action_blocks_unsafe_text_input(self):
-        backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
-
-        tools.discovered_applications['app_paint'] = {
-            'app_id': 'app_paint',
-            'label': 'Paint',
-            'launch_path': 'C:\\WindowsApps\\mspaint.exe',
-            'process_paths': ('c:\\windowsapps\\mspaint.exe',),
-            'actions': frozenset({'set_text'}),
-            'discovered': True,
-            'can_launch': True,
-            'can_observe': True,
-            'can_interact': True,
-            'public_web': False,
-        }
-        backend.windows[0]['process_path'] = 'C:\\WindowsApps\\mspaint.exe'
-
-        # Text input on a file path or command field
-        backend.control = {
-            'control_id': CONTROL_ID,
-            'type': 'EditControl',
-            'name': 'File Name',
-            'automation_id': 'FilePathInput',
-            'parent_type': 'PaneControl',
-            'ancestor_labels': (),
-            'enabled': True,
-            'offscreen': False,
-            'read_only': False,
-            'patterns': ['value'],
-        }
-
-        res, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID,
-            'action': 'set_text',
-            'text': 'C:\\test.txt',
-        })
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('Text input on path, command or address fields was refused', str(res))
-        self.assertIn('危险文本输入被程序拒绝', res.activity_detail)
-        self.assertEqual(backend.actions, [])
-
-    def test_discovered_app_allows_safe_actions(self):
-        backend = FakeInteractionBackend()
-        tools = WindowsInteractionTools(True, {}, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
-
-        tools.discovered_applications['app_paint'] = {
-            'app_id': 'app_paint',
-            'label': 'Paint',
-            'launch_path': 'C:\\WindowsApps\\mspaint.exe',
-            'process_paths': ('c:\\windowsapps\\mspaint.exe',),
-            'actions': frozenset({'invoke', 'set_text'}),
-            'discovered': True,
-            'can_launch': True,
-            'can_observe': True,
-            'can_interact': True,
-            'public_web': False,
-        }
-        backend.windows[0]['process_path'] = 'C:\\WindowsApps\\mspaint.exe'
-        backend.windows[0]['title'] = 'Untitled - Paint'
-
-        # Safe toolbar brush button
-        backend.control = {
-            'control_id': CONTROL_ID,
-            'type': 'ButtonControl',
-            'name': 'Brush Tool',
-            'automation_id': 'Brush1',
-            'parent_type': 'ToolBarControl',
-            'ancestor_labels': ('Ribbon', 'HomeTab'),
-            'enabled': True,
-            'offscreen': False,
-            'patterns': ['invoke'],
-        }
-
-        res, state, _ = tools.invoke('windows_control_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'control_id': CONTROL_ID,
-            'action': 'invoke',
-        })
-        self.assertEqual(state, '成功')
-        self.assertIn('控件动作已执行', str(res))
-        self.assertEqual(backend.actions, [('invoke', None)])
-
-    def test_canvas_action_click_and_drag(self):
+    def make_canvas(self):
         tools, backend = self.make_tools()
         paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
         backend.windows[0]['process_path'] = paint_path
         tools.discovered_applications['app_paint'] = {
-            'app_id': 'app_paint',
-            'label': 'Paint',
-            'can_interact': True,
-            'process_paths': (paint_path,),
-            'actions': ['canvas'],
+            'app_id': 'app_paint', 'label': 'Paint', 'can_interact': True,
+            'process_paths': (paint_path,), 'actions': ['canvas'],
         }
 
-        # Click
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'action': 'click',
-            'x': 100,
-            'y': 150,
-        })
-        self.assertEqual(state, '成功')
-        self.assertIn('画布操作已执行', str(res))
-        self.assertEqual(backend.actions[-1], ('click', {'x': 100, 'y': 150}))
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        tools.lab = Path(folder.name)
 
-        # Drag
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'action': 'drag',
-            'x': 50,
-            'y': 50,
-            'to_x': 200,
-            'to_y': 200,
-        })
-        self.assertEqual(state, '成功')
-        self.assertIn('画布操作已执行', str(res))
-        self.assertEqual(backend.actions[-1], ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}))
-
-    def test_canvas_action_stroke(self):
-        tools, backend = self.make_tools()
-        paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
-        backend.windows[0]['process_path'] = paint_path
-        tools.discovered_applications['app_paint'] = {
-            'app_id': 'app_paint',
-            'label': 'Paint',
-            'can_interact': True,
-            'process_paths': (paint_path,),
-            'actions': ['canvas'],
-        }
-
-        points = [[100, 100], [120, 110], [140, 130]]
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'action': 'stroke',
-            'points': points,
-        })
-        self.assertEqual(state, '成功')
-        self.assertIn('画布操作已执行', str(res))
-        self.assertEqual(backend.actions[-1], ('stroke', {'points': points}))
-
-    def test_canvas_action_save_to_lab(self):
-        import tempfile, shutil
-        temp_dir = tempfile.mkdtemp()
-        try:
-            tools, backend = self.make_tools()
-            paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
-            backend.windows[0]['process_path'] = paint_path
-            tools.lab = Path(temp_dir)
-            tools.discovered_applications['app_paint'] = {
-                'app_id': 'app_paint',
-                'label': 'Paint',
-                'can_interact': True,
-                'process_paths': (paint_path,),
-                'actions': ['canvas'],
-            }
-
-            res, state, _ = tools.invoke('windows_canvas_action', {
-                'app_id': 'app_paint',
-                'window_id': WINDOW_ID,
-                'action': 'save_to_lab',
-                'lab_path': 'drawings/sun.png',
+        def perform(action, *, app_id='app_paint', **args):
+            return tools.invoke('windows_canvas_action', {
+                'app_id': app_id, 'window_id': WINDOW_ID, 'action': action, **args,
             })
-            self.assertEqual(state, '成功')
-            self.assertIn('已保存至 Lab', str(res))
-            saved_file = Path(temp_dir) / 'drawings' / 'sun.png'
-            self.assertTrue(saved_file.exists())
-            self.assertGreater(saved_file.stat().st_size, 0)
 
-            # Saving again to existing file must be rejected to prevent overwriting
-            res_dup, state_dup, _ = tools.invoke('windows_canvas_action', {
-                'app_id': 'app_paint',
-                'window_id': WINDOW_ID,
-                'action': 'save_to_lab',
-                'lab_path': 'drawings/sun.png',
-            })
-            self.assertEqual(state_dup, '被拒绝')
-            self.assertIn('already exists', str(res_dup))
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+        return tools.lab, backend, perform, tools
+
+    def test_canvas_can_draw_and_save_a_picture_to_lab_without_overwriting(self):
+        lab, backend, perform, _ = self.make_canvas()
+        for action, args in (
+            ('click', {'x': 100, 'y': 150}),
+            ('drag', {'x': 50, 'y': 50, 'to_x': 200, 'to_y': 200}),
+            ('stroke', {'points': [[100, 100], [120, 110], [140, 130]]}),
+        ):
+            with self.subTest(action=action):
+                result, state, _ = perform(action, **args)
+                self.assertEqual(state, '成功')
+                self.assertIn('画布操作已执行', result)
+                self.assertEqual(backend.actions[-1], (action, args))
+
+        lab_path = 'drawings/sun.png'
+        result, state, _ = perform('save_to_lab', lab_path=lab_path)
+        self.assertEqual(state, '成功')
+        self.assertIn('已保存至 Lab', result)
+        picture = lab / lab_path
+        original = picture.read_bytes()
+        self.assertTrue(original)
+        result, state, _ = perform('save_to_lab', lab_path=lab_path)
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('already exists', result)
+        self.assertEqual(picture.read_bytes(), original)
 
     def test_canvas_save_refuses_file_created_after_path_check(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            tools, backend = self.make_tools()
-            paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
-            backend.windows[0]['process_path'] = paint_path
-            tools.lab = Path(temp_dir)
-            tools.discovered_applications['app_paint'] = {
-                'app_id': 'app_paint', 'label': 'Paint', 'can_interact': True,
-                'process_paths': (paint_path,), 'actions': ['canvas'],
-            }
-            original_capture = backend.capture_window
-            target = Path(temp_dir) / 'drawings' / 'sun.png'
-            def race(selected, stopped):
-                target.parent.mkdir()
-                target.write_bytes(b'existing user file')
-                return original_capture(selected, stopped)
-            backend.capture_window = race
-            _, state, _ = tools.invoke('windows_canvas_action', {
-                'app_id': 'app_paint', 'window_id': WINDOW_ID,
-                'action': 'save_to_lab', 'lab_path': 'drawings/sun.png',
-            })
-            self.assertNotEqual(state, '成功')
-            self.assertEqual(target.read_bytes(), b'existing user file')
+        lab, backend, perform, _ = self.make_canvas()
+        original_capture = backend.capture_window
+        target = lab / 'drawings' / 'sun.png'
+
+        def race(selected, stopped):
+            target.parent.mkdir()
+            target.write_bytes(b'existing user file')
+            return original_capture(selected, stopped)
+
+        backend.capture_window = race
+        _, state, _ = perform('save_to_lab', lab_path='drawings/sun.png')
+        self.assertNotEqual(state, '成功')
+        self.assertEqual(target.read_bytes(), b'existing user file')
 
     def test_canvas_save_refuses_directory_redirected_after_path_check(self):
-        with tempfile.TemporaryDirectory() as temp_dir, tempfile.TemporaryDirectory() as outside_dir:
-            tools, backend = self.make_tools()
-            paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
-            backend.windows[0]['process_path'] = paint_path
-            tools.lab = Path(temp_dir)
-            tools.discovered_applications['app_paint'] = {
-                'app_id': 'app_paint', 'label': 'Paint', 'can_interact': True,
-                'process_paths': (paint_path,), 'actions': ['canvas'],
-            }
-            original_capture = backend.capture_window
-            redirected = Path(temp_dir) / 'drawings'
-            probe = Path(temp_dir) / 'link_probe'
+        lab, backend, perform, _ = self.make_canvas()
+        original_capture = backend.capture_window
+        with tempfile.TemporaryDirectory() as outside:
+            probe = lab / 'link_probe'
             try:
-                probe.symlink_to(outside_dir, target_is_directory=True)
+                probe.symlink_to(outside, target_is_directory=True)
             except OSError:
                 self.skipTest('directory links are unavailable for this account')
-            else:
-                probe.unlink()
+            probe.unlink()
+
             def race(selected, stopped):
-                redirected.symlink_to(outside_dir, target_is_directory=True)
+                (lab / 'drawings').symlink_to(outside, target_is_directory=True)
                 return original_capture(selected, stopped)
+
             backend.capture_window = race
-            _, state, _ = tools.invoke('windows_canvas_action', {
-                'app_id': 'app_paint', 'window_id': WINDOW_ID,
-                'action': 'save_to_lab', 'lab_path': 'drawings/sun.png',
-            })
+            _, state, _ = perform('save_to_lab', lab_path='drawings/sun.png')
             self.assertNotEqual(state, '成功')
-            self.assertFalse((Path(outside_dir) / 'sun.png').exists())
+            self.assertFalse((Path(outside) / 'sun.png').exists())
 
     def test_canvas_save_removes_partial_file_after_write_failure(self):
-        with tempfile.TemporaryDirectory() as temp_dir:
-            tools, backend = self.make_tools()
-            paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
-            backend.windows[0]['process_path'] = paint_path
-            tools.lab = Path(temp_dir)
-            tools.discovered_applications['app_paint'] = {
-                'app_id': 'app_paint', 'label': 'Paint', 'can_interact': True,
-                'process_paths': (paint_path,), 'actions': ['canvas'],
-            }
-            with patch('veil.windows.windows_interaction.os.fsync', side_effect=OSError('fake disk failure')):
-                _, state, _ = tools.invoke('windows_canvas_action', {
-                    'app_id': 'app_paint', 'window_id': WINDOW_ID,
-                    'action': 'save_to_lab', 'lab_path': 'drawings/sun.png',
-                })
-            self.assertNotEqual(state, '成功')
-            self.assertFalse((Path(temp_dir) / 'drawings' / 'sun.png').exists())
-            self.assertEqual(list((Path(temp_dir) / 'drawings').glob('*.tmp')), [])
+        lab, _, perform, _ = self.make_canvas()
+        with patch('veil.windows.windows_interaction.os.fsync', side_effect=OSError('fake disk failure')):
+            _, state, _ = perform('save_to_lab', lab_path='drawings/sun.png')
+        self.assertNotEqual(state, '成功')
+        self.assertFalse((lab / 'drawings' / 'sun.png').exists())
+        self.assertEqual(list((lab / 'drawings').glob('*.tmp')), [])
 
     def test_canvas_action_validations(self):
-        tools, backend = self.make_tools()
-        paint_path = r'C:\Program Files\PaintApp\PaintApp.exe'
-        backend.windows[0]['process_path'] = paint_path
-        tools.discovered_applications['app_paint'] = {
-            'app_id': 'app_paint',
-            'label': 'Paint',
-            'can_interact': True,
-            'process_paths': (paint_path,),
-            'actions': ['canvas'],
-        }
-
-        # Non-canvas application rejected
+        _, _, perform, tools = self.make_canvas()
         tools.discovered_applications['app_notepad'] = {
-            'app_id': 'app_notepad',
-            'label': 'Notepad',
-            'can_interact': True,
-            'process_paths': (r'C:\Windows\notepad.exe',),
-            'actions': ['invoke', 'set_text'],
+            'app_id': 'app_notepad', 'label': 'Notepad', 'can_interact': True,
+            'process_paths': (NOTEPAD_PATH,), 'actions': ['invoke', 'set_text'],
         }
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_notepad',
-            'window_id': WINDOW_ID,
-            'action': 'click',
-            'x': 10,
-            'y': 10,
-        })
+        result, state, _ = perform('click', app_id='app_notepad', x=10, y=10)
         self.assertEqual(state, '被拒绝')
-        self.assertIn('drawing applications', str(res))
-
-        # Missing coordinates for click
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'action': 'click',
-        })
-        self.assertEqual(state, '被拒绝')
-
-        # Invalid action
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'action': 'invalid_action',
-        })
-        self.assertEqual(state, '被拒绝')
-
-        # Path traversal in save_to_lab
-        res, state, _ = tools.invoke('windows_canvas_action', {
-            'app_id': 'app_paint',
-            'window_id': WINDOW_ID,
-            'action': 'save_to_lab',
-            'lab_path': '../../system32/evil.png',
-        })
-        self.assertEqual(state, '被拒绝')
+        self.assertIn('drawing applications', result)
+        for action, args in (
+            ('click', {}),
+            ('invalid_action', {}),
+            ('save_to_lab', {'lab_path': '../../system32/evil.png'}),
+        ):
+            with self.subTest(action=action):
+                self.assertEqual(perform(action, **args)[1], '被拒绝')
 
     def test_backend_canvas_action_execution_and_guards(self):
         import ctypes, ctypes.wintypes

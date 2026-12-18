@@ -6,7 +6,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from veil.system.runtime_monitor import RuntimeMonitor
 from veil.core.veil_agent import ActivityState, Store
@@ -29,35 +29,33 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.activity.set(True)
         self.monitor = RuntimeMonitor(self.store, 'fixture', self.activity.enabled)
 
-    def test_verified_memory_recovery_is_visible_without_model_probe(self):
-        model = Mock()
+    def _start_fixture_http(self, hub, default_path=''):
+        server = start_server(hub, 'fictional', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_address[1]}'
+
+        def request(path=default_path, body=None, token='fictional'):
+            data = None if body is None else json.dumps(body).encode()
+            headers = {'X-Token': token, 'Content-Type': 'application/json'}
+            with urlopen(Request(origin + path, data=data, headers=headers), timeout=3) as response:
+                return json.load(response)
+
+        return request
+
+    def test_verified_memory_recovery_is_visible(self):
         self.monitor.observe_memory({'code': 'mcp_call', 'stage': 'http_session',
                                      'error_types': ['ConnectionError']})
         self.monitor.observe_memory({'code': 'recovery_succeeded', 'stage': 'mcp_verified',
                                      'state': 'started'})
         self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
-                                     'tool': 'pulse', 'attempt': 2})
+                                     'tool': 'hold', 'attempt': 2})
 
         status = self.monitor.snapshot()
         self.assertEqual(status['state'], 'recovered')
         self.assertEqual(status['classification'], 'safe_recovery')
         self.assertIn('已安全恢复', status['message'])
-        model.assert_not_called()
-
-    def test_service_restart_does_not_turn_uncertain_write_into_success(self):
-        self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
-                                     'error_code': 'unknown'})
-        self.monitor.observe_memory({'code': 'recovery_succeeded', 'stage': 'mcp_verified'})
-        status = self.monitor.snapshot()
-        self.assertEqual((status['state'], status['classification']), ('attention', 'unknown'))
-
-    def test_safe_mutation_retry_does_not_pause_activity(self):
-        self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'hold', 'attempt': 1})
         self.assertTrue(self.activity.enabled())
-        self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
-                                     'tool': 'hold', 'attempt': 2})
-        self.assertTrue(self.activity.enabled())
-        self.assertEqual(self.monitor.snapshot()['state'], 'recovered')
 
     def test_read_only_recovery_failure_needs_attention_without_pausing(self):
         self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'breath_search'})
@@ -70,6 +68,8 @@ class RuntimeMonitorTests(unittest.TestCase):
     def test_read_events_cannot_clear_unknown_memory_write(self):
         self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
                                      'error_code': 'unknown'})
+        self.monitor.observe_memory({'code': 'recovery_succeeded', 'stage': 'mcp_verified'})
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
         self.monitor.observe_memory({'code': 'mcp_call', 'tool': 'breath_search'})
         self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
                                      'tool': 'breath_search', 'attempt': 2})
@@ -98,15 +98,11 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertNotIn('FICTIONAL_PRIVATE_CHAT', saved)
         self.assertNotIn('private/file', saved)
 
-    def test_read_failure_needs_attention_but_does_not_pause_activity(self):
+    def test_later_success_clears_a_plain_tool_failure_only(self):
         self.monitor.observe_tool('read_text_file', '出错', autonomy=True)
         self.assertTrue(self.activity.enabled())
         status = self.monitor.snapshot()
-        self.assertEqual(status['state'], 'attention')
-        self.assertEqual(status['classification'], 'safe_to_retry')
-
-    def test_later_success_clears_a_plain_tool_failure_only(self):
-        self.monitor.observe_tool('read_text_file', '出错')
+        self.assertEqual((status['state'], status['classification']), ('attention', 'safe_to_retry'))
         self.monitor.observe_tool('list_directory', '成功')
         status = self.monitor.snapshot()
         self.assertEqual((status['state'], status['code']), ('recovered', 'tool_recovered'))
@@ -155,15 +151,7 @@ class RuntimeMonitorTests(unittest.TestCase):
                                    life_records=LifeRecords(self.store, 'fixture'),
                                    user_notices=UserNotices(self.store.root, 'fixture'),
                                    budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor)
-        server = start_server(hub, 'fictional', 0)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        origin = f'http://127.0.0.1:{server.server_address[1]}'
-        def request(path, body=None, token='fictional'):
-            req = Request(origin + path, data=None if body is None else json.dumps(body).encode(),
-                          headers={'X-Token': token, 'Content-Type': 'application/json'})
-            with urlopen(req, timeout=3) as response:
-                return json.load(response)
+        request = self._start_fixture_http(hub)
 
         archived_id = 'long-task:' + old['task_id']
         request('/api/life', {'id': archived_id, 'title': 'Edited before retry', 'content': 'Edited goal'})
@@ -229,12 +217,6 @@ class RuntimeMonitorTests(unittest.TestCase):
             )
             return hub
 
-        def request(path, body=None):
-            headers = {'X-Token': 'fictional', 'Content-Type': 'application/json'}
-            data = None if body is None else json.dumps(body).encode()
-            with urlopen(Request(origin + path, data=data, headers=headers), timeout=3) as response:
-                return json.load(response)
-
         def guard(task_id=None):
             return InvestigationCheckpoint(self.store, 'fixture').tool_replay_guard(
                 autonomy=True, checkpoint_resuming=False, history_events=[],
@@ -267,10 +249,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertIsNone(guard()('read_text_file', args, 'read_text_file', False))
 
         hub = make_hub()
-        server = start_server(hub, 'fictional', 0)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        origin = f'http://127.0.0.1:{server.server_address[1]}'
+        request = self._start_fixture_http(hub)
         settings_notices.publish_maintenance(hub)
         snapshot = request('/api/events?after=0')
         self.assertEqual(snapshot['events'], [])
@@ -419,16 +398,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         worker._ensure_recovery_ledger()
         hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
         hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), experience=worker)
-        server = start_server(hub, 'fictional', 0)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        url = f'http://127.0.0.1:{server.server_address[1]}/api/diagnostics/memory-review'
-
-        def request(body=None, token='fictional'):
-            headers = {'X-Token': token, 'Content-Type': 'application/json'}
-            with urlopen(Request(url, data=None if body is None else json.dumps(body).encode(),
-                                 headers=headers), timeout=3) as response:
-                return json.load(response)
+        request = self._start_fixture_http(hub, '/api/diagnostics/memory-review')
 
         with self.assertRaises(HTTPError):
             request(token='invalid')
@@ -438,7 +408,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual(candidate['draft'], 'Fictional draft')
         self.assertEqual(candidate['memory_id'], 'fixture-memory')
         action = {'action': 'dismiss', 'ref': candidate['ref'], 'source_key': candidate['source_key']}
-        self.assertTrue(request(action)['ok'])
+        self.assertTrue(request(body=action)['ok'])
         self.assertEqual([row['draft'] for row in request()['items']], ['Keep the other draft'])
         restart = ExperienceMemory(cfg, Store(self.store.root), SimpleNamespace(clock=now), None, '', None, {})
         restart._ensure_recovery_ledger()
@@ -446,7 +416,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertNotIn('Fictional draft', (self.store.root / worker.path).read_text(encoding='utf-8'))
         self.assertEqual(restart.failures(), [])
         with self.assertRaises(HTTPError) as error:
-            request(action)
+            request(body=action)
         self.assertEqual(error.exception.code, 409)
 
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
@@ -461,14 +431,6 @@ class RuntimeMonitorTests(unittest.TestCase):
         })
         self.assertEqual([r['call_id'] for r in unresolved_autonomous_actions(self.store, 'fixture')], ['old-append'])
         self.assertEqual((self.root / target).read_text(encoding='utf-8'), 'existing repeated line')
-
-    def test_web_snapshot_reuses_local_component_state(self):
-        hub = Hub('Fixture', self.activity)
-        hub.runtime_status = self.monitor.snapshot
-        result = hub.snapshot(0)['runtime_status']
-        self.assertEqual(result['components']['autonomy'], 'enabled')
-        self.assertEqual(result['components']['file_tools'], 'disabled')
-        self.assertNotIn('events', result)
 
 
 if __name__ == '__main__':

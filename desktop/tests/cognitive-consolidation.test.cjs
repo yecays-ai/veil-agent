@@ -7,7 +7,6 @@ const vm = require('node:vm');
 
 const brainSource = ['chat-inspection.js', 'workspace-memory-editors.js', 'workspace-brain-diagnostics.js', 'workspace-brain.js']
   .map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
-const budgetSource = ['chat-inspection.js','workspace-budget.js'].map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
 const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.cjs'), 'utf8');
 
 class Element {
@@ -46,6 +45,17 @@ function texts(node) {
 
 function descendants(node, tag) {
   return [...(node.tag === tag ? [node] : []), ...(node.children || []).flatMap(c => descendants(c, tag))];
+}
+
+function brainView() {
+  const document = {
+    createElement: tag => new Element(tag),
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+    body: new Element('body'), addEventListener() {}, removeEventListener() {},
+  };
+  const window = { confirm: () => false };
+  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, URL, URLSearchParams, Blob, TextEncoder });
+  return {window, host: new Element('section')};
 }
 
 const sampleConsolidation = {
@@ -88,14 +98,7 @@ const sampleConsolidation = {
 };
 
 test('Brain Home renders cognitive consolidation panel with default-off switch, frequency and cost controls', async () => {
-  const document = {
-    createElement: tag => new Element(tag),
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-    body: new Element('body'), addEventListener() {}, removeEventListener() {},
-  };
-  const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {} });
-  const host = new Element('section');
+  const {window, host} = brainView();
   const { status_text: _omitted, ...effective } = sampleConsolidation.effective;
   const request = async (url) => {
     const target = String(url);
@@ -121,51 +124,16 @@ test('Brain Home renders cognitive consolidation panel with default-off switch, 
   assert.equal(runButton.disabled, false);
 });
 
-test('Brain Cognition renders all returned historical experience candidates beyond 12 with uncertain first', async () => {
-  const document = {
-    createElement: tag => new Element(tag),
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-    body: new Element('body'), addEventListener() {}, removeEventListener() {},
-  };
-  const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, Blob: global.Blob });
-  const host = new Element('section');
-  const manyP7 = Array.from({ length: 15 }, (_, idx) => ({
+test('Brain Cognition shows change evidence and the full historical experience list', async () => {
+  const {window, host} = brainView();
+  const experienceCandidates = Array.from({ length: 15 }, (_, idx) => ({
     id: `exp-${idx}`, kind: 'tool_lesson', status: idx === 14 ? 'uncertain' : 'confirmed',
     trigger_condition: `情境 ${idx}`, guidance: `经验条目编号_${idx}`,
     reason: '测试不截断', evidence_refs: ['memory:m1'],
   }));
   const request = async (url) => {
     const target = String(url);
-    if (target.includes('/api/brain/consolidation')) {
-      return { ok: true, status: 200, json: async () => ({ ...sampleConsolidation, experience_candidates: manyP7 }) };
-    }
-    if (target.includes('/api/peter-page/versions')) return { ok: true, status: 200, json: async () => ({ items: [] }) };
-    return {
-      ok: true, status: 200, json: async () => ({
-        learned: { max_bytes: 6200, sections: { facts: { text: '' }, growth: { text: '' } }, relationship: { items: [] }, ongoing: { items: [] } },
-      }),
-    };
-  };
-  await window.veilBrain.renderPage('brain-cognition', host, request);
-  const out = texts(host).join('\n');
-  assert.match(out, /经验条目编号_0/);
-  assert.match(out, /经验条目编号_14/);
-  assert.ok(out.indexOf('经验条目编号_14') < out.indexOf('经验条目编号_0'));
-});
-
-test('Brain Cognition displays consolidation results, evidence sources, cognitive changes and historical experience candidates', async () => {
-  const document = {
-    createElement: tag => new Element(tag),
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-    body: new Element('body'), addEventListener() {}, removeEventListener() {},
-  };
-  const window = { confirm: () => false };
-  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, Blob: global.Blob });
-  const host = new Element('section');
-  const request = async (url) => {
-    const target = String(url);
-    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => sampleConsolidation };
+    if (target.includes('/api/brain/consolidation')) return { ok: true, status: 200, json: async () => ({ ...sampleConsolidation, experience_candidates: [...sampleConsolidation.experience_candidates, ...experienceCandidates] }) };
     if (target.includes('/api/peter-page/versions')) return { ok: true, status: 200, json: async () => ({ items: [] }) };
     return {
       ok: true, status: 200, json: async () => ({
@@ -194,56 +162,10 @@ test('Brain Cognition displays consolidation results, evidence sources, cognitiv
   assert.match(out, /memory:m1、chat:u2/);
   assert.doesNotMatch(out, /待审认知候选/);
   assert.match(out, /情境经验/);
+  assert.match(out, /经验条目编号_0/);
+  assert.match(out, /经验条目编号_14/);
+  assert.ok(out.indexOf('经验条目编号_14') < out.indexOf('经验条目编号_0'));
   assert.match(out, /先安静陪伴，不急着长篇说教/);
-});
-
-test('Budget page renders cognitive consolidation cap/frequency form and persists to consolidation settings API', async () => {
-  const document = { createElement: tag => new Element(tag), getElementById: () => null };
-  const host = new Element('section');
-  const posts = [];
-  const payload = {
-    schema_version: 1, day: '2026-11-28', month: '2026-11',
-    daily: { spent_cny: '0.50', limit_cny: '10', base_limit_cny: '10', remaining_cny: '9.50' },
-    monthly: { spent_cny: '1.50', limit_cny: '300', base_limit_cny: '300', remaining_cny: '298.50' },
-    pending_cny: '0', ledger_unverified: false,
-    categories: [{ id: 'cognitive_consolidation', spent_cny: '0.012', pending_cny: '0', limit_cny: null }],
-    model_summary: 'fake',
-    cognitive_consolidation: {
-      enabled: false, daily_cap_cny: '0.05', spent_cny: '0.012', pending_cny: '0', remaining_cny: '0.038',
-      interval_hours: 24, max_runs_per_day: 2, runs_today: 1, status_text: '已关闭（默认关闭）',
-      cognition_written: 2, cognition_revised: 1, settings_revision: 5,
-    },
-  };
-  const request = async (url, options) => {
-    if (options?.method === 'POST') {
-      posts.push([url, JSON.parse(options.body)]);
-      return { ok: true, json: async () => ({ ok: true }) };
-    }
-    return { ok: true, json: async () => payload };
-  };
-  const window = { veilSettingHelp: () => new Element('details') };
-  vm.runInNewContext(budgetSource, { window, document });
-  await window.renderWorkspaceBudget(host, request);
-
-  const out = texts(host).join('\n');
-  assert.match(out, /后台认知巩固 · 当前角色/);
-  assert.match(out, /认知巩固/);
-  assert.match(out, /今日已用 ¥0\.012/);
-
-  const forms = descendants(host, 'form');
-  const consForm = forms[1];
-  const inputs = descendants(consForm, 'input');
-  inputs[0].checked = true;
-  inputs[1].value = '0.08';
-  inputs[2].value = '12';
-  inputs[3].value = '3';
-  await consForm.listeners.submit({ preventDefault() {} });
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0][0], '/api/brain/consolidation/settings');
-  assert.deepEqual(posts[0][1], {
-    values: { enabled: true, daily_budget_cny: 0.08, interval_hours: 12, max_runs_per_day: 3 },
-    expected_revision: 5,
-  });
 });
 
 test('Electron main.cjs allows active consolidation routes and rejects retired weights/experience routes', () => {
@@ -256,6 +178,7 @@ test('Electron main.cjs allows active consolidation routes and rejects retired w
   assert.equal(allowed('/api/brain/consolidation?evil=1', 'GET'), false);
   assert.equal(allowed('/api/brain/consolidation/settings', 'POST'), true);
   assert.equal(allowed('/api/brain/consolidation/run', 'POST'), true);
+  assert.equal(allowed('/api/brain/experience-injection', 'POST'), false);
   assert.equal(allowed('/api/brain/consolidation/experience', 'POST'), false);
   assert.equal(allowed('/api/brain/consolidation/cognition', 'POST'), false);
   assert.equal(allowed('/api/brain/memory-weights', 'GET'), false);
@@ -264,12 +187,7 @@ test('Electron main.cjs allows active consolidation routes and rejects retired w
 });
 
 test('facts and growth edit where they are displayed and keep a rejected draft', async () => {
-  const document = { createElement: tag => new Element(tag),
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-    body: new Element('body'), addEventListener() {}, removeEventListener() {} };
-  const window = {};
-  vm.runInNewContext(brainSource, { characterName: () => 'Ghost', userName: () => 'Lan', window, document, navigator: {}, Blob });
-  const host = new Element('section');
+  const {window, host} = brainView();
   const sections = { facts: { text: 'Existing fact', updated_at: 'v1' },
     growth: { text: 'Existing growth', updated_at: 'v2' } };
   const posts = [];
@@ -301,4 +219,111 @@ test('facts and growth edit where they are displayed and keep a rejected draft',
     { action: 'save_learned', section: 'facts', text: 'Unsubmitted fact', expected_updated_at: 'v1' },
     { action: 'save_learned', section: 'growth', text: 'Edited growth', expected_updated_at: 'v2' },
   ]);
+});
+
+test('Brain Home distinguishes a failed growth read from an empty or dated one', async () => {
+  for (const [ok, summary, expected] of [
+    [false, {}, '无法读取更新记录'],
+    [true, {}, '暂无更新记录'],
+    [true, { last_updated_at: '2026-01-02T03:04:05' }, '最后更新 2026-01-02 03:04:05'],
+  ]) {
+    const {window, host} = brainView();
+    const request = async url => ({
+      ok: !url.includes('/growth?') || ok,
+      json: async () => url.endsWith('/overview') ? { counts: {} } : { summary, days: [] },
+    });
+    await window.veilBrain.renderPage('brain-home', host, request);
+    const output = texts(host);
+    assert.ok(output.includes(expected), output.join(' | '));
+    assert.equal(output.includes('无法读取记忆增长数据'), !ok);
+  }
+});
+
+test('Brain Recall shows the selected turn and its model', async () => {
+  const requested = [];
+  const request = async url => {
+    requested.push(String(url));
+    return { ok: true, status: 200, json: async () => ({
+      items: [{ request_id: 'req-current', summary: '真实召回标题', model: 'fictional-current-model' }],
+      total: 1, page: 1, limit: 20, trends: [],
+    }) };
+  };
+  const {window, host} = brainView();
+  await window.veilBrain.renderPage('brain-recall', host, request);
+  assert.ok(requested.some(url => url.includes('/api/brain/recall-turns')));
+  const out = texts(host).join('\n');
+  assert.match(out, /真实召回标题/);
+  assert.match(out, /fictional-current-model/);
+});
+
+test('Brain Health can run the first scan when no report exists yet', async () => {
+  const settings = { enabled: true, schedule: 'daily_night' };
+  const request = async url => ({
+    ok: true, status: 200, json: async () => String(url).endsWith('/scan')
+      ? { report: { summary: { status_label: '首份巡检已完成' }, checks: [{ id: 'H-8', title: '运行期召回', severity: 'warn' }] } }
+      : { report: null, settings },
+  });
+  const {window, host} = brainView();
+  await window.veilBrain.renderPage('brain-health', host, request);
+  const findButton = label => descendants(host, 'button').find(button => button.textContent === label);
+  assert.match(texts(host).join('\n'), /尚未运行检查/);
+  const scan = findButton('立即全面检查');
+  assert.ok(scan, 'empty report must not hide the first-scan action');
+  await scan.listeners.click();
+  assert.match(texts(host).join('\n'), /首份巡检已完成/);
+  assert.match(texts(host).join('\n'), /运行期召回/);
+  assert.ok(findButton('保存巡检设置'), 'scan response must not discard live scheduling settings');
+});
+
+async function renderHealthPeriod(report) {
+  const {window, host} = brainView();
+  const request = async (url) => ({
+    ok: true, status: 200, json: async () => String(url).includes('/api/brain/health')
+      ? { report, settings: { enabled: true, schedule: 'daily_night', idle_only: true } }
+      : {},
+  });
+  await window.veilBrain.renderPage('brain-health', host, request);
+  return texts(host).join('\n');
+}
+
+test('incomplete period card is inserted and does not show unchecked zeros', async () => {
+  const text = await renderHealthPeriod({
+    summary: { status: 'incomplete', status_label: '本轮未完成', total_checks: 1, good_count: 0, warn_count: 1, error_count: 0 },
+    checks: [], from_date: '2026-11-01', to_date: '2026-11-20', scope: { label: '全库当前 + 指定期间' },
+    period: {
+      requested: true, status: 'incomplete',
+      growth: { memories_created: 0, events_created: 0, event_stages: 0, versions: 0, learned_context_changes: 0 },
+      duplicates: { count: 0, evidences: [] }, fragments: { count: 0, evidences: [] },
+      dangling: { count: 0, evidences: [] }, index_anomalies: { count: 0, evidences: [] },
+      historical_state: { available: false, reason: 'no_snapshot_in_range' },
+    },
+  });
+  assert.match(text, /指定期间变化与异常/);
+  assert.match(text, /未完成/);
+  assert.match(text, /未统计/);
+  assert.doesNotMatch(text, /期间新增：记忆 0/);
+  assert.doesNotMatch(text, /没有巡检历史快照/);
+});
+
+test('one complete snapshot is unknown, not a verified zero change', async () => {
+  const text = await renderHealthPeriod({
+    summary: { status: 'good', status_label: '状态正常', total_checks: 1, good_count: 1, warn_count: 0, error_count: 0 },
+    checks: [], from_date: '2026-11-01', to_date: '2026-11-20', scope: { label: '全库当前 + 指定期间' },
+    period: {
+      requested: true, status: 'available',
+      growth: { memories_created: 2, events_created: 1, event_stages: 0, versions: 0, learned_context_changes: 0 },
+      duplicates: { count: 0, evidences: [] }, fragments: { count: 0, evidences: [] },
+      dangling: { count: 0, evidences: [] }, index_anomalies: { count: 0, evidences: [] },
+      historical_state: {
+        available: true, delta_known: false, observations: 1, reason: 'single_complete_snapshot',
+        delta: { active_memories: null, events_total: null },
+        limit: '只有一条完整快照，没有第二个观测值，变化未知，不能写成 0。',
+      },
+    },
+  });
+  assert.match(text, /指定期间变化与异常/);
+  assert.match(text, /期间新增：记忆 2/);
+  assert.match(text, /变化未知/);
+  assert.doesNotMatch(text, /活跃记忆变化 0/);
+  assert.doesNotMatch(text, /没有巡检历史快照/);
 });

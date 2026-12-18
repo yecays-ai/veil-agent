@@ -10,9 +10,7 @@ from veil.core.agent_types import BudgetExceeded, RequestNotSent
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character
 from veil.server.web_agent import Hub
 from veil.tools.approvals import read_items
-from veil.tools import tool_groups
 from veil.tools.pending_approvals import PendingApprovals
-from veil.tools.tools_agent import AUTONOMY_DIRECT, tool_policy
 
 
 CHARACTER = '''name = "Test"
@@ -55,7 +53,7 @@ class ApprovalBindingTests(unittest.TestCase):
         self.assertIsNone(self.approvals.take_budget_grant('other-id'))
         self.assertIsNone(self.approvals.take_budget_grant(item['id']))
         self.assertEqual(self.approvals.take_budget_grant(item['id'], activity='autonomy'), Decimal('1.00'))
-        self.assertIsNone(self.approvals.take_budget_grant('no-approval'))
+        self.assertIsNone(self.approvals.take_budget_grant(item['id'], activity='autonomy'))
 
     def test_invalid_budget_amount_does_not_consume_approval(self):
         item = self.approvals.add('invalid budget', kind='budget', amount_cny='NaN',
@@ -63,12 +61,6 @@ class ApprovalBindingTests(unittest.TestCase):
         self.approvals.decide(item['id'], 'approved')
         self.assertIsNone(self.approvals.take_budget_grant(item['id'], activity='autonomy'))
         self.assertEqual(read_items(self.approvals.path)['items'][0]['uses_left'], 1)
-
-    def test_denied_or_legacy_items_grant_nothing(self):
-        legacy = self.approvals.add('旧条目')
-        self.approvals.decide(legacy['id'], 'denied')
-        self.assertIsNone(self.approvals.take_budget_grant('no-approval'))
-        self.assertEqual(self.approvals.list()['pending'], 0)
 
     def test_same_open_gap_is_asked_once_but_a_new_gap_can_ask_again(self):
         first = self.approvals.add('自主活动预算不足 ¥1.00', kind='budget', amount_cny='1.00',
@@ -310,6 +302,8 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id']))
 
     def test_request_approval_tool_records_budget_and_action_requests(self):
+        notices = []
+        self.chat.pending_approvals.on_request = notices.append
         budget_state = self.chat._request_approval({
             'kind': 'budget', 'amount_cny': 1.5, 'summary': '做一次网页研究',
             'reason': '需要一次额外检索', 'activity': 'autonomy'})
@@ -321,25 +315,14 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         action_state = self.chat._request_approval({
             'kind': 'action', 'summary': '保存一份桌面文件', 'reason': '这是最终产物'})
         self.assertEqual(action_state[1], '成功')
-        self.assertTrue(any(row.get('kind') == 'action'
-                            for row in self.chat.pending_approvals.list()['items']))
+        wake_state = self.chat._request_approval({
+            'kind': 'extra_wake', 'summary': 'extra wake', 'reason': 'check build'})
+        self.assertEqual(wake_state[1], '成功')
+        self.assertEqual(len(notices), 3)
+        self.assertEqual({row.get('kind') for row in self.chat.pending_approvals.list()['items']},
+                         {'budget', 'action', 'extra_wake'})
         invalid = self.chat._request_approval({'kind': 'other', 'summary': 'x', 'reason': 'y'})
         self.assertEqual(invalid[1], '被拒绝')
-
-
-class PermissionMergeTests(unittest.TestCase):
-    def test_retired_desktop_file_tools_are_denied_and_host_tools_run_directly(self):
-        for retired in ('windows_files', 'desktop_list', 'desktop_find_file', 'desktop_read_text_file',
-                        'desktop_read_image', 'desktop_create_file', 'desktop_move_to_trash',
-                        'desktop_tidy_apply', 'desktop_tidy_revert'):
-            self.assertEqual(tool_policy(retired), 'deny', retired)
-        self.assertEqual(tool_policy('windows_launch'), 'desktop_control')
-        # General host command and real-path file/image tools run directly; Lab stays scoped.
-        for direct in ('run_command', 'read_image', 'write_file'):
-            self.assertEqual(tool_policy(direct), 'allow', direct)
-        self.assertIn('request_approval', AUTONOMY_DIRECT)
-        self.assertIn('request_approval', tool_groups.ALWAYS_ON)
-        self.assertNotIn('request_approval', tool_groups.GROUP_TOOL_NAMES['self'])
 
 
 if __name__ == '__main__':

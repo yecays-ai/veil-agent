@@ -25,84 +25,90 @@ class BackupFixture:
         self.temp.cleanup()
 
     @staticmethod
-    def _make_project(root):
-        (root / "data" / "fixture" / "memory" / "_agent").mkdir(parents=True)
-        (root / "data" / "fixture" / "workspace").mkdir(parents=True)
-        (root / "characters" / "fixture").mkdir(parents=True)
-        (root / "persona").mkdir()
-        (root / ".env").write_bytes(b"FAKE_API_KEY=fiction-only\n")
-        (root / "persona" / "fixture.md").write_bytes(b"fictional persona\r\n")
-        (root / "characters" / "fixture" / "character.toml").write_text(
-            'name = "Fixture"\npersona = "persona/fixture.md"\n', encoding="utf-8"
-        )
-        (root / "data" / "costs.jsonl").write_bytes(b'{"type":"settle"}\n')
-        (root / "data" / "fixture" / "chat.jsonl").write_bytes(b'{"role":"user","content":"fiction"}\n')
-        (root / "data" / "fixture" / "memory" / "fiction.md").write_bytes(b"synthetic memory\n")
-        (root / "data" / "fixture" / "memory" / "_agent" / "state.json").write_bytes(b'{"cursor":1}\n')
-        (root / "data" / "fixture" / "memory" / "_agent" / "process.log").write_text(
-            "volatile log", encoding="utf-8"
-        )
-        (root / "data" / "fixture" / "memory" / "_agent" / "ombre.lock").write_bytes(b"0")
-        (root / "data" / "fixture" / "memory" / "_agent" / "temporary.tmp").write_text("volatile")
-        (root / "data" / "fixture" / "append-grant.json").write_bytes(b'{"path":"fake.txt"}\n')
-        (root / "data" / "fixture" / "long-tasks.json").write_bytes(b'{"task":"fiction"}\n')
-        (root / "data" / "fixture" / "workspace" / "fiction.txt").write_bytes(b"workspace data")
-        (root / "data" / "fixture" / "workspace" / "process.log").write_bytes(b"user data")
-        (root / "data" / "fixture" / "workspace" / "ordinary.tmp").write_bytes(b"user temp")
-        (root / "data" / "fixture" / "memory" / "_agent" / "nested").mkdir()
-        (root / "data" / "fixture" / "memory" / "_agent" / "nested" / "process.log").write_bytes(
-            b"persistent nested data"
-        )
-        (root / "data" / "fixture" / "memory" / "_agent" / "tmp").mkdir()
-        (root / "data" / "fixture" / "memory" / "_agent" / "tmp" / "cache.json").write_bytes(
-            b"runtime cache"
-        )
+    def _write_files(root, files):
+        for relative, content in files.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+
+    @classmethod
+    def _make_project(cls, root):
+        cls._write_files(root, {
+            ".env": b"FAKE_API_KEY=fiction-only\n",
+            "persona/fixture.md": b"fictional persona\r\n",
+            "characters/fixture/character.toml": b'name = "Fixture"\npersona = "persona/fixture.md"\n',
+            "data/costs.jsonl": b'{"type":"settle"}\n',
+            **{"data/fixture/" + name: content for name, content in {
+                "chat.jsonl": b'{"role":"user","content":"fiction"}\n',
+                "memory/fiction.md": b"synthetic memory\n",
+                "memory/_agent/state.json": b'{"cursor":1}\n',
+                "memory/_agent/process.log": b"volatile log",
+                "memory/_agent/ombre.lock": b"0",
+                "memory/_agent/temporary.tmp": b"volatile",
+                "memory/_agent/nested/process.log": b"persistent nested data",
+                "memory/_agent/tmp/cache.json": b"runtime cache",
+                "append-grant.json": b'{"path":"fake.txt"}\n',
+                "long-tasks.json": b'{"task":"fiction"}\n',
+                "workspace/fiction.txt": b"workspace data",
+                "workspace/process.log": b"user data",
+                "workspace/ordinary.tmp": b"user temp",
+            }.items()},
+        })
 
     def _create(self):
         return backup_restore.create_backup(self.source, self.backups, desktop_dir=None)[0]
 
 
 class ColdBackupTests(BackupFixture, unittest.TestCase):
-    def test_qq_local_receipts_and_disabled_switch_survive_a_cold_restore(self):
-        role = self.source / "data" / "fixture"
+    def test_cold_roundtrip_keeps_local_state_and_qq_receipts_not_runtime_files(self):
         samples = {
             "qq-account.json": b'{"account":"1001","owner":"1200","ws_token":"fiction"}',
             "mcp-services.json": b'{"enabled":true,"services":[{"id":"qq","builtin":true,"enabled":false}]}',
             "qq-social.jsonl": b'{"key":"qq-fixture","account":"1001","state":"unknown"}\n',
             "media/postcard.png": b'fictional image bytes',
+            "web_service.json": b'{"port":1,"token":"fixture"}',
+            "chat.tmp": b"stale",
         }
-        for name, value in samples.items():
-            dest = role / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(value)
-        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
-        for name, value in samples.items():
-            self.assertEqual((self.target / "data" / "fixture" / name).read_bytes(), value)
-
-    def test_create_manifest_covers_local_state_and_omits_only_runtime_files(self):
-        backup, count = backup_restore.create_backup(self.source, self.backups)
+        self._write_files(self.source / "data/fixture", samples)
+        self._write_files(self.source / "data", {"web_service.json": b'{"port":1}', "costs.tmp": b"stale"})
+        ghost = {
+            "persona/ghost.md": b"Fictional identity for Ghost",
+            "characters/ghost/character.toml": b'name = "Ghost"\npersona = "persona/ghost.md"\n',
+            **{"data/ghost/" + relative: b"Ghost-only " + relative.encode() for relative in (
+                "chat.jsonl", "memory/fiction.md", "long-tasks.json", "append-grant.json", "workspace/fiction.txt",
+            )},
+        }
+        self._write_files(self.source, ghost)
+        backup, count = backup_restore.create_backup(self.source, self.backups, desktop_dir=None)
         manifest = backup_restore.verify_backup(backup)
-        self.assertEqual(count, len(manifest["files"]))
         paths = {entry["path"] for entry in manifest["files"]}
-        self.assertIn("payload/.env", paths)
-        self.assertIn("payload/data/costs.jsonl", paths)
-        self.assertIn("payload/data/fixture/chat.jsonl", paths)
-        self.assertIn("payload/data/fixture/memory/fiction.md", paths)
-        self.assertIn("payload/data/fixture/memory/_agent/state.json", paths)
-        self.assertIn("payload/data/fixture/append-grant.json", paths)
-        self.assertIn("payload/data/fixture/long-tasks.json", paths)
-        self.assertIn("payload/data/fixture/workspace/fiction.txt", paths)
-        self.assertIn("payload/data/fixture/workspace/process.log", paths)
-        self.assertIn("payload/data/fixture/workspace/ordinary.tmp", paths)
-        self.assertIn("payload/data/fixture/memory/_agent/nested/process.log", paths)
-        self.assertNotIn("payload/data/fixture/memory/_agent/process.log", paths)
-        self.assertNotIn("payload/data/fixture/memory/_agent/ombre.lock", paths)
-        self.assertNotIn("payload/data/fixture/memory/_agent/temporary.tmp", paths)
-        self.assertNotIn("payload/data/fixture/memory/_agent/tmp/cache.json", paths)
-        self.assertEqual(
-            (backup / "payload/data/fixture/memory/fiction.md").read_bytes(), b"synthetic memory\n"
-        )
+        self.assertEqual(count, len(paths))
+        self.assertFalse(paths & {"payload/data/web_service.json", "payload/data/costs.tmp"})
+        kept = ("chat.jsonl", "memory/fiction.md", "memory/_agent/state.json", "append-grant.json",
+                "long-tasks.json", "workspace/fiction.txt", "workspace/process.log", "workspace/ordinary.tmp",
+                "memory/_agent/nested/process.log", "qq-account.json", "mcp-services.json", "qq-social.jsonl",
+                "media/postcard.png")
+        dropped = ("memory/_agent/process.log", "memory/_agent/ombre.lock", "memory/_agent/temporary.tmp",
+                   "memory/_agent/tmp/cache.json", "chat.tmp")
+        self.assertFalse({f"payload/data/fixture/{name}" for name in dropped} & paths)
         self.assertIn("does not encrypt", (backup / "README.txt").read_text(encoding="utf-8"))
+        backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        restored = (".env", "data/costs.jsonl", "persona/fixture.md", "characters/fixture/character.toml",
+                    *(f"data/fixture/{item}" for item in kept), *ghost)
+        for name in restored:
+            self.assertIn(f"payload/{name}", paths)
+            self.assertEqual((self.target / name).read_bytes(), (self.source / name).read_bytes(), name)
+        self.assertNotEqual((self.target / "data/ghost/memory/fiction.md").read_bytes(),
+                            (self.target / "data/fixture/memory/fiction.md").read_bytes())
+
+        marker = self.target / "data/fixture/workspace/local-only.txt"
+        marker.write_bytes(b"Keep exactly this target")
+        (backup / "payload/data/ghost/chat.jsonl").write_bytes(b"Corrupted old Ghost chat")
+        with self.assertRaisesRegex(backup_restore.BackupError, "完整性校验失败"):
+            backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        self.assertEqual(marker.read_bytes(), b"Keep exactly this target")
+        for name in restored:
+            self.assertEqual((self.target / name).read_bytes(), (self.source / name).read_bytes(), name)
 
     def test_backup_destination_inside_project_is_rejected(self):
         with self.assertRaises(backup_restore.BackupError):
@@ -131,27 +137,6 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             process.stdin.close()
             process.stdout.close()
             process.stderr.close()
-
-    def test_corruption_is_detected_before_target_changes(self):
-        backup = self._create()
-        (backup / "payload/data/fixture/chat.jsonl").write_bytes(b"corrupt")
-        self.target.mkdir()
-        marker = self.target / "keep.txt"
-        marker.write_bytes(b"keep exactly")
-        with self.assertRaisesRegex(backup_restore.BackupError, "完整性校验失败"):
-            backup_restore.restore_backup(backup, self.target)
-        self.assertEqual(marker.read_bytes(), b"keep exactly")
-        self.assertEqual(list(self.target.iterdir()), [marker])
-
-    def test_conflicts_are_refused_by_default_and_never_overwritten(self):
-        backup = self._create()
-        self.target.mkdir()
-        existing = self.target / ".env"
-        existing.write_bytes(b"KEEP=existing\n")
-        with self.assertRaisesRegex(backup_restore.BackupError, "未覆盖任何内容"):
-            backup_restore.restore_backup(backup, self.target)
-        self.assertEqual(existing.read_bytes(), b"KEEP=existing\n")
-        self.assertEqual(list(self.target.iterdir()), [existing])
 
     def test_older_cold_restore_keeps_sqlite_hard_delete(self):
         from contextlib import closing
@@ -226,82 +211,47 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertFalse((role / "memory-versions.jsonl").exists())
         self.assertFalse((role / "events.jsonl").exists())
 
-    def test_explicit_replace_preserves_safety_copy_before_restore(self):
+    def test_restore_refuses_conflicts_rolls_back_failures_and_keeps_a_safety_copy(self):
         backup = self._create()
-        self.target.mkdir()
-        existing = self.target / ".env"
-        existing.write_bytes(b"OLD_SECRET=fake\n")
-        old_memory = self.target / "data" / "fixture" / "memory" / "added-after-backup.md"
-        old_memory.parent.mkdir(parents=True)
-        old_memory.write_bytes(b"fictional memory created after backup\n")
-        (self.target / "data" / "session.lock").write_bytes(b"0")
-        old_ombre_lock = self.target / "data" / "fixture" / "memory" / "_agent" / "ombre.lock"
-        old_ombre_lock.parent.mkdir(parents=True)
-        old_ombre_lock.write_bytes(b"0")
-        old_character = self.target / "characters" / "fixture" / "extra.txt"
-        old_character.parent.mkdir(parents=True)
-        old_character.write_bytes(b"old character data\n")
-        old_persona = self.target / "persona" / "extra.md"
-        old_persona.parent.mkdir(parents=True)
-        old_persona.write_bytes(b"old persona data\n")
-        count, safety = backup_restore.restore_backup(
-            backup, self.target, replace=True, confirm=lambda _: "RESTORE"
-        )
-        self.assertGreater(count, 0)
-        self.assertFalse((self.target / backup_restore.RECOVERY_MARKER_NAME).exists())
-        self.assertEqual(existing.read_bytes(), b"FAKE_API_KEY=fiction-only\n")
-        self.assertEqual((safety / ".env").read_bytes(), b"OLD_SECRET=fake\n")
-        self.assertEqual(
-            (safety / "data" / "fixture" / "memory" / "added-after-backup.md").read_bytes(),
-            b"fictional memory created after backup\n",
-        )
-        self.assertTrue((safety / "data" / "session.lock").exists())
-        self.assertTrue((safety / "data" / "fixture" / "memory" / "_agent" / "ombre.lock").exists())
-        self.assertEqual((safety / "characters" / "fixture" / "extra.txt").read_bytes(), b"old character data\n")
-        self.assertEqual((safety / "persona" / "extra.md").read_bytes(), b"old persona data\n")
-        self.assertFalse((self.target / "data" / "fixture" / "memory" / "added-after-backup.md").exists())
-        self.assertFalse((self.target / "characters" / "fixture" / "extra.txt").exists())
-        self.assertFalse((self.target / "persona" / "extra.md").exists())
+        originals = {
+            ".env": b"OLD_SECRET=fake\n",
+            "data/fixture/memory/added-after-backup.md": b"fictional memory created after backup\n",
+            "data/session.lock": b"0",
+            "data/fixture/memory/_agent/ombre.lock": b"0",
+            "characters/fixture/extra.txt": b"old character data\n",
+            "persona/extra.md": b"old persona data\n",
+        }
+        self._write_files(self.target, originals)
 
-    def test_failed_replace_moves_original_components_back_as_a_unit(self):
-        backup = self._create()
-        self.target.mkdir()
-        existing = self.target / ".env"
-        existing.write_bytes(b"OLD=keep\n")
-        old_memory = self.target / "data" / "fixture" / "memory" / "preserve.md"
-        old_memory.parent.mkdir(parents=True)
-        old_memory.write_bytes(b"old memory\n")
-        (self.target / "data" / "session.lock").write_bytes(b"0")
-        old_ombre_lock = self.target / "data" / "fixture" / "memory" / "_agent" / "ombre.lock"
-        old_ombre_lock.parent.mkdir(parents=True)
-        old_ombre_lock.write_bytes(b"0")
-        old_character = self.target / "characters" / "fixture" / "keep.txt"
-        old_character.parent.mkdir(parents=True)
-        old_character.write_bytes(b"old character\n")
-        original = backup_restore.os.replace
-        failed = False
+        def assert_originals(root):
+            for name, content in originals.items():
+                self.assertEqual((root / name).read_bytes(), content, name)
 
-        def fail_first_install(source, destination):
-            nonlocal failed
-            source = Path(source)
-            destination = Path(destination)
-            if not failed and source.parent.name.startswith(".veil-restore-stage-"):
-                failed = True
+        with self.assertRaisesRegex(backup_restore.BackupError, "未覆盖任何内容"):
+            backup_restore.restore_backup(backup, self.target, desktop_dir=None)
+        assert_originals(self.target)
+        real_replace = backup_restore.os.replace
+
+        def fail_install(source, destination):
+            if Path(source).parent.name.startswith(".veil-restore-stage-"):
                 raise OSError("simulated destination failure")
-            return original(source, destination)
+            return real_replace(source, destination)
 
-        with mock.patch.object(backup_restore.os, "replace", side_effect=fail_first_install):
+        options = dict(replace=True, confirm=lambda _: "RESTORE", desktop_dir=None)
+        with mock.patch.object(backup_restore.os, "replace", side_effect=fail_install):
             with self.assertRaisesRegex(OSError, "simulated destination failure"):
-                backup_restore.restore_backup(
-                    backup, self.target, replace=True, confirm=lambda _: "RESTORE"
-                )
-        self.assertEqual(existing.read_bytes(), b"OLD=keep\n")
-        self.assertEqual(old_memory.read_bytes(), b"old memory\n")
-        self.assertTrue((self.target / "data" / "session.lock").exists())
-        self.assertTrue(old_ombre_lock.exists())
-        self.assertEqual(old_character.read_bytes(), b"old character\n")
-        self.assertEqual(len(list(self.base.glob("restored-project.before-restore-*"))), 0)
+                backup_restore.restore_backup(backup, self.target, **options)
+        assert_originals(self.target)
+        self.assertFalse(list(self.base.glob("restored-project.before-restore-*")))
         self.assertFalse((self.target / backup_restore.RECOVERY_MARKER_NAME).exists())
+
+        count, safety = backup_restore.restore_backup(backup, self.target, **options)
+        self.assertGreater(count, 0)
+        assert_originals(safety)
+        self.assertEqual((self.target / ".env").read_bytes(), b"FAKE_API_KEY=fiction-only\n")
+        self.assertFalse((self.target / backup_restore.RECOVERY_MARKER_NAME).exists())
+        for name in originals.keys() - {".env", "data/session.lock", "data/fixture/memory/_agent/ombre.lock"}:
+            self.assertFalse((self.target / name).exists(), name)
 
     def test_failed_restore_to_new_target_removes_partial_target(self):
         backup = self._create()
@@ -374,10 +324,6 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
         self.assertFalse([path for path in paths if "attachments" in path or "session-data" in path])
         self.assertEqual(manifest["components"][-1], "desktop-data")
 
-    def test_backup_without_desktop_data_keeps_the_original_component_list(self):
-        backup, _ = backup_restore.create_backup(self.source, self.backups, desktop_dir=self.base / "missing")
-        self.assertEqual(backup_restore.verify_backup(backup)["components"], list(backup_restore.PAYLOAD_ROOTS))
-
     def test_half_written_desktop_settings_stop_the_backup(self):
         desktop = self._desktop()
         (desktop / "desktop.json").write_text('{"size": 3', encoding="utf-8")
@@ -428,19 +374,10 @@ class DesktopAndRecoveryTests(BackupFixture, unittest.TestCase):
 
     def test_old_backups_without_desktop_data_still_restore(self):
         backup, _ = backup_restore.create_backup(self.source, self.backups, desktop_dir=None)
+        self.assertEqual(backup_restore.verify_backup(backup)["components"], list(backup_restore.PAYLOAD_ROOTS))
         count, _ = backup_restore.restore_backup(backup, self.target, desktop_dir=self.base / "unused")
         self.assertGreater(count, 0)
-
-    def test_runtime_leftovers_are_not_backed_up_but_user_files_are(self):
-        (self.source / "data" / "web_service.json").write_text('{"port":1,"token":"x"}', encoding="utf-8")
-        (self.source / "data" / "costs.tmp").write_text("stale", encoding="utf-8")
-        (self.source / "data" / "fixture" / "chat.tmp").write_text("stale", encoding="utf-8")
-        backup, _ = backup_restore.create_backup(self.source, self.backups, desktop_dir=None)
-        paths = {entry["path"] for entry in backup_restore.verify_backup(backup)["files"]}
-        self.assertNotIn("payload/data/web_service.json", paths)
-        self.assertNotIn("payload/data/costs.tmp", paths)
-        self.assertNotIn("payload/data/fixture/chat.tmp", paths)
-        self.assertIn("payload/data/fixture/workspace/ordinary.tmp", paths)
+        self.assertFalse((self.base / "unused").exists())
 
     def test_ctrl_c_during_backup_leaves_no_staging_folder(self):
         with mock.patch.object(backup_restore.shutil, "copy2", side_effect=KeyboardInterrupt):

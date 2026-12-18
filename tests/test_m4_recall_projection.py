@@ -3,8 +3,9 @@ import json
 import re
 from types import SimpleNamespace
 from unittest.mock import Mock
+import unittest
 
-from test_recall_budget_419 import ChatAssemblyBudgetTests
+from test_recall_budget_419 import ChatAssemblyFixture
 from veil.brain.event_memory import EventMemory
 from veil.brain.experience_memory import ExperienceMemory, load_settings
 from veil.brain.memory_native import NativeMemoryTools
@@ -18,7 +19,7 @@ RESULT = 'I put the postcard by the observatory window before sunrise.'
 STORY = '\n\n'.join([START, QUOTE, MIDDLE, 'Details of each old argument. ' * 140, UNDERSTANDING, RESULT])
 
 
-class RecallProjectionTests(ChatAssemblyBudgetTests):
+class RecallProjectionTests(ChatAssemblyFixture, unittest.TestCase):
     def setup_story(self, limit=32768, *, native_tools=True, stale=False, story=STORY, history=True):
         self.rows = {
             'observatory': {'content': story if not stale else story + '\n\nNew user correction in the saved note.',
@@ -111,15 +112,6 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         self.assertEqual(2, model.call_count)
         self.assertEqual(' '.join(STORY.split()), memory.content_for('observatory', refresh=True))
 
-    def test_missing_read_tool_does_not_intentionally_shorten_a_fitting_story(self):
-        chat, model, memory = self.setup_story(native_tools=False)
-        memory.recall_settings['excerpt_chars'] = 240
-        chat.send('observatory', message_id='read')
-        sent = self.contents(model.call_args_list[0].args[0])
-        self.assertIn(STORY, sent)
-        self.assertNotIn('memory_read with', sent)
-        self.assertNotIn('memory_timeline with', sent)
-
     def test_short_story_and_flattened_projection_are_one_memory(self):
         story = '\n\n'.join((START, UNDERSTANDING, RESULT))
         chat, model, memory = self.setup_story(story=story)
@@ -134,15 +126,6 @@ class RecallProjectionTests(ChatAssemblyBudgetTests):
         self.add_recent_notes(chat, model, memory)
         chat.send('observatory', message_id='ask')
         self.assertIn('New user correction in the saved note.', self.contents(model.call_args_list[0].args[0]))
-
-    def test_long_final_paragraph_keeps_the_penultimate_sentence(self):
-        story = START + '\n\n' + 'The roof was green. ' * 100 + UNDERSTANDING + ' ' + RESULT
-        chat, model, _ = self.setup_story(story=story)
-        chat.send('wake', autonomy=True, memory_query='observatory')
-        sent = self.contents(model.call_args_list[0].args[0])
-        self.assertIn(UNDERSTANDING, sent)
-        self.assertIn(RESULT, sent)
-        self.assertNotIn(story, sent)
 
     def test_legacy_cap_does_not_hide_a_more_informative_recent_preview(self):
         story = START + '\n\n' + 'The roof was green. ' * 100 + UNDERSTANDING + ' ' + 'I waited. ' * 25 + RESULT

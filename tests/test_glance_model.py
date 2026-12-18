@@ -1,10 +1,9 @@
-import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from veil.core.model_settings import FOLLOW_CHAT, SettingsError
 from veil.core.veil_agent import Budget, Chat, Store, load_character

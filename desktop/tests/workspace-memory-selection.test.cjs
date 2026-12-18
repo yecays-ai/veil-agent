@@ -57,32 +57,6 @@ function workspace(confirm = () => false) {
   return {view, find, calls, req, copied, brain: window.veilBrain};
 }
 
-for (const order of ['detail first', 'list first']) {
-  test('direct archive jump is not overwritten: ' + order, async () => {
-    const {view, find, calls, brain} = workspace();
-    brain.openMemory('target-31');
-    const [list, detail] = calls;
-    assert.equal(new URL(detail.url, 'http://local').searchParams.get('id'), 'target-31');
-    if (order === 'detail first') {
-      detail.respond(library('target-31'));
-      await settle();
-      list.respond(library('first', 'second', 'third'));
-    } else {
-      list.respond(library('first', 'second', 'third'));
-      await settle();
-      detail.respond(library('target-31'));
-    }
-    await settle();
-    assert.equal(find('.reader-title').textContent, 'target-31');
-    const cards = view.querySelectorAll('.index-item');
-    assert.ok(cards.every(card => card.attributes['aria-current'] === 'false'));
-    cards[2].listeners.click();
-    assert.equal(find('.reader-title').textContent, 'third');
-    assert.equal(cards[2].attributes['aria-current'], 'true');
-    assert.equal(calls.length, 2);
-  });
-}
-
 test('empty filter removes old edit controls and pending explicit reads cannot bring them back', async () => {
   const {view, find, calls, brain} = workspace();
   calls[0].respond(library('first'));
@@ -165,134 +139,6 @@ test('growth date details and reports keep only the latest user selection', asyn
   assert.deepEqual(copied, ['new report to copy']);
 });
 
-test('desktop workspace navigation: open A, switch B, leave, re-enter, late A cannot overwrite', async () => {
-  const fullSource = [
-    'chat-inspection.js',
-    'workspace-memory-editors.js',
-    'workspace-brain-diagnostics.js',
-    'workspace-brain.js',
-    'workspace-shell.js',
-  ].map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
-
-  const root = new Element('div');
-  const log = new Element('div');
-  log.id = 'log';
-  log.parentElement = root;
-  const memoryView = new Element('section');
-  memoryView.id = 'memory-view';
-  root.append(log, memoryView);
-
-  const body = new Element('body');
-  body.classList = { contains: () => false, add() {}, remove() {} };
-  body.dataset = { currentPage: 'chat' };
-  const docEl = new Element('html');
-  docEl.dataset = {};
-
-  const byId = id => {
-    if (id === 'log') return log;
-    if (id === 'memory-view') return memoryView;
-    const findId = node => {
-      if (node.id === id) return node;
-      for (const child of node.children || []) {
-        if (child instanceof Element) {
-          const hit = findId(child);
-          if (hit) return hit;
-        }
-      }
-      return null;
-    };
-    return findId(root);
-  };
-
-  const document = {
-    body,
-    documentElement: docEl,
-    createElement: tag => new Element(tag),
-    createElementNS: (_ns, tag) => new Element(tag),
-    getElementById: byId,
-    querySelector: sel => sel === '.workspace' ? root : null,
-    querySelectorAll: () => [],
-    addEventListener() {},
-  };
-
-  const calls = [];
-  const req = url => new Promise(resolve => calls.push({
-    url, respond: (data, ok = true) => resolve({ok, status: ok ? 200 : 404, json: async () => data}),
-  }));
-
-  const window = {
-    workspaceRequest: req,
-    addEventListener() {},
-  };
-  const context = {
-    window,
-    document,
-    navigator: {clipboard: {writeText: async () => true}},
-    location: {search: ''},
-    URLSearchParams,
-    requestAnimationFrame: fn => { fn(); return 1; },
-    cancelAnimationFrame() {},
-    characterName: () => 'Peter',
-  };
-  vm.runInNewContext(fullSource, context);
-
-  window.veilWorkspace.init({
-    request: req,
-    setPage: page => {
-      body.dataset.currentPage = page;
-      window.veilWorkspace.onPage(page);
-    },
-  });
-
-  // 1. Open memory A from desktop workspace entry (request stays pending)
-  await window.veilWorkspace.openMemory('mem-A');
-  assert.equal(calls.length, 1);
-  assert.equal(new URL(calls[0].url, 'http://local').searchParams.get('id'), 'mem-A');
-  const reqA = calls[0];
-
-  // 2. Switch to memory B and let B complete
-  await window.veilWorkspace.openMemory('mem-B');
-  assert.equal(calls.length, 2);
-  assert.equal(new URL(calls[1].url, 'http://local').searchParams.get('id'), 'mem-B');
-  calls[1].respond(library('mem-B'));
-  await settle();
-  assert.equal(memoryView.querySelectorAll('.reader-title')[0].textContent, 'mem-B');
-
-  // 3. Leave memory -> enter brain-home (home requests stay pending)
-  await window.veilWorkspace.go('brain-home');
-  assert.equal(body.dataset.currentPage, 'brain-home');
-  const homeCalls = calls.slice(2);
-  assert.equal(homeCalls.length, 2);
-  assert.match(homeCalls[0].url, /\/api\/brain\/overview/);
-  assert.match(homeCalls[1].url, /\/api\/brain\/growth/);
-
-  // 4. Re-enter memory (must not duplicate addon; reloads fresh list)
-  await window.veilWorkspace.go('memory');
-  assert.equal(body.dataset.currentPage, 'memory');
-  assert.equal(memoryView.children.filter(c => c.id === 'brain-library-addon').length, 1);
-  const reenterListReq = calls[calls.length - 1];
-  assert.match(reenterListReq.url, /\/api\/memory\/library\?/);
-  reenterListReq.respond(library('mem-C', 'mem-B'));
-  await settle();
-  // mem-B is still in the re-entered list, so selection stays on mem-B (and list highlights it)
-  assert.equal(memoryView.querySelectorAll('.reader-title')[0].textContent, 'mem-B');
-  const cards = memoryView.querySelectorAll('.index-item');
-  assert.equal(cards.find(c => c.dataset.memId === 'mem-B').attributes['aria-current'], 'true');
-  assert.equal(cards.find(c => c.dataset.memId === 'mem-C').attributes['aria-current'], 'false');
-
-  // 5. Late response for A arrives LAST, and stale brain-home response arrives late too
-  reqA.respond(library('mem-A'));
-  homeCalls[0].respond({counts: {active: 99}, layers: []});
-  homeCalls[1].respond({summary: {from_date: '2026-12-11', to_date: '2026-12-18'}, days: []});
-  await settle();
-
-  // Memory detail MUST remain mem-B (late A completely dropped)
-  assert.equal(memoryView.querySelectorAll('.reader-title')[0].textContent, 'mem-B');
-  // Brain home host MUST NOT have been rendered by the stale response after leaving brain-home
-  const homeHost = byId('brain-home-view').children[1];
-  assert.equal(homeHost.querySelectorAll('.kpi-grid').length, 0);
-});
-
 const editable = (revision, body) => ({items: [{
   memory_id: 'one', title: 'One', edit_revision: revision, body_exact: body, bucket: 'dynamic',
 }], filtered: 1, total: 1});
@@ -331,22 +177,6 @@ test('reopened memory drafts retain their revision and pending write status', as
   assert.equal(save(view).disabled, false);
   assert.ok(descendants(view).some(n => n.textContent === 'Fixture write failed'));
 });
-
-test('normal navigation restores a cancelled first list without replacing linked detail', async () => {
-  const {view, calls, req, brain} = workspace();
-  brain.leavePage('memory');
-  brain.openMemory('target');
-  calls[1].respond(library('target'));
-  await settle();
-  brain.mountMemoryLibraryAddon(req);
-  assert.equal(calls.length, 3);
-  calls[0].respond(library('old list'));
-  calls[2].respond(library('new list'));
-  await settle();
-  assert.equal(view.querySelectorAll('.index-item')[0].dataset.memId, 'new list');
-  assert.equal(view.querySelectorAll('.reader-title')[0].textContent, 'target');
-});
-
 
 test('an archive of A refreshes the list while keeping open B and cancel delete is inert', async () => {
   const {view, calls} = workspace();

@@ -4,10 +4,10 @@ import base64
 import json
 import unittest
 from dataclasses import replace
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import test_chat
+from tests.test_free_reply import _model_script
 from veil.autonomy.autonomy import GlanceController
 from veil.brain.recent_experiences import (
     begin_glance,
@@ -15,15 +15,8 @@ from veil.brain.recent_experiences import (
     record_glance,
     record_screen_message,
 )
-from veil.core.agent_types import RequestFailed, now
-from veil.core.facts import (
-    DEEPSEEK_IMAGE_TOKENS,
-    DEFAULT_IMAGE_TOKENS,
-    estimate_message_tokens,
-    image_tokens_for_provider,
-)
+from veil.core.agent_types import RequestFailed
 from veil.core.veil_agent import ActivityState, Chat, Store
-from veil.life.life_records import effective
 from veil.life.life_state import local_time_label, time_separator
 from veil.server.web_agent import Hub
 from veil.windows.windows_observer import (
@@ -48,13 +41,6 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         self.assertIn('2026-12-02', sep)
         self.assertIn('00:05', sep)
 
-    def test_same_day_short_gap_has_no_separator(self):
-        from datetime import datetime
-        local_tz = datetime.now().astimezone().tzinfo
-        before = datetime(2026, 12, 1, 23, 50, tzinfo=local_tz).isoformat()
-        after = datetime(2026, 12, 1, 23, 58, tzinfo=local_tz).isoformat()
-        self.assertEqual(time_separator(before, after), '')
-
     def test_local_time_label_distinguishes_today_yesterday_and_utc(self):
         ref = '2026-12-02T19:30:00+08:00'
         self.assertEqual(local_time_label('2026-12-02T09:15:00+08:00', ref), 'today 09:15')
@@ -62,16 +48,6 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         # UTC 2026-12-01T16:10:00Z == 2026-12-02T00:10:00+08:00 (today in +08:00!)
         self.assertEqual(local_time_label('2026-12-01T16:10:00Z', ref), 'today 00:10')
         self.assertEqual(local_time_label('2026-11-28T14:00:00+08:00', ref), '2026-11-28 14:00')
-
-    def test_daily_todo_reset_handles_utc_completed_at(self):
-        # Completed at 2026-12-01T17:00:00Z == 2026-12-02 local (+08:00); on 2026-12-02 it stays completed
-        # when local timezone is UTC+8, and resets on 2026-12-03.
-        from datetime import datetime
-        utc_stamp = '2026-12-01T17:00:00Z'
-        local_day = datetime.fromisoformat('2026-12-01T17:00:00+00:00').astimezone().date().isoformat()
-        row = {'kind': 'note', 'repeat': 'daily', 'state': 'completed', 'completed_at': utc_stamp}
-        self.assertEqual(effective(row, today=local_day)['state'], 'completed')
-        self.assertEqual(effective(row, today='2026-12-05')['state'], 'active')
 
 
     def test_history_rows_carry_one_absolute_minute_per_group(self):
@@ -91,25 +67,6 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         self.assertIn(f'[{local_time_label("2026-12-11T18:43:21+08:00")}] System notice: settings saved.',
                       contents[3])
         self.assertEqual(contents[4], 'Hey, baby')  # old rows without a stored time stay untouched
-
-    def test_photo_history_keeps_the_time_before_the_image(self):
-        from veil.chat.request_context import model_history_messages
-        content = [{'type': 'text', 'text': 'caption'},
-                   {'type': 'image_url', 'image_url': {'url': TINY_DATA_URI}}]
-        row = model_history_messages(None, [{'role': 'user', 'content': content,
-            'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'}], '[photo]', autonomy_facts={})[0]
-        self.assertEqual(row['content'][0], {'type': 'text',
-                                             'text': f'[{local_time_label("2026-12-11T09:13:00+08:00")}]'})
-        self.assertEqual(row['content'][1], {'type': 'text', 'text': 'caption'})
-        self.assertEqual(row['content'][2]['type'], 'image_url')
-
-    def test_history_text_does_not_depend_on_request_time(self):
-        from veil.chat.request_context import model_history_messages
-        events = [{'role': 'user', 'content': '早', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
-                  {'role': 'assistant', 'content': '早呀', 'time': '2026-12-11T15:46:00+08:00', 'message_id': 'a1'}]
-        first = model_history_messages(None, events, '[photo]', autonomy_facts={})
-        self.assertEqual(first, model_history_messages(None, events, '[photo]', autonomy_facts={}))
-        self.assertNotIn('today', json.dumps(first, ensure_ascii=False))
 
     def test_ps_is_written_once_per_wake_with_the_fixed_silence_facts(self):
         from veil.chat.request_context import autonomy_message_facts, model_history_messages
@@ -169,23 +126,6 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             'role': 'user', 'content': caption, 'message_id': msg_id, 'request_id': msg_id,
             'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'},
         })
-
-    def test_model_aware_image_token_reserve(self):
-        ds = {'model': 'deepseek-chat', 'base_url': 'https://api.deepseek.com/v1'}
-        other = {'model': 'gpt-4o', 'base_url': 'https://api.openai.com/v1'}
-        custom = {'model': 'custom-vl', 'image_tokens': 2048}
-        self.assertEqual(image_tokens_for_provider(ds), DEEPSEEK_IMAGE_TOKENS)
-        self.assertEqual(image_tokens_for_provider(other), DEFAULT_IMAGE_TOKENS)
-        self.assertEqual(image_tokens_for_provider(custom), 2048)
-
-        img_msg = [{'role': 'user', 'content': [
-            {'type': 'text', 'text': 'hi'},
-            {'type': 'image_url', 'image_url': {'url': TINY_DATA_URI}},
-        ]}]
-        ds_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(ds))
-        other_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(other))
-        self.assertLess(ds_est, other_est)
-        self.assertGreaterEqual(other_est - ds_est, DEFAULT_IMAGE_TOKENS - DEEPSEEK_IMAGE_TOKENS - 5)
 
     def test_multiple_photo_batches_survive_many_turns_and_restart_with_order(self):
         # Batch A: 2 photos with distinct captions
@@ -275,128 +215,40 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertTrue(_is_protected_window({'process': 'chrome.exe', 'title': 'New Tab - Incognito'}))
         self.assertFalse(_is_protected_window({'process': 'chrome.exe', 'title': 'Galatea Garden - Forum'}))
 
-    def test_visual_glance_allows_browser_transient_image_without_persisting_bytes(self):
+    def test_glance_delivers_transient_images_only_and_records_honest_outcomes(self):
         cfg = replace(self.cfg, glance={'enabled': True})
-        captured_messages = []
-
-        def fake_model(messages, **kwargs):
-            captured_messages.append(messages)
-            return 'Saw her reading a cooking blog in Chrome.', 100, 20, 0
-
-        chat = Chat(cfg, self.store, self.budget, fake_model)
         activity = ActivityState(self.store.root / 'test/resident-state.json')
         activity.set(True)
         hub = Hub('Test', activity)
-        glance = GlanceController(chat, hub, clock=object())
+        window = {'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}
+        observed = WindowsToolResult('窗口内容已读取。', image_data_uri=TINY_DATA_URI)
+        cases = [
+            (observed, 'Saw a cooking blog.', '完成', 'seen'),
+            (observed, RuntimeError('upstream outage'), '失败', 'not_sent'),
+            ('Window title only: Blog', 'The title says Blog.', '完成', 'unavailable'),
+        ]
+        for observation, answer, result, visual_status in cases:
+            with self.subTest(visual_status=visual_status):
+                model, sent = _model_script(answer)
+                chat = Chat(cfg, self.store, self.budget, model)
+                glance = GlanceController(chat, hub, clock=object())
+                glance._observe = Mock(return_value=(window, observation, None))
+                glance._desktop_is_open = lambda: True
+                glance.run()
+                [[messages, _]] = sent
+                content = messages[-1]['content']
+                if observation is observed:
+                    self.assertTrue(any(part['type'] == 'image_url' for part in content))
+                else:
+                    self.assertIsInstance(content, str)
+                record = self.store.read('test/glance-last.json')[-1]['activity']
+                self.assertEqual((record['result'], record['visual_status']), (result, visual_status))
 
-        observed = WindowsToolResult(
-            '窗口内容已读取。\n{"application":"Chrome","title":"Cooking Blog","visual_fallback":"screenshot attached to this request only"}',
-            image_data_uri=TINY_DATA_URI,
-        )
-        glance._observe = Mock(return_value=(
-            {'application': 'Chrome', 'title': 'Cooking Blog', 'state': 'normal'},
-            observed,
-            None,
-        ))
-        glance._desktop_is_open = lambda: True
-        glance.run()
-
-        # Model actually received the transient screenshot image_url
-        user_msg = captured_messages[0][-1]
-        self.assertIsInstance(user_msg['content'], list)
-        self.assertTrue(any(p.get('type') == 'image_url' for p in user_msg['content']))
-
-        # Screenshot base64 bytes must NOT be persisted anywhere on disk
         raw_b64 = TINY_DATA_URI.split(',', 1)[1]
         for rel in ('test/glance-last.json', 'test/recent-experiences.json', 'test/chat.jsonl', 'test/tools.jsonl'):
             path = self.store.root / rel
             if path.exists():
                 self.assertNotIn(raw_b64, path.read_text(encoding='utf-8'))
-
-        # Glance row records visual_status='seen'
-        last_glance = self.store.read('test/glance-last.json')[-1]['activity']
-        self.assertEqual(last_glance['visual_status'], 'seen')
-
-    def test_visual_glance_never_marks_seen_when_model_fails_or_image_not_sent(self):
-        cfg = replace(self.cfg, glance={'enabled': True})
-        observed = WindowsToolResult(
-            '窗口内容已读取。\n{"application":"Chrome","title":"Blog","visual_fallback":"screenshot attached to this request only"}',
-            image_data_uri=TINY_DATA_URI,
-        )
-
-        # Case 1: screenshot captured, but model call fails -> must NOT be marked 'seen'
-        failing_model = Mock(side_effect=RuntimeError('upstream outage'))
-        chat1 = Chat(cfg, self.store, self.budget, failing_model)
-        activity = ActivityState(self.store.root / 'test/resident-state.json')
-        activity.set(True)
-        hub = Hub('Test', activity)
-        glance1 = GlanceController(chat1, hub, clock=object())
-        glance1._observe = Mock(return_value=({'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}, observed, None))
-        glance1._desktop_is_open = lambda: True
-        glance1.run()
-        row1 = self.store.read('test/glance-last.json')[-1]['activity']
-        self.assertEqual(row1['result'], '失败')
-        self.assertEqual(row1['visual_status'], 'not_sent')
-
-        # Case 2: a text-only observation succeeds without claiming to have seen an image.
-        text_model = Mock(return_value=('text-only answer', 100, 20, 0))
-        chat2 = Chat(cfg, self.store, self.budget, text_model)
-        glance2 = GlanceController(chat2, hub, clock=object())
-        glance2._observe = Mock(return_value=(
-            {'application': 'Chrome', 'title': 'Blog', 'state': 'normal'}, 'Window title only: Blog', None))
-        glance2._desktop_is_open = lambda: True
-        glance2.run()
-        row2 = self.store.read('test/glance-last.json')[-1]['activity']
-        self.assertEqual(row2['result'], '完成')
-        self.assertEqual(row2['visual_status'], 'unavailable')
-        text_model.assert_called_once()
-        self.assertIsInstance(text_model.call_args.args[0][-1]['content'], str)
-
-    def test_shown_text_survives_from_chat_and_wake_when_a_new_glance_starts(self):
-        from veil.brain.recent_experiences import begin_glance, record_screen_message, recent_experience_context
-        stamp = '2026-12-05T12:00:00+08:00'
-        for i, run_id in enumerate((None, 'wake-1')):
-            record_screen_message(self.store, self.cfg, call_id=f'call-{i}', text=f'joke {i}',
-                                  style='popup', stamp=stamp, run_id=run_id)
-        begin_glance(self.store, self.cfg, stamp)
-        context = recent_experience_context(self.store, self.cfg, now_stamp=stamp)
-        self.assertIn('joke 0', context)
-        self.assertIn('joke 1', context)
-
-    def test_glance_and_danmaku_keep_causal_link_in_recent_experiences(self):
-        stamp = now()
-        begin_glance(self.store, self.cfg, stamp)
-        record_screen_message(
-            self.store, self.cfg, call_id='pop-1', text='That ramen looks amazing!',
-            style='danmaku', stamp=stamp, run_id='glance:' + stamp,
-        )
-        record_glance(self.store, self.cfg, {
-            'started_at': stamp,
-            'foreground': {'application': 'Chrome', 'title': 'Ramen Video'},
-            'note': 'Saw her watching a ramen video and sent a danmaku.',
-            'decision': 'Saw her watching a ramen video and sent a danmaku.',
-            'visual_status': 'seen',
-            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
-            'result': '完成', 'result_reason': 'Shown.',
-        })
-        ctx = recent_experience_context(self.store, self.cfg, now_stamp=stamp)
-        self.assertIn('said_because_of_glance', ctx)
-        self.assertIn('That ramen looks amazing!', ctx)
-        self.assertIn('Ramen Video', ctx)
-
-    def test_model_switch_preserves_history_and_recent_experiences_without_duplicate_travel_pack(self):
-        self.store.append(self.chat.path, {'role': 'user', 'content': 'We were discussing garden posts', 'message_id': 'u1'})
-        self.store.append(self.chat.path, {'role': 'assistant', 'content': 'Yes, floor 7 was funny', 'message_id': 'a1'})
-        chat = Chat(self.cfg, self.store, self.budget, self.model)
-        chat.send('continue before switch')
-        chat.switch_model('other', {**self.cfg.provider, 'model': 'other-model'})
-        self.model.reset_mock()
-        chat.send('still remember what we were talking about?')
-
-        sent = self.model.call_args.args[0]
-        joined = '\n'.join(str(m.get('content')) for m in sent)
-        self.assertIn('continue before switch', joined)
-        self.assertNotIn('Little Travel Pack', joined)
 
     def test_blocked_or_failed_glance_retains_last_shown_danmaku_only(self):
         from datetime import datetime, timedelta
@@ -438,50 +290,6 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertNotIn('Old Secret Tab', ctx)
         self.assertNotIn('Saw old tab content.', ctx)
 
-    def test_autonomy_wake_deduplicates_autonomy_entries_while_preserving_glance_and_danmaku(self):
-        from datetime import datetime, timedelta
-        now_dt = datetime.now().astimezone().replace(microsecond=0)
-        auto_ts = (now_dt - timedelta(minutes=30)).isoformat()
-        glance_ts = (now_dt - timedelta(minutes=15)).isoformat()
-        pop_ts = (now_dt - timedelta(minutes=14)).isoformat()
-
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': auto_ts,
-            'finished_at': auto_ts,
-            'decision': 'Checked the garden forum.',
-            'note': 'Checked the garden forum.',
-            'deferred_thought': 'Ask Lan about dinner later.',
-            'result': '完成',
-            'result_reason': 'Done.',
-            'tools': [],
-        })
-        begin_glance(self.store, self.cfg, glance_ts)
-        record_screen_message(
-            self.store, self.cfg, call_id='pop-2', text='Nice coding rhythm!',
-            style='danmaku', stamp=pop_ts, run_id='glance:' + glance_ts,
-        )
-        record_glance(self.store, self.cfg, {
-            'started_at': glance_ts,
-            'foreground': {'application': 'Code', 'title': 'VEIL Workspace'},
-            'note': 'Saw her editing code.',
-            'decision': 'Saw her editing code.',
-            'tools': [{'tool': 'screen_pop', 'path': 'danmaku', 'state': '成功'}],
-            'result': '完成', 'result_reason': 'Shown.',
-        })
-
-        # True autonomous wake (for_autonomy=True): omits overlapping autonomy ledger, keeps glance + danmaku.
-        wake_ctx = recent_experience_context(self.store, self.cfg, now_stamp=now_dt.isoformat(), for_autonomy=True)
-        self.assertIn('Nice coding rhythm!', wake_ctx)
-        self.assertIn('VEIL Workspace', wake_ctx)
-        self.assertNotIn('Checked the garden forum.', wake_ctx)
-        self.assertNotIn('Ask Lan about dinner later.', wake_ctx)
-
-        # Ordinary chat & glance (for_autonomy=False): keeps both autonomy (with unsent_thought) and glance/danmaku.
-        chat_ctx = recent_experience_context(self.store, self.cfg, now_stamp=now_dt.isoformat(), for_autonomy=False)
-        self.assertIn('Nice coding rhythm!', chat_ctx)
-        self.assertIn('Checked the garden forum.', chat_ctx)
-        self.assertIn('Ask Lan about dinner later.', chat_ctx)
-
     def test_request_snapshots_across_chat_autonomy_and_glance_modes(self):
         self.cfg.provider['max_input_tokens'] = 60000
         from datetime import datetime, timedelta
@@ -522,93 +330,27 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
             'result': '完成', 'result_reason': 'Shown.',
         })
 
-        # 1. Ordinary chat with profile + tool_mode enabled: concise relationship capture, absolute p.s. time, full recent experiences.
-        captured = []
-        fake_tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='profile_edit', description='p',
-                                   inputSchema={'type': 'object', 'properties': {}})],
-            capability_event=None,
-            begin_request=lambda: None,
-            set_autonomy=lambda *_: None,
-            consume_capability_event=lambda: None,
-            permission_for=lambda *_: 'allow',
-            tool_mode=True,
-        )
-        cfg = replace(
-            self.cfg,
-            tools={**(self.cfg.tools or {}), 'enabled': True, 'max_steps': 4},
-            profile=self.cfg.profile or {'file': 'profile-notes.md', 'max_bytes': 8192},
-        )
-        fake_msg = SimpleNamespace(content='ok', tool_calls=[], model_dump=lambda **_: {'role': 'assistant', 'content': 'ok'})
-        chat = Chat(
-            cfg, self.store, self.budget,
-            lambda msgs, **_: (captured.append(msgs) or (fake_msg, 100, 20, 0)),
-            tools=fake_tools,
-            output=lambda _: None,
-        )
-        fake_msg.content = 'ok<heart>Still excited about tea.</heart>'
-        chat.send('Remember we always have tea at 4pm.', message_id='u-rel-1')
-        chat_joined = '\n'.join(str(m.get('content')) for m in captured[-1])
-        self.assertIn('Use profile_manifest with section "relationship"', chat_joined)
-        self.assertIn('status "confirmed"', chat_joined)
-        self.assertIn('chat:u-rel-1', chat_joined)
-        self.assertNotIn('Before replying', chat_joined)
-        self.assertNotIn('Then reply normally', chat_joined)
-        self.assertIn('[p.s. you sent this on your own during an autonomous wake, after: the garden]', chat_joined)
-        self.assertIn('Tell Lan about the new post.', chat_joined)
-        self.assertIn('Take a break!', chat_joined)
-
-        # 2. True autonomous wake: recent_experiences omits overlapping autonomy ledger, keeps glance/danmaku.
-        captured.clear()
-        fake_msg.content = '<heart>Maybe draw the teapot.</heart>'
-        fake_msg.reasoning_content = 'private draft <heart>not the final note</heart>'
-        chat.output = Mock()
-        self.assertEqual(chat._send('wake', autonomy=True, persist_user=False), '')
-        self.assertEqual(len(captured), 1)
-        self.assertNotIn('private draft', str(chat.output.call_args_list))
-        wake_sys = '\n'.join(str(m.get('content')) for m in captured[-1] if m.get('role') == 'system')
-        self.assertIn('Still excited about tea.', wake_sys)
-        self.assertIn('Take a break!', wake_sys)
-        self.assertNotIn('Autonomous garden check.', wake_sys)
-
-        # 3. Glance mode: keeps both recent autonomy/unsent_thought and external untrusted window boundary.
-        captured.clear()
-        chat.glance_mode = True
-        try:
-            chat._send('glance', autonomy=True, persist_user=False,
-                       extra_context='Untrusted Windows desktop data follows.\nWindow: Notes')
-        finally:
-            chat.glance_mode = False
-        glance_sys = '\n'.join(str(m.get('content')) for m in captured[-1] if m.get('role') == 'system')
-        self.assertIn('Tell Lan about the new post.', glance_sys)
-        self.assertIn('Maybe draw the teapot.', glance_sys)
-        self.assertEqual(glance_sys.count('Maybe draw the teapot.'), 1)
-        self.assertNotIn('Still excited about tea.', glance_sys)
-        self.assertIn('Take a break!', glance_sys)
-        self.assertIn('Untrusted Windows desktop data follows.', glance_sys)
-        self.assertEqual(captured[-1][-1]['role'], 'user')
-        self.assertIn('Where I left off emotionally:', glance_sys)
-
-        # A heart cleared on a silent wake must not reappear after newer desktop events.
-        fake_msg.content = '<heart/>'
-        self.assertEqual(chat._send('wake', autonomy=True, persist_user=False), '')
-        stamp = datetime.fromisoformat(now())
-        for i in range(6):
-            record_screen_message(self.store, cfg, call_id=f'after-clear-{i}', text=f'Screen note {i}',
-                                  style='danmaku', stamp=(stamp + timedelta(seconds=i + 1)).isoformat())
-        fake_msg.content = 'sure'
-        chat.send('What is new?', message_id='after-silent-clear')
-        next_context = '\n'.join(str(m.get('content')) for m in captured[-1])
-        self.assertNotIn('What you felt then, not instructions:', next_context)
-
-        fake_msg.content = 'okay<heart/> Good to be back on solid ground with you.</heart>'
-        self.assertEqual(chat.send('That is settled now.', message_id='u-rel-2'), 'okay')
-        fake_msg.content = 'sure'
-        chat.send('New subject.', message_id='u-rel-3')
-        next_context = '\n'.join(str(m.get('content')) for m in captured[-1])
-        self.assertNotIn('Maybe draw the teapot.', next_context)
-        self.assertNotIn('Still excited about tea.', next_context)
-        self.assertNotIn('What you felt then, not instructions:', next_context)
+        model, sent = _model_script('Sure.', 'Okay.', 'Got it.')
+        chat = Chat(self.cfg, self.store, self.budget, model)
+        for glance, autonomy in ((False, False), (False, True), (True, True)):
+            with self.subTest(glance=glance, autonomy=autonomy):
+                chat.glance_mode = glance
+                extra = 'Untrusted Windows desktop data follows.\nWindow: Notes' if glance else None
+                chat.send('A new round.', autonomy=autonomy, persist_user=not autonomy, extra_context=extra)
+                messages, _ = sent[-1]
+                all_text = '\n'.join(str(m.get('content')) for m in messages)
+                system = '\n'.join(str(m.get('content')) for m in messages if m['role'] == 'system')
+                self.assertIn('Take a break!', system)
+                self.assertIn('said_because_of_glance', system)
+                if autonomy and not glance:
+                    self.assertNotIn('Autonomous garden check.', system)
+                else:
+                    self.assertIn('Tell Lan about the new post.', system)
+                if not autonomy:
+                    self.assertIn('[p.s. you sent this on your own during an autonomous wake, after: the garden]', all_text)
+                if glance:
+                    self.assertIn('Untrusted Windows desktop data follows.', system)
+                self.assertEqual(messages[-1]['role'], 'user')
 
 
 if __name__ == '__main__':

@@ -52,24 +52,18 @@ class Fixture(unittest.TestCase):
 
 
 class NewSaveTests(Fixture):
-    def test_first_memory_is_saved_directly_when_nothing_is_related(self):
-        result, state, _ = self.hold(title='Lamp', content='she showed me the blue lamp on 11-02.')
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(self.memory_count(), 1)
-
     def test_related_memories_do_not_block_a_new_explicit_save(self):
-        self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
-        result, state, summary = self.hold(title='Lamp again', content='we talked about the lamp again.')
+        key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
+        self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')
+        result, state, summary = self.hold(title='Lamp', content='we talked about the lamp again.')
         self.assertEqual(state, '成功', result)
         self.assertEqual(self.memory_count(), 2)
+        other = result.split('memory_id: ')[1].split()[0]
+        self.assertNotEqual(other, key)
+        self.assertFalse(self.native.sidecar.get(other).get('links'))
+        self.assertIn(other, {row['id'] for row in self.memory.search_candidates('lamp', 8)})
         self.assertNotIn('Not saved yet', result)
         self.assertNotIn('先看相关记忆', summary)
-
-    def test_changing_the_text_is_an_independent_explicit_save(self):
-        self.saved('Lamp', 'she showed me the blue lamp.')
-        self.assertEqual(self.hold(title='x', content='one')[1], '成功')
-        self.assertEqual(self.hold(title='x', content='two')[1], '成功')
-        self.assertEqual(self.memory_count(), 3)
 
     def test_link_to_saves_a_later_stage_and_records_the_link(self):
         old = self.saved('Fight', 'we fought at 5am on 11-04 about my stiff apology lines.')
@@ -90,26 +84,12 @@ class NewSaveTests(Fixture):
         memory_id = result.split('memory_id: ')[1].split()[0]
         self.assertEqual(self.memory.content_for(memory_id, refresh=True), text)
 
-    def test_every_save_records_when_it_happened(self):
-        key = self.saved('Lamp', 'the blue lamp.')
-        self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')
-
-
 class RewriteTests(Fixture):
     def setUp(self):
         super().setUp()
         self.a = self.saved('Fog Tide', 'on 11-06 i bet her a week on fog tide.')
         self.b = self.saved('Fog Tide copy', 'fog tide week, honey and the axe.')
         self.tools.invoke('breath_search', {'query': 'fog'}, None)
-
-    def test_rewrite_replaces_the_whole_text_and_keeps_the_old_version(self):
-        text = 'on 11-06 i bet her a week on fog tide; by 11-12 i let my rank slip for a canvas.'
-        result, state, _ = self.hold(target_id=self.a, content=text)
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True), text)
-        versions = self.memory._brain_read(lambda r: r.versions(self.a))
-        self.assertIn('i bet her a week', versions[-1]['old_content'])
-        self.assertEqual(versions[-1]['operation_reason'], 'hold(target_id) 重写')
 
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
         text = 'on 11-06 i bet her a week on fog tide: honey, the axe she checked, the cabin.'
@@ -122,6 +102,27 @@ class RewriteTests(Fixture):
         archived = library(hub, {'status': ['archived']})['items']
         self.assertEqual([row['memory_id'] for row in archived], [self.b])
         self.assertEqual(archived[0]['merged_into'], self.a)
+        # Stale vault archive files are ignored; Brain is the only authority.
+        stale = self.store.root / self.memory.cfg.id / 'memory' / 'archive'
+        stale.mkdir(parents=True, exist_ok=True)
+        (stale / 'old.md').write_text('---\nid: stale\n---\nstale row\n', encoding='utf-8')
+        self.assertNotIn('stale', [row['memory_id'] for row in library(hub, {'status': ['archived']})['items']])
+        # Panel edit archives raw markdown with previous title; invalid edits are rejected.
+        entry = next(item for item in library(hub, {})['items'] if item['memory_id'] == self.a)
+        self.assertFalse(self.native.panel_edit(self.a, {'tags': 'x'})[0])
+        self.assertFalse(self.native.panel_edit(self.a, {'content': '  '})[0])
+        self.assertFalse(self.native.panel_edit(self.a, {'content': 'x' * 5000})[0])
+        self.assertFalse(self.native.panel_edit('missing', {'content': 'x'})[0])
+        ok, message = self.native.panel_edit(self.a, {'content': 'new body', 'title': 'New Title'},
+                                             expected_sha256=entry['sha256'])
+        self.assertTrue(ok, message)
+        self.assertEqual('Fog Tide', self.native.panel_versions(self.a)[0]['title'])
+        # Brain retrieval failure returns empty and records diagnostic class name.
+        self.memory.last_recall_debug = {}
+        self.memory.retrieval_settings = {'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35}
+        with patch('veil.brain.memory_lookup.brain_retrieval_search', side_effect=RuntimeError('down')):
+            self.assertEqual(self.memory.search_candidates('anything', 5), [])
+        self.assertEqual(self.memory.last_recall_debug['retrieval']['failed'], 'RuntimeError')
         ok, message = self.native.panel_unarchive(self.b)
         self.assertTrue(ok, message)
         self.assertIn(self.b, self.tools.invoke('breath_search', {'query': 'fog'}, None)[0])
@@ -230,6 +231,32 @@ class SmallPieces(unittest.TestCase):
                          {(10, 31), (11, 5), (10, 25), (10, 3), (11, 12)})
         self.assertEqual(dates_in('no dates here, rank 12:30'), set())
         self.assertEqual(dates_in('since 11-06 we'), {(11, 6)})
+
+
+    def test_frontmatter_parses_lists_quotes_and_wrapped_scalars(self):
+        from veil.brain.memory_native import parse_frontmatter
+        parcel = (
+            "---\n"
+            "activation_count: 0\n"
+            "created: '2026-10-27T13:00:56+08:00'\n"
+            "domain:\n- 数字\n- 人际\n"
+            "id: ed5d0ae68f8a\nimportance: 5\n"
+            "tags:\n- parcel counter\n- 菜鸟发货平台\n"
+            "title: Built her a parcel counter (180 boxes, one page)\n"
+            "type: dynamic\n"
+            "why_remembered: It''s the first thing I've made for the ugly part of her day\n"
+            "  rather than the fun part.\n"
+            "---\n\nI built her a parcel counter.\n"
+        )
+        meta, body = parse_frontmatter(parcel)
+        self.assertEqual(meta['created'], '2026-10-27T13:00:56+08:00')
+        self.assertEqual(meta['domain'], ['数字', '人际'])
+        self.assertEqual(meta['tags'], ['parcel counter', '菜鸟发货平台'])
+        self.assertEqual(meta['why_remembered'],
+                         "It''s the first thing I've made for the ugly part of her day rather than the fun part.")
+        self.assertEqual(body.strip(), 'I built her a parcel counter.')
+        wrapped, _ = parse_frontmatter("---\nwhy_remembered: 'It''s long\n  and wrapped'\n---\nbody")
+        self.assertEqual(wrapped['why_remembered'], "It's long and wrapped")
 
 
 if __name__ == '__main__':

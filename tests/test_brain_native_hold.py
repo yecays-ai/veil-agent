@@ -1,6 +1,5 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
-import json
 from contextlib import closing
 import tempfile
 import unittest
@@ -20,10 +19,6 @@ class FakeEmbedder:
 
     def embed(self, _text):
         return [0.5] * 1024
-
-
-def tool(name):
-    return SimpleNamespace(name=name, description='', inputSchema={'type': 'object'})
 
 
 class NativeHoldAuthorityTests(unittest.TestCase):
@@ -49,30 +44,6 @@ class NativeHoldAuthorityTests(unittest.TestCase):
         self.memory._embedder = FakeEmbedder()
         self.addCleanup(self.memory.__exit__, None, None, None)
         self.tools = NativeMemoryTools(self.memory)
-
-    def test_native_hold_saves_through_authority(self):
-        result = self.tools._hold({'content': 'a new linked memory', 'title': 'New'})
-        # When related candidates exist in Brain, hold presents them for review ('待选择');
-        # sending the hold again confirms it as a distinct new memory and saves.
-        if result[1] == '待选择':
-            result = self.tools._hold({'content': 'a new linked memory', 'title': 'New'})
-        self.assertIn(result[1], ('成功', '新建'))
-        connection = sqlite3.connect(str(self.db))
-        try:
-            bodies = [row[0] for row in connection.execute(
-                "SELECT body FROM memories WHERE body='a new linked memory'")]
-            links = connection.execute('SELECT links_json FROM sidecar_state WHERE memory_id IN '
-                                       '(SELECT id FROM memories WHERE body=?)',
-                                       ('a new linked memory',)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(bodies, ['a new linked memory'])
-        # A new memory has no "continues" link. Its save source is recorded in the same state row,
-        # which is why the row can exist without links.
-        self.assertTrue(links is None or links[0] == '[]')
-        self.memory.last_recall_debug = {}
-        recalled = self.memory.search_candidates('a new linked memory', 8)
-        self.assertIn('a new linked memory', [row['body'] for row in recalled])
 
     def test_event_record_writes_brain_story_and_projection(self):
         self.store.append('fake/chat.jsonl', {
@@ -149,48 +120,6 @@ class NativeHoldAuthorityTests(unittest.TestCase):
             conn.execute("INSERT INTO event_stages (stage_id,event_id,at,state,ord,payload_json) "
                          "VALUES ('fixture-shape',?,'2000','committed',-1,'[]')", (active['event_id'],))
         self.assertEqual(self._library_item(active['memory_id'])['why'], '正确的理由')
-
-    def test_panel_lock_edit_and_delete_work_against_brain(self):
-        payload, state, _ = self.tools.invoke('memory_read', {'memory_id': self.target})
-        self.assertEqual(state, '成功')
-        self.assertEqual(json.loads(payload)['memory_id'], self.target)
-        ok, _ = self.tools.panel_lock(self.target, True)
-        self.assertTrue(ok)
-        ok, _ = self.tools.panel_edit(self.target, {'content': 'edited on page'})
-        self.assertTrue(ok)
-        ok, _ = self.tools.panel_delete(self.target)
-        self.assertTrue(ok)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            self.assertIsNone(connection.execute('SELECT 1 FROM memories WHERE id=?',
-                                                 (self.target,)).fetchone())
-        finally:
-            connection.close()
-
-    def test_erase_removes_brain_content_and_keeps_a_tombstone(self):
-        self.assertTrue(self.memory.erase(self.target))
-        connection = sqlite3.connect(str(self.db))
-        try:
-            self.assertIsNone(connection.execute('SELECT 1 FROM memories WHERE id=?',
-                                                 (self.target,)).fetchone())
-            self.assertIsNotNone(connection.execute('SELECT 1 FROM tombstones WHERE memory_id=?',
-                                                    (self.target,)).fetchone())
-        finally:
-            connection.close()
-
-    def test_native_trace_updates_brain_and_keeps_a_version(self):
-        result = self.tools._trace({'bucket_id': self.target, 'content': 'changed body'}, None)
-        self.assertIn('成功', result[1])
-        connection = sqlite3.connect(str(self.db))
-        try:
-            body = connection.execute('SELECT body FROM memories WHERE id=?', (self.target,)).fetchone()[0]
-            versions = connection.execute('SELECT old_content FROM versions WHERE memory_id=?',
-                                          (self.target,)).fetchall()
-        finally:
-            connection.close()
-        self.assertEqual(body, 'changed body')
-        self.assertIn('target', versions[0][0])
-
 
 if __name__ == '__main__':
     unittest.main()

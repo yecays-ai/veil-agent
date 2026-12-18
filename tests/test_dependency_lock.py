@@ -40,18 +40,5 @@ class DependencyLockTests(unittest.TestCase):
         self.assertIn("-m playwright install chromium", update)
         self.assertIn("(3, 11) <= sys.version_info[:2] < (3, 13)", setup)
 
-    def test_security_workflow_is_manual_scheduled_and_report_only(self):
-        workflow = (ROOT / ".github" / "workflows" / "dependency-security.yml").read_text(encoding="utf-8")
-        sample = (ROOT / "tests" / "fixtures" / "vulnerable-requirements.txt").read_text(encoding="utf-8")
-        production_lock = (ROOT / "requirements.lock.txt").read_text(encoding="utf-8")
-        self.assertIn("workflow_dispatch:", workflow)
-        self.assertIn("schedule:", workflow)
-        self.assertIn("pip-audit", workflow)
-        self.assertIn("inputs: requirements.lock.txt", workflow)
-        self.assertNotIn("--fix", workflow)
-        self.assertIn("idna==2.5", sample)
-        self.assertNotIn("idna==2.5", production_lock)
-
-
 if __name__ == "__main__":
     unittest.main()

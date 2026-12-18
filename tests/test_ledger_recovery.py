@@ -123,11 +123,29 @@ class BudgetGuardTests(unittest.TestCase):
         unsent, _ = self.budget.estimate('fixture', 'm', 1000, 10)
         sent, _ = self.budget.estimate('fixture', 'm', 1000, 10)
         self.budget.mark_dispatched(sent)
+        for key, accounting, dispatched in (
+            ('chat-unsent', '', False), ('chat-sent', '', True),
+            ('voice-unsent', 'minimax-voice', False), ('voice-sent', 'minimax-voice', True),
+        ):
+            row = {'type': 'reserve', 'id': key, 'period': '2026-10-01T10:00:00+08:00',
+                   'amount': '0.2', 'character': 'fixture', 'model': 'm', 'category': 'chat'}
+            if accounting:
+                row['accounting'] = accounting
+            self.store.append('costs.jsonl', row)
+            if dispatched:
+                self.store.append('costs.jsonl', {'type': 'dispatch', 'id': key})
         self.assertEqual(self.budget.reconcile_unsettled({'embedding-estimate'}, request_ids=[unsent]), 1)
-        self.assertEqual(self.budget.recover_interrupted(), 2)
-        amounts = {row['id']: Decimal(row['amount']) for row in self.store.read('costs.jsonl')
-                   if row['type'] == 'settle'}
-        self.assertEqual(amounts, {legacy: Decimal('0.12'), unsent: Decimal(0), sent: Decimal('0.01')})
+        self.assertEqual(self.budget.recover_interrupted(), 6)
+        settled = {row['id']: row for row in self.store.read('costs.jsonl') if row['type'] == 'settle'}
+        amounts = {key: Decimal(row['amount']) for key, row in settled.items()}
+        self.assertEqual(amounts, {
+            legacy: Decimal('0.12'), unsent: Decimal(0), sent: Decimal('0.01'),
+            'chat-unsent': Decimal(0), 'chat-sent': Decimal('0.2'),
+            'voice-unsent': Decimal(0), 'voice-sent': Decimal('0.2'),
+        })
+        self.assertEqual(settled['chat-sent']['accounting'], 'chat-recovered')
+        self.assertEqual(self.budget.category_totals('fixture', stamp='2026-10-02T10:00:00+08:00'), (0, 0))
+        self.assertEqual(self.budget.recover_interrupted(), 0)
 
     def test_embedding_settles_actual_usage_above_the_reservation(self):
         from types import SimpleNamespace
@@ -142,6 +160,19 @@ class BudgetGuardTests(unittest.TestCase):
         rows = [r for r in self.store.read('costs.jsonl') if r['id'] == reservation[0]]
         self.assertEqual([r['type'] for r in rows], ['reserve', 'dispatch', 'settle'])
         self.assertEqual(rows[-1]['accounting'], 'embedding-usage+usage-over-bound')
+        # Default settle/settle_estimate still refuse over-bound amounts without opt-in.
+        chat_cfg = SimpleNamespace(id='fixture', max_output_tokens=100, provider={
+            'model': 'm', 'max_input_tokens': 1000, 'input_cny_per_million': Decimal(2),
+            'cached_input_cny_per_million': Decimal(1), 'output_cny_per_million': Decimal(8),
+        })
+        refunded, _ = self.budget.reserve(chat_cfg)
+        with self.assertRaises(UserError):
+            self.budget.settle(refunded, chat_cfg, 500, 5000, 0)
+        self.assertTrue(self.budget.release_not_sent(refunded))
+        over = self.budget.estimate('fixture', 'embedding', 100, Decimal(2))
+        with self.assertRaises(UserError):
+            self.budget.settle_estimate(over, accounting='embedding-usage',
+                                        settled_amount=Decimal('0.001'), usage_tokens=1000)
 
     def test_unverified_costs_stop_new_paid_requests_until_verified(self):
         reservation = self.budget.reserve_amount('fixture', 'm', '0.1', 'chat')

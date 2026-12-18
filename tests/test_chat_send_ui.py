@@ -84,6 +84,11 @@ class ChatSendUITests(unittest.TestCase):
                 page.goto(f'http://127.0.0.1:{port}{suffix}' if mobile else url)
                 if mobile:
                     page.locator('button[data-page="chat"]:visible').first.click()
+                else:
+                    tray = page.locator('#composer-tray')
+                    self.assertTrue(tray.is_hidden())
+                    for action in ('sticker-button', 'transfer-button', 'gift-button', 'image-button'):
+                        self.assertEqual(tray.locator('#' + action).count(), 1, action)
                 composer, send = page.locator('#box'), page.locator('#send')
                 sentence = 'Same message on purpose'
                 composer.fill(sentence)

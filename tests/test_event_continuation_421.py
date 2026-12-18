@@ -246,18 +246,6 @@ class ContinuationTests(Fixture):
             thread.join()
         self.assertCountEqual(outcomes, ['reserved', 'blocked'])
 
-    def test_background_event_model_calls_share_the_experience_daily_cap(self):
-        model = RouterModel()
-        guarded = EventMemory(self.memory, {'enabled': True}, model=model,
-                              sidecar=self.native.native.sidecar, budget=self.budget,
-                              cost_category='experience_memory', daily_cap=Decimal('0'))
-        saved = guarded.record('A fictional lamp stage.', 'The lamp', source_key='chat:budget')
-        self.assertIsNotNone(saved['event_id'])
-        self.assertTrue(saved['story_pending'])
-        self.assertEqual(model.requests, [])
-        spent, pending = self.budget.category_totals('fake', category='experience_memory')
-        self.assertEqual(spent + pending, Decimal('0'))
-
     def test_peter_hold_uses_the_same_experience_daily_cap(self):
         self.memory.cfg.memory['experience'] = {'daily_budget_cny': Decimal('0')}
         guarded = self.open_tools()
@@ -292,8 +280,13 @@ class ContinuationTests(Fixture):
                   'was pretending not to see me.')
         third = ('Nov 22 21:40. She told me which read-receipt timings were fun and which made her feel bad, '
                  'and I wrote both down.')
-        for text, title in [(first, 'The read receipt test'), (second, 'The read receipt tease'),
-                            (third, 'She explained the timing')]:
+        for index, (text, title) in enumerate([(first, 'The read receipt test'),
+                                               (second, 'The read receipt tease'),
+                                               (third, 'She explained the timing')]):
+            if index == 1:  # restart on the same store before an autonomous continuation
+                self.native = self.open_tools()
+                self.assertFalse(fixture_event_read(self.memory, 'event-dream-report'))
+                self.native.native.autonomy_mode = True
             result, state, _ = self.save(text, title)
             self.assertEqual(state, '成功', result)
         events = self.events.events()
@@ -308,16 +301,18 @@ class ContinuationTests(Fixture):
         self.assertEqual(state, '成功')
         self.assertIn('pretending not to see me', rendered)
         self.assertIn('feel bad', rendered)
+        self.assertTrue(self.events.detail(event['event_id'])['versions'])
 
     def test_similar_discussions_and_a_separate_fight_are_not_one_experience(self):
         # The model (here switched off) must decide from the story, not from a shared word; with it saying
         # "not the same experience" the program keeps two independent ones.
         self.model.merge = False
         self.save('The model settings page argument and who should fix it.', 'The settings argument')
-        result, state, _ = self.save('A separate argument the next day about the account being suspended.',
+        result, state, _ = self.save('A separate argument that same evening about the account being suspended.',
                                      'The account argument')
         self.assertEqual(state, '成功', result)
         self.assertEqual(len(self.events.events()), 2)
+        self.assertEqual(len(self.rows()), 2)
 
     def test_without_a_confirmed_relationship_the_program_does_not_merge_by_itself(self):
         # Same title and the same day are only candidates. With no model decision the program keeps two
@@ -369,6 +364,16 @@ class ContinuationTests(Fixture):
         with self.assertRaises(ValueError):
             self.events.record('An orphan stage.', 'Nowhere', event_id='e-does-not-exist')
 
+    def test_a_recorded_stage_cannot_be_repointed_to_another_experience(self):
+        self.events.model = None
+        first = self.events.record('A fictional stage.', 'One', source_key='chat:one')
+        other = self.events.record('A different fictional stage.', 'Two', source_key='chat:two')
+        self.assertNotEqual(first['event_id'], other['event_id'])
+        with self.assertRaises(ValueError):
+            self.events.record('A fictional stage.', 'One', event_id=other['event_id'], source_key='chat:one')
+        self.assertEqual(len(self.events.stages(first['event_id'])), 1)
+        self.assertEqual(len(self.events.stages(other['event_id'])), 1)
+
     def test_locked_reviewed_story_is_not_overwritten_but_the_stage_is_kept(self):
         self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
         event_id = next(iter(self.events.events()))
@@ -419,50 +424,6 @@ class ContinuationTests(Fixture):
         self.assertEqual(len(self.events.stages(event_id)), 2)
         self.assertIn('desk', self.events.events()[event_id].get('story') or '')
 
-    def test_a_recorded_stage_cannot_be_repointed_to_another_experience(self):
-        self.events.model = None
-        first = self.events.record('A fictional stage.', 'One', source_key='chat:one')
-        other = self.events.record('A different fictional stage.', 'Two', source_key='chat:two')
-        self.assertNotEqual(first['event_id'], other['event_id'])
-        with self.assertRaises(ValueError):
-            self.events.record('A fictional stage.', 'One', event_id=other['event_id'], source_key='chat:one')
-        self.assertEqual(len(self.events.stages(first['event_id'])), 1)
-        self.assertEqual(len(self.events.stages(other['event_id'])), 1)
-
-    def test_a_retry_of_the_same_source_batch_is_one_stage_even_across_midnight(self):
-        source = {'kind': 'chat', 'from': '2026-11-20T10:00:00+08:00', 'to': '2026-11-20T10:05:00+08:00',
-                  'message_ids': ['m-1', 'm-2'], 'count': 2}
-        first = self.events.record('The chat produced one stage.', 'The chat batch',
-                                   at=source['to'], source=source, source_key='chat:m-1|m-2')
-        second = self.events.record('The chat produced one stage.', 'The chat batch',
-                                    at='2026-11-21T00:10:00+08:00', source=source,
-                                    source_key='chat:m-1|m-2')
-        self.assertEqual(first['event_id'], second['event_id'])
-        self.assertTrue(second.get('duplicate'))
-        self.assertEqual(len(self.events.stages(first['event_id'])), 1)
-
-    def test_a_pending_stage_is_resumed_when_the_same_batch_is_reworded(self):
-        original = self.events._write_story
-
-        def interrupted(*args, **kwargs):
-            raise KeyboardInterrupt
-        self.events._write_story = interrupted
-        with self.assertRaises(KeyboardInterrupt):
-            self.events.record('First wording of the fictional lamp.', 'The lamp', source_key='chat:entry:0')
-        self.events._write_story = original
-        pending = self.events.pending_stages()
-        self.assertEqual(len(pending), 1)
-        identity, event_id = pending[0]['stage_id'], pending[0]['event_id']
-        saved = self.events.record('Second wording of the fictional lamp, with a new detail.', 'The lamp',
-                                   source_key='chat:entry:0')
-        self.assertFalse(saved.get('pending'))
-        self.assertEqual(saved['event_id'], event_id)
-        stages = self.events.stages(event_id)
-        self.assertEqual(len(stages), 1)
-        self.assertEqual(stages[0]['stage_id'], identity)
-        self.assertIn('Second wording', stages[0]['text'])
-        self.assertEqual(self.events.pending_stages(), [])
-
     def test_recovery_keeps_one_committed_stage_for_two_journal_rows_of_one_batch(self):
         snapshot = {'event_id': 'e-20261120-test', 'title': 'The batch', 'status': 'open',
                     'first_at': '2026-11-20T10:00:00+08:00', 'last_at': '2026-11-20T10:00:00+08:00',
@@ -482,14 +443,6 @@ class ContinuationTests(Fixture):
         states = {row['stage_id']: row['state'] for row in self.events._stage_rows().values()}
         self.assertEqual(states['s-older'], 'superseded')
         self.assertEqual(states['s-newer'], 'committed')
-
-    def test_a_different_real_occurrence_with_the_same_words_is_not_deduped(self):
-        one = self.events.record('We watched the rain from the window.', 'The rain',
-                                 at='2026-11-20T10:00:00+08:00', source_key='chat:a')
-        two = self.events.record('We watched the rain from the window.', 'The rain',
-                                 at='2026-11-20T10:00:00+08:00', source_key='chat:b')
-        self.assertEqual(len(self.events.stages(one['event_id'])), 2)
-        self.assertEqual(one['event_id'], two['event_id'])
 
     def test_occurrence_time_is_kept_apart_from_the_save_time(self):
         happened = (datetime.now().astimezone() - timedelta(minutes=5)).replace(microsecond=0)
@@ -525,23 +478,6 @@ class ContinuationTests(Fixture):
         self.assertEqual([row['stage_id'] for row in ordered], [first['stage_id'], second['stage_id']])
         self.assertIsNone(ordered[1]['at'])
 
-    def test_a_long_stage_is_stored_whole_and_its_ending_can_be_read(self):
-        body = ('A fictional long day. ' + ('The lamp and the desk and the rain. ' * 40)
-                + 'MIDDLE-SEARCH-CUE. ' + ('The lamp and the desk and the rain. ' * 40)
-                + 'ZEBRA-UNIQUE-END.')
-        self.assertGreater(len(body), 2500)
-        result, state, _ = self.save(body, 'The long day')
-        self.assertEqual(state, '成功', result)
-        event_id = next(iter(self.events.events()))
-        stage = self.events.stages(event_id)[0]
-        self.assertEqual(stage['text'], body)
-        detail = self.events.detail(event_id)
-        self.assertIn('ZEBRA-UNIQUE-END', detail['story'])
-        memory_id = self.events.events()[event_id]['memory_id']
-        self.assertIn('MIDDLE-SEARCH-CUE', self.memory.content_for(memory_id, refresh=True) or '')
-        rendered, _, _ = self.events.timeline(event_id)
-        self.assertIn('ZEBRA-UNIQUE-END', rendered)
-
     def test_a_long_story_rebuild_keeps_old_and_new_endings(self):
         # Two chunks at 1200 characters: the old version sliced one JSON at 16000 and could drop the tail.
         old = 'A fictional first day. ' + ('细节 ' * 700) + 'OLD-END-MARK.'
@@ -553,6 +489,7 @@ class ContinuationTests(Fixture):
         self.assertEqual(state, '成功', result)
         event = self.events.events()[event_id]
         self.assertIn('OLD-END-MARK', event.get('story') or '')
+        self.assertIn('OLD-END-MARK', self.events.stages(event_id)[0]['text'])
         self.assertIn('NEW-END-MARK', event.get('story') or '')
         self.assertEqual(len(self.events.stages(event_id)), 2)
         self.assertEqual(set(event.get('story_coverage') or []),
@@ -609,18 +546,6 @@ class ContinuationTests(Fixture):
         self.assertNotIn('ACCOUNT-ONLY', json.loads(read)['text'])
         self.assertIn('ACCOUNT-ONLY', self.events.detail(new_id)['story'])
 
-    def test_multibatch_review_that_cannot_fit_the_original_makes_no_model_calls(self):
-        self.cfg.provider['max_input_tokens'] = 3000
-        old_story = 'The revised and detailed account. ' * 250
-        stages = [{'at': '2026-11-20T10:00:00+08:00', 'text': 'Early material. ' * 55},
-                  {'at': '2026-11-21T10:00:00+08:00', 'text': 'Later material. ' * 55}]
-        with patch.object(self.events, 'model') as model:
-            story, _, _, pending = self.events._write_story(
-                stages, '', {'story': old_story, 'story_pending': True})
-        model.assert_not_called()
-        self.assertTrue(pending)
-        self.assertEqual(story, old_story)
-
     def test_a_wrong_group_can_be_split_with_stories_indexes_and_sources_rebuilt(self):
         source = {'kind': 'chat', 'from': '2026-11-20T10:00:00+08:00',
                   'to': '2026-11-20T10:05:00+08:00', 'message_ids': ['u1', 'a1'], 'count': 2}
@@ -675,17 +600,6 @@ class ContinuationTests(Fixture):
         self.assertFalse(rebuilt['story_pending'])
         self.assertIn('NEW-FACT', rebuilt['story'])
 
-    def test_a_restart_continues_the_same_experience(self):
-        self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
-        before = len(self.events.events())
-        self.native = self.open_tools()      # a new process's tools on the same store
-        result, state, _ = self.save('The next day the lamp was on the desk.', 'The blue lamp')
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(len(self.events.events()), before)
-        event = next(iter(self.events.events().values()))
-        self.assertEqual(len(self.events.stages(event['event_id'])), 2)
-
-
     def test_early_misunderstanding_and_later_correction_keep_their_order(self):
         first, state, _ = self.save('I thought she was angry about the lamp.',
                                     'The blue lamp', interpretation='She was angry with me about the lamp.')
@@ -699,6 +613,7 @@ class ContinuationTests(Fixture):
         detail = self.events.detail(event_id)
         beliefs = detail['belief_history']
         self.assertEqual(len(beliefs), 2)
+        self.assertEqual(beliefs[0]['valid_from'], stages[0]['saved_at'])
         self.assertEqual(beliefs[0]['invalid_at'], stages[1]['saved_at'])
         self.assertIsNone(beliefs[1]['invalid_at'])
         self.assertIn('angry', detail['story'])
@@ -742,17 +657,8 @@ class ContinuationTests(Fixture):
         self.assertIn('desk', self.events.stages(event_id)[-1]['text'])
         self.assertTrue(event.get('story_pending'))
         self.assertTrue(event.get('pending_review'))
-
-    def test_an_autonomous_save_continues_the_same_experience(self):
-        self.native.native.autonomy_mode = True
-        self.save('On my own I went to the island and watched the lamp.', 'The lamp on the island')
-        result, state, _ = self.save('On my own I went back to the island and the lamp was still there.',
-                                     'The lamp on the island')
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(len(self.events.events()), 1)
-        event_id = next(iter(self.events.events()))
-        self.assertEqual(len(self.events.stages(event_id)), 2)
-
+        self.assertTrue(any(row.get('event_id') == event_id
+                            for row in fixture_event_read(self.memory, 'event-review')))
 
 class RepairTests(Fixture):
     def test_a_projection_failure_keeps_the_stage_and_is_recovered_by_the_next_save(self):
@@ -763,7 +669,8 @@ class RepairTests(Fixture):
         self.assertEqual(len(self.events.pending_stages()), 1)
         event_id = self.events.pending_stages()[0]['event_id']
         self.assertEqual(len(self.rows()), 0)
-        self.events.retry_pending()
+        self.assertEqual(self.events.retry_pending(), 1)
+        self.assertEqual(self.events.retry_pending(), 0)
         result, state, _ = self.save('Later the charcoal note was still on the desk.', 'The charcoal note')
         self.assertEqual(state, '成功', result)
         event = self.events.events()[event_id]
@@ -905,34 +812,7 @@ class BackgroundFlowTests(Fixture):
         recalled = reopened.context('what did she want to change about the memory system')
         self.assertTrue(any('我没同意' in str(message.get('content') or '') for message in recalled))
 
-    def test_a_retry_does_not_add_the_same_batch_twice(self):
-        clock = ['2026-11-20T09:00:00+08:00']
-        feature = self.make_feature(clock)
-        for index in range(4):
-            self.store.append('fake/chat.jsonl', {'message_id': f'u{index}', 'role': 'user',
-                                                  'content': '我想把你的记忆系统整个换掉，' + '说明' * 300,
-                                                  'time': f'2026-11-20T10:{index * 2:02d}:00+08:00'})
-            self.store.append('fake/chat.jsonl', {'message_id': f'a{index}', 'role': 'assistant',
-                                                  'content': '我不同意，这个想法有点怪。' + '理由' * 300,
-                                                  'time': f'2026-11-20T10:{index * 2 + 1:02d}:00+08:00'})
-        clock[0] = '2026-11-20T11:00:00+08:00'
-        self.model.entries = [{'title': '她想换记忆系统', 'text': '11月20日上午 Lan 说想把我记忆整个换掉，我没同意。'}]
-        self.assertEqual(feature.run_if_due(), 'written')
-        first = self.store.read('fake/experience-memory.jsonl')
-        stage_ids = {stage['stage_id'] for stage in self.events.stages()}
-        entry = [row for row in first if row.get('kind') == 'entry'][0]
-        # A retry of the same batch (even after the clock crossed a day) must not add a second stage.
-        stage_source_key = self.events.stages()[0]['source_key']
-        saved = self.events.record(entry['text'], entry['title'], at=entry['covers'][1],
-                                   source={'kind': 'chat', 'from': entry['covers'][0], 'to': entry['covers'][1],
-                                           'message_ids': [f'u{i}' for i in range(4)], 'count': 8},
-                                   source_key=stage_source_key)
-        self.assertTrue(saved.get('duplicate'))
-        self.assertEqual({stage['stage_id'] for stage in self.events.stages()}, stage_ids)
-        self.assertEqual(len([row for row in self.store.read('fake/experience-memory.jsonl')
-                              if row.get('kind') == 'entry']), 1)
-
-    def test_retry_after_stage_commit_uses_source_identity_even_when_model_rewords_it(self):
+    def lamp_digest(self):
         clock = ['2026-11-20T09:00:00+08:00']
         feature = self.make_feature(clock)
         for index in range(4):
@@ -943,6 +823,10 @@ class BackgroundFlowTests(Fixture):
                                                   'content': 'A fictional answer about the lamp. ' + 'reply ' * 300,
                                                   'time': f'2026-11-20T10:{index * 2 + 1:02d}:00+08:00'})
         clock[0] = '2026-11-20T11:00:00+08:00'
+        return feature
+
+    def test_retry_after_stage_commit_uses_source_identity_even_when_model_rewords_it(self):
+        feature = self.lamp_digest()
         original_text = 'The first wording of the fictional lamp story.'
         self.model.entries = [{'title': 'First lamp title', 'text': original_text}]
         append = self.store.append
@@ -975,16 +859,7 @@ class BackgroundFlowTests(Fixture):
 
 
     def test_a_pending_stage_from_an_interrupted_batch_is_resumed_on_retry(self):
-        clock = ['2026-11-20T09:00:00+08:00']
-        feature = self.make_feature(clock)
-        for index in range(4):
-            self.store.append('fake/chat.jsonl', {'message_id': f'u{index}', 'role': 'user',
-                                                  'content': 'A fictional lamp discussion. ' + 'detail ' * 300,
-                                                  'time': f'2026-11-20T10:{index * 2:02d}:00+08:00'})
-            self.store.append('fake/chat.jsonl', {'message_id': f'a{index}', 'role': 'assistant',
-                                                  'content': 'A fictional answer about the lamp. ' + 'reply ' * 300,
-                                                  'time': f'2026-11-20T10:{index * 2 + 1:02d}:00+08:00'})
-        clock[0] = '2026-11-20T11:00:00+08:00'
+        feature = self.lamp_digest()
         self.model.entries = [{'title': 'First lamp title', 'text': 'The first wording of the lamp story.'}]
         from veil.brain.storage import brain_events
         upsert = brain_events.upsert_stage

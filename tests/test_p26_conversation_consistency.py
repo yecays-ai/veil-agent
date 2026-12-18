@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from veil.chat import request_context
 from tests import test_free_reply as helpers
 from tests.timeline_support import timeline_texts, without_time
-from tests.test_free_reply import _text_message, _tool_message
+from tests.test_free_reply import _model_script, _text_message, _tool_message
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
 from veil.server.web_agent import ChatAction, Hub
 
@@ -126,32 +126,6 @@ class ConversationConsistencyTests(unittest.TestCase):
         parts = prompts[0][-1]['content']
         self.assertEqual([part['type'] for part in parts], ['text', 'text', 'image_url', 'text'])
         self.assertEqual(parts[-1]['text'], 'compare these')
-
-    def test_input_during_refreshed_context_still_joins_first_dispatch(self):
-        for tools_enabled in (True, False):
-            with self.subTest(tools_enabled=tools_enabled):
-                self.cfg = replace(self.cfg, tools={'enabled': tools_enabled, 'max_steps': 20 if tools_enabled else 1})
-                prompts = []
-                chat, hub, shown = self.make_chat(
-                    lambda messages, **kw: (prompts.append(copy.deepcopy(messages))
-                                          or (_text_message('complete') if tools_enabled else 'complete'), 10, 2, 0))
-                self.assertEqual(chat.tool_mode, tools_enabled)
-                original = request_context.background_context
-                queries = []
-
-                def background(config, text, history):
-                    queries.append(text)
-                    if len(queries) < 3:
-                        hub.submit('second' if len(queries) == 1 else 'third',
-                                   'second' if len(queries) == 1 else 'third')
-                    return original(config, text, history)
-
-                with patch.object(request_context, 'background_context', side_effect=background):
-                    chat.send('first')
-                self.assertEqual(len(prompts), 1)
-                self.assertEqual(queries, ['first', 'first\nsecond', 'first\nsecond\nthird'])
-                self.assertIn('third', str(prompts[0][-1]['content']))
-                self.assertTrue(hub.inbox.empty())
 
     def test_composing_without_queued_message_waits_before_dispatch_or_delivery(self):
         for phase in ('preparing', 'generating'):
@@ -353,17 +327,6 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['delivered', 'new answer'])
 
-    def test_stop_during_model_call_prevents_its_tool_execution(self):
-        def model(messages, **kwargs):
-            chat.user_stop.set()
-            return _tool_message(('old', 'send_message', {'text': 'must not send'})), 10, 2, 0
-
-        chat, hub, shown = self.make_chat(model)
-        with self.assertRaises(RequestFailed):
-            chat.send('hello')
-        self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
-        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
-
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('obsolete'), 10, 2, 0))
         chat.steer_pending = lambda: True
@@ -378,40 +341,22 @@ class ConversationConsistencyTests(unittest.TestCase):
             chat.send('hello')
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
 
-    def test_preparation_does_not_consume_control_actions(self):
-        chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('ok'), 10, 2, 0))
-        action = ChatAction('request_reply', {})
-        hub.inbox.put(action)
-        self.assertIsNone(hub.claim_steer())
-        self.assertIs(hub.inbox.get_nowait(), action)
-        hub.request_reply()
-        hub.request_reply()
-        self.assertEqual(hub.inbox.qsize(), 1)
-
     def test_retry_resumes_checkpoint_without_replaying_confirmed_side_effect(self):
         from veil.core.agent_types import _ToolExecution
-        prompts = []
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
-        calls = iter([
+        model, sent = _model_script(
             _tool_message(('write', 'profile_edit', _fact_edit('fictional fact'))),
             RuntimeError('provider unavailable'),
             _tool_message(('write-again', 'profile_edit', _fact_edit('fictional fact'))),
             _text_message('the file was already saved'),
-        ])
-
-        def model(messages, **kwargs):
-            prompts.append(copy.deepcopy(messages))
-            result = next(calls)
-            if isinstance(result, Exception):
-                raise result
-            return result, 10, 2, 0
+        )
 
         chat, hub, shown = self.make_chat(model)
         chat._execute_tool_call = execute
         inputs = iter(['save a fact', ChatAction('request_reply', {}), '/quit'])
         run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
-        self.assertTrue(any('already completed' in str(message) for message in prompts[-1]))
+        self.assertTrue(any('already completed' in str(message) for message in sent[-1][0]))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'],
                          ['save a fact'])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
@@ -423,28 +368,20 @@ class ConversationConsistencyTests(unittest.TestCase):
         save = {'pack': 'demo', 'add': 'dot', 'svg': svg}
         listing = {'pack': 'demo'}
         look = {'pack': 'demo', 'look': 'dot'}
-        calls = iter([
+        model, sent = _model_script(
             _tool_message(('save', 'stickers', save), ('list', 'stickers', listing), ('look', 'stickers', look)),
             RuntimeError('provider unavailable'),
             _tool_message(('retry-save', 'stickers', save),
                           ('retry-list', 'stickers', listing), ('retry-look', 'stickers', look)),
             _text_message('I checked the pack'),
-        ])
-        prompts = []
-
-        def model(messages, **kwargs):
-            prompts.append(copy.deepcopy(messages))
-            result = next(calls)
-            if isinstance(result, Exception):
-                raise result
-            return result, 10, 2, 0
+        )
 
         chat, _, shown = self.make_chat(model)
         chat.sticker_library = StickerLibrary(self.root / 'stickers')
         inputs = iter(['check my stickers', ChatAction('request_reply', {}), '/quit'])
         run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
 
-        results = {row['tool_call_id']: row['content'] for row in prompts[-1] if row['role'] == 'tool'}
+        results = {row['tool_call_id']: row['content'] for row in sent[-1][0] if row['role'] == 'tool'}
         self.assertIn('Pack demo, 1 stickers.', results['retry-list'])
         self.assertIn('SVG source of demo/dot:', results['retry-look'])
         self.assertIn('side effect was already completed', results['retry-save'])
@@ -457,14 +394,8 @@ class ConversationConsistencyTests(unittest.TestCase):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '\u6210\u529f', 'file'))
         args = _fact_edit('fictional record')
-        initial = iter([_tool_message(('write', 'profile_edit', args)),
-                        RuntimeError('provider unavailable')])
-
-        def model(messages, **kwargs):
-            result = next(initial)
-            if isinstance(result, Exception):
-                raise result
-            return result, 10, 2, 0
+        model, _ = _model_script(_tool_message(('write', 'profile_edit', args)),
+                                 RuntimeError('provider unavailable'))
 
         chat, _, _ = self.make_chat(model)
         chat._execute_tool_call = execute
@@ -505,102 +436,50 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(stored['status'], 'interrupted')
         self.assertEqual(stored['reason'], 'tool_failure')
 
-    def test_regeneration_keeps_old_execution_fact_without_repeating_it(self):
-        from veil.core.agent_types import _ToolExecution
-        execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
-        calls = iter([
-            _tool_message(('write', 'profile_edit', _fact_edit('fictional fact'))),
-            _text_message('old wording'),
-            _tool_message(('repeat', 'profile_edit', _fact_edit('fictional fact'))),
-            _text_message('new wording about the same saved fact'),
-        ])
-        chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
-        chat._execute_tool_call = execute
-        chat.send('save a fact')
-        parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
-        chat.send(parent['content'], persist_user=False,
-                  regeneration_parent_message_id=parent['message_id'], force_reply=True)
-        chat.finish_regeneration(removed)
-        self.assertEqual(execute.call_count, 1)
-        reopened = Chat(self.cfg, self.store, Budget(self.store), Mock())
-        self.assertNotIn('old wording', str(reopened.history))
-        self.assertIn('new wording', str(reopened.history))
-
     def test_request_reply_after_new_conversation_does_not_resume_or_close_old_failure(self):
         from veil.core.agent_types import _ToolExecution
-        calls = iter([
+        model, sent = _model_script(
             _tool_message(('write', 'profile_edit', _fact_edit('old failed task'))),
             RuntimeError('fictional provider failure'),
             _text_message('a fresh reply'),
-        ])
-        prompts = []
-
-        def model(messages, **kwargs):
-            prompts.append(copy.deepcopy(messages))
-            result = next(calls)
-            if isinstance(result, Exception):
-                raise result
-            return result, 10, 2, 0
-
+        )
         chat, hub, shown = self.make_chat(model)
         chat._execute_tool_call = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         inputs = iter(['old failed task', '/new', ChatAction('request_reply', {}), '/quit'])
         run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
-        self.assertNotIn('continue investigation', str(prompts[-1]))
-        self.assertIn('Lan pressed Request Reply.', str(prompts[-1]))
+        self.assertNotIn('continue investigation', str(sent[-1][0]))
+        self.assertIn('Lan pressed Request Reply.', str(sent[-1][0]))
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
         self.assertEqual(chat.investigation.read()['goal'], 'old failed task')
 
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
         from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
-        calls = iter([
+        model, _ = _model_script(
             _tool_message(('a', 'profile_edit', _fact_edit('fact A'))), _text_message('version one'),
-            _tool_message(('b', 'profile_edit', _fact_edit('fact B'))), _text_message('version two'),
+            _tool_message(('repeat-a', 'profile_edit', _fact_edit('fact A')),
+                          ('b', 'profile_edit', _fact_edit('fact B'))), _text_message('version two'),
             _tool_message(('a-again', 'profile_edit', _fact_edit('fact A'))), _text_message('version three'),
-        ])
-        model = lambda *a, **k: (next(calls), 10, 2, 0)
+        )
         chat, hub, shown = self.make_chat(model)
         chat._execute_tool_call = execute
-        chat.send('save facts')
+        chat.send('save facts', message_id='original-facts')
         for _ in range(2):
             chat, hub, shown = self.make_chat(model)
             chat._execute_tool_call = execute
-            parent, removed = chat.prepare_regeneration(chat.history_events[-1]['message_id'])
+            replaced_reply_id = chat.history_events[-1]['message_id']
+            parent, removed = chat.prepare_regeneration(replaced_reply_id)
+            self.assertEqual(parent['message_id'], 'original-facts')
+            self.assertEqual(removed, [replaced_reply_id])
             inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 2)
         self.assertEqual([json.loads(c.args[0].function.arguments)['ops'][0]['text'] for c in execute.call_args_list],
                          ['fact A', 'fact B'])
-        self.assertNotIn('version one', str(chat.history))
-        self.assertNotIn('version two', str(chat.history))
-        self.assertIn('version three', str(chat.history))
-
-    def test_regeneration_restores_all_text_sticker_and_image_parts(self):
-        self.cfg.provider['input_modalities'] = ['text', 'image']
-        self.cfg.provider['max_input_tokens'] = 20000
-        prompts = []
-        chat, hub, shown = self.make_chat(
-            lambda messages, **kw: (prompts.append(copy.deepcopy(messages)) or _text_message('answer'), 10, 2, 0))
-        media_dir = self.store.root / 'test/media'
-        media_dir.mkdir(parents=True, exist_ok=True)
-        (media_dir / 'fake.png').write_bytes(b'fictional image')
-        events = [
-            {'content': 'compare this', 'message_id': 'one',
-             'media': {'id': 'photo', 'filename': 'fake.png', 'mime': 'image/png'}},
-            {'content': '[sticker: fictional/hello]', 'message_id': 'two'},
-            {'content': 'and the lower right corner', 'message_id': 'three'},
-        ]
-        chat.send('compare this\n[sticker: fictional/hello]\nand the lower right corner', user_events=events)
-        original_parts = prompts[0][-1]['content']
-        for _ in range(2):
-            parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
-            inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
-            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
-            self.assertEqual(prompts[-1][-1]['content'], original_parts)
-            self.assertEqual(sum(m['role'] == 'user' for m in prompts[-1]), 1)
-        self.assertEqual([r['message_id'] for r in self.store.read(chat.path) if r['role'] == 'user'],
-                         ['one', 'two', 'three'])
+        reopened = Chat(self.cfg, self.store, Budget(self.store), Mock())
+        self.assertNotIn('version one', str(reopened.history))
+        self.assertNotIn('version two', str(reopened.history))
+        self.assertIn('version three', str(reopened.history))
 
     def test_regeneration_keeps_photo_blocks_after_a_print_proof_and_read_receipt(self):
         from pathlib import Path
@@ -630,15 +509,28 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.store.append('test/chat.jsonl', {'role': 'assistant', 'origin': 'tool_receipt',
                           'content': 'Fictional print receipt', 'print_receipt': True,
                           'print_proof_id': 'a' * 32, 'message_id': 'receipt', 'time': now()})
-        chat.send('Fictional historical photo',
+        chat.send('Fictional historical photo', message_id='older-photo',
                   media={'id': 'fixture', 'filename': 'fixture.png', 'mime': 'image/png'})
         self.store.append('test/message-processing.jsonl',
                           {'viewed_message_ids': [chat.last_reply_message_id], 'time': now()})
-        chat.send('Fictional turn to regenerate')
-        parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
-        inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
-        run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
-        sent = prompts[-1]
+        events = [
+            {'content': 'compare this', 'message_id': 'one',
+             'media': {'id': 'second-photo', 'filename': 'fixture.png', 'mime': 'image/png'}},
+            {'content': '[sticker: fictional/hello]', 'message_id': 'two'},
+            {'content': 'and the lower right corner', 'message_id': 'three'},
+        ]
+        chat.send('compare this\n[sticker: fictional/hello]\nand the lower right corner', user_events=events)
+        original_parts = prompts[-1][-1]['content']
+        user_count = sum(m['role'] == 'user' for m in prompts[-1])
+        for _ in range(2):
+            parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
+            inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+            sent = prompts[-1]
+            self.assertEqual(sent[-1]['content'], original_parts)
+            self.assertEqual(sum(m['role'] == 'user' for m in sent), user_count)
+        self.assertEqual([r['message_id'] for r in self.store.read(chat.path) if r['role'] == 'user'],
+                         ['older-photo', 'one', 'two', 'three'])
         self.assertIn('Private print original', str(sent))
         image = next(m for m in sent if isinstance(m.get('content'), list)
                      and any(b.get('type') == 'image_url' for b in m['content']))

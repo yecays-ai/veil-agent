@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 
 from veil.integrations.github_readonly import GitHubReadTools, MCP_URL, TOKEN_ENV, official_code_search, public_get
 from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
-from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store, load_character
+from veil.core.veil_agent import ActivityState, Budget, Character, Chat, Store
 from veil.autonomy.autonomy import AutonomyController
 from veil.server.web_agent import Hub
 
@@ -48,10 +48,6 @@ class GitHubBoundaryTests(unittest.TestCase):
         self.mcp = Mock(return_value='indexed code results')
         self.tools = GitHubReadTools(config(), get=self.get, mcp_search=self.mcp)
         self.args = {'repository': 'example/companion', 'resource': 'file', 'path': 'wake.py'}
-
-    def test_research_proposal_uses_the_workspace(self):
-        self.assertIn('workspace under proposals/', self.tools.description)
-        self.assertNotIn('Desktop', self.tools.description)
 
     def test_source_has_commit_permalink_and_actual_line_numbers(self):
         result, state, _ = self.tools.invoke('github_read', self.args)

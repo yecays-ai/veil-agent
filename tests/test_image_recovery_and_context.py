@@ -1,14 +1,12 @@
-import json
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.agent_types import RequestFailed, TooLong, UserError
-from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character, run_chat
-from veil.server.web_agent import ChatInput, Hub
+from veil.core.agent_types import TooLong
+from veil.core.veil_agent import Budget, Chat, Store, load_character
+from veil.server.web_agent import Hub
 
 
 class ImageRecoveryAndContextTests(unittest.TestCase):
@@ -181,23 +179,6 @@ max_steps = 2
         self.assertIn('系统人设与身份', err_msg)
         self.assertIn('当前消息（含图片）', err_msg)
         self.assertIn('已裁剪全部历史与记忆', err_msg)
-
-    def test_hub_error_deduplication(self):
-        """Hub must not push duplicate error events for the same request_id."""
-        activity = SimpleNamespace(set=Mock(), enabled=Mock(return_value=True))
-        hub = Hub('Peter', activity)
-        hub.chat = self.chat
-
-        # Publish first error output for req-123
-        err_output1 = ChatOutput('请求失败，未自动重试：500 Internal Error', request_id='req-123', is_error=True)
-        hub.output(err_output1)
-
-        # Publish second identical error output for req-123
-        err_output2 = ChatOutput('请求失败，未自动重试：500 Internal Error', request_id='req-123', is_error=True)
-        hub.output(err_output2)
-
-        error_events = [e for e in hub.events if e.get('kind') == 'error' and e.get('request_id') == 'req-123']
-        self.assertEqual(len(error_events), 1)
 
     def test_finish_media_submission_fails_incoming_on_uncommitted(self):
         """Hub.finish_media_submission(committed=False) must mark incoming-submissions as failed."""

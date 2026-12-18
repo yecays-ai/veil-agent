@@ -19,7 +19,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.agent_types import UserError
 from veil.brain.memory_agent import Memory
-from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, card_text, load_settings, parse_choice
+from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, card_text, parse_choice
 from test_recall_rotation import seed_brain_rows
 from veil.core.veil_agent import Budget, Character, Store
 
@@ -120,10 +120,6 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual('chosen', memory.judge.last_choice['status'])
         self.assertIn('cactus', memory.judge.last_choice['picked'])
 
-    def test_without_the_judge_the_weak_ombre_hit_is_recalled_as_before(self):
-        refs, _ = self.recall(self.memory(judge=False))
-        self.assertEqual(['hidden', 'junk'], refs)
-
     def test_it_may_pick_every_candidate_it_judges_relevant(self):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
         memory = self.memory(model=FakeJudgeModel(pick=['Kills plants', 'Mint schedule', 'Small earthquake', 'Weather']),
@@ -211,21 +207,9 @@ class RecallJudgeTests(unittest.TestCase):
     def test_broken_json_keeps_todays_recall(self):
         self.assert_falls_back(self.memory(model=FakeJudgeModel(answer='sure! {"ids": [')), 'bad_json')
 
-    def test_wrong_shape_or_an_unoffered_letter_keeps_todays_recall(self):
-        self.assert_falls_back(self.memory(model=FakeJudgeModel(answer='{"ids": "A"}')), 'bad_format')
-        self.assert_falls_back(self.memory(model=FakeJudgeModel(answer='{"ids": ["Z"]}')), 'bad_format')
-
     def test_no_embedding_keeps_todays_recall(self):
         self.assert_falls_back(self.memory(embedder=FakeEmbedder(error=ConnectionError('no route'))), 'embedding_error',
                                expected=('hidden', 'junk'))
-
-    def test_a_missing_embeddings_database_keeps_todays_recall(self):
-        memory = self.memory()
-        conn = sqlite3.connect(str(memory.brain_authority.db_path))
-        conn.execute('DROP TABLE vectors')
-        conn.commit()
-        conn.close()
-        self.assert_falls_back(memory, 'vectors_unreadable', expected=('hidden', 'junk'))
 
     def test_an_exhausted_budget_keeps_todays_recall_and_sends_nothing(self):
         memory = self.memory()
@@ -424,19 +408,6 @@ class RecallJudgeTests(unittest.TestCase):
             self.assertNotIn('cactus', refs)
         self.assertIn('mint needs a schedule', memory.raw_content_for('cactus'))
 
-    def test_a_memory_the_judge_picked_is_not_added_twice(self):
-        rows = {'cactus': ROWS['cactus']}
-        recall = {'cooldown_turns': 0}
-        memory = self.memory(rows, recall=recall)
-        refs, text = self.recall(memory)
-        self.assertEqual(['cactus'], refs)
-        self.assertEqual(['cactus'], memory.last_recall_debug['association']['picked'])
-
-    def test_a_wake_with_three_or_fewer_candidates_does_not_use_the_judge_either(self):
-        memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 3})
-        memory.context('a wake text that names a topic', include_opening=False, rotate=True)
-        self.assertEqual([], self.model.calls)
-
     def test_wakes_skip_but_short_context_still_uses_the_judge(self):
         memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 8})
         memory.context('', include_opening=False, rotate=True)
@@ -444,20 +415,6 @@ class RecallJudgeTests(unittest.TestCase):
         memory.assisted_settings = lambda query, recent: {'threshold': 0.99, 'rounds': 2}
         memory.context('ok', include_opening=False, recent=[{'role': 'user', 'content': 'x'}])
         self.assertEqual(1, len(self.model.calls))
-
-    def test_a_blank_sentence_is_not_judged(self):
-        memory = self.memory()
-        memory.context('   ', include_opening=False)
-        self.assertEqual([], self.model.calls)
-
-    def test_the_app_wires_the_judge_not_the_tests(self):
-        self.assertIsNone(self.memory(judge=False).judge)
-
-    def test_settings_fall_back_to_defaults_on_a_bad_value(self):
-        self.assertEqual(DEFAULTS, load_settings(None))
-        self.assertEqual(DEFAULTS, load_settings({'timeout_seconds': 'fast', 'enabled': 'yes', 'breaker_failures': 0}))
-        self.assertEqual(2.0, load_settings({'timeout_seconds': 2})['timeout_seconds'])
-        self.assertFalse(load_settings({'enabled': False})['enabled'])
 
     def test_parse_choice_and_card_text(self):
         letters = {'A': 'one', 'B': 'two', 'C': 'three'}

@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import sys
 import tempfile
 import time
@@ -77,9 +78,31 @@ class MCPServicesTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f'MCP service did not reach {expected}: {self.manager.view()}')
 
+    def await_active_reply(self, worker):
+        deadline = time.monotonic() + 3
+        while worker.active_reply is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIsNotNone(worker.active_reply, 'stdio call never reached the worker')
+
+    @contextmanager
+    def inflight_echo(self, config, *, should_stop=None):
+        self.manager.save(config)
+        self.await_status('connected')
+        worker = self.manager.workers['echo']
+        results = []
+        thread = threading.Thread(target=lambda: results.append(
+            self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y', should_stop=should_stop)))
+        thread.start()
+        self.addCleanup(thread.join, 4)
+        self.await_active_reply(worker)
+        yield worker, results
+        thread.join(timeout=4)
+        self.assertFalse(thread.is_alive(), 'stdio caller was not released')
+
     def test_discovery_call_and_switches(self):
         self.manager.save(self.config())
         self.await_status('connected')
+        self.assertIsNone(self.manager.problem_note())
         self.assertEqual([s['function']['name'] for s in self.manager.schemas()], ['mcp__echo__echo', 'mcp__echo__slow'])
         self.assertEqual(self.manager.view()['services'][0]['status'], 'connected')
         self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'n')[1], '被拒绝')
@@ -117,21 +140,16 @@ class MCPServicesTest(unittest.TestCase):
             self.manager.save({'enabled': True, 'services': [
                 {**self.config()['services'][0], 'id': []}]})
 
-    def test_restart_rejects_mcp_snapshot_from_previous_process(self):
+    def test_old_settings_cannot_reenable_mcp_before_or_after_restart(self):
         revision = self.manager.view()['revision']
         self.manager.save(self.config(enabled=False), expected_revision=revision)
         with patch('veil.integrations.mcp_services.time.time_ns', return_value=revision * 1_000):
             restarted = MCPServices(self.manager.path)
-        with self.assertRaises(MCPConflict):
-            restarted.save(self.config(enabled=True), expected_revision=revision)
-        self.assertFalse(restarted.view()['enabled'])
-
-    def test_concurrent_revision_rejects_stale_snapshot(self):
-        revision = self.manager.view()['revision']
-        self.manager.save(self.config(enabled=False), expected_revision=revision)
-        with self.assertRaises(MCPConflict):
-            self.manager.save(self.config(enabled=True), expected_revision=revision)
-        self.assertFalse(self.manager.view()['enabled'])
+        self.addCleanup(restarted.close)
+        for manager in (self.manager, restarted):
+            with self.assertRaises(MCPConflict):
+                manager.save(self.config(enabled=True), expected_revision=revision)
+            self.assertFalse(manager.view()['enabled'])
 
     def test_missing_working_directory_keeps_other_config(self):
         config = self.config()
@@ -167,22 +185,10 @@ class MCPServicesTest(unittest.TestCase):
         working.mkdir()
         config = self.config(permission='direct')
         config['services'][0]['cwd'] = str(working)
-        self.manager.save(config)
-        self.await_status('connected')
-        worker = self.manager.workers['echo']
-        results = []
-        thread = threading.Thread(target=lambda: results.append(
-            self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y')))
-        thread.start()
-        deadline = time.monotonic() + 3
-        while worker.active_reply is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertIsNotNone(worker.active_reply)
         original_is_dir = Path.is_dir
-        with patch.object(Path, 'is_dir', lambda path: False if path == working else original_is_dir(path)):
-            self.assertEqual(self.manager.schemas(), [])
-        thread.join(timeout=3)
-        self.assertFalse(thread.is_alive())
+        with self.inflight_echo(config) as (_, results):
+            with patch.object(Path, 'is_dir', lambda path: False if path == working else original_is_dir(path)):
+                self.assertEqual(self.manager.schemas(), [])
         self.assertEqual(results[0][1], '结果未知')
 
     def test_untrusted_result_and_checkpoint_policy(self):
@@ -211,32 +217,10 @@ class MCPServicesTest(unittest.TestCase):
         self.assertIn('断开', self.manager.view()['services'][0]['error'])
 
     def test_disabling_aborts_inflight_call(self):
-        self.manager.save(self.config())
-        self.await_status('connected')
-        worker = self.manager.workers['echo']
-        result = []
-        thread = threading.Thread(target=lambda: result.append(
-            self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y')))
-        thread.start()
-        deadline = time.monotonic() + 3
-        while worker.active_reply is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertIsNotNone(worker.active_reply)
-        self.manager.save(self.config(enabled=False))
-        thread.join(timeout=4)
-        self.assertFalse(thread.is_alive())
+        with self.inflight_echo(self.config()) as (worker, results):
+            self.manager.save(self.config(enabled=False))
         self.assertFalse(worker.thread.is_alive())
-        self.assertEqual(result[0][1], '结果未知')
-
-    def test_call_timeout_is_visible_and_chat_safe(self):
-        self.manager.save(self.config())
-        self.await_status('connected')
-        with patch('veil.integrations.mcp_services.CALL_TIMEOUT', 0.1):
-            result, state, _ = self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y')
-        self.assertEqual(state, '结果未知')
-        self.assertIn('超时', result)
-        self.assertIn('超时', self.manager.view()['services'][0]['error'])
-        self.assertEqual(self.manager.view()['services'][0]['status'], 'error')
+        self.assertEqual(results[0][1], '结果未知')
 
     def test_direct_permission_does_not_ask(self):
         self.manager.save(self.config(permission='direct'))
@@ -259,6 +243,11 @@ class MCPServicesTest(unittest.TestCase):
             self.assertNotIn('PRIVATE_PRINT_SOURCE', result)
             self.assertNotIn('not-valid-png', result)
 
+    def managed_nowhere(self, *args):
+        return {**self.config(permission='direct', service_enabled=False)['services'][0],
+                'id': 'nowhere', 'managed': 'nowhere', 'direct_grant': False,
+                'args': [str(FIXTURE), *args]}
+
     def test_managed_collision_follows_each_role_without_renaming_existing_service(self):
         for role in ('peter', 'ghost'):
             path = Path(self.tmp.name) / (role + '.json')
@@ -273,74 +262,50 @@ class MCPServicesTest(unittest.TestCase):
                 finally:
                     manager.close()
 
-    def test_managed_service_seed_and_private_environment_survive_restart(self):
+    def test_managed_stdio_keeps_permission_and_private_environment_across_restart(self):
         path = Path(self.tmp.name) / 'managed.json'
-        private_dir = str(Path(self.tmp.name) / 'peter')
-        service = {'id': 'nowhere', 'managed': 'nowhere', 'command': sys.executable,
-                   'args': [str(FIXTURE)], 'cwd': None, 'enabled': False, 'permission': 'direct',
-                   'direct_grant': False}
-        manager = MCPServices(path, initial_services=[service],
-                              managed_env={'nowhere': {'NOWHERE_HOME': private_dir}})
-        try:
-            self.assertEqual(manager.view()['services'][0]['managed'], 'nowhere')
-            self.assertFalse(manager.view()['services'][0]['enabled'])
-            self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['services'][0]['managed'], 'nowhere')
-            manager.save({'enabled': True, 'services': [{**service, 'enabled': True, 'direct_grant': True}]})
-            with patch('veil.integrations.mcp_services._Worker') as worker_class:
-                manager._worker(manager.config['services'][0])
-                worker_class.assert_called_once_with(manager.config['services'][0],
-                                                    environment={'NOWHERE_HOME': private_dir})
-            manager.save({'enabled': True, 'services': [{**service, 'enabled': False, 'direct_grant': True}]})
-        finally:
-            manager.close()
+        service = self.managed_nowhere('--worker-identity')
+        env = {'nowhere': {'VEIL_TEST_WORKER': str(Path(self.tmp.name) / 'peter')}}
 
-        reopened = MCPServices(path, initial_services=[service],
-                               managed_env={'nowhere': {'NOWHERE_HOME': private_dir}})
-        try:
-            row = reopened.view()['services'][0]
-            self.assertFalse(row['enabled'])
-            self.assertEqual(row['managed'], 'nowhere')
-            self.assertTrue(row['direct_grant'])
-            old_client_row = {key: value for key, value in service.items()
-                              if key not in {'managed', 'direct_grant'}}
-            reopened.save({'enabled': True, 'services': [{**old_client_row, 'enabled': True}]})
-            with patch('veil.integrations.mcp_services._Worker') as worker_class:
-                reopened._worker(reopened.config['services'][0])
-                worker_class.assert_called_once_with(reopened.config['services'][0],
-                                                    environment={'NOWHERE_HOME': private_dir})
-            self.assertEqual(len(reopened.view()['services']), 1)
-        finally:
-            reopened.close()
+        def open_manager():
+            return MCPServices(path, initial_services=[service], managed_env=env)
 
-    def test_managed_environment_change_retires_old_stdio_worker(self):
-        path = Path(self.tmp.name) / 'managed-environment.json'
-        service = {'id': 'nowhere', 'managed': 'nowhere', 'command': sys.executable,
-                   'args': [str(FIXTURE), '--worker-identity'], 'enabled': False,
-                   'permission': 'direct', 'direct_grant': False}
-        manager = MCPServices(path, initial_services=[service],
-                              managed_env={'nowhere': {'VEIL_TEST_WORKER': 'old'}})
-        self.addCleanup(manager.close)
-        config = {'enabled': True, 'services': [{**service, 'enabled': True, 'direct_grant': True}]}
-        manager.save(config)
-
-        def identify():
+        def identify(manager):
             deadline = time.monotonic() + 8
             while not manager.schemas():
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.03)
             value, state, _ = manager.invoke('mcp__nowhere__worker_identity', {}, None)
-            self.assertEqual(state, '成功')
-            return value
+            self.assertEqual(state, '成功', value)
+            return value.split(':', 1)
 
-        old_pid, label = identify().split(':')
-        self.assertEqual(label, 'old')
+        manager = open_manager()
+        self.addCleanup(manager.close)
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['services'][0]['managed'], 'nowhere')
+        self.assertEqual(manager.schemas(), [])
+        enabled = {'enabled': True, 'services': [{**service, 'enabled': True, 'direct_grant': True}]}
+        manager.save(enabled)
+        old_pid, original = identify(manager)
+        self.assertEqual(original, env['nowhere']['VEIL_TEST_WORKER'])
         old_worker = manager.workers['nowhere']
-        manager.managed_env['nowhere']['VEIL_TEST_WORKER'] = 'new'
-        manager.save(config)
+        manager.managed_env['nowhere']['VEIL_TEST_WORKER'] = 'updated'
+        manager.save(enabled)
         self.assertFalse(old_worker.thread.is_alive())
-        new_pid, label = identify().split(':')
+        new_pid, label = identify(manager)
         self.assertNotEqual(new_pid, old_pid)
-        self.assertEqual(label, 'new')
+        self.assertEqual(label, 'updated')
+        manager.save({'enabled': True, 'services': [{**service, 'direct_grant': True}]})
+        manager.close()
+
+        reopened = open_manager()
+        self.addCleanup(reopened.close)
+        service_row, = reopened.view()['services']
+        self.assertEqual(service_row['managed'], 'nowhere')
+        self.assertTrue(service_row['direct_grant'])
+        self.assertFalse(service_row['enabled'])
+        legacy_row = {k: v for k, v in service.items() if k not in {'managed', 'direct_grant'}}
+        reopened.save({'enabled': True, 'services': [{**legacy_row, 'enabled': True}]})
+        self.assertEqual(identify(reopened)[1], env['nowhere']['VEIL_TEST_WORKER'])
 
     def test_managed_grant_revocation_persists_and_rejects_stale_window(self):
         path = Path(self.tmp.name) / 'managed-revoke.json'
@@ -418,51 +383,40 @@ class MCPServicesTest(unittest.TestCase):
         self.assertIsNone(_local_observer_url('http://127.0.0.1:8712/?other=1'))
 
     def test_managed_nowhere_cannot_be_duplicated(self):
-        service = {'id': 'nowhere', 'managed': 'nowhere', 'command': sys.executable,
-                   'args': [str(FIXTURE)], 'cwd': None, 'enabled': False, 'permission': 'direct',
-                   'direct_grant': False}
+        service = self.managed_nowhere()
         with self.assertRaises(MCPConfigError):
             MCPServices._validate({'enabled': False, 'services': [service, {**service, 'id': 'peter_nowhere'}]})
 
     def test_stop_interrupts_inflight_call(self):
-        self.manager.save(self.config())
-        self.await_status('connected')
         stop = threading.Event()
-        result = []
-        thread = threading.Thread(target=lambda: result.append(
-            self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y', should_stop=stop.is_set)))
-        thread.start()
-        deadline = time.monotonic() + 3
-        while self.manager.workers['echo'].active_reply is None and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertIsNotNone(self.manager.workers['echo'].active_reply)
-        stop.set()
-        thread.join(timeout=4)
-        self.assertFalse(thread.is_alive())
-        self.assertIn('结果未知', result[0][0])
-        self.assertEqual(result[0][1], '结果未知')
+        with self.inflight_echo(self.config(), should_stop=stop.is_set) as (_, results):
+            stop.set()
+        self.assertIn('结果未知', results[0][0])
+        self.assertEqual(results[0][1], '结果未知')
 
     def test_queued_call_fails_when_worker_times_out(self):
         self.manager.save(self.config(permission='direct'))
         self.await_status('connected')
-        results = []
+        results = {}
         with patch('veil.integrations.mcp_services.CALL_TIMEOUT', 0.5):
-            slow = threading.Thread(target=lambda: results.append(
-                self.manager.invoke('mcp__echo__slow', {}, lambda _: 'y')))
+            def call(key, info):
+                results[key] = self.manager.invoke(f'mcp__echo__{key}', info, None)
+
+            slow = threading.Thread(target=call, args=('slow', {}))
             slow.start()
-            deadline = time.monotonic() + 3
-            while self.manager.workers['echo'].active_reply is None and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertIsNotNone(self.manager.workers['echo'].active_reply)
-            queued = threading.Thread(target=lambda: results.append(
-                self.manager.invoke('mcp__echo__echo', {'text': 'queued'}, lambda _: 'y')))
+            self.await_active_reply(self.manager.workers['echo'])
+            queued = threading.Thread(target=call, args=('echo', {'text': 'queued'}))
             queued.start()
             slow.join(timeout=3)
             queued.join(timeout=3)
         self.assertFalse(slow.is_alive())
         self.assertFalse(queued.is_alive())
-        self.assertEqual(len(results), 2)
-        self.assertCountEqual([result[1] for result in results], ['结果未知', '被拒绝'])
+        self.assertEqual(results['slow'][1], '结果未知')
+        self.assertIn('超时', results['slow'][0])
+        self.assertEqual(results['echo'][1], '被拒绝')
+        service = self.manager.view()['services'][0]
+        self.assertEqual(service['status'], 'error')
+        self.assertIn('超时', service['error'])
 
 
 class MCPSelfHealTest(unittest.TestCase):
@@ -498,11 +452,6 @@ class MCPSelfHealTest(unittest.TestCase):
 
     def status(self):
         return self.manager.view()['services'][0]['status']
-
-    def test_no_note_when_nothing_is_wrong(self):
-        self.gate.write_text('open')
-        self.wait_for(lambda: self.status() == 'connected', 'connect')
-        self.assertIsNone(self.manager.problem_note())
 
     def test_broken_service_is_noticed_retried_and_recovers_by_itself(self):
         self.wait_for(lambda: self.status() == 'error', 'fail')

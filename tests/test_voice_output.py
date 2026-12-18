@@ -79,16 +79,14 @@ class VoiceOutputTests(unittest.TestCase):
             return FakeResponse(payload)
 
         voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter', opener=opener)
-        media = voice.synthesize('你a')
-        self.assertEqual(billed_characters('你a'), 3)
+        media = voice.synthesize('你\U00020000A')
+        self.assertEqual(billed_characters('你\U00020000A'), 5)
+        self.assertEqual(self.budget.totals()[0], Decimal('0.00175'))
         self.assertEqual(captured['url'], 'https://api.minimaxi.com/v1/t2a_v2')
         self.assertEqual(captured['body']['voice_setting']['voice_id'], 'peter-voice')
         self.assertEqual(captured['body']['audio_setting']['format'], 'mp3')
         self.assertEqual(media['path'], f"media/{media['filename']}")
         self.assertEqual((self.store.root / 'peter' / media['path']).read_bytes(), audio)
-
-    def test_supplementary_cjk_is_billed_as_two_characters(self):
-        self.assertEqual(billed_characters('\U00020000A'), 3)
 
     def test_opener_exception_after_dispatch_leaves_no_pending_charge(self):
         voice = MiniMaxVoice(self.voice_cfg, self.store, self.budget, 'peter',
@@ -146,7 +144,7 @@ class VoiceOutputTests(unittest.TestCase):
         self.assertEqual([row['accounting'] for row in rows],
                          ['minimax-voice', 'minimax-voice-failed'])
 
-    def test_success_persists_original_and_failure_sends_marked_text_without_retry(self):
+    def test_success_persists_original_audio_and_transcript(self):
         media = {'id': 'b' * 32, 'filename': 'b' * 32 + '.mp3',
                  'path': 'media/' + 'b' * 32 + '.mp3', 'mime': 'audio/mpeg', 'name': 'voice message'}
         voice = Mock()
@@ -158,14 +156,6 @@ class VoiceOutputTests(unittest.TestCase):
         saved = self.store.read('peter/chat.jsonl')[-1]
         self.assertEqual((saved['content'], saved['media']['path']), ('hello', media['path']))
         self.assertEqual(getattr(output[-1], 'media'), media)
-
-        voice.synthesize.side_effect = VoiceError('MiniMax 鉴权失败，请检查 API Key 和账号区域。')
-        failed = chat.send_message('{"text":"still here","voice":true}', 'request-2', 'call-2')
-        self.assertIn('sent as text instead', failed[0])
-        fallback = self.store.read('peter/chat.jsonl')[-1]
-        self.assertIn('语音生成失败：MiniMax 鉴权失败', fallback['content'])
-        self.assertNotIn('media', fallback)
-        self.assertEqual(voice.synthesize.call_count, 2)
 
     def test_failed_voice_tool_turn_creates_only_the_marked_text_bubble(self):
         call = SimpleNamespace(id='voice-call', function=SimpleNamespace(
@@ -185,6 +175,8 @@ class VoiceOutputTests(unittest.TestCase):
         self.assertIn('语音生成失败：MiniMax 鉴权失败', reply)
         rows = self.store.read('peter/chat.jsonl')
         self.assertEqual([row['role'] for row in rows], ['user', 'assistant'])
+        self.assertNotIn('media', rows[-1])
+        self.assertIn('sent as text instead', str(model.call_args.args[0]))
         self.assertEqual(sum(str(item).startswith('Peter: ') for item in output), 1)
         voice.synthesize.assert_called_once_with('still here')
 

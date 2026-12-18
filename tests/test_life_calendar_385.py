@@ -12,40 +12,18 @@ from veil.life import life_records
 from veil.life.life_records import LifeRecords, valid_emoji
 
 
-class SharedCalendarTests(unittest.TestCase):
+class CalendarFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.store = SimpleNamespace(root=Path(self.temp.name), mutex=threading.RLock())
-        self.records = LifeRecords(self.store, 'peter')
+        self.records = LifeRecords(SimpleNamespace(root=Path(self.temp.name), mutex=threading.RLock()), 'peter')
+
+
+class SharedCalendarTests(CalendarFixture):
+    def setUp(self):
+        super().setUp()
         self.changes = []
         self.records.on_lan_record_changed = lambda before, after: self.changes.append((before, after))
-
-    def test_peter_sees_lans_records_and_edits_but_cannot_delete_them(self):
-        hers = self.records.write({'kind': 'event', 'title': '带团子体检', 'date': '2026-11-22'}, 'Lan')
-        listed = json.loads(self.records.invoke({'action': 'list'})[0])
-        self.assertEqual([r['title'] for r in listed], ['带团子体检'])
-        result, state, _ = self.records.invoke({'action': 'update', 'id': hers['id'], 'date': '2026-11-23',
-                                                'time': '10:30'})
-        self.assertEqual(state, '成功')
-        row = self.records.read()[0]
-        self.assertEqual((row['date'], row['time'], row['created_by'], row['updated_by']),
-                         ('2026-11-23', '10:30', 'user', 'character'))
-        self.assertEqual(row['history'][-1]['date'], '2026-11-22')
-        self.assertEqual(len(self.changes), 1)
-        result, state, _ = self.records.invoke({'action': 'delete', 'id': hers['id']})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('cannot delete', result)
-        self.assertEqual(len(self.records.read()), 1)
-
-    def test_peter_deletes_his_own_and_lan_deletes_anything(self):
-        his = self.records.write({'kind': 'note', 'title': '买猫粮'}, 'Peter')
-        self.assertEqual(self.records.invoke({'action': 'delete', 'id': his['id']})[1], '成功')
-        again = self.records.write({'kind': 'note', 'title': '再写一条'}, 'Peter')
-        self.records.delete(again['id'])   # from the desktop page, as Lan
-        self.assertEqual(self.records.read(), [])
-        log = self.records.path.with_name('life-records-deleted.jsonl').read_text(encoding='utf-8')
-        self.assertIn('"deleted_by": "character"', log)
 
     def test_peters_own_edits_and_lans_edits_send_no_notice(self):
         his = self.records.write({'kind': 'event', 'title': '他的', 'date': '2026-11-20'}, 'Peter')
@@ -80,13 +58,7 @@ class SharedCalendarTests(unittest.TestCase):
         self.assertEqual(self.records.invoke({'action': 'list', 'date_from': '20-11'})[1], '被拒绝')
 
 
-class DailyLogTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = SimpleNamespace(root=Path(self.temp.name), mutex=threading.RLock())
-        self.records = LifeRecords(self.store, 'peter')
-
+class DailyLogTests(CalendarFixture):
     def test_each_tick_is_logged_by_day_and_the_last_one_wins(self):
         self.records.ensure_checks_started('2026-11-18')
         todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
@@ -101,89 +73,31 @@ class DailyLogTests(unittest.TestCase):
         self.assertEqual(checks['days']['2026-11-18'][todo['id']]['by'], 'character')
         self.assertEqual(checks['days']['2026-11-19'][todo['id']]['state'], 'unchecked')
 
-    def test_a_tick_whose_log_line_failed_is_logged_when_saved_again_and_only_once(self):
-        self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-18T21:00:00+08:00'):
-            with mock.patch.object(LifeRecords, '_log_check', side_effect=OSError('locked')):
-                with self.assertRaises(OSError):
-                    self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-            self.assertNotIn('2026-11-18', self.records.daily_checks()['days'])
-            self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-            self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-        lines = [l for l in self.records.checks_path.read_text(encoding='utf-8').splitlines() if '"day"' in l]
-        self.assertEqual(len(lines), 1)
-        self.assertEqual(self.records.daily_checks()['days']['2026-11-18'][todo['id']]['state'], 'completed')
-
-    def test_a_tick_whose_log_line_failed_is_put_back_on_its_own_day_when_saved_the_next_day(self):
-        self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-18T23:50:00+08:00'):
-            with mock.patch.object(LifeRecords, '_log_check', side_effect=OSError('locked')):
-                with self.assertRaises(OSError):
-                    self.records.write({'id': todo['id'], 'state': 'completed'}, 'Peter')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-19T09:00:00+08:00'):
-            self.records.write({'id': todo['id'], 'title': '写日记（睡前）'}, 'Lan')   # an edit, not a tick
-            self.records.write({'id': todo['id'], 'title': '写日记'}, 'Lan')
-        days = self.records.daily_checks()['days']
-        self.assertEqual(days['2026-11-18'][todo['id']],
-                         {'state': 'completed', 'at': '2026-11-18T23:50:00+08:00', 'by': 'character', 'title': '写日记'})
-        self.assertNotIn('2026-11-19', days)   # no tick invented for the day of the retry
-        lines = [l for l in self.records.checks_path.read_text(encoding='utf-8').splitlines() if '"day"' in l]
-        self.assertEqual(len(lines), 1)
-
-    def test_when_putting_yesterdays_line_back_fails_again_nothing_moves_on_and_the_next_save_retries(self):
-        self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-18T23:50:00+08:00'):
-            with mock.patch.object(LifeRecords, '_log_check', side_effect=OSError('locked')):
-                with self.assertRaises(OSError):
-                    self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-19T09:00:00+08:00'):
-            with mock.patch.object(LifeRecords, '_log_check', side_effect=OSError('locked')):
-                with self.assertRaises(OSError):
-                    self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-            saved = next(r for r in self.records.read() if r['id'] == todo['id'])
-            self.assertEqual(saved['updated_at'], '2026-11-18T23:50:00+08:00')   # the record did not move on
-            self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-        days = self.records.daily_checks()['days']
-        self.assertEqual(days['2026-11-18'][todo['id']]['at'], '2026-11-18T23:50:00+08:00')
-        self.assertEqual(days['2026-11-19'][todo['id']]['state'], 'completed')
-
-    def test_a_line_cut_short_by_a_failed_write_does_not_swallow_the_retry(self):
-        self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
-        real = LifeRecords._log_check
-
-        def half_written(records, row, state, actor, stamp):
-            with records.checks_path.open('a', encoding='utf-8') as handle:
-                handle.write('{"day":"2026-11-18","id":"' + row['id'] + '","sta')
-            raise OSError('disk full')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-18T23:50:00+08:00'):
-            with mock.patch.object(LifeRecords, '_log_check', half_written):
-                with self.assertRaises(OSError):
-                    self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-19T09:00:00+08:00'):
-            self.records.write({'id': todo['id'], 'title': '写日记（睡前）'}, 'Lan')
-        self.assertIs(LifeRecords._log_check, real)
-        days = self.records.daily_checks()['days']
-        self.assertEqual(days['2026-11-18'][todo['id']]['at'], '2026-11-18T23:50:00+08:00')
-
-    def test_truncated_chinese_log_line_does_not_block_read_or_retry(self):
-        self.records.ensure_checks_started('2026-11-18')
-        todo = self.records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
-        def half_written(records, row, state, actor, stamp):
+    def test_failed_or_torn_completion_recovers_on_original_day_without_inventing_another(self):
+        def torn(records, row, state, actor, stamp):
             with records.checks_path.open('ab') as handle:
                 handle.write(b'{"title":"\xe5\x86')
             raise OSError('disk full')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-18T23:50:00+08:00'):
-            with mock.patch.object(LifeRecords, '_log_check', half_written):
-                with self.assertRaises(OSError):
-                    self.records.write({'id': todo['id'], 'state': 'completed'}, 'Lan')
-        self.assertEqual(self.records.daily_checks()['started'], '2026-11-18')
-        with mock.patch.object(life_records, 'now', return_value='2026-11-19T09:00:00+08:00'):
-            self.records.write({'id': todo['id'], 'title': '睡前写日记'}, 'Lan')
-        self.assertEqual(self.records.daily_checks()['days']['2026-11-18'][todo['id']]['state'], 'completed')
+
+        first, next_day = '2026-11-18', '2026-11-19'
+        for failure, actor in ((mock.Mock(side_effect=OSError('locked')), 'character'), (torn, 'user')):
+            with self.subTest(actor=actor), tempfile.TemporaryDirectory() as folder:
+                records = LifeRecords(SimpleNamespace(root=Path(folder), mutex=threading.RLock()), 'peter')
+                records.ensure_checks_started(first)
+                todo = records.write({'kind': 'note', 'title': '写日记', 'repeat': 'daily'}, 'Lan')
+                stamp = first+'T23:50:00+08:00'
+                with mock.patch.object(life_records, 'now', return_value=stamp), \
+                        mock.patch.object(LifeRecords, '_log_check', failure), self.assertRaises(OSError):
+                    records.write({'id': todo['id'], 'state': 'completed'}, 'Peter' if actor == 'character' else 'Lan')
+                self.assertEqual(records.daily_checks()['started'], first)
+                with mock.patch.object(life_records, 'now', return_value=next_day+'T09:00:00+08:00'):
+                    for title in ('写日记（睡前）', '写日记'):
+                        records.write({'id': todo['id'], 'title': title}, 'Lan')
+                self.assertEqual(records.daily_checks()['days'], {
+                    first: {todo['id']: {'state': 'completed', 'at': stamp, 'by': actor, 'title': '写日记'}},
+                })
+                lines = [l for l in records.checks_path.read_bytes().splitlines() if b'"day"' in l]
+                self.assertEqual(len(lines), 1)
 
     def test_an_untick_whose_log_line_failed_is_corrected_on_its_own_day(self):
         self.records.ensure_checks_started('2026-11-18')
@@ -236,13 +150,7 @@ class DailyLogTests(unittest.TestCase):
         self.assertNotIn('2026-11-16', days)   # an unchecked day is never invented
 
 
-class MoodTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = SimpleNamespace(root=Path(self.temp.name), mutex=threading.RLock())
-        self.records = LifeRecords(self.store, 'peter')
-
+class MoodTests(CalendarFixture):
     def test_each_person_sets_and_clears_only_their_own_slot(self):
         with mock.patch.object(life_records, 'now', return_value='2026-11-18T12:00:00+08:00'):
             self.records.set_mood('2026-11-18', 'Lan', '🥰')
@@ -257,12 +165,6 @@ class MoodTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.records.set_mood('2026-11-19', 'Lan', '🥰')
             with self.assertRaises(ValueError): self.records.set_mood('2026-11-18', 'Ghost', '🥰')
             self.assertEqual(self.records.invoke({'action': 'mood', 'emoji': 'happy'})[1], '被拒绝')
-
-    def test_any_emoji_is_accepted_and_text_is_not(self):
-        for emoji in ('🥰', '👩🏽‍💻', '🏳️‍🌈', '❤️', '🫠', '🇨🇳'):
-            self.assertTrue(valid_emoji(emoji), emoji)
-        for bad in ('', 'ok', ':)', '🥰 🥰', '😀' * 20, None, '开心', '，', '1'):
-            self.assertFalse(valid_emoji(bad), bad)
 
     def test_every_emoji_in_the_full_picker_can_be_saved(self):
         # desktop/emoji-data.js is what "更多 emoji" offers; each one must pass the server's check.

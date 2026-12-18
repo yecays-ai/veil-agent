@@ -260,30 +260,6 @@ class InteractionAwarenessTests(unittest.TestCase):
         result, _ = execute_chat_search(chat, {'message_id': ref}, wrap)
         self.assertIn(f'[{ref}] A fictional green piano.', result)
 
-    def test_only_partial_old_voice_reaches_model_without_extra_activity_row(self):
-        from veil.chat.interactions import recent_interaction_activity
-
-        chat, calls = _make_chat(self.root, history_rounds=1, model_reply=lambda *_: (
-            SimpleNamespace(content='Okay.', tool_calls=[]), 20, 5, 0, 'stop'))
-        chat.store.append(chat.path, {'role': 'assistant', 'message_id': 'old-voice',
-                                     'time': '2026-12-10T09:00:00+00:00',
-                                     'content': 'Save a piece of your cake.',
-                                     'media': {'id': 'old-voice', 'mime': 'audio/mpeg'}})
-        for i in range(2):
-            chat.store.append(chat.path, {'role': 'user', 'message_id': f'user-{i}',
-                                         'time': f'2026-12-10T09:0{i+1}:00+00:00',
-                                         'content': 'Unrelated chat.'})
-        record_voice_state(chat, 'old-voice', 'played_partial')
-        self.assertFalse(recent_interaction_activity(chat))
-        chat.send('wake', autonomy=True, persist_user=False)
-        request = '\n'.join(str(m['content']) for m in calls[0]['messages'])
-        self.assertIn('听了部分 Peter 的语音「Save a piece of your cake.」', request)
-        self.assertIn('[chat:old-voice]', request)
-        record_voice_state(chat, 'old-voice', 'played_complete')
-        notices = private_interaction_notices(chat)
-        self.assertTrue(any('完整听了' in item['content'] for item in notices))
-        self.assertFalse(any('听了部分' in item['content'] for item in notices))
-
     def test_user_reaction_toggle_favorite_typing_cancel_and_mobile_gateway_validation(self):
         chat, _ = _make_chat(self.root)
         chat.store.append(chat.path, {

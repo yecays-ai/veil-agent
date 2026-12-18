@@ -1,4 +1,4 @@
-"""B1 2.1: a real setting change reaches Peter once, by one system turn."""
+"""A setting change reaches Peter once, as a system turn with a durable receipt."""
 import json
 import tempfile
 import unittest
@@ -76,10 +76,10 @@ class NoticeFixture(unittest.TestCase):
         self.backdate()
         return item
 
-    def wake_once(self):
+    def wake_once(self, output=None):
         action = self.hub._input_fn()
         self.assertEqual(action.action, 'system_notice')
-        user_notices.deliver(self.chat, action.payload, Mock())
+        user_notices.deliver(self.chat, action.payload, output if output is not None else Mock())
 
 
 class UserNoticeTests(NoticeFixture):
@@ -106,64 +106,64 @@ class UserNoticeTests(NoticeFixture):
         self.assertNotIn('Continue only the original owner task', payload)
         self.assertFalse(notices.pending())
 
-    def test_configured_lan_is_named_in_the_real_settings_notice(self):
-        cfg = replace(self.cfg, user_name='Lan')
-        self.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
-        self.hub.chat = self.chat
-        self.assertEqual(self.hub.snapshot(0)['user_name'], 'Lan')
-        self.assertTrue(settings_notices.set_activity(self.hub, False))
-        self.backdate(31)
-        self.wake_once()
-
-        messages = self.model.call_args.args[0]
-        notice = messages[-1]['content']
-        self.assertIn('settings saved by Lan.', notice)
-        self.assertIn('Lan刚刚关闭了「自主活动」。', notice)
-        self.assertNotIn('用户', notice)
-
-    def test_three_changes_wake_once_as_system_even_when_autonomy_is_off(self):
-        self.activity.set(False)
-        for text in ('关闭瞄一眼', '关闭打印机', '关闭夜间静音'):
-            self.chat.user_notices.add(text)
-        self.backdate(31)
-        self.wake_once()
-        self.assertEqual(self.model.call_count, 1)
-        messages = self.model.call_args.args[0]
-        self.assertEqual(messages[-1]['role'], 'system')
-        for text in ('关闭瞄一眼', '关闭打印机', '关闭夜间静音'):
-            self.assertIn(text, messages[-1]['content'])
-        self.assertFalse(self.chat.glance_mode)
-        self.assertEqual(self.chat.user_notices.pending(), [])
-        self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
-
-    def test_system_event_is_a_timed_timeline_row(self):
+    def test_named_settings_batch_wakes_with_autonomy_off_and_survives_reload_without_repeating(self):
         from veil.life.life_state import local_time_label
-        notice_time = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
-        earlier = (notice_time - timedelta(minutes=30)).isoformat()
+
+        cfg = replace(self.cfg, user_name='Lan')
+        self.chat = self.hub.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
+        self.assertEqual(self.hub.snapshot(0)['user_name'], 'Lan')
+        instant = datetime.now().astimezone().replace(microsecond=0) - timedelta(hours=1)
         self.store.append(self.chat.path, {'role': 'user', 'content': 'earlier', 'message_id': 'u1',
-                                           'time': earlier})
+                                          'time': (instant - timedelta(minutes=30)).isoformat()})
         self.chat.history, self.chat.rounds = self.chat.recent()
-        with patch('veil.tools.user_notices._now', return_value=notice_time - timedelta(minutes=1)):
-            self.chat.user_notices.add('Saved a setting.')
-        with patch('veil.tools.user_notices._now', return_value=notice_time):
-            self.wake_once()
+        with patch('veil.tools.user_notices._now', return_value=instant - timedelta(minutes=1)):
+            self.assertTrue(settings_notices.set_activity(self.hub, False))
+            for line in ('关闭瞄一眼', '关闭 MCP 服务「printer」', '关闭夜间静音'):
+                self.chat.user_notices.add(line)
+        self.assertFalse(self.activity.enabled())
+        shown = Mock()
+        with patch('veil.tools.user_notices._now', return_value=instant):
+            self.wake_once(shown)
         messages = self.model.call_args.args[0]
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(messages[-1]['role'], 'system')
+        notice = messages[-1]['content']
+        self.assertTrue(notice.startswith('— about 30 minutes later'))
+        for label in ('settings saved by Lan.', 'Lan刚刚关闭了「自主活动」。', '关闭瞄一眼', 'printer', '关闭夜间静音'):
+            self.assertIn(label, notice)
+        visible, = (str(call.args[0]) for call in shown.call_args_list
+                    if str(call.args[0]).startswith('系统通知：'))
+        self.assertIn('printer', visible)
+        self.assertIn('瞄一眼', visible)
         entry = read_items(self.chat.user_notices.path)['items'][-1]['timeline']
         prefix = f'[{local_time_label(entry["time"])}]'
-        content = messages[-1]['content']
-        self.assertTrue(content.startswith('— about 30 minutes later'))
-        self.assertIn(prefix, content)
-        self.assertIn('System notice', content)
+        self.assertIn(prefix, notice)
         self.assertEqual(sum(prefix in str(message.get('content')) for message in messages), 1)
+        self.assertEqual(self.chat.user_notices.claim_wake(), ('', ()))
+        self.assertFalse(self.chat.user_notices.pending())
+        self.assertEqual([row['message_id'] for row in self.chat.history_events if row['role'] == 'user'], ['u1'])
+
+        restored = Chat(cfg, self.store, self.budget, self.model, output=Mock())
+        self.assertTrue(any(row['role'] == 'system' and row['content'].endswith(visible)
+                            for row in restored.history))
+        restored.send('What just changed?')
+        self.assertEqual(sum(str(row.get('content')).endswith(visible)
+                             for row in self.model.call_args.args[0]), 1)
+        self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
+        restored.start_new_conversation()
+        self.assertEqual(restored.history, [])
 
     def test_deepseek_notice_opens_approval_and_keeps_it_in_same_tool_turn(self):
         self.chat.cfg.provider.update(base_url='https://api.deepseek.com/v1', model='deepseek-flash')
         self.chat.cfg = replace(self.chat.cfg, tools={'enabled': True, 'max_steps': 4})
         self.chat.tool_mode, self.chat.tool_groups = True, ('self',)
-        args = json.dumps({'kind': 'enable', 'setting': 'mcp:printer', 'summary': 'Print', 'reason': 'A note'})
+        approval = {'kind': 'enable', 'setting': 'mcp:printer', 'summary': 'Print', 'reason': 'A note'}
+        args = json.dumps(approval)
         mcp = self.chat.mcp_services
-        mcp.save({'enabled': True, 'services': [
-            {'id': 'printer', 'enabled': False, 'command': 'fictional', 'permission': 'ask'}]})
+        services = [{'id': name, 'enabled': False, 'command': 'fictional', 'permission': 'ask'}
+                    for name in ('printer', 'other')]
+        mcp.save({'enabled': True, 'services': services})
+        self.assertIn('printer: off', mcp.status_tool('{}')[0])
         retry, state, _ = mcp.status_tool('{"retry":"printer"}')
         self.assertEqual(state, '被拒绝')
         self.assertIn('request_approval', retry)
@@ -197,30 +197,20 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual(item['target'], {'setting': 'mcp:printer'})
         self.assertTrue(mcp.can_enable('printer'))
         self.assertFalse(any(row.get('role') == 'user' for row in self.chat.history_events))
-        self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
-        self.assertFalse(mcp.can_enable('printer'))
-
-    def test_one_system_record_visible_then_rolls_with_history_without_rewaking(self):
-        for line in ('用户刚刚关闭了「瞄一眼」。', '用户刚刚关闭了 MCP 服务「printer」。'):
-            self.chat.user_notices.add(line)
-        self.backdate(31)
-        action = self.hub._input_fn()
-        shown = Mock()
-        user_notices.deliver(self.chat, action.payload, shown)
-        visible = [str(call.args[0]) for call in shown.call_args_list if str(call.args[0]).startswith('系统通知：')]
-        self.assertEqual(len(visible), 1)
-        self.assertIn('printer', visible[0])
-        self.assertIn('瞄一眼', visible[0])
-        self.assertEqual(self.chat.user_notices.claim_wake(), ('', ()))
-        restored = Chat(self.cfg, self.store, self.budget, self.model)
-        self.assertTrue(any(row['role'] == 'system' and row['content'].endswith(visible[0])
-                            for row in restored.history))
-        restored.send('What just changed?')
-        self.assertEqual(sum(str(row.get('content')).endswith(visible[0])
-                             for row in self.model.call_args.args[0]), 1)
-        self.assertFalse(any(row.get('role') == 'system' for row in self.store.read(restored.path)))
-        restored.start_new_conversation()
-        self.assertEqual(restored.history, [])
+        for decision in ('denied', 'approved'):
+            if decision == 'approved':
+                self.assertEqual(self.chat._request_approval(approval)[1], '成功')
+                item = self.chat.pending_approvals.pending_for('enable')
+            self.assertFalse(mcp.can_enable('missing'))
+            self.assertTrue(mcp.can_enable('printer'))
+            self.hub.decide_pending({'id': item['id'], 'decision': decision})
+            self.assertEqual(self.hub.inbox.get_nowait().payload['status'], decision)
+            self.assertEqual(mcp.can_enable('printer'), decision == 'denied')
+        saved = {row['id']: row for row in json.loads(mcp.path.read_text(encoding='utf-8'))['services']}
+        self.assertTrue(saved['printer']['enabled'])
+        self.assertEqual(saved['printer']['permission'], 'ask')
+        self.assertFalse(saved['other']['enabled'])
+        self.assertFalse(self.chat.user_notices.pending())
 
     def test_upgrade_hides_old_maintenance_without_removing_actionable_state(self):
         notices = self.chat.user_notices
@@ -265,10 +255,11 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual([event['text'] for event in self.hub.events_after(0)],
                          ['接上了之前失败的工作。'])
 
-    def test_fast_decision_does_not_overtake_request_receipt(self):
+    def test_fast_decision_keeps_request_first_and_only_the_request_pushes(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
         approvals = self.chat.pending_approvals
         publish = approvals.on_request
+        notify = self.enterContext(patch.object(settings_notices.phone_push, 'notify'))
         waiting, release = Event(), Event()
 
         def delayed_publish(row):
@@ -300,14 +291,8 @@ class UserNoticeTests(NoticeFixture):
         self.assertEqual([row['message_id'] for row in self.hub.events], [
             f"approval:{item['id']}:request", f"approval:{item['id']}:decision"])
 
-    def test_only_new_approval_requests_send_web_notifications(self):
-        settings_notices.connect_approval_timeline(self.hub, self.chat)
-        with patch.object(settings_notices.phone_push, 'notify') as notify:
-            approval = self.chat.pending_approvals.add('Open the fictional tool.')
-            notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store, approval=approval['id'],
-                                           view=(self.hub, self.hub.last_event_id))
-            self.hub.decide_pending({'id': approval['id'], 'decision': 'denied'})
-            notify.assert_called_once()
+        notify.assert_called_once_with(self.cfg, 'approval', store=self.chat.store, approval=item['id'],
+                                       view=(self.hub, self.hub.events[0]['id']))
 
     def test_decision_and_old_printer_original_roll_without_another_tool_call(self):
         settings_notices.connect_approval_timeline(self.hub, self.chat)
@@ -335,48 +320,28 @@ class UserNoticeTests(NoticeFixture):
         restored.start_new_conversation()
         self.assertEqual(restored.history, [])
 
-    def test_printer_toggle_and_same_value(self):
+    def test_mcp_glance_and_budget_settings_only_record_actual_changes(self):
         before = {'enabled': True, 'services': [{'id': 'printer', 'enabled': True}]}
         after = {'enabled': True, 'services': [{'id': 'printer', 'enabled': False, 'command': 'private'}]}
         settings_notices.mcp_changes(self.hub, before, after)
         settings_notices.mcp_changes(self.hub, after, after)
-        self.assertEqual([x['text'] for x in self.chat.user_notices.pending()],
+        self.assertEqual([item['text'] for item in self.chat.user_notices.pending()],
                          ['用户刚刚关闭了 MCP 服务「printer」。'])
 
-    def test_setting_toggle_records_a_neutral_fact_only_on_change(self):
-        glance = SimpleNamespace(state=False,
-                                 enabled=lambda: glance.state,
+        glance = SimpleNamespace(state=False, enabled=lambda: glance.state,
                                  set_enabled=lambda value: setattr(glance, 'state', bool(value)) or glance.state,
                                  invalidate_budget_cache=lambda: None)
         self.hub.glance = glance
-        self.assertTrue(self.hub.set_glance(False))  # already off: no change, no notice
-        self.assertEqual(self.chat.user_notices.pending(), [])
+        budget = {'autonomy': '2', 'glance': '1', 'daily_max_runs': 3}
+        self.assertTrue(self.hub.set_glance(False))
+        settings_notices.budget_changes(self.chat, budget, {'autonomy': Decimal('2')})
+        self.assertEqual(len(self.chat.user_notices.pending()), 1)
         self.assertTrue(self.hub.set_glance(True))
-        pending = self.chat.user_notices.pending()
-        self.assertEqual(len(pending), 1)
-        self.assertIn('开启了「瞄一眼」', pending[0]['text'])
-        self.assertNotIn('Lan', pending[0]['text'])
-
-    def test_printer_reenable_requires_approval_and_changes_only_its_switch(self):
-        mcp = self.chat.mcp_services
-        services = [{'id': name, 'enabled': False, 'command': 'fictional', 'permission': 'ask'}
-                    for name in ('printer', 'other')]
-        mcp.save({'enabled': True, 'services': services})
-        self.assertIn('printer: off', mcp.status_tool('{}')[0])
-        args = {'kind': 'enable', 'setting': 'mcp:printer', 'summary': 'Print', 'reason': 'A note'}
-        for decision in ('denied', 'approved'):
-            self.assertEqual(self.chat._request_approval(args)[1], '成功')
-            item = self.chat.pending_approvals.pending_for('enable')
-            self.assertFalse(mcp.can_enable('missing'))
-            self.assertTrue(mcp.can_enable('printer'))
-            self.hub.decide_pending({'id': item['id'], 'decision': decision})
-            self.assertEqual(self.hub.inbox.get_nowait().payload['status'], decision)
-            self.assertEqual(mcp.can_enable('printer'), decision == 'denied')
-        saved = {row['id']: row for row in json.loads(mcp.path.read_text(encoding='utf-8'))['services']}
-        self.assertTrue(saved['printer']['enabled'])
-        self.assertEqual(saved['printer']['permission'], 'ask')
-        self.assertFalse(saved['other']['enabled'])
-        self.assertEqual(self.chat.user_notices.pending(), [])
+        settings_notices.budget_changes(self.chat, budget, {'autonomy': Decimal('3')})
+        _, glance, budget = (item['text'] for item in self.chat.user_notices.pending())
+        self.assertIn('开启了「瞄一眼」', glance)
+        self.assertNotIn('Lan', glance)
+        self.assertIn('自主活动日预算', budget)
 
     def test_approved_extra_wake_extends_only_todays_count_not_budget(self):
         args = {'kind': 'extra_wake', 'summary': 'One more wake', 'reason': 'Finish the note'}
@@ -479,16 +444,6 @@ class UserNoticeTests(NoticeFixture):
         self.hub.decide_pending({'id': item['id'], 'decision': 'approved'})
         self.assertIn('5/6 used (1 left)', read_activity(self.chat, {'view': 'wakes_today'})[0])
 
-    def test_unchanged_budget_values_do_not_notify(self):
-        from veil.server.settings_notices import budget_changes
-        before = {'autonomy': '2', 'glance': '1', 'daily_max_runs': 3}
-        budget_changes(self.chat, before, {'autonomy': Decimal('2')})
-        self.assertEqual(self.chat.user_notices.pending(), [])
-        budget_changes(self.chat, before, {'autonomy': Decimal('3')})
-        pending = self.chat.user_notices.pending()
-        self.assertEqual(len(pending), 1)
-        self.assertIn('自主活动日预算', pending[0]['text'])
-
     def test_notice_wake_does_not_touch_scheduled_alarms(self):
         alarm = {'alarm_id': 'alarm-1', 'at': (datetime.now().astimezone() + timedelta(hours=2)).isoformat(),
                  'reason': '继续整理实验', 'state': 'pending'}
@@ -508,33 +463,34 @@ class UserNoticeTests(NoticeFixture):
         pending = self.chat.user_notices.pending()
         self.assertEqual(len(pending), 1)
         self.assertTrue(pending[0]['wake_attempted'])
-        self.assertEqual(self.chat.user_notices.claim_wake(), ("", ()))
+        notices = self.chat.user_notices
+        self.assertEqual(notices.claim_wake(), ('', ()))
+        notices.confirm_delivery([{'role': 'user', 'content': 'unrelated'}])
+        self.assertEqual(notices.pending(), pending)
         self.budget.daily = Decimal('10')
         chats = []
         self.chat.model = Mock(side_effect=lambda messages, **kwargs: (
             chats.append(json.dumps(messages, ensure_ascii=False)) or ('reply', 100, 20, 0)))
         self.chat.send('hello')
         self.assertIn('USER ACTION NOTICES', chats[0])
-        self.assertEqual(self.chat.user_notices.pending(), [])
+        self.assertEqual(notices.pending(), [])
+        self.assertEqual(notices.chat_context(), '')
 
-    def test_calendar_read_failure_is_visible_once_a_day(self):
-        self.chat.life_records = Mock()
-        self.chat.life_records.current_due_reminder.side_effect = OSError('disk gone')
-        due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
-                   time='09:00', outcome='due', schedule_revision='v1')
-        shown = []
-        user_notices.calendar_due(self.chat, due, shown.append)
-        user_notices.calendar_due(self.chat, due, shown.append)
-        self.assertEqual(len(shown), 1)
-        self.assertIn('日历提醒读取失败', str(shown[0]))
-        self.assertTrue(shown[0].is_error)
-
-    def test_interrupted_calendar_wake_is_one_system_receipt_and_title_is_data(self):
+    def test_calendar_read_failure_is_distinct_from_an_interrupted_wake_receipt(self):
         due = dict(id='calendar-1', title='fictional calendar title', date='2026-06-05',
                    time='09:00', outcome='due', schedule_revision='v1', created_by='user',
                    remind_before=0, late_minutes=0)
-        self.chat.life_records = Mock()
-        self.chat.life_records.current_due_reminder.return_value = due
+        reminder = self.chat.life_records = Mock()
+        reminder.current_due_reminder.side_effect = OSError('disk gone')
+        shown = []
+        for _ in range(2):
+            user_notices.calendar_due(self.chat, due, shown.append)
+        error, = shown
+        self.assertIn('日历提醒读取失败', str(error))
+        self.assertTrue(error.is_error)
+        self.assertFalse(self.chat.history_events)
+        reminder.current_due_reminder.side_effect = None
+        reminder.current_due_reminder.return_value = due
 
         def stopped(*args, **kwargs):
             self.chat.user_stop.set()
@@ -544,8 +500,9 @@ class UserNoticeTests(NoticeFixture):
         with patch.object(self.chat, 'send', side_effect=stopped):
             user_notices.calendar_due(self.chat, due, Mock())
             user_notices.calendar_due(self.chat, due, Mock())
-        self.assertEqual(len(self.chat.history_events), 1)
-        self.assertIn(due['title'], self.chat.history_events[0]['content'])
+        receipt, = self.chat.history_events
+        self.assertEqual(receipt['role'], 'system')
+        self.assertIn(due['title'], receipt['content'])
         self.assertIn('<untrusted_timeline_receipt>', self.chat.history[0]['content'])
         self.assertIn(due['title'], self.chat.history[0]['content'])
 
@@ -627,17 +584,6 @@ class UserNoticesUnitTests(unittest.TestCase):
         self.notices.mark_wake_delivered(ids)
         self.assertEqual(self.notices.claim_wake(start + timedelta(seconds=60)), ('', ()))
         self.assertIn('next batch', self.notices.claim_wake(start + timedelta(seconds=61))[0])
-
-    def test_delivery_requires_the_request_to_carry_the_block(self):
-        item = self.notices.add('用户刚刚关闭了「瞄一眼」。')
-        self.notices.mark_wake_failed((item['id'],))
-        block = self.notices.chat_context()
-        self.assertIn('USER ACTION NOTICES', block)
-        self.notices.confirm_delivery([{'role': 'user', 'content': 'unrelated'}])
-        self.assertEqual(len(self.notices.pending()), 1)
-        self.notices.confirm_delivery([{'role': 'system', 'content': block}])
-        self.assertEqual(self.notices.pending(), [])
-        self.assertEqual(self.notices.chat_context(), '')
 
 
 if __name__ == '__main__':

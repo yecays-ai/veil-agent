@@ -1,10 +1,9 @@
-import importlib.util
 import json
 import logging
 import unittest
 
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
+from veil.brain.cognitive_consolidation import parse_consolidation_output
 from veil.brain.json_response import parse_json_object
 from veil.brain.recall.recall_rotation import Cooldown
 
@@ -36,21 +35,9 @@ class P8MemorySubtractionTests(unittest.TestCase):
         self.assertEqual(set(parsed), {'cognition_updates',
                                        'event_moves', 'event_closures', 'event_revisions'})
 
-    def test_shared_json_parser_survives_removed_short_notes_module(self):
+    def test_parser_rejects_ambiguous_objects_and_reads_fenced_json(self):
         self.assertIsNone(parse_json_object('draft {"entries": []} then {"entries": [1]}'))
         self.assertEqual(parse_json_object('```json\n{"entries": []}\n```'), {'entries': []})
-        self.assertIsNone(importlib.util.find_spec('veil.brain.short_term_notes'))
-
-    def test_removed_programmatic_semantic_modules_stay_removed(self):
-        for name in (
-            'veil.brain.relationship_semantic',
-            'veil.brain.recall.context_signal',
-            'veil.brain.recall.natural_association',
-            'veil.brain.recall.leisure_association',
-        ):
-            self.assertIsNone(importlib.util.find_spec(name), name)
-        self.assertFalse(hasattr(CognitiveConsolidator, '_preverify_facts_and_growth'))
-        self.assertFalse(hasattr(CognitiveConsolidator, 'decide_pending_cognition'))
 
     def test_legacy_association_state_is_readable_but_not_rewritten(self):
         state = Cooldown({

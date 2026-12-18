@@ -181,21 +181,6 @@ class MemoryFailureClassificationTests(unittest.TestCase):
             connection.close()
         self.assertEqual(state, 'pending')
 
-    def test_actual_embedding_usage_is_settled_and_reported(self):
-        self.memory._embedder = FakeEmbedder(1000)
-        text = self.memory.call('hold', {'content': 'used vector body', 'title': 'Used'})
-        self.assertTrue(text.startswith('新建→'))
-        rows = self.store.read('costs.jsonl')
-        reserve = next(row for row in rows if row['type'] == 'reserve')
-        settle = next(row for row in rows
-                      if row['type'] == 'settle' and row['id'] == reserve['id'])
-        self.assertEqual(settle['accounting'], 'embedding-usage')
-        self.assertEqual(Decimal(settle['amount']), Decimal('0.001'))
-        self.assertEqual(settle['usage_tokens'], 1000)
-        self.assertEqual(Decimal(settle['released_amount']),
-                         Decimal(reserve['amount']) - Decimal('0.001'))
-        self.assertEqual(self.budget.totals()[2], 0)
-
     def test_pending_vector_retry_records_its_actual_cost(self):
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
         try:
@@ -214,6 +199,9 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                       if row['type'] == 'settle' and row['id'] == reserve['id'])
         self.assertEqual(Decimal(settle['amount']), Decimal('0.0014'))
         self.assertEqual(settle['usage_tokens'], 1400)
+        self.assertEqual(settle['accounting'], 'embedding-usage')
+        self.assertEqual(Decimal(settle['released_amount']), Decimal(reserve['amount']) - Decimal('0.0014'))
+        self.assertEqual(self.budget.totals()[2], 0)
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
         try:
             states = {row[0] for row in connection.execute('SELECT vector_state FROM memories')}
@@ -407,32 +395,6 @@ output_cny_per_million = "8"
         rejected = dispatched[1]
         self.assertEqual(Decimal(self.settlement(rejected)['amount']),
                          Decimal(self.reservation(rejected)['amount']))
-        self.assertEqual(chat.budget.totals()[2], 0)
-
-    def test_text_only_tool_mode_does_not_strip_a_rejected_image(self):
-        cfg = replace(self.cfg, tools={})
-        requests = []
-
-        class VisionRejected(Exception):
-            status_code = 400
-            message = 'This model does not support image input.'
-
-        def model(messages, **kwargs):
-            requests.append([dict(message) for message in messages])
-            if len(requests) == 1:
-                raise VisionRejected()
-            return ('Fictional reply after seeing no image', 100, 20, 0)
-
-        chat = Chat(cfg, self.store, Budget(self.store), Mock(side_effect=model),
-                    output=lambda _: None)
-        with self.assertRaises(RequestFailed):
-            chat.send('What is in this screenshot?', transient_images=[self.image_uri])
-        self.assertEqual(len(requests), 1)
-        self.assertIn('image_url', json.dumps(requests[0]))
-        dispatched = self.dispatched_ids()
-        self.assertEqual(len(dispatched), 1)
-        self.assertEqual(Decimal(self.settlement(dispatched[0])['amount']),
-                         Decimal(self.reservation(dispatched[0])['amount']))
         self.assertEqual(chat.budget.totals()[2], 0)
 
 

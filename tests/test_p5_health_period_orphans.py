@@ -1,5 +1,6 @@
 """Ticket 461: P5 health inspection — orphans vs dangling, dynamic vector identity, date slices."""
 import hashlib
+from contextlib import closing
 import json
 import sqlite3
 import tempfile
@@ -51,22 +52,28 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
+    def sql(self, *writes):
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            for statement in writes:
+                args = statement if isinstance(statement, tuple) else (statement,)
+                conn.execute(*args)
+
     def add_memory(self, mid, created, body, *, bucket='dynamic', vector_state='ready', title=None):
-        conn = sqlite3.connect(str(self.db))
-        conn.execute(
+        self.sql((
             "INSERT INTO memories(id, title, created, bucket, type, importance, pinned, vector_state, "
             "body, body_sha256, raw_markdown) VALUES(?,?,?,?, 'fact', 5, 0,?,?,?,?)",
-            (mid, title or mid, created, bucket, vector_state, body, _body(body), body))
-        conn.commit()
-        conn.close()
+            (mid, title or mid, created, bucket, vector_state, body, _body(body), body),
+        ))
 
-    def add_vector(self, mid, dim, *, fill=0.1):
+    def add_vector(self, mid, dim):
         import array
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO vectors(memory_id, dim, content_hash, vector) VALUES(?,?,NULL,?)",
-                     (mid, dim, array.array('f', [fill] * dim).tobytes()))
-        conn.commit()
-        conn.close()
+        self.sql(("INSERT INTO vectors(memory_id, dim, content_hash, vector) VALUES(?,?,NULL,?)",
+                  (mid, dim, array.array('f', [0.1] * dim).tobytes())))
+
+    def write_rows(self, name, rows):
+        path = self.role / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
 
     def run_scan(self, **kwargs):
         return brain_health.run_health_scan(self.root, 'peter', self.db, persist=False, **kwargs)
@@ -88,16 +95,20 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         finally:
             db.close()
 
-    def test_isolated_records_are_reported_separately_from_dangling_refs(self):
-        self.add_memory('m_iso', '2026-11-20T10:00:00+08:00', '一条没有事件、来源与引述的记忆。')
-        self.add_memory('m_link', '2026-11-20T11:00:00+08:00', '一条带事件的记忆。')
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO sidecar_state VALUES('m_link', 0, '[\"gone\"]', '[]', NULL)")
-        conn.execute("INSERT INTO events VALUES('ev_link', '带事件的记忆', '2026-11-20', '2026-11-20', 'm_link', '{}')")
-        conn.execute("INSERT INTO event_stages VALUES('st1', 'ev_link', '2026-11-20T11:05:00')")
-        conn.execute("INSERT INTO events VALUES('ev_iso', '孤立事件', '2026-11-21', '2026-11-21', NULL, '{}')")
-        conn.commit()
-        conn.close()
+    def test_isolated_records_are_distinct_from_dangling_refs_and_linked_sources(self):
+        for memory, body in (
+            ('m_iso', '一条没有事件、来源与引述的记忆。'), ('m_link', '一条带事件的记忆。'),
+            ('m_evt', '只通过事件来源关联。'), ('m_side', '只通过 sidecar 来源关联。'),
+        ):
+            self.add_memory(memory, '2026-11-20T10:00:00+08:00', body)
+        self.sql(
+            ("INSERT INTO sidecar_state VALUES('m_link', 0, ?, '[]', NULL)", (json.dumps(['gone']),)),
+            "INSERT INTO events VALUES('ev_link', '带事件的记忆', '2026-11-20', '2026-11-20', 'm_link', '{}')",
+            "INSERT INTO event_stages VALUES('st1', 'ev_link', '2026-11-20T11:05:00')",
+            "INSERT INTO events VALUES('ev_iso', '孤立事件', '2026-11-21', '2026-11-21', NULL, '{}')",
+            "INSERT INTO event_sources VALUES('ev_link', 0, 'm_evt')",
+            ("INSERT INTO sidecar_state VALUES('m_side', 0, '[]', ?, NULL)", (json.dumps(['chat:u1']),)),
+        )
         before = self.db.read_bytes()
         report = self.run_scan()
         check = self.check(report, 'H-3')
@@ -112,56 +123,37 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('unlinked', next(ev for ev in check['evidences'] if ev.get('eventId') == 'ev_iso')['category'])
         self.assertEqual(before, self.db.read_bytes())  # strictly read-only
 
-    def test_vector_identity_uses_stored_dimensions_and_model_not_1024(self):
+    def test_vector_audit_uses_stored_model_and_dimensions_then_detects_mixed_and_damaged_vectors(self):
         self.add_memory('m1', '2026-11-20T10:00:00+08:00', '768 维记忆正文。')
         self.add_vector('m1', 768)
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO meta VALUES('embedding_model', 'emb-768')")
-        conn.commit()
-        conn.close()
+        self.sql("INSERT INTO meta VALUES('embedding_model', 'emb-768')")
         report = self.run_scan(configured_embedding_model='emb-768')
         check = self.check(report, 'H-7')
-        self.assertEqual('good', check['severity'])
-        self.assertEqual({'768': 1}, report['stats']['vector_dimensions'])
+        self.assertEqual(check['severity'], 'good')
+        self.assertEqual(report['stats']['vector_dimensions'], {'768': 1})
+        self.assertEqual(report['stats']['embedding_model'], 'emb-768')
         self.assertFalse(check['vector_identity']['mixed_dimensions'])
         self.assertNotIn('1024', json.dumps(check, ensure_ascii=False))
-        self.assertEqual('emb-768', report['stats']['embedding_model'])
 
-    def test_mixed_dimension_and_model_mismatch_are_explained_without_false_1024_claim(self):
-        self.add_memory('m1', '2026-11-20T10:00:00+08:00', '旧模型向量。')
         self.add_memory('m2', '2026-11-20T11:00:00+08:00', '新模型向量。')
-        self.add_vector('m1', 768)
         self.add_vector('m2', 1536)
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO meta VALUES('embedding_model', 'emb-old')")
-        conn.commit()
-        conn.close()
         report = self.run_scan(configured_embedding_model='emb-new')
         check = self.check(report, 'H-7')
-        self.assertEqual('warn', check['severity'])
+        self.assertEqual(check['severity'], 'warn')
         notes = ' '.join(ev['note'] for ev in check['evidences'])
-        self.assertIn('维度', notes)
-        self.assertIn('1536', notes)
-        self.assertIn('模型身份不一致', notes)
+        for marker in ('维度', '1536', '模型身份不一致'):
+            self.assertIn(marker, notes)
         self.assertNotIn('≠ 1024', json.dumps(report, ensure_ascii=False))
 
-    def test_vector_bytes_mismatch_is_reported_against_its_own_dimension(self):
-        self.add_memory('m1', '2026-11-20T10:00:00+08:00', '字节数不符。')
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO vectors(memory_id, dim, content_hash, vector) VALUES('m1', 768, ?, ?)",
-                     (_body('x'), b'\x00' * 512))
-        conn.commit()
-        conn.close()
-        report = self.run_scan()
-        notes = ' '.join(ev['note'] for ev in self.check(report, 'H-7')['evidences'])
-        self.assertIn('向量字节数 512 与记录维度 768 不符', notes)
+        self.sql("DELETE FROM vectors WHERE memory_id='m2'",
+                 ("UPDATE vectors SET vector=? WHERE memory_id='m1'", (b'\x00' * 512,)))
+        check = self.check(self.run_scan(), 'H-7')
+        self.assertIn('向量字节数 512 与记录维度 768 不符',
+                      ' '.join(ev['note'] for ev in check['evidences']))
 
     def test_invalid_stored_dimension_is_reported_in_both_scopes(self):
         self.add_memory('m1', '2026-11-20T10:00:00+08:00', '维度字段无效。')
-        conn = sqlite3.connect(self.db)
-        conn.execute("INSERT INTO vectors VALUES ('m1', 'broken', NULL, x'00000000')")
-        conn.commit()
-        conn.close()
+        self.sql("INSERT INTO vectors VALUES ('m1', 'broken', NULL, x'00000000')")
         before = self.db.read_bytes()
         report = self.run_scan(from_date='2026-11-20', to_date='2026-11-20')
         current = self.check(report, 'H-7')
@@ -188,21 +180,22 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.add_vector('p_dup2', 1024)
         self.add_memory('outside', '2026-10-01T10:00:00+08:00', '范围外的记忆。', vector_state='ready')
         self.add_vector('outside', 1024)
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO sidecar_state VALUES('p_dup1', 0, '[\"missing_target\"]', '[]', NULL)")
-        conn.execute("INSERT INTO events VALUES('ev_bad', '期间事件', '2026-11-13', '2026-11-13', 'deleted_mem', '{}')")
-        conn.execute("INSERT INTO event_stages VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')")
-        conn.execute("INSERT INTO versions(memory_id, time, old_content) VALUES('p_dup1', '2026-11-13T10:00:00+08:00', '旧')")
-        conn.commit()
-        conn.close()
-        versions = self.role / 'learned-context.versions.jsonl'
-        versions.write_text(json.dumps({'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'}) + '\n',
-                            encoding='utf-8')
+        self.add_memory('gone', '2026-11-12T10:00:00+08:00', '期间创建，后来删除。')
+        self.sql("UPDATE memories SET is_deleted=1 WHERE id='gone'")
+        self.sql(
+            ("INSERT INTO sidecar_state VALUES('p_dup1', 0, ?, '[]', NULL)", (json.dumps(['missing_target']),)),
+            "INSERT INTO events VALUES('ev_bad', '期间事件', '2026-11-13', '2026-11-13', 'deleted_mem', '{}')",
+            "INSERT INTO event_stages VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')",
+            "INSERT INTO versions(memory_id, time, old_content) VALUES('p_dup1', '2026-11-13T10:00:00+08:00', '旧')",
+        )
+        self.write_rows('learned-context.versions.jsonl', [
+            {'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'},
+        ])
         report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
         period = report['period']
         self.assertTrue(period['requested'])
         self.assertEqual('available', period['status'])
-        self.assertEqual(3, period['growth']['memories_created'])
+        self.assertEqual(4, period['growth']['memories_created'])
         self.assertEqual(1, period['growth']['events_created'])
         self.assertEqual(1, period['growth']['versions'])
         self.assertEqual(1, period['growth']['learned_context_changes'])
@@ -237,8 +230,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
              'kind': 'chat', 'sent': False,
              'p7_experience_hints': {'status': 'injected'}},
         ]
-        (self.role / 'context-log.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        self.write_rows('context-log.jsonl', rows)
 
         impact = self.check(self.run_scan(), 'H-8')['impact']
 
@@ -255,8 +247,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             rows.append({'time': '2026-11-27T10:00:00+08:00', 'request_id': 'new-%d' % index,
                          'kind': 'chat', 'sent': True, 'actual_input_tokens': 10,
                          'cached_tokens': 5})
-        (self.role / 'context-log.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        self.write_rows('context-log.jsonl', rows)
 
         impact = self.check(self.run_scan(from_date='2026-11-10', to_date='2026-11-11'), 'H-8')['impact']
 
@@ -282,25 +273,6 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertIn('context-log.jsonl', check['impact'])
         self.assertNotIn('实际发送 0 次', check['impact'])
 
-    def test_period_uses_existing_snapshots_and_marks_coverage(self):
-        self.add_memory('m1', '2026-11-10T10:00:00+08:00', '记忆正文。')
-        reports = self.role / 'health-reports'
-        reports.mkdir()
-        rows = [
-            {'day': '2026-11-10', 'scanned_at': '2026-11-10T02:00:00+0800',
-             'active_memories': 1, 'events_total': 0, 'warn_count': 0},
-            {'day': '2026-11-20', 'scanned_at': '2026-11-20T02:00:00+0800',
-             'active_memories': 4, 'events_total': 2, 'warn_count': 1},
-        ]
-        (reports / 'health-snapshots.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
-        hist = report['period']['historical_state']
-        self.assertTrue(hist['available'])
-        self.assertEqual(2, hist['observations'])
-        self.assertEqual(3, hist['delta']['active_memories'])
-        self.assertEqual(2, hist['delta']['events_total'])
-
     def test_scan_without_range_keeps_period_not_requested(self):
         self.add_memory('m1', '2026-11-10T10:00:00+08:00', '记忆正文。')
         report = self.run_scan()
@@ -309,103 +281,40 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('current', self.check(report, 'H-1')['scope'])
         self.assertEqual('全库当前', report['scope']['label'])
 
-    def test_event_sources_and_sidecar_sources_are_links(self):
-        self.add_memory('m_evt', '2026-11-20T10:00:00+08:00', '只通过事件来源关联的记忆。')
-        self.add_memory('m_side', '2026-11-20T11:00:00+08:00', '只通过 sidecar 来源关联的记忆。')
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("INSERT INTO events VALUES('ev_src', '来源事件', '2026-11-20', '2026-11-20', NULL, '{}')")
-        conn.execute("INSERT INTO event_sources VALUES('ev_src', 0, 'm_evt')")
-        conn.execute("INSERT INTO sidecar_state VALUES('m_side', 0, '[]', ?, NULL)",
-                     (json.dumps(['chat:u1']),))
-        conn.commit()
-        conn.close()
-        check = self.check(self.run_scan(), 'H-3')
-        linked = {ev.get('memId') for ev in check['evidences'] if ev.get('category') == 'unlinked'}
-        self.assertNotIn('m_evt', linked)
-        self.assertNotIn('m_side', linked)
-        self.assertEqual(0, check['counts']['unlinked_memories'])
-        self.assertEqual(0, check['counts']['unlinked_events'])
+    def test_old_period_snapshot_needs_two_complete_observations_for_a_delta(self):
+        older, newer, out_of_range = '2026-01-02', '2026-01-20', '2026-06-01'
 
-    def test_deleted_memory_still_counts_as_created_in_the_period(self):
-        self.add_memory('gone', '2026-11-12T10:00:00+08:00', '期间创建，后来删除。')
-        self.add_memory('live', '2026-11-13T10:00:00+08:00', '期间创建，仍然在库。')
-        conn = sqlite3.connect(str(self.db))
-        conn.execute("UPDATE memories SET is_deleted=1 WHERE id='gone'")
-        conn.commit()
-        conn.close()
-        period = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')['period']
-        self.assertEqual(2, period['growth']['memories_created'])
+        def snapshot(day, count, **extra):
+            return {'day': day, 'scanned_at': f'{day}T02:00:00+0800',
+                    'active_memories': count, 'events_total': count, **extra}
 
-    def test_single_snapshot_delta_is_unknown_and_incomplete_snapshots_are_ignored(self):
-        self.add_memory('m1', '2026-11-10T10:00:00+08:00', '记忆正文。')
-        reports = self.role / 'health-reports'
-        reports.mkdir()
-        rows = [
-            {'day': '2026-11-10', 'scanned_at': '2026-11-10T02:00:00+0800',
-             'active_memories': 0, 'events_total': 0, 'incomplete': True},
-            {'day': '2026-11-20', 'scanned_at': '2026-11-20T02:00:00+0800',
-             'active_memories': 4, 'events_total': 2},
-        ]
-        (reports / 'health-snapshots.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
+        path = 'health-reports/health-snapshots.jsonl'
+        rows = [snapshot(older, 0, incomplete=True), snapshot(newer, 4)]
+        self.write_rows(path, [*rows, *[snapshot(out_of_range, 9)] * 400])
+        self.write_rows('learned-context.versions.jsonl', [
+            {'time': f'{older}T03:00:00+08:00', 'tool': 'save_facts'},
+            *[{'time': f'{out_of_range}T03:00:00+08:00', 'tool': 'save_facts'}] * 20,
+        ])
+        scan = {'from_date': '2026-01-01', 'to_date': '2026-01-31'}
+        report = self.run_scan(**scan)
         hist = report['period']['historical_state']
         self.assertTrue(hist['available'])
         self.assertFalse(hist['delta_known'])
-        self.assertEqual(1, hist['observations'])
-        self.assertEqual('single_complete_snapshot', hist['reason'])
+        self.assertEqual((hist['observations'], hist['reason']), (1, 'single_complete_snapshot'))
         self.assertIsNone(hist['delta']['active_memories'])
-        self.assertEqual(1, hist['incomplete_snapshots_ignored'])
+        self.assertEqual(hist['incomplete_snapshots_ignored'], 1)
+        self.assertEqual(report['period']['growth']['learned_context_changes'], 1)
         text = brain_health.export_report(report)
         self.assertIn('变化未知', text)
         self.assertNotIn('活跃记忆变化 0', text)
 
-    def test_snapshot_older_than_the_recent_tail_is_still_in_range(self):
-        self.add_memory('m1', '2026-01-02T10:00:00+08:00', '很早的记忆。')
-        reports = self.role / 'health-reports'
-        reports.mkdir()
-        rows = [{
-            'day': '2026-01-02', 'scanned_at': '2026-01-02T02:00:00+0800',
-            'active_memories': 1, 'events_total': 0,
-        }]
-        rows.extend({
-            'day': '2026-06-01', 'scanned_at': '2026-06-01T02:00:00+0800',
-            'active_memories': 9, 'events_total': 9,
-        } for _ in range(400))
-        (reports / 'health-snapshots.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        learned = [{
-            'time': '2026-01-02T03:00:00+08:00', 'tool': 'save_facts',
-        }]
-        learned.extend({'time': '2026-06-02T03:00:00+08:00', 'tool': 'save_facts'} for _ in range(20))
-        (self.role / 'learned-context.versions.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in learned), encoding='utf-8')
-        period = self.run_scan(from_date='2026-01-01', to_date='2026-01-31')['period']
-        hist = period['historical_state']
-        self.assertTrue(hist['available'])
-        self.assertFalse(hist['delta_known'])
-        self.assertEqual(1, hist['observations'])
-        self.assertEqual('single_complete_snapshot', hist['reason'])
-        self.assertEqual(1, period['growth']['learned_context_changes'])
-
-    def test_two_complete_snapshots_ignore_an_incomplete_zero(self):
-        self.add_memory('m1', '2026-11-10T10:00:00+08:00', '记忆正文。')
-        reports = self.role / 'health-reports'
-        reports.mkdir()
-        rows = [
-            {'day': '2026-11-10', 'scanned_at': '2026-11-10T02:00:00+0800',
-             'active_memories': 1, 'events_total': 0},
-            {'day': '2026-11-15', 'scanned_at': '2026-11-15T02:00:00+0800',
-             'active_memories': 0, 'events_total': 0, 'incomplete': True},
-            {'day': '2026-11-20', 'scanned_at': '2026-11-20T02:00:00+0800',
-             'active_memories': 4, 'events_total': 2},
-        ]
-        (reports / 'health-snapshots.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
-        hist = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')['period']['historical_state']
+        self.write_rows(path, [*rows, snapshot(newer, 7, scanned_at=f'{newer}T03:00:00+0800'),
+                               *[snapshot(out_of_range, 9)] * 400])
+        hist = self.run_scan(**scan)['period']['historical_state']
         self.assertTrue(hist['delta_known'])
-        self.assertEqual(3, hist['delta']['active_memories'])
-        self.assertEqual(1, hist['incomplete_snapshots_ignored'])
+        self.assertEqual((hist['observations'], hist['incomplete_snapshots_ignored']), (2, 1))
+        self.assertEqual(hist['delta']['active_memories'], 3)
+        self.assertEqual(hist['delta']['events_total'], 3)
 
     def test_incomplete_period_export_does_not_print_zeros(self):
         text = brain_health.export_report({
@@ -448,8 +357,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             {'time': '2026-11-28T09:03:00+08:00', 'judge': {'status': 'chosen'},
              'degraded': {'stage': 'judge', 'reason': 'embedding_error', 'detail': 'APITimeoutError'}},
         ]
-        (self.role / 'recall-diagnostics.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        self.write_rows('recall-diagnostics.jsonl', rows)
         report = self.run_scan(from_date='2026-11-28', to_date='2026-11-28')
         h8 = self.check(report, 'H-8')
         self.assertEqual('warn', h8['severity'])
@@ -468,8 +376,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
             {'time': '2026-12-01T09:01:00+08:00',
              'judge': {'status': 'failed', 'reason': 'request_error'}},
         ]
-        (self.role / 'recall-diagnostics.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        self.write_rows('recall-diagnostics.jsonl', rows)
 
         with mock.patch.object(brain_health, '_PROCESS_STARTED_AT', '2026-12-01T09:00:00+08:00'):
             current = self.check(self.run_scan(), 'H-8')
@@ -482,50 +389,38 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual('good', restarted['severity'])
         self.assertEqual('当前运行平稳（历史窗口 2 次）', restarted['status_label'])
 
-    def test_h9_uses_recovery_state_not_the_failure_log_length(self):
-        failures = []
-        for index in range(20):
-            failures.append({'time': f'2026-11-{20 + index % 5:02d}T09:00:00+08:00',
-                             'stage': 'fix', 'what': 'unfixed_draft', 'kind': 'entry',
-                             'title': f'old {index}', 'draft': 'draft ' + str(index),
-                             'problem': 'word for word'})
-        (self.role / 'experience-memory-failures.jsonl').write_text(
-            ''.join(json.dumps(row) + '\n' for row in failures), encoding='utf-8')
-        status = self._status(recovered=16, covered=4)
-        report = self.run_scan(experience_status=status)
-        h9 = self.check(report, 'H-9')
-        self.assertEqual('good', h9['severity'])
-        self.assertIn('当前待处理 0 条', h9['impact'])
-        self.assertIn('失败日志保留 20 行（上限 20，其中草稿 10 条）', h9['impact'])
-        self.assertNotIn('留存失败草稿=20', h9['impact'])
-        self.assertIn('运行代码', h9['impact'])
-        self.assertTrue(h9['runtime']['code_version'])
-        self.assertTrue(h9['runtime']['process_started_at'])
-        h8 = self.check(report, 'H-8')
-        self.assertEqual('good', h8['severity'])
-        self.assertIn('已恢复 16', h8['impact'])
-        self.assertIn('已覆盖 4', h8['impact'])
-
-    def test_h8_and_h9_do_not_double_count_the_same_pending_drafts(self):
-        (self.role / 'experience-memory-failures.jsonl').write_text(
-            json.dumps({'time': '2026-11-28T20:37:00+08:00', 'stage': 'fix',
-                        'what': 'unfixed_draft', 'draft': 'kept', 'problem': 'word for word'}) + '\n',
-            encoding='utf-8')
-        report = self.run_scan(experience_status=self._status(pending=3))
-        h8 = self.check(report, 'H-8')
-        h9 = self.check(report, 'H-9')
-        self.assertEqual('good', h8['severity'])       # quality backlog is H-9's alarm
-        self.assertEqual('warn', h9['severity'])
-        self.assertIn('待处理 3 条（见 H-9）', h8['impact'])
-        self.assertIn('待处理 3 条', h9['status_label'])
-        self.assertIn('当前待处理 3 条', h9['impact'])
-
-    def test_a_last_run_error_still_warns_h9_even_with_no_pending(self):
-        report = self.run_scan(experience_status=self._status(last_kind='error'))
-        h9 = self.check(report, 'H-9')
-        self.assertEqual('warn', h9['severity'])
-        self.assertIn('最近一次整理失败', h9['status_label'])
-        self.assertIn('最近一次整理：error', h9['impact'])
+    def test_health_distinguishes_resolved_backlog_pending_items_and_last_run_error(self):
+        self.write_rows('experience-memory-failures.jsonl', [
+            {'time': f'2026-11-{20 + index % 5:02d}T09:00:00+08:00', 'stage': 'fix',
+             'what': 'unfixed_draft', 'kind': 'entry', 'title': f'old {index}',
+             'draft': f'draft {index}', 'problem': 'word for word'}
+            for index in range(20)
+        ])
+        for status, severity, label in (
+            (self._status(recovered=16, covered=4), 'good', ''),
+            (self._status(pending=3), 'warn', '待处理 3 条'),
+            (self._status(last_kind='error'), 'warn', '最近一次整理失败'),
+        ):
+            with self.subTest(status=status['last']['kind'], pending=status['recovery']['pending']):
+                report = self.run_scan(experience_status=status)
+                h8, h9 = (self.check(report, key) for key in ('H-8', 'H-9'))
+                self.assertEqual(h9['severity'], severity)
+                self.assertIn(label, h9['status_label'])
+                self.assertEqual(h8['severity'], 'good', 'backlog must not raise a separate recall alarm')
+                pending = status['recovery']['pending']
+                self.assertIn(f'当前待处理 {pending} 条', h9['impact'])
+                if pending:
+                    self.assertIn('待处理 3 条（见 H-9）', h8['impact'])
+                if severity == 'good':
+                    self.assertIn('失败日志保留 20 行（上限 20，其中草稿 10 条）', h9['impact'])
+                    self.assertNotIn('留存失败草稿=20', h9['impact'])
+                    self.assertIn('运行代码', h9['impact'])
+                    self.assertTrue(h9['runtime']['code_version'])
+                    self.assertTrue(h9['runtime']['process_started_at'])
+                    self.assertIn('已恢复 16', h8['impact'])
+                    self.assertIn('已覆盖 4', h8['impact'])
+                if status['last']['kind'] == 'error':
+                    self.assertIn('最近一次整理：error', h9['impact'])
 
     def test_maintenance_callback_runs_even_when_periodic_scan_is_skipped(self):
         from types import SimpleNamespace

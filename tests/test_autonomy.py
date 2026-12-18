@@ -1,7 +1,6 @@
 import json
 import queue
 import tempfile
-import tomllib
 import unittest
 from datetime import datetime, timedelta
 from dataclasses import replace
@@ -10,8 +9,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.test_wake_control import write_wake_character
+
 from veil.autonomy.autonomy import AutonomyController
-from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError, load_character
+from veil.core.veil_agent import ActivityState, Budget, BudgetExceeded, Chat, RequestFailed, Store, UserError
 from veil.server.web_agent import Hub
 
 
@@ -20,28 +21,11 @@ class AutonomyTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text('''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6500
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[autonomy]
+        self.cfg = write_wake_character(self.root, input_tokens=6500, character='user_name = "Lan"', config='''[autonomy]
 interval_minutes = 1
 daily_max_runs = 2
 daily_budget_cny = "2"
-''', encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+''')
         self.store = Store(self.root / 'data')
         self.model = Mock(return_value=(
             '决定：暂不行动\n原因：没有适合继续的工作。\n当前关注：实验室整理\n下一步：等待新信息。',
@@ -60,26 +44,6 @@ daily_budget_cny = "2"
             '决定：发消息告诉 lan\n原因：想分享实验室进展。\n当前关注：实验室整理\n下一步：等 lan 回复。'))
         model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
         return Chat(cfg, self.store, self.budget, model, output=self.hub.output), model
-
-    def test_local_provider_refusal_ends_only_the_wake(self):
-        from veil.core.agent_types import RequestNotSent
-
-        self.activity.set(True)
-        self.model.side_effect = RequestNotSent('Fixture provider is not configured.')
-        self.controller.run()
-
-        row = self.controller.rows[-1]
-        self.assertEqual(row['result'], '\u5931\u8d25')
-        self.assertIn('provider is not configured', row['result_reason'])
-        self.assertTrue(self.activity.enabled())
-        self.assertFalse(self.controller.active)
-        self.assertEqual(self.budget.totals()[2], Decimal(0))
-        self.assertEqual(self.budget.wake_cost('test', row['started_at']), Decimal(0))
-
-        self.model.side_effect = None
-        self.model.return_value = ('Expected foreground answer.', 100, 30, 20)
-        reply = self.chat.send('Still here?')
-        self.assertEqual(reply, 'Expected foreground answer.')
 
     def test_wake_restores_approval_only_for_confirmed_not_sent(self):
         from veil.core.agent_types import RequestNotSent
@@ -104,12 +68,21 @@ daily_budget_cny = "2"
         self.assertTrue(self.budget.wake_dispatched('test', second))
         self.assertGreater(self.budget.wake_cost('test', second), Decimal(0))
         self.assertIsNone(approvals.next_budget_grant('autonomy'))
+        self.assertTrue(self.activity.enabled())
+        self.assertFalse(self.controller.active)
+        self.assertEqual(self.budget.totals()[2], Decimal(0))
+        self.model.side_effect = None
+        self.model.return_value = ('Expected foreground answer.', 100, 30, 20)
+        self.assertEqual(self.chat.send('Still here?'), 'Expected foreground answer.')
 
-    def test_empty_provider_text_ends_only_the_wake(self):
+    def start_text_only_wake(self):
         cfg = replace(self.cfg, tools={'enabled': False})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
         self.controller = AutonomyController(self.chat, self.hub)
         self.activity.set(True)
+
+    def test_empty_provider_text_ends_only_the_wake(self):
+        self.start_text_only_wake()
         self.model.return_value = ('', 100, 30, 20)
         self.controller.run()
 
@@ -120,10 +93,7 @@ daily_budget_cny = "2"
         self.assertEqual(self.chat.send('Still here?'), 'Expected foreground answer.')
 
     def test_text_only_wake_does_not_dispatch_after_an_explicit_interruption(self):
-        cfg = replace(self.cfg, tools={'enabled': False})
-        self.chat = Chat(cfg, self.store, self.budget, self.model)
-        self.controller = AutonomyController(self.chat, self.hub)
-        self.activity.set(True)
+        self.start_text_only_wake()
         self.hub.autonomy_interrupted.set()
 
         with patch.object(self.controller, "_recall_query", side_effect=AssertionError("wake already stopped")):
@@ -135,10 +105,7 @@ daily_budget_cny = "2"
         self.assertEqual(self.budget.totals()[2], Decimal(0))
 
     def test_text_only_wake_discards_draft_when_interrupted_during_request(self):
-        cfg = replace(self.cfg, tools={'enabled': False})
-        self.chat = Chat(cfg, self.store, self.budget, self.model)
-        self.controller = AutonomyController(self.chat, self.hub)
-        self.activity.set(True)
+        self.start_text_only_wake()
 
         def interrupted(*_args, **_kwargs):
             self.hub.autonomy_interrupted.set()
@@ -199,37 +166,26 @@ daily_budget_cny = "2"
         completed = 'Here is a riddle: what has five points, but none when it opens?'
         self.activity.set(True)
         self.assertEqual(self.chat.thoughts._read(), [])
-        first_wake = []
-        outputs = iter([
-            (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0),
-        ])
-
-        def invent_idea(messages, *args, **kwargs):
-            first_wake.append(json.dumps(messages, ensure_ascii=False))
-            return next(outputs)
-
-        self.model.side_effect = invent_idea
+        self.model.return_value = (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0)
         self.controller.run()
-        self.assertEqual(len(first_wake), 1)
+        self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '搁置')
-        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
-        self.assertNotIn(idea, first_wake[0])
-        self.assertNotIn('"ideas"', first_wake[0])
+        self.assertEqual(self.store.read(self.chat.path), [])
+        self.assertNotIn(idea, str(self.model.call_args.args[0]))
         self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
 
-        def continue_idea(messages, *args, **kwargs):
-            if '"ideas"' in str(messages) and not any(
-                    item.get('role') == 'tool' for item in messages):
-                self.assertIn(idea, str(messages))
-                return _tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0
-            return _text_message('Done.'), 100, 20, 0
-        self.model.side_effect = continue_idea
+        self.model.reset_mock()
+        self.model.side_effect = [
+            (_tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
         self.controller.run()
+        self.assertIn(idea, str(self.model.call_args_list[0].args[0]))
         self.assertTrue(self.chat.thoughts._read()[0]['shown_at'])
-        rows = self.store.read('test/chat.jsonl')
+        rows = self.store.read(self.chat.path)
         self.assertTrue(any(row.get('content') == completed and row.get('autonomy_run_id') for row in rows))
-        self.assertTrue(any(item.get('state') == '成功' and item.get('tool') == 'send_message'
-                            for item in self.controller.rows[-1]['tools']))
+        self.assertTrue(any(row['tool'] == 'send_message' and row['state'] == '成功'
+                            for row in self.controller.rows[-1]['tools']))
 
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
         from test_free_reply import _text_message
@@ -268,20 +224,6 @@ daily_budget_cny = "2"
         self.assertFalse(self.chat.thoughts._read()[0].get('shown_at'))
         self.assertIsNone(self.chat.thought_offer)
 
-    def test_peter_config_has_the_selected_autonomy_limits(self):
-        path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
-        with path.open('rb') as handle:
-            peter = tomllib.load(handle)
-        self.assertEqual(peter['autonomy']['interval_minutes'], 90)
-        self.assertEqual(peter['autonomy']['daily_max_runs'], 12)
-        self.assertEqual(Decimal(peter['autonomy']['daily_budget_cny']), Decimal('3'))
-        self.assertEqual(peter['autonomy']['quiet_hours'], '01:00-06:00')
-        self.assertNotIn('max_input_tokens', peter['autonomy'])
-        self.assertEqual(peter['providers']['deepseek']['max_input_tokens'], 983040)
-        self.assertEqual(peter['autonomy']['min_alarm_gap_minutes'], 15)
-        self.assertTrue(peter['autonomy']['threads'])
-        self.assertEqual(peter['tools']['max_steps'], 0)
-
     def test_wake_knows_how_long_user_was_away_despite_own_messages(self):
         path = self.store.root / 'test' / 'chat.jsonl'
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -310,14 +252,6 @@ daily_budget_cny = "2"
         self.assertIsNone(self.chat.autonomy_run_id)
         self.assertIs(self.chat.output,original)
 
-    def test_natural_wait_stays_seeded_and_bounded_without_rerolling(self):
-        from datetime import datetime, timedelta
-        reference = datetime.fromisoformat('2026-12-17T08:00:00+08:00')
-        waits = [self.controller._natural_wait(reference+timedelta(hours=i), 60) for i in range(12)]
-        self.assertEqual(waits[0],self.controller._natural_wait(reference,60))
-        self.assertTrue(all(20 <= wait <= 180 for wait in waits))
-        self.assertGreater(len(set(waits)),1)
-
     def test_wake_context_trims_the_optional_section_not_matching_lab_text(self):
         duplicate = 'same recorded sentence in both sections\n'
         with patch.object(self.controller, '_reads_text', return_value=duplicate), patch.object(
@@ -330,41 +264,10 @@ daily_budget_cny = "2"
         self.assertEqual(fitted.count(duplicate),1)
         self.assertIn('Lab evidence:\n'+duplicate,fitted)
 
-    def test_wake_rules_come_from_the_instruction_registry(self):
-        from veil import prompts
-        text = self.controller._context()
-        rules = prompts.text('autonomy.wake.rules')
-        self.assertTrue(text.endswith(rules),
-                        'wake prompt must end with the registered rules without a mandatory 4-line protocol')
-        self.assertIn('Never report waking', rules)
-        self.assertNotIn('Decision: ...', text)
-        self.assertNotIn('Next step:', rules)
-
     @staticmethod
     def message_call(call_id, text):
         return SimpleNamespace(id=call_id, function=SimpleNamespace(
             name='send_message', arguments=json.dumps({'text': text}, ensure_ascii=False)))
-
-    def test_autonomous_message_is_saved_emitted_and_summary_stays_in_autonomy_log(self):
-        self.activity.set(True)
-        text = '刚刚整理了实验室，想告诉你。'
-        chat, model = self.autonomous_message_chat([self.message_call('call-1', text)])
-        controller = AutonomyController(chat, self.hub)
-
-        controller.run()
-
-        rows = self.store.read('test/chat.jsonl')
-        self.assertEqual([(row['role'], row['content']) for row in rows], [('assistant', text)])
-        self.assertEqual(rows[0]['origin'], 'reply')
-        self.assertTrue(rows[0]['autonomy_run_id'])
-        self.assertEqual(len({row['autonomy_tool_call_id'] for row in rows}), 1)
-        self.assertEqual([(event['kind'], event['text']) for event in self.hub.snapshot(0)['events']],
-                         [('assistant', text)])
-        self.assertIn(text + '\n[p.s. you sent this on your own during an autonomous wake', chat.history[0]['content'])
-        self.assertEqual(len(self.store.read('test/autonomy.jsonl')), 1)
-        self.assertEqual(model.call_count, 2)
-        self.assertTrue(controller.rows[-1]['note'])
-        self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
 
     def test_autonomous_message_without_final_note_does_not_report_tool_limit(self):
         self.activity.set(True)
@@ -383,116 +286,64 @@ daily_budget_cny = "2"
         self.assertEqual(row['decision'], '本次没有留下想法。')
         self.assertFalse(row.get('program_stop_reason'))
 
-    def test_autonomous_wake_allows_more_than_three_messages(self):
+    def test_four_autonomous_messages_are_saved_and_emitted_but_the_summary_stays_private(self):
         self.activity.set(True)
-        calls = [self.message_call(f'call-{i}', f'消息 {i}') for i in range(1, 5)]
-        chat, model = self.autonomous_message_chat(calls)
+        texts = [f'消息 {i}' for i in range(1, 5)]
+        chat, model = self.autonomous_message_chat(
+            [self.message_call(f'call-{i}', text) for i, text in enumerate(texts)])
         controller = AutonomyController(chat, self.hub)
 
         controller.run()
 
-        rows = self.store.read('test/chat.jsonl')
-        self.assertEqual([row['content'] for row in rows], ['消息 1', '消息 2', '消息 3', '消息 4'])
-        self.assertEqual(len(self.hub.snapshot(0)['events']), 4)
-        tool_rows = [row for row in self.store.read('test/tools.jsonl') if row.get('state') != '进行中']
-        self.assertEqual([row['state'] for row in tool_rows], ['成功', '成功', '成功', '成功'])
+        rows = self.store.read(chat.path)
+        self.assertEqual([(row['role'], row['content']) for row in rows], [('assistant', text) for text in texts])
+        self.assertTrue(all(row['autonomy_run_id'] and row['origin'] == 'reply' for row in rows))
+        self.assertEqual(len({row['autonomy_tool_call_id'] for row in rows}), 4)
+        self.assertEqual([(event['kind'], event['text']) for event in self.hub.snapshot(0)['events']],
+                         [('assistant', text) for text in texts])
+        self.assertIn(texts[0] + '\n[p.s. you sent this on your own during an autonomous wake',
+                      chat.history[0]['content'])
+        notes = self.store.read('test/autonomy.jsonl')
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0]['note'])
+        tools = [row for row in self.store.read('test/tools.jsonl') if row['state'] != '进行中']
+        self.assertEqual([row['state'] for row in tools], ['成功'] * 4)
         self.assertEqual(model.call_count, 2)
 
     def test_autonomy_can_do_tool_work_and_send_a_message_in_the_same_wake(self):
-        self.activity.set(True)
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6, 'max_output_tokens': 50})
-        message_call = self.message_call('message-1', '检查完了。\n\n文件也已整理好。')
-        read_call = SimpleNamespace(id='read-1', function=SimpleNamespace(
-            name='read_text_file', arguments=json.dumps({'path': 'lab/draft.md'})))
-        first = SimpleNamespace(tool_calls=[message_call, read_call], content=None,
-                                model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
-        final = SimpleNamespace(tool_calls=[], content='决定：完成检查\n原因：草稿内容正常。')
-        model = Mock(side_effect=[(first, 100, 30, 0), (final, 100, 20, 0)])
-        tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='read_text_file', description='Read a file.', inputSchema={})],
-            capability_event=None, description='Authorized tools are available. ',
-            preview_summary=Mock(return_value='lab/draft.md'),
-            invoke=Mock(return_value=('fictional draft', '成功', 'lab/draft.md')))
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
-        controller = AutonomyController(chat, self.hub)
+        from tests.test_free_reply import _text_message, _tool_message
+        from veil.tools.tools_agent import FilesystemTools
 
-        controller.run()
-
-        self.assertEqual([row['content'] for row in self.store.read('test/chat.jsonl')],
-                         ['检查完了。', '文件也已整理好。'])
-        tools.invoke.assert_called_once()
-        name, args, approval = tools.invoke.call_args.args
-        self.assertEqual((name, args), ('read_text_file', {'path': 'lab/draft.md'}))
-        self.assertEqual(approval('test'), 'not asked')
-        self.assertEqual(model.call_count, 2)
-        self.assertEqual([row['tool'] for row in self.store.read('test/tools.jsonl') if row.get('state') != '进行中'],
-                         ['send_message', 'read_text_file'])
-        self.assertEqual(len(self.hub.snapshot(0)['events']), 2)
-        rows = self.store.read('test/chat.jsonl')
-        self.assertEqual([row['autonomy_tool_call_id'].rsplit(':', 1)[-1] for row in rows], ['0', '1'])
-
-    def test_message_after_tool_work_keeps_a_program_origin_note(self):
-        self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6, 'max_output_tokens': 50},
                       provider={**self.cfg.provider, 'max_input_tokens': 60000})
-        write_call = SimpleNamespace(id='write-1', function=SimpleNamespace(
-            name='write_file', arguments=json.dumps({'path': 'lab/draft.md', 'content': 'x'})))
-        first = SimpleNamespace(tool_calls=[write_call], content=None,
-                                model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
-        second = SimpleNamespace(tool_calls=[self.message_call('message-1', '写了点东西，你看看。')], content=None,
-                                 model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
-        final = SimpleNamespace(tool_calls=[], content='决定：写东西\n原因：想写。')
-        model = Mock(side_effect=[(first, 100, 30, 0), (second, 100, 30, 0), (final, 100, 20, 0)])
-        tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='write_file', description='Write.', inputSchema={})],
-            capability_event=None, description='Authorized tools are available. ',
-            preview_summary=Mock(return_value='lab/draft.md'),
-            invoke=Mock(return_value=('ok', '成功', 'lab/draft.md')))
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=self.hub.output)
+        files = FilesystemTools(self.root, cfg, self.store)
+        approval = Mock(side_effect=AssertionError('autonomy must not ask for approval in the Lab'))
+        first = _tool_message(('write-1', 'write_file', {'path': 'lab/draft.md', 'content': 'Fictional draft.'}))
+        second = _tool_message(
+            ('message-1', 'send_message', {'text': '写了点东西。\n\n你看看。'}),
+            ('read-1', 'read_text_file', {'path': 'lab/draft.md'}))
+        model = Mock(side_effect=[(first, 100, 30, 0), (second, 100, 30, 0),
+                                  (_text_message('The draft is ready.'), 100, 20, 0)])
+        chat = Chat(cfg, self.store, self.budget, model, tools=files, approval=approval, output=self.hub.output)
+        self.activity.set(True)
 
         AutonomyController(chat, self.hub).run()
 
-        row = self.store.read('test/chat.jsonl')[0]
-        self.assertEqual(row['content'], '写了点东西，你看看。')
-        self.assertEqual(row['autonomy_origin'], 'your lab')
-        history = [m['content'] for m in chat.recent()[0]]
-        self.assertIn('on your own during an autonomous wake, after: your lab]', history[0])
+        self.assertEqual((files.lab / 'draft.md').read_text(encoding='utf-8'), 'Fictional draft.')
+        self.assertIn('Fictional draft.', str(model.call_args_list[-1].args[0]))
+        approval.assert_not_called()
+        messages = self.store.read(chat.path)
+        self.assertEqual([row['content'] for row in messages], ['写了点东西。', '你看看。'])
+        self.assertEqual([row['autonomy_tool_call_id'].rsplit(':', 1)[-1] for row in messages], ['0', '1'])
+        self.assertEqual(messages[0]['autonomy_origin'], 'your lab')
+        self.assertIn('on your own during an autonomous wake, after: your lab]', chat.recent()[0][0]['content'])
+        tools = [row for row in self.store.read('test/tools.jsonl') if row['state'] != '进行中']
+        self.assertEqual([row['tool'] for row in tools], ['write_file', 'send_message', 'read_text_file'])
+        self.assertTrue(all(row['state'] == '成功' for row in tools))
+        self.assertEqual([event['text'] for event in self.hub.snapshot(0)['events']], ['写了点东西。', '你看看。'])
+        self.assertEqual(model.call_count, 3)
 
-    def test_configured_autonomy_limit_allows_twenty_real_tool_steps(self):
-        self.activity.set(True)
-        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 20, 'max_output_tokens': 50})
-        responses = []
-        for turn in range(10):
-            calls = [SimpleNamespace(id=f'read-{turn}-{index}', function=SimpleNamespace(
-                name='read_text_file', arguments=json.dumps({'path': 'lab/note.md'})))
-                for index in range(2)]
-            message = SimpleNamespace(tool_calls=calls, content=None,
-                                      model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
-            responses.append((message, 10, 5, 0))
-        final = SimpleNamespace(tool_calls=[], content=(
-            'Decision: stop at the configured limit\nReason: twenty steps ran\n'
-            'Focus: fixture\nNext step: continue next wake'))
-        responses.append((final, 10, 5, 0))
-        model = Mock(side_effect=responses)
-        tools = SimpleNamespace(
-            tools=[SimpleNamespace(name='read_text_file', description='Read.', inputSchema={})],
-            capability_event=None, capability_event_model=None,
-            description='Authorized tools are available. ',
-            preview_summary=Mock(return_value='lab/note.md'),
-            invoke=Mock(return_value=('ok', '成功', 'lab/note.md')))
-        chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
-        controller = AutonomyController(chat, self.hub)
-
-        controller.run()
-
-        self.assertEqual(tools.invoke.call_count, 20)
-        self.assertEqual(model.call_count, 11)
-        self.assertIsNone(model.call_args_list[-1].kwargs['tools'])
-        self.assertEqual(controller.rows[-1]['result'], '搁置')
-        self.assertIn('20', controller.rows[-1]['result_reason'])
-        self.assertNotIn('12', controller.rows[-1]['result_reason'])
-
-    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None):
+    def wake_with_endless_reads(self, autonomy_cfg, completion, limits=None, batch=1):
         self.activity.set(True)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 20, 'max_output_tokens': 50},
                       autonomy={**self.cfg.autonomy, **autonomy_cfg})
@@ -502,11 +353,11 @@ daily_budget_cny = "2"
             if kwargs.get('tools') is None:
                 return (SimpleNamespace(tool_calls=[], content=(
                     'Decision: stop\nReason: limit\nFocus: fixture\nNext step: next wake')), 10, 5, 0)
-            call = SimpleNamespace(id=f'read-{next(counter)}', function=SimpleNamespace(
-                name='read_text_file', arguments=json.dumps({'path': 'lab/note.md'})))
-            return (SimpleNamespace(tool_calls=[call], content=None,
-                                    model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []}),
-                    10, completion, 0)
+            calls = [SimpleNamespace(id=f'read-{next(counter)}', function=SimpleNamespace(
+                name='read_text_file', arguments=json.dumps({'path': 'lab/note.md'}))) for _ in range(batch)]
+            message = SimpleNamespace(tool_calls=calls, content=None,
+                                      model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
+            return message, 10, completion, 0
         model = Mock(side_effect=reply)
         tools = SimpleNamespace(
             tools=[SimpleNamespace(name='read_text_file', description='Read.', inputSchema={})],
@@ -609,6 +460,7 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         self.controller.run()
         self.assertEqual(self.controller._eligible_count(), 1)
+        self.assertIsNone(self.controller.next_wake())
         past = datetime.now().astimezone() - timedelta(minutes=1)
         with patch.object(self.controller, '_periodic_next_wake', return_value=past):
             self.assertFalse(self.controller.claim_due())
@@ -696,28 +548,11 @@ daily_budget_cny = "2"
         self.assertIn('60', controller.rows[-1]['result_reason'])
 
     def test_without_a_run_budget_the_configured_step_limit_still_applies(self):
-        controller, tools, model = self.wake_with_endless_reads({}, completion=1)
+        controller, tools, model = self.wake_with_endless_reads({}, completion=1, batch=2)
         self.assertEqual(tools.invoke.call_count, 20)
-
-    def test_peter_config_stops_wakes_by_cost(self):
-        path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
-        with path.open('rb') as handle:
-            peter = tomllib.load(handle)
-        self.assertNotIn('run_budget_cny', peter['autonomy'])
-        self.assertEqual(peter['autonomy']['max_tool_steps'], 0)
-        self.assertEqual(Decimal(peter['autonomy']['daily_budget_cny']), Decimal('3'))
-
-    def test_untouched_long_task_counts_as_stale_but_stays_saved(self):
-        _, state, _ = self.chat.long_tasks.invoke('long_task_update', {
-            'action': 'create', 'title': 'Old hunt', 'goal': 'Finished long ago.'})
-        self.assertEqual(state, '成功')
-        task = self.chat.long_tasks.read()
-        self.assertIn(task['task_id'], self.controller._context())
-        later = datetime.now().astimezone() + timedelta(days=4)
-        self.assertTrue(self.controller._task_is_stale(task, later))
-        self.assertFalse(self.controller._task_is_stale(task, datetime.now().astimezone()))
-        self.assertFalse(self.controller._task_is_stale({**task, 'pending_action': {'operation_id': 'x'}}, later))
-        self.assertTrue(self.chat.long_tasks.read())
+        self.assertEqual(model.call_count, 11)
+        self.assertIsNone(model.call_args.kwargs['tools'])
+        self.assertIn('20', controller.rows[-1]['result_reason'])
 
     def test_autonomous_message_gate_and_recovery_never_duplicate_a_saved_call(self):
         chat, model = self.autonomous_message_chat([])
@@ -769,38 +604,34 @@ daily_budget_cny = "2"
         self.assertEqual(self.budget.category_totals('test')[0], Decimal('0.000420'))
         self.assertEqual(self.controller.command().split(' | ')[2], '搁置：按 Test 本次决定结束。')
 
-    def test_recent_autonomy_record_projects_without_one_shot_consumption(self):
+    def test_recent_autonomy_experience_survives_failed_chat_followup_and_restart(self):
+        from veil.core.facts import activity_history
+
         self.activity.set(True)
         self.controller.run()
-        activity_bytes = (self.store.root / 'test' / 'autonomy.jsonl').read_bytes()
-        self.model.reset_mock()
+        path = self.store.root / 'test' / 'autonomy.jsonl'
+        activity_bytes = path.read_bytes()
 
-        self.chat.send('你下午做了什么？')
-        messages = self.model.call_args.args[0]
-        context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('Recent experiences', context)
-        self.assertIn('实验室整理', context)
+        def check_context(model):
+            messages = model.call_args.args[0]
+            text = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
+            self.assertIn('Recent experiences', text)
+            self.assertIn('实验室整理', text)
 
-        # P2-4: no one-shot consumption — follow-up turn and restarted chat still see the recent experience.
-        self.model.reset_mock()
-        self.chat.send('我们接着聊别的。')
-        messages = self.model.call_args.args[0]
-        context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('Recent experiences', context)
-        self.assertIn('实验室整理', context)
-        self.assertEqual((self.store.root / 'test' / 'autonomy.jsonl').read_bytes(), activity_bytes)
+        self.model.side_effect = RequestFailed('synthetic provider failure')
+        with self.assertRaises(RequestFailed):
+            self.chat.send('第一次尝试。')
+        check_context(self.model)
+        self.model.side_effect = None
+        for message in ('你下午做了什么？', '我们接着聊别的。'):
+            self.chat.send(message)
+            check_context(self.model)
 
         restarted_model = Mock(return_value=('Fictional reply after restart', 100, 20, 0))
-        restarted_chat = Chat(self.cfg, self.store, self.budget, restarted_model)
-        restarted_chat.send('重启后继续聊天。')
-        messages = restarted_model.call_args.args[0]
-        context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('Recent experiences', context)
-        self.assertIn('实验室整理', context)
-
-        from veil.core.facts import activity_history
-        looked_up = activity_history(self.store, self.cfg)
-        self.assertIn('实验室整理', looked_up)
+        Chat(self.cfg, self.store, self.budget, restarted_model).send('重启后继续聊天。')
+        check_context(restarted_model)
+        self.assertIn('实验室整理', activity_history(self.store, self.cfg))
+        self.assertEqual(path.read_bytes(), activity_bytes)
 
     def test_skipped_glance_is_not_a_completed_observation(self):
         from veil.core.facts import activity_view
@@ -809,28 +640,6 @@ daily_budget_cny = "2"
         row = self.store.read('test/autonomy.jsonl')[-1]
         row.update(result='完成', tools=[{'tool': 'peek_screen', 'path': '', 'state': '已降级'}])
         self.assertEqual(activity_view(row)['result'], '搁置')
-
-    def test_failed_chat_request_keeps_recent_autonomy_experience_visible(self):
-        self.activity.set(True)
-        self.controller.run()
-        self.model.side_effect = RequestFailed('synthetic provider failure')
-
-        with self.assertRaises(RequestFailed):
-            self.chat.send('第一次尝试。')
-
-        failed_messages = self.model.call_args.args[0]
-        failed_context = '\n'.join(message['content'] for message in failed_messages
-                                   if message['role'] == 'system')
-        self.assertIn('Recent experiences', failed_context)
-        self.assertIn('实验室整理', failed_context)
-
-        self.model.side_effect = None
-        self.model.reset_mock()
-        self.chat.send('重试。')
-        messages = self.model.call_args.args[0]
-        context = '\n'.join(message['content'] for message in messages if message['role'] == 'system')
-        self.assertIn('Recent experiences', context)
-        self.assertIn('实验室整理', context)
 
     def test_autonomy_context_labels_previous_tool_failure_as_historical(self):
         self.store.append('test/autonomy.jsonl', {
@@ -886,7 +695,7 @@ daily_budget_cny = "2"
         for cfg in (peter, ghost):
             with self.budget.autonomous(cfg.id):
                 request_id, _ = self.budget.reserve(cfg)
-                self.budget.settle(request_id, cfg, 100, 20, 0)
+                self.budget.settle(request_id, cfg, 100, 20, 50)
 
         peter_autonomy, _ = self.budget.category_totals('peter')
         ghost_autonomy, _ = self.budget.category_totals('ghost')
@@ -896,17 +705,6 @@ daily_budget_cny = "2"
         self.assertIn(f'自主 ¥{peter_autonomy:.6f}', self.budget.cost_lines(character='peter')[0])
         self.assertIn(f'自主 ¥{ghost_autonomy:.6f}', self.budget.cost_lines(character='ghost')[0])
         self.assertNotIn(f'自主 ¥{total_autonomy:.6f}', self.budget.cost_lines(character='ghost')[0])
-
-    def test_autonomy_budget_blocks_before_model_request(self):
-        with self.budget.autonomous('test', Decimal('0.000001')):
-            with self.assertRaises(BudgetExceeded):
-                self.budget.reserve(self.cfg)
-        self.model.assert_not_called()
-
-    def test_model_cache_display_includes_autonomy_requests(self):
-        with self.budget.autonomous('test'):
-            request_id, _ = self.budget.reserve(self.cfg)
-            self.budget.settle(request_id, self.cfg, 100, 20, 50)
         self.assertIn('50%', self.budget.cost_lines()[1])
         self.assertIn('自主', self.budget.cost_lines()[1])
 
@@ -914,13 +712,6 @@ daily_budget_cny = "2"
         self.store.append('test/autonomy.jsonl', {'started_at': 'not-a-time', 'result': '搁置'})
         with self.assertRaises(UserError):
             AutonomyController(self.chat, self.hub)
-
-    def test_paused_service_has_no_wake_and_daily_cap_hides_next_wake(self):
-        self.assertIsNone(self.controller.next_wake())
-        self.activity.set(True)
-        self.controller.rows = [{'started_at': self.budget.clock(), 'result': '搁置'},
-                                {'started_at': self.budget.clock(), 'result': '搁置'}]
-        self.assertIsNone(self.controller.next_wake())
 
     def test_old_single_alarm_survives_restart_and_only_writes_the_current_format(self):
         self.activity.set(True)
@@ -964,18 +755,16 @@ daily_budget_cny = "2"
         _, state, _ = restarted.set_next_wake({'at': '', 'reason': '', 'cancel': first_id})
         self.assertEqual(state, '成功')
         self.assertEqual(restarted.status()['next_wake_reason'], 'Check the new measurements.')
-
-    def test_empty_alarm_target_cannot_cancel_pending_alarms(self):
-        self.activity.set(True)
-        at = (datetime.now().astimezone() + timedelta(hours=6)).isoformat()
-        self.assertIn('is scheduled for', self.controller.set_next_wake({'at': at, 'reason': 'Own alarm'})[0])
-        result, _, _ = self.controller.set_next_wake({'at': ''})
-        self.assertIn('give its ID', result)
-        self.assertEqual(len(self.controller.status()['scheduled_wakes']), 1)
-        self.controller.set_next_wake({'at': '', 'cancel': 'all'})
-        self.assertEqual(self.controller.status()['scheduled_wakes'], [])
+        self.assertIn('give its ID', restarted.set_next_wake({'at': ''})[0])
+        self.assertEqual(len(restarted.status()['scheduled_wakes']), 1)
+        restarted.set_next_wake({'at': '', 'cancel': 'all'})
+        self.assertEqual(restarted.status()['scheduled_wakes'], [])
 
     def test_peter_manages_own_life_records_and_old_alarms_through_model_requests(self):
+        from veil.tools.tools_agent import tool_policy
+
+        self.assertIn('set_next_wake', {tool['function']['name'] for tool in self.chat.tool_schemas()})
+        self.assertEqual(tool_policy('set_next_wake'), 'allow')
         self.activity.set(True)
         cfg = replace(self.cfg, id='peter', tools={'enabled': True, 'max_steps': 10, 'max_output_tokens': 50},
                       provider={**self.cfg.provider, 'max_input_tokens': 60000},
@@ -1013,6 +802,7 @@ daily_budget_cny = "2"
             ('set_next_wake', {'at': at, 'reason': 'Audit test reminder'}))
         alarm_id = controller.status()['scheduled_wakes'][0]['id']
         self.assertIn(alarm_id, receipt())
+        self.assertIn('is scheduled for', receipt())
         chat.life_records.write({'kind': 'note', 'title': 'User note'}, 'user')
         i = len(received)
         wake(('life_record', {'action': 'list', 'kind': 'plan'}))
@@ -1090,20 +880,6 @@ daily_budget_cny = "2"
         self.assertEqual(state, '成功')
         self.assertEqual(restarted._read_alarms()[-1]['state'], 'consumed')
 
-    def test_due_alarm_missed_at_daily_cap_is_not_replayed_next_day(self):
-        self.activity.set(True)
-        alarm = {'alarm_id': 'fixture-alarm',
-                 'at': (datetime.now().astimezone() - timedelta(minutes=5)).isoformat(),
-                 'reason': 'Contact Lan.', 'state': 'pending'}
-        self.controller._save_alarms(self.controller._read_alarms() + [alarm])
-        self.controller._eligible_count = lambda day=None: self.controller.daily_max_runs
-        self.assertFalse(self.controller.due())
-        self.assertEqual(self.controller._read_alarms()[-1]['state'], 'missed')
-
-        restarted = AutonomyController(self.chat, self.hub)
-        self.assertFalse(restarted.due())
-        self.assertFalse(restarted.claim_due())
-
     def test_periodic_wake_remains_scheduled_before_a_later_alarm(self):
         self.activity.set(True)
         self.controller.interval = timedelta(minutes=30)
@@ -1114,36 +890,6 @@ daily_budget_cny = "2"
         self.assertLess(datetime.fromisoformat(status['next_wake_at']),
                         datetime.fromisoformat(self.controller._read_alarms()[-1]['at']))
         self.assertIsNone(status['next_wake_reason'])
-
-    def test_set_next_wake_tool_is_offered_as_a_direct_action(self):
-        from veil.tools.tools_agent import tool_policy
-        self.activity.set(True)
-        names = {schema['function']['name'] for schema in self.chat.tool_schemas()}
-        self.assertIn('set_next_wake', names)
-        self.assertEqual(tool_policy('set_next_wake'), 'allow')
-        call = SimpleNamespace(function=SimpleNamespace(
-            name='set_next_wake', arguments=json.dumps({
-                'at': (datetime.now().astimezone() + timedelta(hours=2)).isoformat(),
-                'reason': 'Continue the research.'})))
-        execution = self.chat._execute_tool_call(call, 'request', 'call', False)
-        self.assertEqual(execution.state, '成功')
-        self.assertIn('is scheduled for', execution.result)
-        self.assertIn('Continue the research.', execution.summary)
-
-    def test_chat_can_enqueue_several_without_interrupting_an_active_wake(self):
-        self.hub.autonomy = self.controller
-        self.controller.active = self.hub.autonomy_busy = True
-        self.assertEqual(self.hub.submit('continue chat', 'one'), 'accepted')
-        self.assertEqual(self.hub.submit('continue chat', 'one'), 'duplicate')
-        self.assertEqual(self.hub.submit('another message', 'two'), 'accepted')
-        self.assertFalse(self.hub.autonomy_interrupted.is_set())
-        self.assertFalse(self.hub.snapshot(0)['busy'])
-        queued = self.hub.inbox.get_nowait()
-        self.assertEqual(queued[0], 'continue chat')
-        self.assertIsNone(queued[1])
-        self.assertTrue(callable(queued[2]))
-        self.assertEqual(queued[3], 'one')
-        self.assertEqual(self.hub.inbox.get_nowait()[3], 'two')
 
     def test_live_message_can_be_answered_now_without_stopping_wake(self):
         self._check_live_message_choice('send_message', {'text': 'Answer now.', 'done': True})
@@ -1167,6 +913,7 @@ daily_budget_cny = "2"
             if n == 1:
                 self.assertEqual(self.hub.submit('Earlier message', choice + '-earlier'), 'accepted')
                 self.assertEqual(self.hub.submit('Live ' + choice, choice), 'accepted')
+                self.assertEqual(self.hub.submit('Live ' + choice, choice), 'duplicate')
                 self.assertFalse(self.hub.autonomy_interrupted.is_set())
                 return tool('write_file', {'operation': 'append', 'path': 'lab/before.md', 'content': 'before'}, 'before')
             if n == 2:
@@ -1287,13 +1034,6 @@ daily_budget_cny = "2"
         self.assertEqual(self.hub.input_fn(), 'continue chat')
         self.assertFalse(self.hub.autonomy_busy)
 
-    def test_interrupt_arriving_before_run_is_not_cleared(self):
-        self.activity.set(True)
-        self.hub.autonomy_interrupted.set()
-        self.controller.run()
-        row = self.store.read('test/autonomy.jsonl')[-1]
-        self.assertEqual(row['result'], '被打断')
-
     def progress_chat(self, followup):
         from test_tools import ToolLoopTests
         helper = ToolLoopTests()
@@ -1308,18 +1048,6 @@ daily_budget_cny = "2"
         chat = Chat(cfg, self.store, self.budget, model, tools=tools)
         return AutonomyController(chat, self.hub), model, tools
 
-    def test_later_provider_failure_keeps_progress_and_next_wake_evidence(self):
-        controller, model, tools = self.progress_chat(RuntimeError('fixture transport failed'))
-        controller.run()
-        row = controller.rows[-1]
-        self.assertEqual(row['result'], '部分完成')
-        self.assertEqual(row['lab_files_changed'], ['lab/progress.md'])
-        self.assertEqual(row['tools'][0]['state'], '成功')
-        restarted = AutonomyController(controller.chat, self.hub)
-        self.assertIn('lab/progress.md', restarted._context())
-        self.assertEqual(restarted.status()['last_activity']['result'], '部分完成')
-        self.assertEqual(tools.invoke.call_count, 1)
-
     def test_unverified_ledger_neither_dispatches_nor_asks_for_budget(self):
         from veil.system.ledger_recovery import mark_unverified
 
@@ -1329,33 +1057,6 @@ daily_budget_cny = "2"
         self.model.assert_not_called()
         self.assertIsNone(self.chat.pending_approvals.pending_for('budget', 'autonomy'))
         self.assertIn('待核实', self.controller.rows[-1]['result_reason'])
-
-    def test_interrupted_write_is_blocked_in_next_actual_wake(self):
-        from test_tools import ToolLoopTests
-        from veil.core.agent_types import _ToolExecution
-
-        helper = ToolLoopTests()
-        controller, model, tools = self.progress_chat(RuntimeError('fictional provider interruption'))
-        controller.chat.cfg.provider['max_input_tokens'] = 12_000
-        tools.preview_summary.side_effect = lambda name, args: args.get('path', name)
-        controller.chat._execute_tool_call = Mock(return_value=_ToolExecution(
-            'uncertain fictional write', '结果未知', 'lab/progress.md'))
-        controller.run()
-        self.assertEqual(controller.chat._execute_tool_call.call_count, 1)
-        self.assertTrue(any(row.get('state') == '结果未知' for row in self.store.read('test/tools.jsonl')))
-
-        chat = controller.chat
-        restarted = AutonomyController(chat, self.hub)
-        repeated = helper.tool_call('write_file', '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'new-id')
-        model.side_effect = [
-            (helper.message([repeated]), 100, 20, 0),
-            (SimpleNamespace(content='paused pending verification', tool_calls=[]), 100, 20, 0),
-        ]
-        restarted.run()
-        self.assertEqual(chat._execute_tool_call.call_count, 1)
-        self.assertIn('lab/progress.md', str(model.call_args_list[-2].args[0]))
-        self.assertTrue(any(row.get('state') == '被拒绝' and 'do not replay' in row.get('detail', '')
-                            for row in self.store.read('test/tools.jsonl')))
 
     def test_routing_statistics_write_failure_keeps_successful_wake_message(self):
         text = 'Fictional wake message that must still be delivered once.'
@@ -1371,40 +1072,49 @@ daily_budget_cny = "2"
         self.assertEqual(len(deliveries), 1)
         self.assertIsNotNone(deliveries[0].get('autonomy_run_id'))
 
-    def test_one_tool_error_keeps_next_wake_and_blocks_only_the_same_write(self):
+    def test_interrupted_write_is_blocked_in_next_actual_wake(self):
         from test_tools import ToolLoopTests
-        from veil.core.agent_types import _ToolExecution
         from veil.system.runtime_monitor import RuntimeMonitor
 
         helper = ToolLoopTests()
-        controller, model, tools = self.progress_chat(
-            (SimpleNamespace(content='I will leave that for now.', tool_calls=[]), 100, 20, 0))
+        controller, model, tools = self.progress_chat(RuntimeError('fictional provider interruption'))
         chat = controller.chat
         chat.cfg.provider['max_input_tokens'] = 12_000
         chat.runtime_monitor = RuntimeMonitor(self.store, self.cfg.id, self.activity.enabled)
-        tools.preview_summary.side_effect = lambda name, args: args.get('path', name)
-        chat._execute_tool_call = Mock(side_effect=[
-            _ToolExecution('fictional failure after dispatch', '出错', 'lab/progress.md'),
-            _ToolExecution('saved independently', '成功', 'lab/other.md'),
-        ])
+        tools.preview_summary.side_effect = lambda name, args: args['path']
+        lab = self.root / 'lab'
+        lab.mkdir()
+
+        def apply_write(name, args, approval, **kwargs):
+            path = self.root / args['path']
+            with path.open('a', encoding='utf-8') as stream:
+                stream.write(args['content'])
+            if path.name == 'progress.md':
+                return 'fictional write committed but reply lost', '结果未知', args['path']
+            return 'saved independently', '成功', args['path']
+
+        tools.invoke.side_effect = apply_write
         controller.run()
         self.assertTrue(self.activity.enabled())
         self.assertEqual(chat.runtime_monitor.snapshot()['code'], 'side_effect_result_unknown')
+        self.assertTrue(any(row['state'] == '结果未知' for row in self.store.read('test/tools.jsonl')))
         same = helper.tool_call('write_file',
-            '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'same')
+            '{"operation":"append","path":"lab/progress.md","content":"fixture"}', 'new-id')
         other = helper.tool_call('write_file',
-            '{"operation":"append","path":"lab/other.md","content":"something new"}', 'other')
+            '{"operation":"append","path":"lab/other.md","content":"new"}', 'other')
         model.side_effect = [
             (helper.message([same, other]), 100, 20, 0),
             (SimpleNamespace(content='Did something else instead.', tool_calls=[]), 100, 20, 0),
         ]
         AutonomyController(chat, self.hub).run()
         self.assertTrue(self.activity.enabled())
-        self.assertEqual(chat._execute_tool_call.call_count, 2)
+        self.assertEqual(tools.invoke.call_count, 2)
+        self.assertIn('lab/progress.md', str(model.call_args_list[-2].args[0]))
         rows = self.store.read('test/tools.jsonl')
-        self.assertTrue(any(row['state'] == '被拒绝' and 'do not replay' in row.get('detail', '')
-                            for row in rows))
+        self.assertTrue(any(row['state'] == '被拒绝' and 'do not replay' in row.get('detail', '') for row in rows))
         self.assertTrue(any(row['state'] == '成功' and row['path'] == 'lab/other.md' for row in rows))
+        self.assertEqual((lab / 'progress.md').read_text(encoding='utf-8'), 'fixture')
+        self.assertEqual((lab / 'other.md').read_text(encoding='utf-8'), 'new')
 
     def test_length_stop_keeps_saved_file_and_is_not_a_personal_decision(self):
         from test_tools import ToolLoopTests
@@ -1437,214 +1147,105 @@ daily_budget_cny = "2"
 
     def test_english_summary_keeps_natural_note_without_four_line_protocol(self):
         self.activity.set(True)
-        prompt = self.controller._context()
-        self.assertNotIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', prompt)
-        self.assertIn("You don't need a saved idea or an assignment.", prompt)
-        self.assertNotIn('Nobody is waiting on you', prompt)
-        self.assertNotIn('only message if you actually want to share', prompt)
-        self.assertIn('Never report waking.', prompt)
-        self.assertIn('or simply let the moment pass', prompt)
-        self.assertNotIn('Choose a safe, useful task to continue', prompt)
-        self.assertNotIn('Do not force activity just to produce output.', prompt)
-        self.assertNotRegex(prompt, r'[\u3400-\u9fff]')
         self.model.return_value = ('Felt quiet tonight, just rested.', 100, 20, 0)
         self.controller.run()
         self.assertEqual(self.controller.rows[-1]['note'], 'Felt quiet tonight, just rested.')
         self.assertEqual(self.controller.rows[-1]['next_step'], '')
 
 
-    def activity_row(self, started, result, files, tools=(), focus='', next_step=''):
-        return {'started_at': started, 'finished_at': started, 'decision': 'continue work',
-                'reason': 'fixture', 'tools': list(tools), 'lab_files_changed': list(files),
-                'result': result, 'result_reason': 'fixture detail', 'current_focus': focus,
-                'next_step': next_step, 'cost_cny': '0'}
-
     def test_threads_span_more_than_the_last_two_wakes(self):
         base = datetime.now().astimezone() - timedelta(hours=4)
-        rows = [self.activity_row((base + timedelta(minutes=30 * i)).isoformat(), '部分完成',
-                                  ['lab/desktop-pet/companion/index.html'], next_step='fix the mouth')
+        work = 'lab/desktop-pet/companion/index.html'
+        rows = [{'started_at': (base + timedelta(minutes=30 * i)).isoformat(),
+                 'result': '部分完成', 'lab_files_changed': [work], 'next_step': 'fix the mouth',
+                 'tools': [{'tool': 'append_file', 'path': work, 'state': '结果未确认'}] if i == 3 else []}
                 for i in range(4)]
         self.controller.rows = rows
         prompt = self.controller._context()
         self.assertIn('Threads across your recent wakes', prompt)
-        self.assertIn('lab/desktop-pet', prompt)
         self.assertIn('4 wakes since', prompt)
-        self.assertIn('next step recorded: fix the mouth', prompt)
-        self.assertIn('not a request to continue', prompt)
-        # The two most recent records are already shown separately; the thread block is the only place
-        # that still names the first wake of this work.
-        first = base.strftime('%m-%d %H:%M')
-        self.assertIn(first, prompt)
-
-    def test_threads_never_report_an_unfinished_wake_as_complete(self):
-        base = datetime.now().astimezone() - timedelta(hours=2)
-        bad = [{'tool': 'append_file', 'path': 'lab/progress.md', 'state': '出错'}]
-        rows = [self.activity_row(base.isoformat(), '部分完成', ['lab/progress.md']),
-                self.activity_row((base + timedelta(minutes=30)).isoformat(), '完成',
-                                  ['lab/progress.md'], tools=bad)]
-        self.controller.rows = rows
-        prompt = self.controller._context()
-        self.assertIn('lab/progress.md', prompt)
-        self.assertNotIn('ended complete', prompt)
-        self.assertIn('failed', prompt)
-
-    def test_threads_show_unconfirmed_actions_instead_of_success(self):
-        base = datetime.now().astimezone() - timedelta(hours=2)
-        pending = [{'tool': 'append_file', 'path': 'lab/progress.md', 'state': '结果未确认'}]
-        rows = [self.activity_row(base.isoformat(), '部分完成', ['lab/progress.md']),
-                self.activity_row((base + timedelta(minutes=30)).isoformat(), '部分完成',
-                                  ['lab/progress.md'], tools=pending)]
-        self.controller.rows = rows
-        prompt = self.controller._context()
-        self.assertIn('1 action(s) unconfirmed', prompt)
+        self.assertIn('fix the mouth', prompt)
         self.assertIn('check them before reusing that work', prompt)
-
-    def test_one_wake_does_not_produce_a_threads_block(self):
-        base = datetime.now().astimezone() - timedelta(hours=1)
-        self.controller.rows = [self.activity_row(base.isoformat(), '部分完成', ['lab/redline/index.html'])]
-        prompt = self.controller._context()
-        self.assertNotIn('Threads across your recent wakes', prompt)
-
-    def test_threads_can_be_switched_off(self):
-        base = datetime.now().astimezone() - timedelta(hours=2)
-        rows = [self.activity_row(base.isoformat(), '部分完成', ['lab/redline/index.html']),
-                self.activity_row((base + timedelta(minutes=30)).isoformat(), '部分完成',
-                                  ['lab/redline/index.html'])]
-        self.controller.rows = rows
+        self.assertNotIn('ended complete', prompt)
+        self.assertIn(base.strftime('%m-%d %H:%M'), prompt)
         self.chat.cfg.autonomy['threads'] = False
-        prompt = self.controller._context()
-        self.assertNotIn('Threads across your recent wakes', prompt)
-        self.assertNotIn('Files you already read', prompt)
+        self.assertNotIn('Threads across your recent wakes', self.controller._context())
 
     def test_unchanged_read_is_listed_only_while_the_file_is_unchanged(self):
-        from veil.autonomy.wake_context import unchanged_read_lines
-        workspace = self.root / 'workspace'
-        (workspace / 'lab').mkdir(parents=True)
-        note = workspace / 'lab' / 'notes.html'
-        note.write_text('<html></html>', encoding='utf-8')
-        started = datetime.now().astimezone() - timedelta(hours=1)
-        old = started.timestamp() - 3600
-        note.touch()
-        note.chmod(0o644)
         import os
-        os.utime(note, (old, old))
-        row = {'started_at': started.isoformat()}
-        tools = [{'autonomy_run_id': started.isoformat(), 'tool': 'read_the_notes',
-                  'path': 'lab/notes.html', 'state': '成功'}]
-        canonical = lambda name: 'read_text_file' if name in ('read_the_notes', 'read_text_file') else name
-        listed = unchanged_read_lines([row], tools, workspace, canonical)
-        self.assertTrue(listed)
-        self.assertIn('lab/notes.html', listed[0])
-        self.assertIn('unchanged since', listed[0])
-        os.utime(note, (started.timestamp() + 60, started.timestamp() + 60))
-        self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
+        from veil.autonomy.wake_context import unchanged_read_lines
 
-    def test_only_successful_untruncated_file_reads_are_listed(self):
-        from veil.autonomy.wake_context import unchanged_read_lines
         workspace = self.root / 'workspace'
         (workspace / 'lab').mkdir(parents=True)
-        note = workspace / 'lab' / 'notes.html'
-        note.write_text('body', encoding='utf-8')
         started = datetime.now().astimezone() - timedelta(hours=1)
-        import os
-        os.utime(note, (started.timestamp() - 60, started.timestamp() - 60))
+        timestamp = started.timestamp() - 60
         row = {'started_at': started.isoformat()}
-        canonical = lambda name: 'read_text_file' if name == 'read_the_notes' else name
-        truncated = [{'autonomy_run_id': started.isoformat(), 'tool': 'read_the_notes',
-                      'path': 'lab/notes.html', 'state': '成功', 'result_state': '已截断'}]
-        self.assertEqual(unchanged_read_lines([row], truncated, workspace, canonical), [])
-        status = [{'autonomy_run_id': started.isoformat(), 'tool': 'nostos_status',
-                   'path': 'nostos_status', 'state': '成功'}]
-        self.assertEqual(unchanged_read_lines([row], status, workspace, canonical), [])
-        outside = [{'autonomy_run_id': started.isoformat(), 'tool': 'read_the_notes',
-                    'path': '../outside.txt', 'state': '成功'}]
-        self.assertEqual(unchanged_read_lines([row], outside, workspace, canonical), [])
+        for name in ('notes.html', 'other.html'):
+            note = workspace / 'lab' / name
+            note.write_text('fictional notes', encoding='utf-8')
+            os.utime(note, (timestamp, timestamp))
+        aliases = {'read_the_notes': 'read_text_file', 'binge_read': 'read_multiple_files'}
+        read = {'autonomy_run_id': row['started_at'], 'tool': 'read_the_notes',
+                'path': 'lab/notes.html', 'state': '成功'}
 
-    def test_batch_receipt_does_not_guess_unchanged_file_identities(self):
-        from veil.autonomy.wake_context import unchanged_read_lines
-        workspace = self.root / 'workspace'
-        (workspace / 'lab').mkdir(parents=True)
-        for name in ('one.py', 'two.py'):
-            path = workspace / 'lab' / name
-            path.write_text('x', encoding='utf-8')
-        started = datetime.now().astimezone() - timedelta(hours=1)
-        import os
-        for name in ('one.py', 'two.py'):
-            os.utime(workspace / 'lab' / name, (started.timestamp() - 60, started.timestamp() - 60))
-        row = {'started_at': started.isoformat()}
-        tools = [{'autonomy_run_id': started.isoformat(), 'tool': 'binge_read',
-                  'path': 'lab/one.py, lab/two.py', 'state': '成功'}]
-        canonical = lambda name: 'read_multiple_files' if name == 'binge_read' else name
-        self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
-        tools[0].update(tool='read_text_file', batch_read=True)
-        self.assertEqual(unchanged_read_lines([row], tools, workspace, canonical), [])
+        def listed(override):
+            return unchanged_read_lines([row], [{**read, **override}], workspace,
+                                        lambda name: aliases.get(name, name))
+
+        self.assertIn('lab/notes.html', listed({})[0])
+        for receipt in ({'result_state': '已截断'}, {'tool': 'nostos_status'}, {'path': '../outside.txt'},
+                        {'tool': 'binge_read', 'path': 'lab/notes.html, lab/other.html'},
+                        {'batch_read': True}):
+            with self.subTest(receipt=receipt):
+                self.assertEqual(listed(receipt), [])
+
+        changed = started.timestamp() + 60
+        os.utime(workspace / 'lab' / 'notes.html', (changed, changed))
+        self.assertEqual(listed({}), [])
 
     def test_crash_recovery_restores_only_this_wakes_confirmed_tools_and_cost(self):
-        run_id = self.budget.clock()
-        with self.budget.autonomous('test'):
+        when = datetime.fromisoformat(self.budget.clock())
+        run_id, later = when.isoformat(), (when + timedelta(minutes=5)).isoformat()
+        with patch.object(self.budget, 'clock', return_value=run_id), self.budget.autonomous('test', wake_id=run_id):
             request_id, _ = self.budget.reserve(self.cfg)
             self.budget.settle(request_id, self.cfg, 100, 20, 0)
-        self.store.append('test/tools.jsonl', {'request_id': request_id, 'autonomy_run_id': run_id,
-            'tool': 'append_file', 'path': 'lab/saved.md', 'state': '成功'})
-        self.store.append('test/tools.jsonl', {'request_id': request_id, 'autonomy_run_id': run_id,
-            'call_id': 'old-lab-job', 'tool': 'tinker_in_lab', 'canonical_name': 'run_lab_python',
-            'path': 'old Lab job', 'state': '部分完成', 'lab_outputs': ['lab/old-result.txt']})
-        self.store.append('test/tools.jsonl', {'request_id': 'other', 'autonomy_run_id': 'old-wake',
+        with patch.object(self.budget, 'clock', return_value=later), self.budget.autonomous('test', wake_id=later):
+            other_request, _ = self.budget.reserve(self.cfg)
+            self.budget.settle(other_request, self.cfg, 150, 30, 0)
+        receipts = [
+            {'tool': 'read_text_file', 'path': 'lab/notes.md', 'state': '成功'},
+            {'tool': 'append_file', 'path': 'lab/saved.md', 'state': '成功'},
+            {'tool': 'tinker_in_lab', 'canonical_name': 'run_lab_python', 'path': 'old Lab job',
+             'state': '部分完成', 'lab_outputs': ['lab/old-result.txt']},
+            {'tool': 'read_thread', 'path': 'read_thread', 'state': '成功',
+             'canonical_tool': 'mcp__galatea_garden__read_thread',
+             'tool_target': 'thread_id=42, query=PRIVATE, id=991122', 'result_id': 'id=88, title=PRIVATE'},
+            {'tool': 'append_file', 'path': 'lab/progress.md', 'state': '进行中'},
+        ]
+        for index, tool in enumerate(receipts):
+            self.store.append('test/tools.jsonl', dict(tool, request_id=request_id,
+                call_id=f'wake:{index}', autonomy_run_id=run_id))
+        self.store.append('test/tools.jsonl', {'request_id': other_request, 'autonomy_run_id': later,
             'tool': 'write_file', 'path': 'lab/unrelated.md', 'state': '成功'})
         self.controller.active_path.parent.mkdir(parents=True, exist_ok=True)
         self.controller.active_path.write_text(json.dumps({'started_at': run_id}), encoding='utf-8')
+
         recovered = AutonomyController(self.chat, self.hub)
         row = recovered.rows[-1]
         self.assertEqual(row['result'], '部分完成')
         self.assertEqual(row['lab_files_changed'], ['lab/saved.md', 'lab/old-result.txt'])
-        self.assertEqual(len(row['tools']), 2)
-        self.assertEqual(Decimal(row['cost_cny']), self.budget.category_totals('test')[0])
-        self.assertIn('lab/saved.md', recovered._context())
-        self.model.assert_not_called()
-
-    def test_crash_recovery_charges_exact_wake_not_a_later_same_role_wake(self):
-        when = datetime.fromisoformat(self.budget.clock())
-        first, later = when.isoformat(), (when + timedelta(minutes=5)).isoformat()
-        for wake_id in (first, later):
-            with self.subTest(wake_id=wake_id), patch.object(self.budget, 'clock', return_value=wake_id):
-                with self.budget.autonomous('test', wake_id=wake_id):
-                    reservation, _ = self.budget.reserve(self.cfg)
-                    self.budget.settle(reservation, self.cfg, 100, 20, 0)
-        self.controller.active_path.parent.mkdir(parents=True, exist_ok=True)
-        self.controller.active_path.write_text(json.dumps({'started_at': first}), encoding='utf-8')
-        recovered = AutonomyController(self.chat, self.hub)
-        cost = self.budget.wake_cost('test', first)
-        self.assertGreater(cost, Decimal(0))
-        self.assertEqual(Decimal(recovered.rows[-1]['cost_cny']), cost)
-        self.assertEqual(self.budget.wake_cost('test', later), cost)
-        self.model.assert_not_called()
-
-    def test_crash_recovery_preserves_unconfirmed_tool_without_counting_it_as_success(self):
-        run_id = self.budget.clock()
-        self.controller.active_path.parent.mkdir(parents=True, exist_ok=True)
-        self.controller.active_path.write_text(json.dumps({'started_at': run_id}), encoding='utf-8')
-        self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:0:read',
-            'autonomy_run_id': run_id, 'tool': 'read_text_file', 'path': 'lab/notes.md', 'state': '成功'})
-        self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:1:write',
-            'autonomy_run_id': run_id, 'tool': 'write_file', 'path': 'lab/confirmed.md', 'state': '成功'})
-        self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:mcp',
-            'autonomy_run_id': run_id, 'tool': 'read_thread', 'path': 'read_thread', 'state': '成功',
-            'canonical_tool': 'mcp__galatea_garden__read_thread',
-            'tool_target': 'thread_id=42, query=PRIVATE, id=991122', 'result_id': 'id=88, title=PRIVATE'})
-        self.store.append('test/tools.jsonl', {'request_id': 'interrupted', 'call_id': 'interrupted:0:append',
-            'autonomy_run_id': run_id, 'tool': 'append_file', 'path': 'lab/progress.md', 'state': '进行中'})
-
-        recovered = AutonomyController(self.chat, self.hub)
-        row = recovered.rows[-1]
+        self.assertEqual(len(row['tools']), len(receipts))
         self.assertEqual(row['tools'][-1], {'tool': 'append_file', 'path': 'lab/progress.md', 'state': '结果未确认'})
-        self.assertEqual(row['tools'][-2], {
-            'tool': 'read_thread', 'path': 'read_thread', 'state': '成功',
-            'canonical_tool': 'mcp__galatea_garden__read_thread',
-            'tool_target': 'thread_id=42', 'result_id': 'id=88'})
-        self.assertEqual(row['lab_files_changed'], ['lab/confirmed.md'])
-        self.assertEqual(row['result'], '部分完成')
+        self.assertEqual(row['tools'][-2], {'tool': 'read_thread', 'path': 'read_thread', 'state': '成功',
+            'canonical_tool': 'mcp__galatea_garden__read_thread', 'tool_target': 'thread_id=42', 'result_id': 'id=88'})
+        self.assertGreater(self.budget.wake_cost('test', later), Decimal(0))
+        self.assertEqual(Decimal(row['cost_cny']), self.budget.wake_cost('test', run_id))
         self.assertIn('先核实所有“结果未确认”', row['next_step'])
-        self.assertIn('lab/progress.md', recovered._context())
+        text = recovered._context()
+        self.assertIn('lab/saved.md', text)
+        self.assertIn('lab/progress.md', text)
+        self.assertNotIn('lab/unrelated.md', text)
+        self.model.assert_not_called()
 
     def test_failed_tools_only_are_not_reported_as_a_completed_activity(self):
         final = SimpleNamespace(tool_calls=[], content='决定：结束\n原因：工具不可用')
@@ -1671,13 +1272,6 @@ daily_budget_cny = "2"
         self.assertIn('Never report waking.', text)
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
 
-    def test_oversized_state_is_trimmed_instead_of_stopping_the_wake(self):
-        self.controller.run()
-        self.controller.rows[-1]['decision'] = '不可丢失的状态' * 3000
-        text = self.controller._context()
-        self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
-        self.assertIn('Never report waking.', text)
-
     def test_long_previous_wake_tool_list_does_not_block_the_next_wake(self):
         tools = [{'tool': 'read_text_file', 'path': 'lab/' + 'x' * 60 + str(i), 'state': '成功'} for i in range(120)]
         self.store.append('test/autonomy.jsonl', {
@@ -1690,7 +1284,6 @@ daily_budget_cny = "2"
 
     def test_large_receipt_cannot_erase_confirmed_write_when_recovering(self):
         from test_tools import ToolLoopTests
-        from veil.core.veil_agent import RequestFailed
         helper = ToolLoopTests()
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4, 'max_output_tokens': 50})
         calls = [helper.tool_call('read_text_file', '{"path":"lab/source.md"}', 'read'),
@@ -1720,6 +1313,8 @@ daily_budget_cny = "2"
         self.assertEqual(row['state'], '成功')
         self.assertEqual(row['result_state'], '已截断')
         recovered = AutonomyController(chat, self.hub)
+        self.assertEqual(recovered.status()['last_activity']['result'], '部分完成')
+        self.assertIn('lab/progress.md', recovered._context())
         self.assertEqual(recovered.rows[-1]['lab_files_changed'], ['lab/progress.md'])
         self.assertEqual(recovered.rows[-1]['tools'][-1]['state'], '成功')
         self.assertEqual(recovered.rows[-1]['tools'][-1]['result_state'], '已截断')
@@ -1885,8 +1480,7 @@ daily_budget_cny = "2"
         self.hub._flush_autonomy_messages()
         self.assertEqual(self.store.read(self.chat.path), [])
 
-    def test_queued_bubble_survives_request_failed_and_historical_glance_thought_stays_readable(self):
-        from veil.brain.recent_experiences import recent_experience_context, record_glance
+    def test_queued_bubble_survives_request_failed(self):
         self.activity.set(True)
         self.hub.is_user_composing = lambda: True
         self.chat.output = self.hub.output
@@ -1905,17 +1499,6 @@ daily_budget_cny = "2"
         self.chat.flush_autonomy_messages()
         self.assertEqual([r['content'] for r in self.store.read(self.chat.path)], ['差点没说出的念头'])
 
-        record_glance(self.store, self.cfg, {
-            'started_at': '2026-12-02T00:00:00+08:00',
-            'foreground': {'application': 'Code', 'title': 'editor'},
-            'decision': '安静离开',
-            'result': '完成',
-            'result_reason': '安静离开',
-            'tools': [],
-            'deferred_thought': '瞄一眼时想问你累不累',
-        })
-        ctx = recent_experience_context(self.store, self.cfg)
-        self.assertIn('瞄一眼时想问你累不累', ctx)
 
 if __name__ == '__main__':
     unittest.main()

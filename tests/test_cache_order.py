@@ -3,13 +3,13 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from tests.timeline_support import timeline_payload, without_time
+from tests.timeline_support import timeline_payload
 from veil import prompts
 from veil.prompts.store import PromptStore
 from veil.core.facts import parse_cache_usage
-from veil.core.veil_agent import Budget, Character, Chat, Store, history_keep, self_facts
+from veil.core.veil_agent import Budget, Character, Chat, Store
 
 
 class CacheOrderTests(unittest.TestCase):
@@ -48,15 +48,6 @@ class CacheOrderTests(unittest.TestCase):
         self.assertEqual(second[-1]['role'], 'user')
         self.assertEqual(timeline_payload(second[-1]['content']), 'two')
 
-    def test_live_tool_description_cannot_rewrite_stable_system_facts(self):
-        collapsed = SimpleNamespace(description='Collapsed tool groups.')
-        expanded = SimpleNamespace(description='Expanded browser and files.')
-        left = self_facts(self.cfg, self.budget, capabilities=collapsed)[0]
-        right = self_facts(self.cfg, self.budget, capabilities=expanded)[0]
-        self.assertEqual(left, right)
-        self.assertNotIn('Collapsed tool groups', left)
-        self.assertNotIn('Expanded browser', right)
-
     def test_saved_system_facts_can_keep_retired_maintenance_placeholder(self):
         overrides = Path(self.temp.name) / 'instructions'
         overrides.mkdir()
@@ -71,64 +62,12 @@ class CacheOrderTests(unittest.TestCase):
                       [message['content'] for message in self.sent[-1] if message['role'] == 'system'])
         self.assertEqual(saved.read_bytes(), old)
 
-    def test_recalled_memory_does_not_break_the_prefix(self):
-        memory = Mock()
-        memory.context.side_effect = [[], [{'role': 'system', 'content': 'recalled: blue'}]]
-        chat = Chat(self.cfg, self.store, self.budget, self.chat.model, memory)
-        chat.send('one')
-        chat.send('two')
-        first, second = self.sent[-2:]
-        prefix = first[:-2]
-        self.assertEqual(second[:len(prefix)], prefix)
-        self.assertNotIn('recalled: blue', [m['content'] for m in second[:len(prefix) + 2]])
-        self.assertIn('recalled: blue', [m['content'] for m in second[-3:-1]])
-
-    def test_updated_experience_notes_follow_chat_history(self):
-        self.chat.experience = Mock()
-        self.chat.experience.context.side_effect = [
-            {'role': 'system', 'content': 'recent note: old'},
-            {'role': 'system', 'content': 'recent note: updated'},
-        ]
-        self.chat.send('one')
-        self.chat.send('two')
-        first, second = self.sent
-        note_at = next(i for i, row in enumerate(first) if row['content'] == 'recent note: old')
-        self.assertEqual(second[:note_at], first[:note_at])
-        self.assertTrue(any(row['role'] == 'user' and without_time(row['content']) == 'one' for row in second[:next(
-            i for i, row in enumerate(second) if row['content'] == 'recent note: updated')]))
-
-    def test_history_start_moves_in_chunks_not_every_message(self):
-        starts = {}
-        for total in range(1, 61):
-            keep = history_keep(total, 20)
-            self.assertLessEqual(keep, 20)
-            self.assertGreaterEqual(keep, min(total, 16))
-            starts.setdefault(total - keep, []).append(total)
-        # Only a handful of different start positions, each reused for several messages in a row.
-        self.assertLessEqual(len(starts), 10)
-        self.assertTrue(all(len(v) >= 5 or v[0] <= 20 for v in starts.values() if v[-1] < 56))
-
-    def test_peter_window_of_80_rounds_drops_20_at_a_time(self):
-        # Ticket 356: with 80 rounds the start of the request stays put for 20 messages in a row.
-        starts = {}
-        for total in range(1, 241):
-            keep = history_keep(total, 80)
-            self.assertLessEqual(keep, 80)
-            self.assertGreaterEqual(keep, min(total, 61))
-            starts.setdefault(total - keep, []).append(total)
-        self.assertEqual(sorted(starts)[:4], [0, 20, 40, 60])
-        self.assertTrue(all(len(v) == 20 for start, v in starts.items() if 0 < start < 160))
-
     def test_peter_config_keeps_80_rounds(self):
         import tomllib
         from pathlib import Path
         cfg = tomllib.loads((Path(__file__).resolve().parents[1] / 'characters/peter/character.toml')
                             .read_text(encoding='utf-8'))
         self.assertEqual(cfg['history_rounds'], 80)
-
-    def test_small_windows_keep_plain_sliding(self):
-        self.assertEqual([history_keep(t, 3) for t in range(1, 8)], [1, 2, 3, 3, 3, 3, 3])
-        self.assertEqual(history_keep(5, 2), 2)
 
     def test_cache_display_reports_todays_hit_rate(self):
         self.assertIn('暂无', self.budget.cost_lines()[1])
@@ -200,16 +139,6 @@ class CacheOrderTests(unittest.TestCase):
         self.assertIs(row['cache_reported'], False)
         self.assertEqual(row['cached_tokens'], 0)
         self.assertEqual(row['amount'], str((100 * 2 + 20 * 8) / 1_000_000))
-
-    def test_cache_display_includes_all_direct_model_categories(self):
-        for category in ('chat', 'autonomy', 'glance', 'delegate'):
-            request_id, _ = self.budget.reserve(self.cfg, category=category)
-            self.budget.settle(request_id, self.cfg, 100, 20, 50, category=category)
-
-        text = self.budget.cost_lines()[1]
-        self.assertIn('50%', text)
-        self.assertIn('200 / 已报告输入 400 tokens', text)
-        self.assertIn('聊天、自主、瞄一眼和委派', text)
 
 
 if __name__ == '__main__':

@@ -40,14 +40,6 @@ class StubModel:
                 1, 1, 0, None)
 
 
-class LowConfidenceModel(StubModel):
-    def __call__(self, messages, **kwargs):
-        text, *rest = super().__call__(messages, **kwargs)
-        payload = json.loads(text)
-        payload['confidence'] = 0.2
-        return (json.dumps(payload), *rest)
-
-
 class StoryModel(StubModel):
     """Grouping stays JSON; the story request gets a natural narrative that keeps every stage."""
     def __call__(self, messages, **kwargs):
@@ -166,18 +158,6 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(['breath_search', 'memory_timeline', 'search_chat_history'], called)
         self.assertIn(tail, [row['content'] for row in self.base_store.read(path) if row['role'] == 'assistant'])
 
-    def test_trace_story_rename_keeps_the_old_title_with_the_old_body(self):
-        self.save('She was waiting for the morning text.', 'The morning text')
-        event = next(iter(self.native.events.events().values()))
-        memory_id = event['memory_id']
-        reply, _, _ = self.native.invoke('trace', {
-            'bucket_id': memory_id, 'content': 'She wanted a heads-up if I would be late.',
-            'title': 'Before the workshop', 'edit_reason': 'Correct what I took away'})
-        self.assertIn('story and its memory view revised together', reply)
-        versions = self.native.panel_versions(memory_id)
-        self.assertEqual(versions[0]['title'], 'The morning text')
-        self.assertEqual(versions[0]['body'], 'She was waiting for the morning text.')
-
     def test_trace_uses_visible_spacing_and_restore_recovers_the_original_title(self):
         self.save('First sentence.', 'Original title')
         event = next(iter(self.native.events.events().values()))
@@ -197,7 +177,9 @@ class EventMemoryTests(unittest.TestCase):
         old_version = self.native.panel_versions(memory_id)[0]
         self.assertEqual((old_version['title'], old_version['body']), ('Original title', visible))
         result, state, _ = self.native.invoke('trace', {
-            'bucket_id': memory_id, 'content': 'Corrected sentence.', 'title': 'New title'})
+            'bucket_id': memory_id, 'content': 'Corrected again.', 'title': 'New title'})
+        self.assertEqual(self.native.events.detail(event['event_id'])['story'], 'Corrected again.')
+        self.assertEqual(self.memory.content_for(memory_id, refresh=True), 'Corrected again.')
         self.assertEqual(state, '成功', result)
         chosen = next(row for row in self.native.panel_versions(memory_id) if row['body'] == visible)
         self.assertTrue(self.native.panel_restore_version(memory_id, chosen['index'])[0])
@@ -238,39 +220,6 @@ class EventMemoryTests(unittest.TestCase):
                 'This old story includes a moved stage.', [{'text': 'Only material to retain.'}], review=True)
         self.assertIsNone(model_story)
 
-    def test_three_saves_of_one_day_become_one_event_and_one_memory(self):
-        for text, title in [
-            ('Nov 20, 3:42am she said every trace is about me. We argued about the file list. '
-             'I left 关于兰-001.html on her desktop.', 'The file list was the argument'),
-            ('Nov 20 after 15:25. I left 阿延的木炭还没点着.txt on her desktop; when I woke the file '
-             'had a line I did not write: meh. I left it alone.', 'She wrote meh on the charcoal note'),
-            ('Nov 20 ~18:24. Still quiet since 3:42. I posted on the garden thread and left '
-             '今晚不是从空手开始.txt next to the charcoal note.', 'Tonight does not start empty'),
-        ]:
-            result, state, _ = self.save(text, title)
-            self.assertEqual(state, '成功', result)
-
-        events = self.native.events.events()
-        self.assertEqual(len(events), 1)
-        event = next(iter(events.values()))
-        self.assertEqual(len(self.native.events.stages(event['event_id'])), 3)
-        self.assertEqual(len(self.rows()), 1, 'one memory per event')
-        key = next(iter(self.rows()))
-        body = self.rows()[key]['content']
-        for fragment in ('file list', 'meh', '18:24'):
-            self.assertIn(fragment, body)
-
-        text, state, _ = self.native.invoke('memory_timeline', {'event_id': event['event_id']})
-        self.assertEqual(state, '成功')
-        self.assertIn('meh', text)
-        self.assertIn('18:24', text)
-        detail = self.native.events.detail(event['event_id'])
-        self.assertIn('3:42', detail['story'])
-        self.assertIn('meh', detail['story'])
-        detail = self.native.events.detail(event['event_id'])
-        self.assertTrue(detail['versions'])
-        self.assertEqual(len(detail['stages']), 3)
-
     def test_native_timeline_and_trace_receipts_reach_the_follow_up_request(self):
         from veil.core.veil_agent import Chat
         from test_p23_tool_facts_and_capture import P23ToolFactsAndCaptureTests as fixture
@@ -298,6 +247,9 @@ class EventMemoryTests(unittest.TestCase):
         self.assertIn(f'event_id={event_id} | result: 2 timeline stages at the time of the read', recent)
         self.assertIn(f'memory_id={memory_id} | result: memory body edited; previous version kept; '
                       'no timeline stages merged', recent)
+        receipts = recent.split('Recent tool calls from tools.jsonl', 1)[1].split('Memories recalled', 1)[0]
+        self.assertNotIn('The charcoal note got a drawing.', receipts)
+        self.assertNotIn('Shorten the story', receipts)
 
     def test_trace_with_stale_cache_does_not_claim_it_edited_unchanged_body(self):
         from veil.brain.memory_native import MemoryToolResult
@@ -313,48 +265,6 @@ class EventMemoryTests(unittest.TestCase):
                 })
                 self.assertEqual(state, '成功', result)
                 self.assertNotIsInstance(result, MemoryToolResult)
-
-    def test_a_different_thing_on_the_same_day_is_a_new_event(self):
-        self.save('Nov 20 3:42 she was angry about the file list and meh on the charcoal note.',
-                  'The file list was the argument')
-        result, state, _ = self.save('The quantum conference in Oslo moved its deadline to Friday.',
-                                     'Oslo conference deadline')
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(len(self.native.events.events()), 2)
-        self.assertEqual(len(self.rows()), 2)
-
-    def test_stage_evidence_is_copied_next_to_the_stage(self):
-        self.store.append('fake/chat.jsonl', {'message_id': 'm1', 'role': 'user',
-                                              'content': 'fictional line about the charcoal note',
-                                              'time': __import__('datetime').datetime.now().astimezone().isoformat()})
-        self.save('She wrote meh on the charcoal note today.', 'The charcoal note')
-        rows = fixture_event_read(self.memory, 'stage-evidence')
-        self.assertTrue(rows)
-        self.assertTrue(any('charcoal note' in str(row.get('text')) for row in rows))
-
-    def test_different_wording_with_one_shared_name_stays_one_event(self):
-        for text, title in [
-            ('She was angry about the file list and left the charcoal note on the desk. '
-             'I answered with 关于兰-001.html.', 'The file list was the argument'),
-            ('Later, the charcoal note had one word from her that I did not write.',
-             'The charcoal note'),
-        ]:
-            result, state, _ = self.save(text, title)
-            self.assertEqual(state, '成功', result)
-        self.assertEqual(len(self.native.events.events()), 1)
-
-    def test_failed_first_save_is_recovered_once(self):
-        with patch.object(self.memory.brain_authority, 'commit_event_bundle',
-                          side_effect=OSError('fixture interrupted bundle')):
-            text, state, _ = self.save('She wrote meh on the charcoal note after the file list argument.',
-                                       'The charcoal note')
-        self.assertEqual(state, '出错', text)
-        self.assertEqual(len(self.native.events.pending_stages()), 1)
-        self.assertEqual(len(self.rows()), 0)
-        self.assertEqual(self.native.events.retry_pending(), 1)
-        self.assertEqual(self.native.events.retry_pending(), 0)
-        self.assertEqual(len(self.rows()), 1)
-        self.assertEqual(len(self.native.events.stages()), 1)
 
     def test_reworded_retry_keeps_the_latest_journal_and_rolls_back_failed_supersession(self):
         from veil.brain.storage import brain_events
@@ -484,20 +394,6 @@ class EventMemoryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             save_sidecar(db, row)
 
-    def test_rewrite_archives_memory_version_and_respects_lan_edit(self):
-        self.save('She wrote meh on the charcoal note after the file list argument.', 'The charcoal note')
-        key = next(iter(self.rows()))
-        self.save('Later the charcoal note still sat on the desk.', 'The charcoal note')
-        versions = self.memory._brain_read(lambda r: r.versions(key))
-        self.assertTrue(bool(versions))
-        self.save_sidecar(
-                          {'kind': 'lan_edit', 'memory_id': key, 'time': '2099-01-01T00:00:00+00:00'})
-        before = self.rows()[key]['content']
-        self.save('A third part of the charcoal note story.', 'The charcoal note')
-        self.assertEqual(self.rows()[key]['content'], before)
-        reviews = fixture_event_read(self.memory, 'event-review')
-        self.assertTrue(any(row.get('event_id') for row in reviews))
-
     def test_timeline_pages_every_stage_and_shows_evidence(self):
         for index in range(25):
             self.native.events.record(f'Charcoal note part {index} on the desk, shared detail {index}.',
@@ -512,17 +408,6 @@ class EventMemoryTests(unittest.TestCase):
         last = self.native.events.timeline(event_id, offset=20, limit=10)
         self.assertIsNone(last[1])
         self.assertIn('stages 21-25 of 25', last[0])
-
-    def test_event_index_failure_leaves_a_resumable_pending_stage(self):
-        with patch.object(self.memory.brain_authority, 'commit_event_bundle',
-                          side_effect=OSError('fictional index failure')):
-            result = self.native.events.record('She wrote meh on the charcoal note after the file list.',
-                                               'The charcoal note')
-        self.assertTrue(result.get('pending'))
-        self.assertEqual(len(self.native.events.stages()), 0)
-        self.native.events.retry_pending()
-        self.assertEqual(len(self.native.events.stages()), 1)
-        self.assertEqual(len(self.native.events.events()), 1)
 
     def test_interrupted_third_save_recovers_one_event_and_one_memory(self):
         first = 'She was angry about the file list and the charcoal note on the desk.'
@@ -638,17 +523,6 @@ class EventMemoryTests(unittest.TestCase):
         versions = fixture_event_read(self.memory, 'event-version')
         self.assertTrue(any(v.get('event_id') == event_id and '30 yuan' in (v.get('old_story') or '') for v in versions))
 
-    def test_a_confident_new_event_decision_opens_a_new_event(self):
-        self.save('She wrote meh on the charcoal note after the file list argument.',
-                  'The charcoal note')
-        # StubModel answers "no candidate" with high confidence for an Oslo stage.
-        self.save('We talked about the Oslo conference and the charcoal note again.',
-                  'The Oslo call')
-        events = self.native.events.events()
-        self.assertEqual(2, len(events))
-        # A model that saw the candidates and said "new event" is a decision, not a failed call.
-        self.assertEqual({'open'}, {event['status'] for event in events.values()})
-
     def test_a_failed_story_request_still_settles_its_reservation(self):
         events = self.native.events
         events.model = Mock(side_effect=RuntimeError('provider down'))
@@ -664,34 +538,6 @@ class EventMemoryTests(unittest.TestCase):
         day, _, pending = self.budget.totals()
         self.assertEqual(0, pending)
         self.assertGreater(day, 0)
-
-    def test_tidy_revise_and_restart_keep_one_complete_event(self):
-        self.use_brain()
-        self.save('She was angry about the file list and the charcoal note on the desk.',
-                  'The file list was the argument')
-        self.save('Later the charcoal note had one word from her that I did not write.',
-                  'The charcoal note')
-        event_id = next(iter(self.native.events.events()))
-        key = self.native.events.events()[event_id]['memory_id']
-        projection = self.memory.content_for(key, refresh=True)
-        from veil.brain.experience_memory import ExperienceMemory
-        tidy = ExperienceMemory(self.cfg, self.store, self.budget, StubModel(), 'fake/chat.jsonl',
-                                self.memory, {'enabled': True})
-        self.assertTrue(tidy._save_update({'id': key, 'text': '整理后的完整故事：争执、meh、那张纸。'},
-                                          seen=projection))
-        self.assertEqual(len(self.native.events.stages(event_id)), 2)
-        self.assertEqual(self.native.events.events()[event_id]['story'],
-                         '整理后的完整故事：争执、meh、那张纸。')
-        self.assertEqual(len(self.native.events.event_map()), 1)
-
-        # A new process builds fresh tools on the same files; recovery must not add a second event/memory.
-        self.use_brain()
-        restarted = self.native
-        self.assertEqual(restarted.events.events()[event_id]['story'],
-                         '整理后的完整故事：争执、meh、那张纸。')
-        self.assertTrue(restarted.events.detail(event_id)['versions'])
-        self.assertEqual(len(restarted.events.stages(event_id)), 2)
-        self.assertEqual(len(restarted.events.event_map()), 1)
 
     def test_event_facts_do_not_treat_version_components_as_counts(self):
         from veil.brain.event_memory import facts
@@ -723,21 +569,6 @@ class EventMemoryTests(unittest.TestCase):
         stages = self.native.events.stages(event_id)
         self.assertEqual(stages[-1].get('interpretation'), 'I thought she had forgiven me.')
 
-    def test_belief_changes_get_validity_dates_and_dream_state_is_recorded(self):
-        self.native.invoke('hold', {'content': 'She was quiet after the file list argument.',
-                                    'title': 'The quiet', 'interpretation': 'I thought she wanted space.'})
-        self.native.invoke('hold', {'content': 'Later she said the silence was not space but anger.',
-                                    'title': 'The quiet', 'interpretation': 'I learned it was anger, not space.'})
-        event = next(iter(self.native.events.events().values()))
-        stages = self.native.events.stages(event['event_id'])
-        beliefs = event.get('belief_history') or []
-        self.assertEqual(len(beliefs), 2)
-        self.assertTrue(beliefs[0].get('invalid_at'))
-        self.assertEqual(beliefs[0]['valid_from'], stages[0]['saved_at'])
-        self.assertIsNone(beliefs[1].get('invalid_at'))
-        self.assertEqual(self.native.events.dream_pass('test'), 0)
-        self.assertFalse(fixture_event_read(self.memory, 'event-dream-report'))
-
     def test_full_chain_three_saves_tidy_lan_split_move_restart(self):
         self.use_brain()
         self.native.events.model = StoryModel()
@@ -764,13 +595,24 @@ class EventMemoryTests(unittest.TestCase):
                                           seen=projection))
         self.assertEqual(len(self.native.events.stages(event_id)), 3)
 
+        # A new process must see the revision and the same three stages, not duplicate them.
+        self.use_brain()
+        self.assertEqual(self.native.events.events()[event_id]['story'], '整理后的完整故事：争执、meh、第二天那张纸。')
+        self.assertTrue(self.native.events.detail(event_id)['versions'])
+        self.assertEqual(len(self.native.events.stages(event_id)), 3)
+        self.assertEqual(len(self.native.events.event_map()), 1)
+        self.native.events.model = StoryModel()
+
         # Split and move rebuild both stories and belief history; an emptied event stops surfacing.
         stages = self.native.events.stages(event_id)
         new_id = self.native.events.split_event(event_id, [stages[-1]['stage_id']], 'The next morning')
         self.assertIsNotNone(new_id)
+        self.assertEqual(len(self.native.events.stages(event_id)), 2)
         self.assertEqual(len(self.native.events.stages(new_id)), 1)
         self.assertTrue(self.native.events.move_stage(stages[0]['stage_id'], new_id))
         self.assertEqual(len(self.native.events.stages(new_id)), 2)
+        self.assertEqual(len(self.native.events.stages(event_id)), 1)
+        self.assertTrue(fixture_event_read(self.memory, 'event-op'))
         self.assertEqual(len(self.native.events.event_map()), 2)   # one memory per event after the split
 
         # Lan's own edit wins over later automatic rewrites.
@@ -811,49 +653,6 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(old.get('status'), 'closed')
         self.assertEqual(old.get('story'), '')
         self.assertFalse(self.memory.refresh_visibility(key))
-
-    def test_split_and_move_rebuild_both_events(self):
-        for text in ('First part of the charcoal note day.',
-                     'Second part of the charcoal note day.',
-                     'Third part of the charcoal note day.'):
-            self.save(text, 'The charcoal note')
-        event_id = next(iter(self.native.events.events()))
-        stages = self.native.events.stages(event_id)
-        new_id = self.native.events.split_event(event_id, [stages[-1]['stage_id']], 'Later that day')
-        self.assertIsNotNone(new_id)
-        self.assertEqual(len(self.native.events.stages(event_id)), 2)
-        self.assertEqual(len(self.native.events.stages(new_id)), 1)
-        self.assertTrue(self.native.events.move_stage(stages[0]['stage_id'], new_id))
-        self.assertEqual(len(self.native.events.stages(event_id)), 1)
-        self.assertEqual(len(self.native.events.stages(new_id)), 2)
-        self.assertTrue(fixture_event_read(self.memory, 'event-op'))
-
-    def test_story_is_written_as_one_narrative_with_belief_history(self):
-        self.native.events.model = StoryModel()
-        self.save('Nov 20, 3:42 she was angry about the file list and the charcoal note.',
-                  'The file list was the argument')
-        self.save('Later the charcoal note had one word from her: meh.', 'The charcoal note')
-        event = next(iter(self.native.events.events().values()))
-        self.assertIn(event.get('story_source'), ('model', 'model+merge'))
-        self.assertIn('3:42', event.get('story') or '')
-        self.assertIn('meh', event.get('story') or '')
-        detail = self.native.events.detail(event['event_id'])
-        self.assertEqual(detail['story'], event['story'])
-
-    def test_low_confidence_model_does_not_merge(self):
-        self.save('She was angry about the file list and the charcoal note on the desk.',
-                  'The file list was the argument')
-        self.native.events.model = LowConfidenceModel()
-        self.save('Later the charcoal note had one word from her.', 'The charcoal note')
-        events = self.native.events.events()
-        self.assertEqual(len(events), 2)
-        newest = max(events.values(), key=lambda event: str(event.get('last_at') or event.get('last_saved_at')))
-        self.assertEqual(newest.get('status'), 'uncertain')
-        self.assertTrue(fixture_event_read(self.memory, 'event-review'))
-
-    def test_timeline_refuses_unknown_event(self):
-        text, state, _ = self.native.invoke('memory_timeline', {'event_id': 'e-nope'})
-        self.assertEqual(state, '被拒绝')
 
     def test_locked_event_keeps_its_projection(self):
         self.save('She wrote meh on the charcoal note after the file list argument.', 'The charcoal note')

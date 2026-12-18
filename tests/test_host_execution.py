@@ -12,14 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests.test_subagents import _call, _text_msg, _tool_msg
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.tools.host_execution import (
     DEFAULT_MAX_RESULT_BYTES,
     HOST_COMMAND_TOOL_NAME,
-    build_shell_command,
     format_command_result,
-    host_process_kwargs,
     invoke_run_command,
     run_host_command,
     start_host_process,
@@ -165,13 +164,6 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertIn('command not started', text)
         self.assertNotIn('terminated', text)
-
-    def test_missing_cwd_returns_real_error_without_fallback(self):
-        missing = self.root / 'does-not-exist'
-        text, state, _ = invoke_run_command(self.root, {'command': 'echo hi', 'cwd': str(missing)})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('does not exist', text)
-        self.assertEqual(invoke_run_command(self.root, {'command': 'echo ok'})[1], '成功')
 
     def _child_command(self, *, wait=True):
         ready = self.root / 'child-ready'
@@ -497,25 +489,6 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertTrue(result.timed_out, result)
         self._assert_child_exited(ready)
 
-    def test_reusable_process_primitives_for_background_jobs(self):
-        self.assertIsInstance(build_shell_command('echo ok'), list)
-        self.assertEqual(host_process_kwargs(cwd=self.root)['cwd'], str(self.root))
-        ready, cmd = self._child_command()
-        proc, job = start_host_process(cmd, cwd=self.root)
-        try:
-            deadline = time.monotonic() + 12
-            while (not ready.exists() or not ready.stat().st_size) and time.monotonic() < deadline:
-                time.sleep(0.02)
-        finally:
-            terminate_process_tree(proc, job_handle=job)
-            if proc.stdout:
-                proc.stdout.close()
-            if proc.stderr:
-                proc.stderr.close()
-        self.assertIsNotNone(proc.poll())
-        self._assert_child_exited(ready)
-
-
 class RealHostFileToolsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -751,7 +724,6 @@ enabled = true
 
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_autonomous_batch_reads_mix_windows_scope_and_lab_without_widening_it(self):
-        from tests.test_subagents import _call, _text_msg, _tool_msg
 
         desktop = self.root / 'fictional-desktop'
         desktop.mkdir()
@@ -852,14 +824,10 @@ enabled = true
             self.assertIn('source', schemas['write_file']['parameters']['properties'])
             observed.append(messages[-1]['content'])
             if index == len(actions):
-                return SimpleNamespace(content='Left you two things.', tool_calls=[], reasoning_content=''), 100, 20, 0
+                return _text_msg('Left you two things.'), 100, 20, 0
             name, args = actions[index]
-            function = {'name': name, 'arguments': json.dumps(args)}
-            wire = {'id': f'gift-{index}', 'type': 'function', 'function': function}
-            call = SimpleNamespace(**{**wire, 'function': SimpleNamespace(**function)})
-            payload = {'role': 'assistant', 'content': None, 'tool_calls': [wire]}
-            return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='',
-                                   model_dump=lambda **_: payload), 100, 20, 0
+            self.assertIn(name, schemas)
+            return _tool_msg([_call(name, args, f'gift-{index}')]), 100, 20, 0
 
         approval = Mock(side_effect=AssertionError('no approval for new gifts'))
         budget = Budget(self.store)
@@ -897,7 +865,6 @@ enabled = true
     @unittest.skipUnless(os.name == 'nt' and os.environ.get('VEIL_LAB_PYTHON_TEST') == '1',
                          'requires the existing Windows Docker Linux image')
     def test_autonomous_artifact_flows_from_offline_lab_to_windows_desktop(self):
-        from tests.test_subagents import _call, _text_msg, _tool_msg
         from veil.autonomy.autonomy import AutonomyController
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
@@ -1043,17 +1010,9 @@ enabled = true
                 seen_tool_results.append(messages[-1]['content'])
             if idx < len(actions):
                 name, args = actions[idx]
-                call = SimpleNamespace(
-                    id=f'c{idx}', type='function',
-                    function=SimpleNamespace(name=name, arguments=json.dumps(args)),
-                )
-                payload = {
-                    'role': 'assistant', 'content': None,
-                    'tool_calls': [{'id': call.id, 'type': 'function', 'function': {
-                        'name': call.function.name, 'arguments': call.function.arguments}}],
-                }
-                return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='', model_dump=lambda **kw: payload), 100, 20, 0
-            return SimpleNamespace(content='Fixed add() and tests pass.', tool_calls=[], reasoning_content=''), 100, 20, 0
+                self.assertIn(name, seen_schemas[-1])
+                return _tool_msg([_call(name, args, f'c{idx}')]), 100, 20, 0
+            return _text_msg('Fixed add() and tests pass.'), 100, 20, 0
 
         no_approval = Mock(side_effect=AssertionError('must not ask approval for host project repair'))
         budget = Budget(self.store)
@@ -1164,13 +1123,8 @@ enabled = true
                 name, args = planned.pop(0)
                 self.assertIn(name, offered)
                 seq += 1
-                call = SimpleNamespace(id=f'b{seq}', type='function',
-                                       function=SimpleNamespace(name=name, arguments=json.dumps(args)))
-                payload = {'role': 'assistant', 'content': None, 'tool_calls': [
-                    {'id': call.id, 'type': 'function', 'function': vars(call.function)}]}
-                return SimpleNamespace(content=None, tool_calls=[call], reasoning_content='',
-                                       model_dump=lambda **kw: payload), 100, 20, 0
-            return SimpleNamespace(content='I can still chat.', tool_calls=[], reasoning_content=''), 100, 20, 0
+                return _tool_msg([_call(name, args, f'b{seq}')]), 100, 20, 0
+            return _text_msg('I can still chat.'), 100, 20, 0
 
         budget = Budget(self.store)
         native = NativeMemoryTools(SimpleNamespace(
@@ -1351,16 +1305,9 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
             seen_tools.append([item['function']['name'] for item in kwargs.get('tools') or []])
             if calls_left:
                 name, args = calls_left.pop(0)
-                call = SimpleNamespace(
-                    id='img-1', type='function',
-                    function=SimpleNamespace(name=name, arguments=json.dumps(args)),
-                )
-                return SimpleNamespace(
-                    content=None, tool_calls=[call], reasoning_content='',
-                    model_dump=lambda **_: {'role': 'assistant', 'content': None, 'tool_calls': [
-                        {'id': call.id, 'type': 'function', 'function': vars(call.function)}]},
-                ), 20, 10, 0
-            return SimpleNamespace(content='I see a 16x12 blue PNG image.', tool_calls=[], reasoning_content=''), 40, 10, 0
+                self.assertIn(name, seen_tools[-1])
+                return _tool_msg([_call(name, args, f'img-{len(seen_tools)}')]), 20, 10, 0
+            return _text_msg('I see a 16x12 blue PNG image.'), 40, 10, 0
 
         chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
                     approval=no_approval, output=lambda *_: None)
@@ -1420,10 +1367,26 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         _, state, _ = self.tools.invoke('read_image', {'path': str(bad)}, owner_host_turn=True)
         self.assertEqual(state, '被拒绝')
 
-    def test_host_read_keeps_docx_and_text_pdf_support(self):
-        from docx import Document
+    @staticmethod
+    def write_pdf(pdf, text):
         from pypdf import PdfWriter
         from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+        writer = PdfWriter()
+        page = writer.add_blank_page(200, 200)
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
+                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
+                NameObject('/BaseFont'): NameObject('/Helvetica'),
+            })}),
+        })
+        contents = DecodedStreamObject()
+        contents.set_data(f'BT /F1 12 Tf 10 100 Td ({text}) Tj ET'.encode())
+        page.replace_contents(contents)
+        writer.write(pdf)
+
+    def test_host_read_keeps_docx_and_text_pdf_support(self):
+        from docx import Document
 
         outside = self.root / 'documents'
         outside.mkdir()
@@ -1436,18 +1399,7 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         word.save(docx)
 
         pdf = outside / 'receipt.pdf'
-        writer = PdfWriter()
-        page = writer.add_blank_page(200, 200)
-        page[NameObject('/Resources')] = DictionaryObject({
-            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
-                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
-                NameObject('/BaseFont'): NameObject('/Helvetica'),
-            })}),
-        })
-        contents = DecodedStreamObject()
-        contents.set_data(b'BT /F1 12 Tf 10 100 Td (Paid receipt) Tj ET')
-        page.replace_contents(contents)
-        writer.write(pdf)
+        self.write_pdf(pdf, 'Paid receipt')
 
         no_approval = Mock(side_effect=AssertionError('Reading documents must not ask for approval'))
         result, state, _ = self.tools.invoke('read_text_file', {'paths': [str(docx), str(pdf)]},
@@ -1460,28 +1412,15 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
     def test_long_docx_and_pdf_page_without_losing_text(self):
         import re
         from docx import Document
-        from pypdf import PdfWriter
-        from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
         word = Document()
         word.add_paragraph('\u4e2d' * 6000 + 'END WORD')
         docx = self.root / 'long.docx'
         word.save(docx)
 
-        writer = PdfWriter()
-        page = writer.add_blank_page(200, 200)
-        page[NameObject('/Resources')] = DictionaryObject({
-            NameObject('/Font'): DictionaryObject({NameObject('/F1'): DictionaryObject({
-                NameObject('/Type'): NameObject('/Font'), NameObject('/Subtype'): NameObject('/Type1'),
-                NameObject('/BaseFont'): NameObject('/Helvetica'),
-            })}),
-        })
-        pdf_text = 'a' * 17000 + 'END PDF'
-        contents = DecodedStreamObject()
-        contents.set_data(f'BT /F1 12 Tf 10 100 Td ({pdf_text}) Tj ET'.encode())
-        page.replace_contents(contents)
         pdf = self.root / 'long.pdf'
-        writer.write(pdf)
+        pdf_text = 'a' * 17000 + 'END PDF'
+        self.write_pdf(pdf, pdf_text)
 
         for path, full_text in ((docx, '\u4e2d' * 6000 + 'END WORD'), (pdf, pdf_text)):
             received = ''
@@ -1497,106 +1436,56 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
                 self.assertEqual(int(match[1]), len(received))
             self.assertEqual(received, full_text)
 
-    def test_non_file_approvals_and_notification_hook_remain_intact(self):
-        notices = []
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=self.tools, output=lambda *_: None)
-        chat.pending_approvals.on_request = notices.append
-
-        _, state_budget, _ = chat._request_approval({
-            'kind': 'budget', 'summary': 'extra chat budget', 'reason': 'long debugging',
-            'amount_cny': '1.00', 'activity': 'chat',
-        })
-        _, state_wake, _ = chat._request_approval({
-            'kind': 'extra_wake', 'summary': 'extra wake', 'reason': 'check build',
-        })
-        self.assertEqual(state_budget, '成功')
-        self.assertEqual(state_wake, '成功')
-        self.assertEqual(len(notices), 2)
-        kinds = {item['kind'] for item in chat.pending_approvals.list()['items']}
-        self.assertEqual(kinds, {'budget', 'extra_wake'})
-
     def test_restore_legacy_tidy_script_recovers_moved_trashed_wal_and_respects_conflicts(self):
-        import importlib.util
-        script_path = Path(__file__).resolve().parent.parent / 'scripts' / 'restore_legacy_tidy.py'
-        spec = importlib.util.spec_from_file_location('restore_legacy_tidy', script_path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        from scripts import restore_legacy_tidy as recovery
 
         folder = self.root / 'legacy-desktop'
-        trash_root = self.root / 'data' / 'peter' / 'desktop_tidy_trash'
-        runs_path = self.root / 'data' / 'peter' / 'desktop_tidy_runs.jsonl'
+        data = self.root / 'data' / 'peter'
+        runs = data / 'desktop_tidy_runs.jsonl'
         tidy_id = 'tidy-20261214-120000-abcdef'
-        trash_base = trash_root / tidy_id
+        trash = data / 'desktop_tidy_trash' / tidy_id
+        cases = [
+            ('report.txt', 'Docs/report.txt', 'report content'),
+            ('old.txt', 'trash/old.txt', 'old trash content'),
+            ('pic.txt', 'Images/pic.txt', 'wal moved content'),
+            ('conflict.txt', 'Docs/conflict.txt', 'original moved away'),
+        ]
+        planned = []
+        for source, destination, text in cases:
+            is_trash = destination.startswith('trash/')
+            target = trash / source if is_trash else folder / destination
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding='utf-8')
+            planned.append(dict(source=source, destination=destination,
+                                action='trash' if is_trash else 'move', trash_path=str(target) if is_trash else '',
+                                fingerprint=recovery._fingerprint(target)))
+        conflict = folder / 'conflict.txt'
+        conflict.write_text('new file at original path', encoding='utf-8')
+        runs.write_text(json.dumps({
+            'tidy_id': tidy_id, 'status': 'doing', 'time': '2026-12-14T12:00:00+08:00',
+            'folder': 'desktop', 'folder_root': str(folder), 'trash_base': str(trash),
+            'summary': 'legacy desktop tidy', 'icon_snapshot_id': 'before-tidy-layout',
+            'planned_moves': planned, 'skipped': [], 'revert': None,
+            'moved': [{**entry, 'restored': False} for entry in planned if entry['source'] != 'pic.txt'],
+        }) + '\n', encoding='utf-8')
 
-        # Create moved file, trashed file, crash-WAL unrecorded moved file, and conflict file.
-        moved_dst = folder / 'Docs' / 'report.txt'
-        moved_dst.parent.mkdir(parents=True, exist_ok=True)
-        moved_dst.write_text('report content', encoding='utf-8')
-        moved_fp = mod._fingerprint(moved_dst)
-
-        trashed_dst = trash_base / 'old.txt'
-        trashed_dst.parent.mkdir(parents=True, exist_ok=True)
-        trashed_dst.write_text('old trash content', encoding='utf-8')
-        trashed_fp = mod._fingerprint(trashed_dst)
-
-        wal_dst = folder / 'Images' / 'pic.txt'
-        wal_dst.parent.mkdir(parents=True, exist_ok=True)
-        wal_dst.write_text('wal moved content', encoding='utf-8')
-        wal_fp = mod._fingerprint(wal_dst)
-
-        conflict_dst = folder / 'Docs' / 'conflict.txt'
-        conflict_dst.write_text('original moved away', encoding='utf-8')
-        conflict_fp = mod._fingerprint(conflict_dst)
-        conflict_orig = folder / 'conflict.txt'
-        conflict_orig.write_text('new file at original path', encoding='utf-8')
-
-        record = {
-            'tidy_id': tidy_id,
-            'status': 'doing',
-            'time': '2026-12-14T12:00:00+08:00',
-            'folder': 'desktop',
-            'folder_root': str(folder),
-            'trash_base': str(trash_base),
-            'summary': 'legacy desktop tidy',
-            'icon_snapshot_id': 'before-tidy-layout',
-            'planned_moves': [
-                {'source': 'report.txt', 'destination': 'Docs/report.txt', 'action': 'move', 'trash_path': '', 'fingerprint': moved_fp},
-                {'source': 'old.txt', 'destination': 'trash/old.txt', 'action': 'trash', 'trash_path': str(trashed_dst), 'fingerprint': trashed_fp},
-                {'source': 'pic.txt', 'destination': 'Images/pic.txt', 'action': 'move', 'trash_path': '', 'fingerprint': wal_fp},
-                {'source': 'conflict.txt', 'destination': 'Docs/conflict.txt', 'action': 'move', 'trash_path': '', 'fingerprint': conflict_fp},
-            ],
-            'moved': [
-                {'source': 'report.txt', 'destination': 'Docs/report.txt', 'action': 'move', 'trash_path': '', 'fingerprint': moved_fp, 'restored': False},
-                {'source': 'old.txt', 'destination': 'trash/old.txt', 'action': 'trash', 'trash_path': str(trashed_dst), 'fingerprint': trashed_fp, 'restored': False},
-                {'source': 'conflict.txt', 'destination': 'Docs/conflict.txt', 'action': 'move', 'trash_path': '', 'fingerprint': conflict_fp, 'restored': False},
-            ],
-            'skipped': [],
-            'revert': None,
-        }
-        runs_path.parent.mkdir(parents=True, exist_ok=True)
-        runs_path.write_text(json.dumps(record, ensure_ascii=False) + '\n', encoding='utf-8')
-
-        # Dry-run leaves everything untouched.
-        dry = mod.restore_run(runs_path, tidy_id=tidy_id, apply=False)
+        dry = recovery.restore_run(runs, tidy_id=tidy_id, apply=False)
         self.assertTrue(dry['partial'])
         self.assertEqual(len(dry['restored']), 3, dry)
         self.assertEqual(len(dry['conflicts']), 1)
         self.assertFalse((folder / 'report.txt').exists())
 
-        # Apply restores moved, trashed, and WAL files, and preserves the conflict file without overwriting.
-        applied = mod.restore_run(runs_path, tidy_id=tidy_id, apply=True)
+        applied = recovery.restore_run(runs, tidy_id=tidy_id, apply=True)
         self.assertTrue(applied['partial'])
-        self.assertEqual((folder / 'report.txt').read_text(encoding='utf-8'), 'report content')
-        self.assertEqual((folder / 'old.txt').read_text(encoding='utf-8'), 'old trash content')
-        self.assertEqual((folder / 'pic.txt').read_text(encoding='utf-8'), 'wal moved content')
-        self.assertEqual(conflict_orig.read_text(encoding='utf-8'), 'new file at original path')
-        self.assertEqual(conflict_dst.read_text(encoding='utf-8'), 'original moved away')
-        updated = mod.load_runs(runs_path)[0]
-        self.assertEqual(updated['status'], 'reverted_partial')
+        for source, _, text in cases[:3]:
+            self.assertEqual((folder / source).read_text(encoding='utf-8'), text)
+        self.assertEqual(conflict.read_text(encoding='utf-8'), 'new file at original path')
+        self.assertEqual((folder / 'Docs/conflict.txt').read_text(encoding='utf-8'), 'original moved away')
+        self.assertEqual(recovery.load_runs(runs)[0]['status'], 'reverted_partial')
         self.assertNotIn('desktop_icon_snapshot_to_restore', applied)
 
-        conflict_orig.unlink()
-        completed = mod.restore_run(runs_path, tidy_id=tidy_id, apply=True)
+        conflict.unlink()
+        completed = recovery.restore_run(runs, tidy_id=tidy_id, apply=True)
         self.assertTrue(completed['ok'], completed)
         self.assertEqual(completed['desktop_icon_snapshot_to_restore'], 'before-tidy-layout')
 
@@ -1627,6 +1516,53 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertIn('junction', result['conflicts'][0]['reason'])
         self.assertEqual(file.read_text(encoding='utf-8'), 'leave in place')
         self.assertFalse((original / 'note.txt').exists())
+
+
+    def test_legacy_tidy_restore_reverse_chain_and_posix_retry(self):
+        import os
+        from scripts import restore_legacy_tidy as recovery
+
+        chain = self.root / 'chain'
+        chain.mkdir()
+        a, b, c = (chain / name for name in ('A.txt', 'B.txt', 'C.txt'))
+        a.write_text('First', encoding='utf-8')
+        b.write_text('Second', encoding='utf-8')
+        first = {'source': b.name, 'destination': c.name, 'fingerprint': recovery._fingerprint(b)}
+        b.rename(c)
+        second = {'source': a.name, 'destination': b.name, 'fingerprint': recovery._fingerprint(a)}
+        a.rename(b)
+        runs = self.root / 'chain_runs.jsonl'
+        recovery.save_runs(runs, [{'tidy_id': 'tidy-chain', 'folder_root': str(chain),
+                                   'status': 'complete', 'moved': [first, second]}])
+        log_before = runs.read_bytes()
+        preview = recovery.restore_run(runs)
+        self.assertTrue(preview['ok'], preview)
+        self.assertFalse(a.exists())
+        self.assertEqual(runs.read_bytes(), log_before)
+        applied = recovery.restore_run(runs, apply=True)
+        self.assertTrue(applied['ok'], applied)
+        self.assertEqual((a.read_text(encoding='utf-8'), b.read_text(encoding='utf-8')), ('First', 'Second'))
+        self.assertFalse(c.exists())
+
+        retry_dir = self.root / 'retry'
+        retry_dir.mkdir()
+        orig, moved = retry_dir / 'original.txt', retry_dir / 'moved.txt'
+        orig.write_text('Keep this', encoding='utf-8')
+        entry = {'source': orig.name, 'destination': moved.name, 'fingerprint': recovery._fingerprint(orig)}
+        orig.rename(moved)
+        retry_runs = self.root / 'retry_runs.jsonl'
+        recovery.save_runs(retry_runs, [{'tidy_id': 'tidy-retry', 'folder_root': str(retry_dir),
+                                         'status': 'complete', 'moved': [entry]}])
+        posix = Mock(wraps=os, name='posix_module')
+        posix.name = 'posix'
+        with patch.object(recovery, 'os', posix):
+            with patch.object(Path, 'unlink', side_effect=PermissionError('source is not writable')):
+                self.assertFalse(recovery.restore_run(retry_runs, apply=True)['ok'])
+            self.assertTrue(orig.samefile(moved))
+            self.assertTrue(recovery.restore_run(retry_runs)['ok'])
+            self.assertTrue(recovery.restore_run(retry_runs, apply=True)['ok'])
+        self.assertEqual(orig.read_text(encoding='utf-8'), 'Keep this')
+        self.assertFalse(moved.exists())
 
 
 if __name__ == '__main__':

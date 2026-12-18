@@ -10,24 +10,20 @@ Coverage:
 """
 
 import json
-import os
 import sqlite3
 import tempfile
-import time
 import unittest
-import uuid
-from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.p6_s2_recover_history import audit_failures, audit_recovery, recover_slice
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from veil.brain.storage import brain_authority_init
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
-from veil.brain.storage import veil_brain
 
 
 def _init_db(db_path: Path) -> sqlite3.Connection:
@@ -101,6 +97,11 @@ class TestCommitEventBundle(unittest.TestCase):
         _seed_memory(self.conn, 'mem-bundle-001', 'Peter discussed architecture')
         self.conn.close()
 
+        from types import SimpleNamespace
+        from veil.brain.storage.brain_authority import BrainAuthority
+        from veil.core.veil_agent import Store
+        self.authority = BrainAuthority(SimpleNamespace(id=self.role, memory={}), Store(self.root))
+
     def _open(self):
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
@@ -108,14 +109,7 @@ class TestCommitEventBundle(unittest.TestCase):
 
     def test_single_versions_row_after_bundle_commit(self):
         """commit_event_bundle should produce exactly one versions row (no double write)."""
-        from veil.core.veil_agent import Store
-        store = Store(self.root)
-        cfg = type('Cfg', (), {
-            'id': self.role,
-            'memory': {'brain': {'write_authority': True}},
-        })()
-        from veil.brain.storage.brain_authority import BrainAuthority
-        auth = BrainAuthority(cfg, store)
+        auth = self.authority
         conn = self._open()
         versions_before = _count(conn, 'versions')
         conn.close()
@@ -155,22 +149,12 @@ class TestCommitEventBundle(unittest.TestCase):
 
     def test_mid_transaction_crash_rollback(self):
         """Simulate a crash mid-transaction: nothing should be committed."""
-        from veil.core.veil_agent import Store
-        store = Store(self.root)
-        cfg = type('Cfg', (), {
-            'id': self.role,
-            'memory': {'brain': {'write_authority': True}},
-        })()
-        from veil.brain.storage.brain_authority import BrainAuthority
-        auth = BrainAuthority(cfg, store)
+        auth = self.authority
         conn = self._open()
         versions_before = _count(conn, 'versions')
         events_before = _count(conn, 'events')
         conn.close()
-        original_upsert = brain_events.upsert_event
-        def crashing_upsert(connection, row, *, commit=True, ensure=True):
-            raise RuntimeError('simulated crash')
-        with patch.object(brain_events, 'upsert_event', crashing_upsert):
+        with patch.object(brain_events, 'upsert_event', side_effect=RuntimeError('simulated crash')):
             with self.assertRaises(RuntimeError):
                 auth.commit_event_bundle(
                     event={'event_id': 'evt-crash', 'memory_id': 'mem-bundle-001',
@@ -319,9 +303,13 @@ class TestRecoverHistory(unittest.TestCase):
             }))
         (self.role_dir / 'chat.jsonl').write_text('\n'.join(msgs) + '\n', encoding='utf-8')
 
+    def recover(self, *, dry_run=False):
+        return recover_slice(
+            self.role_dir, self.db_path, memory_id='mem-recover-001',
+            from_time='2026-11-25T08:22:33+08:00', to_time='2026-11-25T23:39:06+08:00',
+            dry_run=dry_run)
+
     def test_audit_finds_failures(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-        from p6_s2_recover_history import audit_failures
         result = audit_failures(self.role_dir)
         self.assertEqual(result['total_failure_rows'], 2)
         self.assertEqual(result['unfixed_draft_count'], 1)
@@ -329,18 +317,9 @@ class TestRecoverHistory(unittest.TestCase):
         self.assertFalse(result['unfixed_drafts'][0]['already_recovered'])
 
     def test_recover_dry_run(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-        from p6_s2_recover_history import recover_slice
         self.conn.close()
         before_bytes = self.db_path.read_bytes()
-        result = recover_slice(
-            self.role_dir,
-            self.db_path,
-            memory_id='mem-recover-001',
-            from_time='2026-11-25T08:22:33+08:00',
-            to_time='2026-11-25T23:39:06+08:00',
-            dry_run=True,
-        )
+        result = self.recover(dry_run=True)
         self.assertEqual(result['status'], 'would_recover')
         self.assertTrue(result['preserves_existing_story'])
         self.assertGreater(result['message_count'], 0)
@@ -357,29 +336,15 @@ class TestRecoverHistory(unittest.TestCase):
 
     def test_recover_apply_idempotent(self):
         """Apply recovery, then apply again — second run should return already_recovered."""
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-        from p6_s2_recover_history import recover_slice
         self.conn.close()
-        result1 = recover_slice(
-            self.role_dir,
-            self.db_path,
-            memory_id='mem-recover-001',
-            from_time='2026-11-25T08:22:33+08:00',
-            to_time='2026-11-25T23:39:06+08:00',
-            dry_run=False,
-        )
+
+        result1 = self.recover()
         self.assertEqual(result1['status'], 'recovered')
+        self.assertTrue(audit_failures(self.role_dir)['unfixed_drafts'][0]['already_recovered'])
         self.assertIn('stage_id', result1)
 
         # Second apply should detect idempotency
-        result2 = recover_slice(
-            self.role_dir,
-            self.db_path,
-            memory_id='mem-recover-001',
-            from_time='2026-11-25T08:22:33+08:00',
-            to_time='2026-11-25T23:39:06+08:00',
-            dry_run=False,
-        )
+        result2 = self.recover()
         self.assertEqual(result2['status'], 'already_recovered')
         self.assertEqual(result2['source_key'], result1['source_key'])
 
@@ -404,8 +369,6 @@ class TestRecoverHistory(unittest.TestCase):
 
     def test_recover_locked_event_refused(self):
         """Cannot recover into a locked event."""
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-        from p6_s2_recover_history import recover_slice
         # Mark memory as locked in sidecar_state
         self.conn.execute(
             'INSERT OR REPLACE INTO sidecar_state(memory_id, locked, links_json, sources_json) '
@@ -413,39 +376,14 @@ class TestRecoverHistory(unittest.TestCase):
             ('mem-recover-001',))
         self.conn.commit()
         self.conn.close()
-        result = recover_slice(
-            self.role_dir,
-            self.db_path,
-            memory_id='mem-recover-001',
-            from_time='2026-11-25T08:22:33+08:00',
-            to_time='2026-11-25T23:39:06+08:00',
-            dry_run=False,
-        )
+        result = self.recover()
         self.assertEqual(result['status'], 'target_locked')
         # Reopen for cleanup
         self.conn = sqlite3.connect(str(self.db_path), timeout=30)
         self.conn.row_factory = sqlite3.Row
 
-    def test_audit_marks_already_recovered(self):
-        """After recovery, audit should flag the batch as already_recovered."""
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-        from p6_s2_recover_history import audit_failures, recover_slice
-        self.conn.close()
-        recover_slice(
-            self.role_dir,
-            self.db_path,
-            memory_id='mem-recover-001',
-            from_time='2026-11-25T08:22:33+08:00',
-            to_time='2026-11-25T23:39:06+08:00',
-            dry_run=False,
-        )
-        result = audit_failures(self.role_dir)
-        self.assertTrue(result['unfixed_drafts'][0]['already_recovered'])
-
     def test_audit_recovery_reads_the_runtime_pending_state(self):
         """Ticket 478: the existing audit tool consumes the same durable recovery ledger as the runtime."""
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
-        from p6_s2_recover_history import audit_recovery
         rows = [
             {'kind': 'manual-review', 'source_key': 'chat:a', 'message_ids': ['m1'],
              'covers': ['2026-11-28T10:00+08:00', '2026-11-28T11:00+08:00'],

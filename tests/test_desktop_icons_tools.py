@@ -1,7 +1,6 @@
 import json
 import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
 from veil.windows.desktop_icons import DesktopIcon, DisplayMetrics, FakeDesktopIconsBackend
@@ -9,11 +8,7 @@ from veil.tools.tool_access import READ_ONLY_TOOLS
 from veil.tools.tools_agent import tool_policy
 from veil.core.veil_agent import Store
 from veil.server.local_http import _get_desktop_icons_manager
-from veil.windows.windows_interaction import (
-    DesktopInputMonitor,
-    WindowsInteractionBackend,
-    WindowsInteractionTools,
-)
+from veil.windows.windows_interaction import WindowsInteractionTools
 
 
 class FakeInputMonitor:
@@ -93,19 +88,29 @@ class DesktopIconsToolsTests(unittest.TestCase):
         )
         self.assertEqual(state, '成功')
         self.assertIn('300', str(result))
-        self.assertIn('snap-', str(result))
+        arranged = json.loads(result.split('\n', 1)[1])
+        self.assertEqual(arranged['moved_count'], 2)
+        self.assertTrue(arranged['verified'])
+        self.assertEqual(arranged['obstructions'], [])
 
         # 2. Check updated coordinates
         updated = {i.icon_id: i for i in self.backend.get_icons()}
         self.assertEqual((updated['icon_calc_shortcut'].x, updated['icon_calc_shortcut'].y), (300, 300))
         self.assertEqual((updated['icon_paint_shortcut'].x, updated['icon_paint_shortcut'].y), (300, 420))
 
+        snapshot, = self.interaction_tools.desktop_icons_manager.list_snapshots()
+        self.assertEqual(snapshot['snapshot_id'], arranged['snapshot_id'])
+        before = {item['icon_id']: (item['x'], item['y']) for item in snapshot['icons']}
+        self.assertEqual(before, {'icon_calc_shortcut': (10, 10), 'icon_paint_shortcut': (10, 110)})
+
         # 3. Restore
         res_restore, state_restore, summary_restore = self.interaction_tools.invoke(
             'desktop_icons_restore', {}
         )
         self.assertEqual(state_restore, '成功')
-        self.assertIn('已恢复 2 个桌面图标', res_restore.activity_detail)
+        restored_result = json.loads(res_restore.split('\n', 1)[1])
+        self.assertEqual(restored_result['restored_count'], 2)
+        self.assertTrue(restored_result['verified'])
 
         restored = {i.icon_id: i for i in self.backend.get_icons()}
         self.assertEqual((restored['icon_calc_shortcut'].x, restored['icon_calc_shortcut'].y), (10, 10))

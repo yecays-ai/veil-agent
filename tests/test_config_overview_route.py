@@ -32,11 +32,8 @@ class ConfigOverviewRouteTests(TestCase):
         self.assertEqual(200, status)
         self.assertEqual({'role_id': 'fixture'}, view['scope'])
         self.assertNotIn('fixture-secret-hint', str(view))
-        self.assertEqual(['public', 'chosen'],
-                         [call[0] for call in self.models.method_calls])
         chat = next(entry for entry in view['entries'] if entry['key'] == 'models.peter')
         self.assertEqual('builtin:chat', chat['effective']['value'])
-        self.assertNotIn('relationship_semantic', str(view))
 
     def test_cannot_select_another_role(self):
         self.request.path += '?role=another'

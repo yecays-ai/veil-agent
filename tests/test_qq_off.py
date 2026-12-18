@@ -50,9 +50,11 @@ class QQOffTest(QQFixture):
                                              if r.get('source') == 'qq' and r.get('state') == 'received']
                                     if self.hub.inbox.qsize() == 1 else None)
                 self.assertEqual(len(queued), 2)
-                self.chat.mcp_services.save(
-                    {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]}
-                )
+                manager = self.chat.mcp_services
+                manager.save({'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]})
+                self.assertFalse(any(t['function']['name'].startswith('mcp__qq__') for t in manager.schemas()))
+                _, state, _ = manager.invoke('mcp__qq__private_message', {'peer': 'owner', 'text': 'no'}, None)
+                self.assertEqual(state, '被拒绝')
             finally:
                 release.set()
             self.assert_cancelled(queued)

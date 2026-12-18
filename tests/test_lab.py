@@ -101,39 +101,6 @@ persistent_append_file = "growth-journal.md"
         with self.assertRaises(ValueError):
             self.tools.read_lab_attachment('lab/linked.txt')
 
-    def test_create_directories_files_append_and_restart_without_approval(self):
-        self.assertEqual(self.call('create_directory', 'lab/research/notes')[1], '成功')
-        original = '# First draft\n原文\r\n'
-        self.assertEqual(self.call('write_file', 'lab/research/notes/v1.md', original)[1], '成功')
-        result = self.call('append_file', 'lab/research/notes/v1.md', '\nsecond')
-        self.assertEqual(result[1], '成功', result)
-        reopened = self.open_tools()
-        self.assertEqual(self.call('append_file', 'lab/research/notes/v1.md', '\nthird', tools=reopened)[1], '成功')
-        self.assertEqual((self.lab / 'research/notes/v1.md').read_bytes(),
-                         (original + '\nsecond\nthird').encode('utf-8'))
-        self.no_approval.assert_not_called()
-        self.worker.call.assert_not_called()
-
-    def test_rewrite_in_workspace_keeps_previous_versions(self):
-        self.assertEqual(self.call('write_file', 'lab/v1.md', 'original')[1], '成功')
-        for text in ('second', 'third'):
-            result, state, _ = self.call('write_file', 'lab/v1.md', text)
-            self.assertEqual(state, '成功', result)
-        self.assertEqual((self.lab / 'v1.md').read_bytes(), b'third')
-        versions = sorted((self.root / 'data/test/own-work-versions/lab').iterdir())
-        self.assertEqual([p.read_bytes() for p in versions], [b'original', b'second'])
-
-    def test_general_file_tools_can_access_absolute_paths_outside_workspace(self):
-        outside = self.root / 'outside-project' / 'note.txt'
-        self.assertEqual(self.call('write_file', str(outside), 'hello host')[1], '被拒绝')
-        self.cfg.tools['host_execution'] = True
-        owner_tools = self.open_tools()
-        self.assertEqual(owner_tools.invoke('write_file', {'path': str(outside), 'content': 'hello host'},
-                                            self.no_approval, owner_host_turn=True)[1], '成功')
-        self.assertEqual(outside.read_text(encoding='utf-8'), 'hello host')
-        self.assertEqual(self.call('append_file', 'lab/missing.md', 'x')[1], '被拒绝')
-        self.assertFalse((self.lab / 'missing.md').exists())
-
     def test_directory_cannot_take_the_growth_journal_path(self):
         target = self.tools.workspace / 'growth-journal.md'
         self.assertEqual(self.call('create_directory', 'growth-journal.md')[1], '被拒绝')
@@ -391,10 +358,21 @@ persistent_append_file = "growth-journal.md"
         self.assertIn('lab_file_digest', names)
         self.assertNotIn('move_file', {item['function']['name']
                                       for item in permitted_tools(self.tools.tools)})
+        self.call('write_file', 'lab/source.md', 'original')
+        result, state, _ = self.tools.invoke('move_file', {
+            'source': 'lab/source.md', 'destination': 'lab/wrong.md',
+        })
+        self.assertEqual(state, '被拒绝')
+        self.assertIn('not authorized', result)
+        self.assertEqual((self.lab / 'source.md').read_text(encoding='utf-8'), 'original')
+        self.assertFalse((self.lab / 'wrong.md').exists())
         # The workspace belongs to Peter whether or not the lab folder is enabled.
         self.cfg.tools['lab'] = False
         still = self.open_tools()
+        self.assertIsNone(still.lab)
         self.assertIn('move_lab_file', {tool.name for tool in still.tools})
+        self.assertNotIn('preview_lab_page', {t['function']['name'] for t in permitted_tools(still.tools)})
+        self.assertEqual(self.call('write_file', 'lab/new.md', 'new', tools=still)[1], '成功')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
     def test_windows_junction_root_disables_lab(self):
@@ -433,23 +411,6 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.move('lab/source.md', 'lab/escape/archive/source.md')[1], '被拒绝')
         self.assertEqual((self.lab / 'source.md').read_bytes(), b'original')
 
-    def test_lab_capability_permissions_and_instructions_are_complete(self):
-        cap = json.loads(self.tools.cap_path.read_text(encoding='utf-8'))
-        self.assertEqual(cap['lab'], {'folder': 'lab', 'max_write_bytes': 200000})
-        for text in ('File tools work inside your role workspace.',
-                     'preview_lab_page', 'growth journal'):
-            self.assertIn(text, self.tools.description)
-
-    def test_disabled_lab_removes_lab_only_tool_and_free_permissions(self):
-        self.cfg.tools['lab'] = False
-        reopened = self.open_tools()
-        self.assertIsNone(reopened.lab)
-        disabled_names = {t['function']['name'] for t in permitted_tools(reopened.tools)}
-        self.assertNotIn('preview_lab_page', disabled_names)
-        # Ticket 247: turning the lab folder off no longer takes Peter's workspace permissions away.
-        result = self.call('write_file', 'lab/new.md', 'new', tools=reopened)
-        self.assertEqual(result[1], '成功')
-
     def test_configuration_defaults_custom_name_and_invalid_values(self):
         self.assertEqual(self.cfg.tools['lab'], 'lab')
         self.assertEqual(self.cfg.tools['lab_max_write_bytes'], 200000)
@@ -467,27 +428,57 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(reopened.lab.name, 'atelier')
         self.assertEqual(self.call('write_file', 'atelier/v1.md', 'notes', tools=reopened)[1], '成功')
 
-    def test_real_chat_initialization_offers_lab_and_executes_without_approval(self):
-        actions = [('write_file', {'operation': 'mkdir', 'path': 'lab/research'}),
-                   ('write_file', {'path': 'lab/research/v1.md', 'content': 'original'}),
-                   ('write_file', {'path': 'lab/research/v1.md', 'content': '\naddition', 'operation': 'append'})]
-        offered = []
+    def test_peter_creates_reads_and_reopens_a_lab_file_without_approval(self):
+        path = 'lab/research/v1.md'
+        original = '# First draft\n原文\r\n'
+        actions = iter([
+            ('write_file', {'operation': 'mkdir', 'path': 'lab/research'}),
+            ('write_file', {'path': path, 'content': original}),
+            ('write_file', {'path': path, 'content': '\nsecond', 'operation': 'append'}),
+            ('list_directory', {'path': 'lab/research'}),
+            ('read_text_file', {'path': path}),
+            ('read_text_file', {'path': 'lab/research/absent.md'}),
+            None,
+            ('write_file', {'path': path, 'content': '\nthird', 'operation': 'append'}),
+            ('read_text_file', {'path': path}),
+            None,
+        ])
+        receipts = []
+
         def model(messages, **kwargs):
-            offered.append({t['function']['name'] for t in kwargs.get('tools') or []})
-            index = len(offered) - 1
-            calls = ([SimpleNamespace(id=f'call{index}', type='function', function=SimpleNamespace(
-                name=actions[index][0], arguments=json.dumps(actions[index][1])))] if index < 3 else [])
+            if messages[-1]['role'] == 'tool':
+                receipts.append(messages[-1]['content'])
+            action = next(actions)
+            offered = {t['function']['name'] for t in kwargs.get('tools') or []}
+            self.assertTrue({'write_file', 'preview_lab_page', 'lab_file_digest', 'open_lab_game'} <= offered)
+            self.assertFalse({'move_file', 'grant_append'} & offered)
+            calls = []
+            if action:
+                name, args = action
+                self.assertIn(name, offered)
+                calls.append({'id': f'call{len(receipts)}', 'type': 'function',
+                              'function': {'name': name, 'arguments': json.dumps(args)}})
             content = None if calls else 'Saved.'
-            payload = {'role': 'assistant', 'content': content,
-                       'tool_calls': [{'id': c.id, 'type': 'function', 'function': {
-                           'name': c.function.name, 'arguments': c.function.arguments}} for c in calls]}
-            message = SimpleNamespace(content=content, tool_calls=calls, reasoning_content='',
-                                      model_dump=lambda **kw: payload)
-            return message, 100, 20, 0
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=self.tools,
-                    approval=self.no_approval, output=lambda text: None)
-        self.assertEqual(chat.send('The lab is open; choose what to create.'), 'Saved.')
-        self.assertTrue({'write_file', 'preview_lab_page'} <= offered[0])
-        self.assertEqual((self.lab / 'research/v1.md').read_bytes(), b'original\naddition')
+            payload = {'role': 'assistant', 'content': content, 'tool_calls': calls}
+            tool_calls = [SimpleNamespace(**{**c, 'function': SimpleNamespace(**c['function'])}) for c in calls]
+            return SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content='',
+                                   model_dump=lambda **kw: payload), 100, 20, 0
+
+        from veil.life.lab_games import LabGames
+
+        self.cfg.tools['max_steps'] = 8
+        for manager, request in ((self.tools, 'The lab is open; choose what to create.'),
+                                 (self.open_tools(), 'Add one line to your existing notes.')):
+            manager.attach_game_manager(LabGames(manager.workspace, 9000))
+            chat = Chat(self.cfg, self.store, Budget(self.store), model, tools=manager,
+                        approval=self.no_approval, output=lambda text: None)
+            self.addCleanup(chat.mcp_services.close)
+            self.assertEqual(chat.send(request), 'Saved.')
+        self.assertIn('v1.md', receipts[3])
+        self.assertIn('原文', receipts[4])
+        self.assertIn('second', receipts[4])
+        self.assertIn('File not found', receipts[5])
+        self.assertIn('third', receipts[7])
+        self.assertEqual((self.lab / 'research/v1.md').read_bytes(), (original + '\nsecond\nthird').encode())
         self.no_approval.assert_not_called()
         self.worker.call.assert_not_called()

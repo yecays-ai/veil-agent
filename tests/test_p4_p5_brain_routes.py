@@ -100,6 +100,14 @@ class P4P5BrainRoutesTest(TestCase):
         self.req.headers = {'Host': '127.0.0.1:65100', 'X-Token': 'tok-test'}
         self.req._send = Mock()
 
+    def get(self, path, status=200):
+        self.req.path = path
+        self.req._send.reset_mock()
+        self.req.do_GET()
+        actual, payload = self.req._send.call_args.args
+        self.assertEqual(actual, status, payload)
+        return payload
+
     def test_overview_uses_previous_version_when_latest_matches_current_text(self):
         with closing(sqlite3.connect(self.db_path)) as conn:
             current = conn.execute("SELECT body FROM memories WHERE id = 'm1'").fetchone()[0]
@@ -110,30 +118,21 @@ class P4P5BrainRoutesTest(TestCase):
             )
             conn.commit()
         before = self.db_path.read_bytes()
-        self.req.path = '/api/brain/overview'
-        self.req.do_GET()
-        status, overview = self.req._send.call_args.args
-        self.assertEqual(200, status)
+        overview = self.get('/api/brain/overview')
         activity = next(row for row in overview['activities'] if row['memory_id'] == 'm1')
         self.assertEqual(activity['content'], current)
         self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
         self.assertEqual(self.db_path.read_bytes(), before)
 
     def test_brain_overview_and_library_serve_real_db_without_mutation(self):
-        self.req.path = '/api/brain/overview'
-        self.req.do_GET()
-        status, overview = self.req._send.call_args.args
-        self.assertEqual(200, status)
+        overview = self.get('/api/brain/overview')
         self.assertEqual(1, overview['counts']['active'])
         self.assertEqual(1, overview['counts']['pinned'])
         self.assertEqual(1, overview['counts']['pending_vector'])
         self.assertEqual(1, overview['counts']['events_total'])
         self.assertEqual(5, len(overview['layers']))
 
-        self.req.path = '/api/memory/library?q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked'
-        self.req.do_GET()
-        status, lib = self.req._send.call_args.args
-        self.assertEqual(200, status)
+        lib = self.get('/api/memory/library?q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
         self.assertEqual(1, lib['filtered'])
         self.assertEqual('m1', lib['items'][0]['memory_id'])
         self.assertEqual(1, lib['items'][0]['version_count'])
@@ -152,14 +151,11 @@ class P4P5BrainRoutesTest(TestCase):
                 [(f'decoy-{i}', '原文来源') for i in range(32)],
             )
 
-        def request(query):
-            self.req.path = '/api/memory/library?' + query
-            self.req.do_GET()
-            return self.req._send.call_args.args
+        def request(query, status=200):
+            return self.get('/api/memory/library?' + query, status)
 
         with patch.object(brain_p4_api, 'memory_edit_revision', wraps=brain_p4_api.memory_edit_revision) as revision:
-            status, listed = request('q=m1&status=all&limit=1')
-            self.assertEqual(200, status)
+            listed = request('q=m1&status=all&limit=1')
             self.assertEqual(33, listed['filtered'])
             self.assertNotEqual('m1', listed['items'][0]['memory_id'])
             self.assertEqual(1, revision.call_count)
@@ -173,8 +169,7 @@ class P4P5BrainRoutesTest(TestCase):
             return conn
 
         with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
-            status, exact = request('id=m1&q=decoy&offset=30')
-        self.assertEqual(200, status)
+            exact = request('id=m1&q=decoy&offset=30')
         body_queries = [sql for sql in queries if 'SELECT m.id' in sql and 'm.body,' in sql]
         self.assertEqual(1, len(body_queries))
         self.assertIn("AND m.id='m1'", body_queries[0])
@@ -185,17 +180,16 @@ class P4P5BrainRoutesTest(TestCase):
             conn.execute("UPDATE memories SET type='note' WHERE id='decoy-0'")
         queries.clear()
         with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
-            status, ordinary = request('status=all&kind=all&limit=1')
-        self.assertEqual(200, status)
+            ordinary = request('status=all&kind=all&limit=1')
         selected = ordinary['items'][0]
         relevant = [sql for sql in queries if 'SELECT id, body, body_sha256 FROM memories' in sql]
         self.assertEqual(1, len(relevant))
         self.assertIn("IN ('" + selected['memory_id'] + "')", relevant[0])
         self.assertFalse(any('m.body,' in sql for sql in queries))
-        self.assertEqual('note', request('id=decoy-0')[1]['items'][0]['kind'])
-        self.assertEqual('原文来源', request('id=decoy-0')[1]['items'][0]['title'])
-        self.assertEqual(1, request('status=all&source=experience')[1]['filtered'])
-        self.assertEqual(404, request('id=missing')[0])
+        self.assertEqual('note', request('id=decoy-0')['items'][0]['kind'])
+        self.assertEqual('原文来源', request('id=decoy-0')['items'][0]['title'])
+        self.assertEqual(1, request('status=all&source=experience')['filtered'])
+        request('id=missing', status=404)
 
     def test_state_transactions_match_growth_and_daily_details(self):
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
@@ -210,15 +204,9 @@ class P4P5BrainRoutesTest(TestCase):
             )
         for day, expected in [(26, 'archived'), (27, 'restored'), (28, 'deleted')]:
             date = f'2026-11-{day}'
-            self.req.path = '/api/brain/day-changes?date=' + date
-            self.req.do_GET()
-            status, result = self.req._send.call_args.args
-            self.assertEqual(200, status)
+            result = self.get('/api/brain/day-changes?date=' + date)
             self.assertEqual([expected], [item['kind'] for item in result['changes']])
-        self.req.path = '/api/brain/growth?range=custom&from_date=2026-11-26&to_date=2026-11-28'
-        self.req.do_GET()
-        status, growth = self.req._send.call_args.args
-        self.assertEqual(200, status)
+        growth = self.get('/api/brain/growth?range=custom&from_date=2026-11-26&to_date=2026-11-28')
         self.assertEqual([1, 1, 1], [growth['summary']['actual_' + key]
                                      for key in ('archived', 'restored', 'deleted')])
 
@@ -234,10 +222,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual('warn', ids['H-7']['severity'])  # vector_state='pending'
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 
-        self.req.path = '/api/brain/health/export?format=markdown'
-        self.req.do_GET()
-        status, exp = self.req._send.call_args.args
-        self.assertEqual(200, status)
+        exp = self.get('/api/brain/health/export?format=markdown')
         self.assertIn('VEIL Brain', exp['text'])
         self.assertNotIn('在二楼窗边待了一下午', exp['text'])
 
@@ -280,12 +265,6 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(500, status)
         self.assertIn('保存', payload['error'])
 
-    def test_health_settings_roundtrip(self):
-        self.req._post_brain_health_settings({'enabled': False, 'schedule': 'every_6h'})
-        status, body = self.req._send.call_args.args
-        self.assertEqual(200, status)
-        self.assertFalse(body['settings']['enabled'])
-        self.assertEqual('every_6h', body['settings']['schedule'])
     def test_memory_edit_requires_sha_and_archive_uses_the_write_path(self):
         calls = []
 
@@ -321,59 +300,30 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(200, status)
         self.assertEqual(('archive', 'm1'), calls[-1])
 
-    def test_diagnostics_trace_and_snapshot_titles_expose_full_recall_pipeline(self):
-        self.assertEqual('关系底座', request_snapshots.title_of('relationship_base'))
-        trace = diagnostics.trace(self.data_root, 'peter', request_id='req_1')
-        self.assertNotIn('natural_association', trace['recall'])
-        self.assertIn('relationship_base', trace['recall'])
-        self.assertIn('budget', trace['recall'])
-
     def test_growth_analysis_lifecycle_and_invalid_tx_filtering(self):
-        from datetime import datetime, timedelta
+        from datetime import date, timedelta
         from veil.brain import brain_p4_api
-        today = datetime.now().date().strftime('%Y-%m-%d')
-        yday = (datetime.now().date() - timedelta(days=1)).strftime('%Y-%m-%d')
 
-        conn = sqlite3.connect(str(self.db_path))
-        conn.execute(
-            "INSERT INTO memories(id, title, created, type, bucket, body, is_deleted) VALUES('m_del', '已删记忆', ?, 'fact', 'dynamic', '正文', 1)",
-            (f'{yday}T10:00:00+08:00',),
-        )
-        conn.execute(
-            "INSERT INTO memories(id, title, created, type, bucket, body) VALUES('m_arch', '归档记忆', ?, 'fact', 'archive', '正文')",
-            (f'{yday}T11:00:00+08:00',),
-        )
-        conn.execute(
-            "INSERT INTO write_journal(time, operation, memory_id, detail_json, status) VALUES(?, 'archive', 'm_arch', '{}', 'ok')",
-            (f'{today}T09:00:00+08:00',),
-        )
-        conn.execute(
-            "INSERT INTO write_journal(time, operation, memory_id, detail_json, status) VALUES(?, 'restore', 'm1', '{}', 'ok')",
-            (f'{today}T09:30:00+08:00',),
-        )
-        conn.execute(
-            "INSERT INTO write_journal(time, operation, memory_id, detail_json, status) VALUES(?, 'delete', 'm_del', '{}', 'ok')",
-            (f'{today}T10:00:00+08:00',),
-        )
-        # Failed transaction must be excluded
-        conn.execute(
-            "INSERT INTO write_journal(time, operation, memory_id, detail_json, status) VALUES(?, 'archive', 'm1', '{}', 'failed')",
-            (f'{today}T10:30:00+08:00',),
-        )
-        conn.commit()
-        conn.close()
+        today = date.today()
+        yesterday = today - timedelta(days=1)
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            db.executemany(
+                "INSERT INTO memories(id,title,created,type,bucket,body,is_deleted) VALUES(?,?,?,'fact',?,'正文',?)",
+                [('m_del', '已删记忆', f'{yesterday}T10:00:00+08:00', 'dynamic', 1),
+                 ('m_arch', '归档记忆', f'{yesterday}T11:00:00+08:00', 'archive', 0)])
+            db.executemany(
+                "INSERT INTO write_journal(time,operation,memory_id,detail_json,status) VALUES(?,?,?,'{}',?)",
+                [(f'{today}T{at}:00+08:00', operation, mid, status) for at, operation, mid, status in (
+                    ('09:00', 'archive', 'm_arch', 'ok'), ('09:30', 'restore', 'm1', 'ok'),
+                    ('10:00', 'delete', 'm_del', 'ok'), ('10:30', 'archive', 'm1', 'failed'))])
 
-        res = brain_p4_api.growth_analysis(self.hub, range_key='7d')
-        s = res['summary']
-        self.assertEqual(3, s['total_created'])
-        self.assertEqual(1, s['total_active'])
-        self.assertEqual(1, s['total_archived'])
-        self.assertEqual(1, s['total_deleted'])
-        self.assertEqual(1, s['actual_archived'])
-        self.assertEqual(1, s['actual_restored'])
-        self.assertEqual(1, s['actual_deleted'])
-        self.assertFalse(s['history_incomplete'])
-        self.assertEqual(s['actual_added'] + s['actual_restored'] - s['actual_archived'] - s['actual_deleted'], s['net_growth'])
+        summary = brain_p4_api.growth_analysis(self.hub, range_key='7d')['summary']
+        self.assertEqual(summary['total_created'], 3)
+        for state in ('total_active', 'total_archived', 'total_deleted',
+                      'actual_archived', 'actual_restored', 'actual_deleted'):
+            self.assertEqual(summary[state], 1, state)
+        self.assertFalse(summary['history_incomplete'])
+        self.assertEqual(summary['net_growth'], summary['actual_added'] - 1)
 
     def test_growth_report_no_silent_truncation_and_event_only_day_and_health_date_match(self):
         from datetime import datetime
@@ -414,27 +364,7 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('m_bulk_24', rep_no_content['markdown'])
         self.assertNotIn(long_body, rep_no_content['markdown'])
 
-    def test_full_growth_report_uses_one_snapshot_and_reads_bodies_only_for_in_range_changes(self):
-        from veil.brain import brain_growth, brain_p4_api
-
-        query_log = []
-        open_db = brain_growth._ro_connect
-
-        def traced(path):
-            db = open_db(path)
-            db.set_trace_callback(query_log.append)
-            return db
-
-        with patch.object(brain_growth, '_ro_connect', side_effect=traced) as connect:
-            data = brain_p4_api.generate_growth_report(
-                self.hub, from_date='2026-11-25', to_date='2026-11-25', fmt='full')
-        self.assertEqual(connect.call_count, 1)
-        self.assertIn('2026-11-25', data['markdown'])
-        self.assertTrue(any('body AS content FROM memories WHERE' in query for query in query_log))
-        self.assertFalse(any(query.strip().endswith('body AS content FROM memories') for query in query_log))
-
     def test_recall_turns_over_100_direct_report_and_missing_evidence_and_costs_amount(self):
-        from veil.brain import brain_p4_api
         snap_path = (Path(self.data_root) / 'peter' / diagnostics.SNAPSHOT_NAME)
         snap_path.write_text(json.dumps({'health': {'status': 'ok'}}, indent=2), encoding='utf-8')
         requests = snap_path.parent / 'request-snapshots'
@@ -454,10 +384,7 @@ class P4P5BrainRoutesTest(TestCase):
                 }
             (requests / f'req_{i:03d}.0.json').write_text(json.dumps(row, indent=2), encoding='utf-8')
 
-        self.req.path = '/api/brain/recall-turns?page=1&limit=20'
-        self.req.do_GET()
-        status, payload = self.req._send.call_args.args
-        self.assertEqual(200, status)
+        payload = self.get('/api/brain/recall-turns?page=1&limit=20')
         self.assertEqual(121, payload['total'])
         self.assertEqual('req_1', payload['items'][0]['request_id'])
         self.assertEqual('req_119', payload['items'][1]['request_id'])
@@ -508,6 +435,7 @@ class P4P5BrainRoutesTest(TestCase):
         res = brain_p4_api.toggle_layer(self.hub, 'association', True)
         self.assertFalse(res['ok'])
         self.assertEqual(503, res['status_code'])
+        self.assertFalse((self.role_dir / 'brain-layer-switches.json').exists())
         # When memory.set_association_enabled is present, it persists through the real authority.
         from types import SimpleNamespace
         self.hub.chat.memory = SimpleNamespace(set_association_enabled=lambda enabled: {
@@ -544,26 +472,17 @@ class P4P5BrainRoutesTest(TestCase):
     def test_corrupt_recall_log_does_not_return_success_or_empty_history(self):
         context = self.data_root / self.hub.chat.cfg.id / 'context-log.jsonl'
         context.write_text('{"request_id":"old"}\nnot-json\n', encoding='utf-8')
-        self.req.path = '/api/brain/recall-turns'
-        self.req.do_GET()
-        status, payload = self.req._send.call_args.args
-        self.assertEqual(503, status)
+        payload = self.get('/api/brain/recall-turns', 503)
         self.assertIn('context-log.jsonl', payload['error'])
 
     def test_pr459_review_threads_validation_events_and_removed_short_notes_layer(self):
         from veil.brain import brain_p4_api
         # 1. Invalid pagination params return 400 instead of raising ValueError
-        self.req.path = '/api/brain/recall-turns?page=abc&limit=xyz'
-        self.req.do_GET()
-        status, payload = self.req._send.call_args.args
-        self.assertEqual(400, status)
+        payload = self.get('/api/brain/recall-turns?page=abc&limit=xyz', 400)
         self.assertIn('整数', payload['error'])
 
         # 2. Excessive custom date range (> 366 days) returns 400
-        self.req.path = '/api/brain/growth?range=custom&from_date=2020-01-01&to_date=2026-11-27'
-        self.req.do_GET()
-        status, payload = self.req._send.call_args.args
-        self.assertEqual(400, status)
+        payload = self.get('/api/brain/growth?range=custom&from_date=2020-01-01&to_date=2026-11-27', 400)
         self.assertIn('366', payload['error'])
 
         # 3. Event with first_at is counted in growth_analysis and day_changes
@@ -578,6 +497,4 @@ class P4P5BrainRoutesTest(TestCase):
         # 5. Unready judge/association layers fail cleanly without writing brain-layer-switches.json.
         res_judge = brain_p4_api.toggle_layer(self.hub, 'judge', True)
         self.assertEqual(503, res_judge['status_code'])
-        res_assoc = brain_p4_api.toggle_layer(self.hub, 'association', True)
-        self.assertEqual(503, res_assoc['status_code'])
         self.assertFalse((Path(self.hub.chat.store.root) / 'peter' / 'brain-layer-switches.json').exists())

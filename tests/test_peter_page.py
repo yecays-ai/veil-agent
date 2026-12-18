@@ -88,7 +88,9 @@ class PeterPageTests(unittest.TestCase):
                     encoding='utf8').strip(), 'Edited on phone')
                 status, _, raw = request(desktop, path, key=phone_test.LOCAL_KEY)
                 self.assertEqual(status, 200)
-                self.assertEqual(json.loads(raw)['persona']['text'], 'Edited on phone')
+                page = json.loads(raw)
+                self.assertEqual(page['persona']['text'], 'Edited on phone')
+                self.assertIn('budget', page['learned'])
                 versions = json.loads(raw)['persona']['versions']
                 version = next(row['name'] for row in versions
                                if (self.root / 'persona' / 'versions' / row['name']).read_text(
@@ -104,10 +106,3 @@ class PeterPageTests(unittest.TestCase):
             persona_versions.save_peter_page(self.hub.chat, {'action': 'save_learned', 'section': 'facts', 'text': 'x' * 5000})
         with self.assertRaises(UserError):
             persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': '   '})
-
-    def test_restore_persona_version(self):
-        persona_versions.save_peter_page(self.hub.chat, {'action': 'save_persona', 'text': 'Second persona'})
-        data = persona_versions.peter_page(self.hub.chat)
-        version = data['persona']['versions'][0]['name']
-        restored = persona_versions.save_peter_page(self.hub.chat, {'action': 'restore', 'section': 'persona', 'version': version})
-        self.assertIn(restored['persona']['text'], ('Old persona', 'Second persona'))

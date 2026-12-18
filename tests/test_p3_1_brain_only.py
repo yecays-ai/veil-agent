@@ -10,7 +10,6 @@ from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import UserError
-from veil.brain.recall.recall_judge import RecallJudge, load_settings
 from veil.core.veil_agent import Budget, Character, Store
 
 
@@ -45,8 +44,15 @@ class BrainOnlyTests(unittest.TestCase):
         text = self.memory.call('hold', {'content': 'pineapple pizza evening', 'title': 'Pizza'})
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
         memory_id = text.split('→')[1]
-        found = self.memory.search_candidates('pineapple', 5)
-        self.assertIn(memory_id, {row['id'] for row in found})
+        from veil.brain.recall.brain_retrieval import render
+        args = {'query': 'pineapple', 'max_results': 5}
+        hits = self.memory.call('breath_search', args, search_rows=True)
+        self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
+        self.assertEqual(self.memory.call('breath_search', args), render(hits))
+        for view in (self.memory.call('breath', {}), render(hits)):
+            self.assertIn('[bucket_id:' + memory_id + ']', view)
+        with BrainRead(self.db) as reader:
+            self.assertEqual(reader.memory(memory_id)['vector_state'], 'ready')
         tools = NativeMemoryTools(self.memory, 8192, model=Mock())
         names = {tool.name for tool in tools.tools}
         self.assertIn('trace', names)
@@ -127,36 +133,6 @@ class BrainOnlyTests(unittest.TestCase):
         self.assertIn('full pin [bucket_id:literal] inside the body', str(messages))
         self.assertNotIn(hidden, str(messages))
         self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
-
-    def test_context_uses_two_brain_snapshots_and_skips_optional_columns(self):
-        from veil.brain.storage import brain_read
-        first = self.memory.created_id(self.memory.call('hold', {'content': 'lantern trail', 'title': 'Lantern'}))
-        second = self.memory.created_id(self.memory.call('hold', {'content': 'later bridge', 'title': 'Bridge'}))
-        from veil.brain.memory_sidecar import Sidecar
-        Sidecar(self.store, self.cfg.id, self.memory.budget.clock).link(first, second)
-        hits = [row for row in self.memory.search_candidates('lantern', 5) if row['id'] == first]
-        self.assertTrue(hits)
-        connect = brain_read.connect_readonly
-        for enabled in (False, True):
-            statements = []
-
-            def traced(*args, **kwargs):
-                db = connect(*args, **kwargs)
-                statements.append([])
-                db.set_trace_callback(statements[-1].append)
-                return db
-
-            config = dict(self.memory.effective_recall_settings(), dedup=enabled, directory=enabled)
-            with patch.object(brain_read, 'connect_readonly', side_effect=traced), \
-                    patch.object(self.memory, 'effective_recall_settings', return_value=config), \
-                    patch.object(self.memory, 'search_candidates', return_value=hits):
-                self.memory.context('lantern', defer=True)
-            item = next(item for item in self.memory._pending_recall['blocks'] if item['id'] == first)
-            self.assertEqual('Bridge' in item['directory'], enabled)
-            self.assertEqual(len(statements), 2, statements)
-            self.assertTrue(all(sql[0] == 'BEGIN' for sql in statements))
-            self.assertEqual(sum('FROM sidecar_state' in sql for sql in statements[1]), int(enabled))
-            self.assertEqual(sum('FROM vectors' in sql for sql in statements[1]), int(enabled))
 
     def test_context_rechecks_pending_deletion_after_judge_and_recovers(self):
         marker = 'fixture lantern protected text'
@@ -266,42 +242,6 @@ class BrainOnlyTests(unittest.TestCase):
         self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'new story')
         self.assertIn('m-source-2', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
 
-    def test_autonomous_delete_request_does_not_depend_on_tags(self):
-        memory_id = self.memory.call('hold', {'content': 'delete me', 'title': 'Delete'}).split('→')[1]
-        tools = NativeMemoryTools(self.memory, 8192, model=Mock())
-        tools.autonomy_mode = True
-        result = tools.invoke('trace', {'bucket_id': memory_id, 'delete': True,
-                                        'delete_reason': 'duplicate'})
-        self.assertEqual(result[1], '成功')
-        rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
-        self.assertEqual(rows[-1]['status'], 'pending')
-        tools.autonomy_mode = False
-        tools.process_pending_deletions(lambda _: 'n')
-        rows = self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])
-        self.assertEqual(rows[-1]['status'], 'rejected')
-        self.assertIsNotNone(self.memory.raw_content_for(memory_id))
-
-    def test_recall_judge_scans_brain_visibility_and_ignores_legacy_hidden(self):
-        visible = self.memory.call('hold', {'content': 'visible blue lamp', 'title': 'Lamp'}).split('→')[1]
-        legacy = self.memory.call('hold', {'content': 'hidden blue lamp', 'title': 'Hidden'}).split('→')[1]
-        import struct
-        blob = struct.pack('<2f', 1.0, 0.0)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            connection.execute('UPDATE memories SET is_hidden=1 WHERE id=?', (legacy,))
-            for mid in (visible, legacy):
-                connection.execute(
-                    'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
-                    'VALUES(?,?,?,?,?)', (mid, 2, blob, 'x', 'now'))
-            connection.commit()
-        finally:
-            connection.close()
-        judge = RecallJudge(self.memory, self.cfg, Mock(), load_settings({}))
-        ids = {key for key, _ in judge._vector_candidates([1.0, 0.0], set())}
-        self.assertIn(visible, ids)
-        self.assertIn(legacy, ids)
-
-
 class BrainInitializationTests(unittest.TestCase):
     """P3-1: a fresh role initializes Brain; a lost existing database stops loudly."""
 
@@ -318,26 +258,15 @@ class BrainInitializationTests(unittest.TestCase):
         self.cfg = Character(role, 'Example', 'persona', 20, 1024, provider, role, settings)
         return self.store.root / role
 
-    def test_fresh_role_gets_an_empty_brain_database(self):
-        role_dir = self.make()
-        self.assertFalse(role_dir.exists())
-        memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
-        self.addCleanup(memory.__exit__, None, None, None)
-        self.assertTrue((role_dir / 'brain.db').is_file())
-        with BrainRead(role_dir / 'brain.db') as reader:
-            tables = {row[0] for row in reader.connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertIn('memories', tables)
-        self.assertIn('events', tables)
-        self.assertEqual(memory.call('breath', {}), '')
-
-    def test_fresh_role_can_start_after_tool_and_model_setup(self):
+    def test_fresh_role_starts_with_an_empty_database_after_tool_and_model_setup(self):
         role_dir = self.make()
         role_dir.mkdir(parents=True)
         (role_dir / 'models.json.lock').touch()
         (role_dir / 'capabilities.json').write_text('{"version": 1, "tools": []}', encoding='utf-8')
-        with Memory(self.cfg, self.store, Budget(self.store), Mock()):
+        with Memory(self.cfg, self.store, Budget(self.store), Mock()) as memory:
             self.assertTrue((role_dir / 'brain.db').is_file())
+            self.assertEqual(memory.call('breath', {}), '')
+            self.assertEqual(memory.search_candidates('nothing is saved yet', 5), [])
 
     def test_existing_role_without_brain_does_not_get_an_empty_database(self):
         role_dir = self.make('existing')

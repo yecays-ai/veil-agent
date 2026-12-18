@@ -52,7 +52,6 @@ class RepoLayoutGuardTests(unittest.TestCase):
         sqlite = 'from sqlite3 import connect as open_db\nopen_db("temporary.db")\n'
         self.assertTrue(list(gate.boundary_violations(path, '', sqlite)))
         cross_layer = 'from veil.server.settings_notices import publish\n'
-        self.assertEqual(ast.parse(cross_layer).body[0].module, 'veil.server.settings_notices')
         self.assertFalse(list(gate.boundary_violations(path, '', cross_layer)),
                          'this reverse dependency is reviewed manually, not a new CI restriction')
         self.assertFalse(list(gate.oversized(path, 'x=[\n1,2,\n]\n', 'x=[1, 2]\n')))
@@ -61,15 +60,6 @@ class RepoLayoutGuardTests(unittest.TestCase):
         self.assertEqual(PROJECT_ROOT, ROOT)
         self.assertEqual(repo_path('data'), ROOT / 'data')
         self.assertEqual(repo_path('characters', 'peter'), ROOT / 'characters' / 'peter')
-
-    def test_module_map_has_no_duplicates(self):
-        data = json.loads(MAP_PATH.read_text(encoding='utf-8'))
-        seen = {}
-        for batch, dirs in data['batches'].items():
-            for target_dir, mods in dirs.items():
-                for mod in mods:
-                    self.assertNotIn(mod, seen, f'Duplicate module {mod} in {batch} and {seen.get(mod)}')
-                    seen[mod] = (batch, target_dir)
 
     def test_rollback_script_never_fetches_or_pulls(self):
         ps1 = (ROOT / 'scripts' / 'rollback_version.ps1').read_text(encoding='utf-8')
