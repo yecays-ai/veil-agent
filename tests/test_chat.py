@@ -925,7 +925,7 @@ output_cny_per_million = "8"
                                   if row['role'] == 'assistant']
                 self.assertEqual(assistant_rows, texts)
                 reopened = Chat(cfg, store, budget, Mock())
-                self.assertEqual([row['content'] for row in reopened.history
+                self.assertEqual([without_time(row['content']) for row in reopened.history
                                   if row['role'] == 'assistant'], texts)
 
     def test_all_failed_send_message_calls_still_show_the_actual_error(self):
