@@ -802,12 +802,13 @@ class ToolTurn:
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
+            private_thought = checkpoint_name == 'thought'
             background_job = ((checkpoint_name == 'long_task_status' and isinstance(args, dict)
                                and ('job_id' in args or args.get('action') == 'list'))
                               or (checkpoint_name == 'subagent' and isinstance(args, dict)))
             if background_job:
                 classified_side_effect = args.get('action') in ('start', 'stop')
-            record_investigation = not (self.autonomy or private_print or background_job)
+            record_investigation = not (self.autonomy or private_print or private_thought or background_job)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
             # Sticker saves match by exact arguments, not a shared tool summary.
@@ -890,9 +891,11 @@ class ToolTurn:
                 log_detail = execution.failure_detail
             if private_print or background_job:
                 log_detail = display_detail = 'Private printer tool.' if private_print else execution.summary
+            if private_thought and state == '成功':
+                log_detail = display_detail = 'Private thought updated or read.'
             activity_metadata = tool_activity_metadata(
                 checkpoint_name, call.function.name, args, raw_execution_result, state,
-                private=private_print or background_job)
+                private=private_print or private_thought or background_job)
             chat._record_tool_result(call, execution, result_state, display_detail,
                                      self.summaries, lambda name, path, state, **metadata:
                                      self.log_tool(name, path, state, call_id=call_id,

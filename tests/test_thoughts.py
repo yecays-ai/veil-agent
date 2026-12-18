@@ -91,9 +91,19 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertEqual(split_note('+ Try a new fold'), ('', 'Try a new fold'))
         self.assertEqual(split_note('2 + 2'), ('2 + 2', None))
 
+    def test_independent_origins_survive_removing_each_other(self):
+        key = self.note('Try a new fold', source='first')
+        self.assertEqual(key, self.note('Try a new fold', source='second', sources={'first'}))
+        self.assertNotIn(key, self.index.offer('shown_at', set()))
+        self.assertIn(key, self.index.offer('shown_at', {'second'}))
+        self.assertIn(key, self.index.offer('shown_at', {'first'}))
+        self.assertEqual(key, self.note('Try a new fold', sources={'second'}))
+        self.assertIn(key, self.index.offer('shown_at', set()))
+        self.assertEqual(len(self.saved()), 1)
+
     def test_replay_and_source_removal(self):
         key = self.note('Try a new fold', source='turn')
-        self.assertEqual(key, self.note('Try a new fold', sources={'turn'}))
+        self.assertEqual(key, self.note('Try a new fold', source='turn', sources={'turn'}))
         self.assertEqual(len(self.saved()), 1)
         self.assertFalse(self.index.offer('shown_at', set()))
         self.assertNotIn(key, self.index.invoke({'action': 'list'}, sources=set())[0])

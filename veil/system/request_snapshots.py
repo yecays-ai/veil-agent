@@ -184,6 +184,9 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     redacted = 0
     truncated = 0
     module_chars = {}
+    private_thought_calls = {call.get('id') for message in messages if message.get('role') == 'assistant'
+                             for call in message.get('tool_calls', ())
+                             if (call.get('function') or {}).get('name') == 'thought'}
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
@@ -192,6 +195,8 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
             label = 'memory.heart'
         if label == 'private_print_history':
             text = '[Private print original omitted]'
+        elif message.get('role') == 'tool' and message.get('tool_call_id') in private_thought_calls:
+            text = '[Private thought result omitted]'
         original_chars, original_bytes = len(text), len(text.encode('utf-8'))
         fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
                                                default=str).encode('utf-8')).hexdigest()

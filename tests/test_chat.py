@@ -257,6 +257,12 @@ output_cny_per_million = "8"
         first, last = captured
         self.assertFalse(any(idea in str(message.get('content', '')) for message in first))
         self.assertTrue(any(message['role'] == 'tool' and idea in message['content'] for message in last))
+        from veil.system import request_snapshots
+        record = request_snapshots.recent(self.store.root, cfg.id)[0]
+        snapshots = request_snapshots.for_request(self.store.root, cfg.id, record['request_id'])
+        self.assertNotIn(idea, str(snapshots))
+        self.assertIn('[Private thought result omitted]', str(snapshots))
+        self.assertNotIn(idea, str(self.store.read(f'{cfg.id}/tools.jsonl')))
 
     def test_aliased_idea_does_not_repeat_in_consecutive_chats(self):
         from test_free_reply import _text_message

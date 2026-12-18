@@ -122,6 +122,15 @@ class ThoughtIndex:
             for item in thoughts:
                 if (item['state'] in ('passing', 'kept') and item['text'] == text
                         and self._visible(item, sources)):
+                    if item.get('source_request'):
+                        if source is None:
+                            # A later autonomous note is independent of the chat that first held it.
+                            item.pop('source_request')
+                            item.pop('other_source_requests', None)
+                            self._save(thoughts)
+                        elif source != item['source_request'] and source not in item.get('other_source_requests', []):
+                            item['other_source_requests'] = [*item.get('other_source_requests', []), source]
+                            self._save(thoughts)
                     return item['id']
             item = {'id': uuid.uuid4().hex[:8], 'text': text, 'state': 'passing', 'touches': 1,
                     'created_at': stamp.isoformat(), 'last_touched': stamp.isoformat(),
@@ -136,7 +145,9 @@ class ThoughtIndex:
 
     @staticmethod
     def _visible(item, sources):
-        return not item.get('source_request') or sources is None or item['source_request'] in sources
+        origin = item.get('source_request')
+        return (not origin or sources is None or origin in sources
+                or any(key in sources for key in item.get('other_source_requests', ())))
 
     def invoke(self, args, *, sources=None):
         if not isinstance(args, dict):
