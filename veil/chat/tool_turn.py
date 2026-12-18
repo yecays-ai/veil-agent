@@ -562,6 +562,19 @@ class ToolTurn:
             self.continuation_prefix = ''
             chat.tool_stop_reason = ''
         content = chat.separate_heart(content)
+        if (self.autonomy and step == 0 and not content.strip() and self.offered
+                and not chat.silent_chosen and chat.heart_note is None and not chat.heart_repeated):
+            # The provider returned no decision. Retry once with the same tools, before any action.
+            try:
+                self.next_reservation = self.reserve_next_step(step) if step + 1 < self.max_steps else None
+            except BudgetExceeded:
+                self.next_reservation = None
+            if self.next_reservation:
+                self.loop_messages.insert(-1, {'role': 'system', 'content': (
+                    'The previous request returned no decision. Continue the same autonomous turn. '
+                    'Use an available tool if you choose to act. If you choose quiet, '
+                    'a brief private note is enough; no outgoing message is needed.')})
+                return True
         if (not self.autonomy and chat.force_reply and not content.strip()
                 and not self.mixed_sent_messages and step + 1 < self.max_steps):
             try:

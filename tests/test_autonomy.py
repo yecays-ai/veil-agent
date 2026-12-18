@@ -139,6 +139,28 @@ daily_budget_cny = "2"
         self.assertTrue(any(item.get('state') == '成功' and item.get('tool') == 'send_message'
                             for item in self.controller.rows[-1]['tools']))
 
+    def test_empty_provider_wake_retries_once_with_tools_but_chosen_silence_does_not(self):
+        from test_free_reply import _text_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        captured = []
+        quiet = _text_message('Felt quiet tonight, just rested.')
+
+        def output(messages, **kwargs):
+            captured.append((json.dumps(messages, ensure_ascii=False), kwargs.get('tools')))
+            return (_text_message('') if len(captured) == 1 else quiet, 100, 10, 0)
+
+        self.model.side_effect = output
+        self.controller.run()
+        self.assertEqual(len(captured), 2)
+        self.assertIn('The previous request returned no decision', captured[1][0])
+        self.assertTrue(captured[1][1], 'the retry still permits genuine silence or action')
+        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
+
     def test_failed_wake_does_not_consume_an_offered_thought(self):
         idea = 'Figure out whether a paper star can hold another fold'
         self.chat.thoughts.invoke({'action': 'note', 'text': idea})
