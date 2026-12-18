@@ -14,7 +14,8 @@ import uuid
 from veil.core.agent_types import identity_text, UserError
 from veil.tools import approvals
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.memory_agent import MemoryToolError, SEARCH_SPARE_HITS
+from veil.brain.memory_agent import MemoryToolError
+from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.event_memory import is_retired
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.memory_lookup import MemoryLookup, bound_memory_result, date_bound

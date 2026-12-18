@@ -7,7 +7,7 @@ send one. Only the recipient can receive or decline a pending card.
 import json
 import re
 import unicodedata
-from veil.core.character_config import semantic_role
+from veil.core.agent_types import semantic_role
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 

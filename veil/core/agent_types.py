@@ -145,3 +145,24 @@ def identity_names(cfg):
 def identity_text(text, cfg=None):
     names = identity_names(cfg)
     return re.sub(r'\{(character_name|user_name)\}', lambda match: names[match[1]], text)
+
+
+def semantic_role(value):
+    """Legacy display names are read aliases, never replacements inside historical prose."""
+    return {'Lan': 'user', 'lan': 'user', 'Peter': 'character', 'peter': 'character',
+            'assistant': 'character'}.get(value, value) if isinstance(value, str) else value
+
+
+def identity_fields(row):
+    return {key: [identity_fields(item) if isinstance(item, dict) else item for item in value]
+            if key == 'history' and isinstance(value, list) else
+            semantic_role(value) if key in ('actor', 'owner', 'created_by', 'updated_by',
+                                               'deleted_by', 'by', 'sender', 'recipient', 'source') else value
+            for key, value in row.items()}
+
+
+def preserve_identity_rows(rows, originals):
+    """A normal save must not migrate untouched old rows from its read projection."""
+    by_id = {row['id']: row for row in originals}
+    return [by_id[row['id']] if row['id'] in by_id and identity_fields(by_id[row['id']]) == row
+            else row for row in rows]

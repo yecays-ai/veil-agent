@@ -1,4 +1,3 @@
-from veil.brain.recent_experiences import ExperienceRecoveryMixin
 """Role-local experience memory from visible chat, with versioned rewrites and durable recovery."""
 import json
 import logging
@@ -10,10 +9,11 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.event_story import preview
+from veil.brain.recent_experiences import ExperienceRecoveryMixin
 from veil.core.facts import estimate_request_tokens
 from veil.core.agent_types import user_name, character_name, BudgetExceeded, RequestFailed, UserError, format_cny
 from veil.brain.json_response import parse_json_object
-from veil.brain.memory_agent import SEARCH_SPARE_HITS
+from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick

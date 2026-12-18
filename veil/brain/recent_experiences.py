@@ -5,6 +5,7 @@ from datetime import timedelta
 from veil import prompts
 from veil.brain.storage.brain_read import aware_record_time
 from veil.core.agent_types import UserError
+from veil.life.life_state import local_time_label
 
 
 MAX_ITEMS = 5  # Bounded recent glance and confirmed desktop displays.
@@ -146,7 +147,6 @@ def record_glance(store, cfg, activity):
 
 def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOMY_LIMIT):
     """Read-only projection of recent autonomous wakes (including garden & unsent thoughts)."""
-    from veil.life.life_state import local_time_label
     try:
         rows = store.read(f'{cfg.id}/autonomy.jsonl')
     except (OSError, UserError):
@@ -213,7 +213,6 @@ def _recent_autonomy_entries(store, cfg, *, now_stamp=None, limit=RECENT_AUTONOM
 
 def _attach_glance_causality(items, now_stamp=None):
     """Link screen messages (danmaku/popup) causally to the glance that triggered them."""
-    from veil.life.life_state import local_time_label
     screen_by_glance = {}
     for item in items:
         if item.get('kind') == 'screen_message' and item.get('activity_id'):

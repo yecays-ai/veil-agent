@@ -4,8 +4,21 @@ from __future__ import annotations
 import base64
 import os
 from pathlib import Path
+import re
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def lab_name_problem(name):
+    """Use Windows filename rules on every platform, including config names."""
+    if not isinstance(name, str) or not name or name in ('.', '..'):
+        return 'Names must be a single file or folder name.'
+    if any(ord(c) < 32 or c in '<>:"|?*/\\' for c in name) or name.endswith((' ', '.')):
+        return 'Names cannot contain Windows-invalid characters or end with a space or period.'
+    stem = name.split('.')[0].upper()
+    if stem in {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'} or re.fullmatch(r'(COM|LPT)[1-9¹²³]', stem):
+        return 'This is a reserved Windows name.'
+    return None
 
 
 def repo_path(*parts: str) -> Path:

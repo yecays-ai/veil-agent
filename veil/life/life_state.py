@@ -4,10 +4,11 @@ Pure functions over data VEIL already keeps (chat log timestamps, long task, lif
 No model call, no new storage. Ordinary chat puts the result in the per-turn tail (after history,
 so the cached prefix is untouched); the autonomous wake uses the same task/life text.
 """
-from veil.core.agent_types import identity_text
-from datetime import date as calendar_date, datetime
+from datetime import date as calendar_date, datetime, timedelta
 
 from veil import prompts
+from veil.core.agent_types import identity_fields, identity_text, semantic_role
+from veil.life.life_records import effective, weekly_due
 
 # Ticket 597: model history and the chat window share this timeline separator.
 TIME_SEPARATOR_MINUTES = 15
@@ -124,9 +125,8 @@ def _short(value, limit=80):
 
 
 def _plus_days(day, count):
-    from datetime import date, timedelta
     try:
-        return (date.fromisoformat(day) + timedelta(days=count)).isoformat()
+        return (calendar_date.fromisoformat(day) + timedelta(days=count)).isoformat()
     except (TypeError, ValueError):
         return day
 
@@ -182,8 +182,6 @@ def _is_recent_day(stamp_text, day_str, reference=None):
 
 def _state_data_with_meta(task=None, task_history=(), life_rows=(), today='', moods=None, reference=None):
     """The current task / plans / life records as one dict, plus mood timestamps and reference."""
-    from veil.life.life_records import effective, weekly_due
-    from veil.core.character_config import identity_fields, semantic_role
     today_stamp = _today_reference(today, reference)
     in_progress, not_in_progress, finished = [], [], []
     if isinstance(task, dict) and isinstance(task.get('title'), str):

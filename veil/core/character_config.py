@@ -5,12 +5,16 @@ from pathlib import Path
 import re
 import tomllib
 
+from veil.brain.learned_context import SECTION_BUDGETS
+from veil.brain.relationship_base import settings as relationship_settings
 from veil.core.agent_types import UserError
-from veil.core.model_settings import SettingsError
+from veil.core.model_settings import ModelSettings, SettingsError
+from veil.paths import lab_name_problem
 from veil.persona import persona_versions
 from veil.persona.background import background_path
 from veil.persona.voice_style import voice_path
 from veil.tools.tool_aliases import validate_tool_aliases
+from veil.tools.tool_groups import TOOL_GROUPS
 
 
 
@@ -48,27 +52,6 @@ class Character:
     # P2-B: the config/secret root of this instance; None means the repository root (normal launch).
     root: str = None
     user_name: str = '用户'
-
-
-def semantic_role(value):
-    """Legacy display names are read aliases, never replacements inside historical prose."""
-    return {'Lan': 'user', 'lan': 'user', 'Peter': 'character', 'peter': 'character',
-            'assistant': 'character'}.get(value, value) if isinstance(value, str) else value
-
-
-def identity_fields(row):
-    return {key: [identity_fields(item) if isinstance(item, dict) else item for item in value]
-            if key == 'history' and isinstance(value, list) else
-            semantic_role(value) if key in ('actor', 'owner', 'created_by', 'updated_by',
-                                               'deleted_by', 'by', 'sender', 'recipient', 'source') else value
-            for key, value in row.items()}
-
-
-def preserve_identity_rows(rows, originals):
-    """A normal save must not migrate untouched old rows from its read projection."""
-    by_id = {row['id']: row for row in originals}
-    return [by_id[row['id']] if row['id'] in by_id and identity_fields(by_id[row['id']]) == row
-            else row for row in rows]
 
 
 def positive_int(value):
@@ -179,7 +162,6 @@ def _startup_models(root, character_id, cfg):
                 builtins[name] = toml_provider(raw)
             except (KeyError, ValueError, TypeError, ArithmeticError):
                 continue  # an unused, broken profile must not stop Peter
-    from veil.core.model_settings import ModelSettings
     # Ticket 134: Lan's own model list on this computer picks Peter's and the background's models.
     models = ModelSettings(root, character_id, builtins, default_name)
     default_output = positive_int(cfg.get('max_output_tokens', 1024))
@@ -238,7 +220,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
             'reply_later_max_pending': positive_int(tools.get('reply_later_max_pending', 3)),
             'reply_later_daily_wakes': positive_int(tools.get('reply_later_daily_wakes', 20)),
         }
-        from veil.tools.tool_groups import TOOL_GROUPS
         groups = tuple(group for group in raw_tools.get('tool_groups', ())
                        if group not in ('desktop_files', 'build'))
         if any(not isinstance(item, str) or item not in TOOL_GROUPS for item in groups):
@@ -254,7 +235,6 @@ def _tool_settings(root, cfg, character_id, tools_output_limit):
                                       Path(grant_file).name != grant_file or
                                       grant_file in ('', '.', '..')):
             raise ValueError('persistent append file must be a filename')
-        from veil.tools.tools_agent import lab_name_problem
         lab = tools['lab']
         if lab is not False and (lab_name_problem(lab) or
                 (isinstance(grant_file, str) and lab.casefold() == grant_file.casefold())):
@@ -378,7 +358,6 @@ def load_character(root, character_id):
                 raise ValueError('profile.file has an invalid name')
             profile = {'file': profile_file}
             if learned:
-                from veil.brain.learned_context import SECTION_BUDGETS
                 profile['learned'] = True
                 section_budgets = dict(SECTION_BUDGETS)
                 raw_budgets = raw_profile.get('section_budgets')
@@ -405,7 +384,6 @@ def load_character(root, character_id):
                     profile['legacy_file'] = legacy
                 nested = raw_profile.get('relationship_base')
                 if isinstance(nested, dict):
-                    from veil.brain.relationship_base import settings as relationship_settings
                     profile['relationship_base'] = relationship_settings(profile | {'relationship_base': nested})
             else:
                 profile['max_bytes'] = positive_int(raw_profile.get('max_bytes', 3000))

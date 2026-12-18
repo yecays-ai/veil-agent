@@ -1,6 +1,16 @@
 """Publish messages and cards, and own the tools that defer or skip a reply."""
+from veil.brain.recent_experiences import record_experience
+from veil.chat import stickers as sticker_module
+from veil.chat.bubble_split import split_bubbles
+from veil.core.agent_types import (
+    BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, TooLong, UserError,
+    external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
+)
 from veil.core.facts import decode_tool_arguments
-from veil.core.character_config import identity_fields, semantic_role
+from veil.life.virtual_cards import (
+    MESSAGE_ID_RE, VirtualCardError, build_card, can_apply, card_context, card_text,
+    client_action_id as normalize_client, event_payload, event_text, next_status,
+)
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import json
@@ -9,8 +19,6 @@ import signal
 from threading import current_thread, main_thread
 import uuid
 
-from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now, user_name, external_chat_source
 
 
 @contextmanager
@@ -446,7 +454,6 @@ class MessageDelivery:
 
     def _save_followup_heart(self, request_id, autonomy, message_ids, note):
         if autonomy:
-            from veil.brain.recent_experiences import record_experience
             record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
             return
         return self._attach_private_note(request_id, message_ids, note)
@@ -488,8 +495,6 @@ class MessageDelivery:
                               memory_refs=self.turn_memory_refs))
 
     def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
-        from veil.life.virtual_cards import VirtualCardError, build_card
-
         if 'transfer' in args and 'gift' in args:
             return 'Send a transfer or a gift, not both in one call. Nothing was sent.', '被拒绝', 'send_message'
         if args.get('voice') is True or 'file' in args or 'sticker' in args:
@@ -520,8 +525,6 @@ class MessageDelivery:
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
-        from veil.life.virtual_cards import VirtualCardError, build_card, card_text, client_action_id as normalize_client
-
         card = build_card(kind, fields, sender)
         client_action_id = normalize_client(client_action_id)
         if client_action_id:
@@ -548,9 +551,6 @@ class MessageDelivery:
         return row, True
 
     def act_on_virtual_card(self, actor, message_id, action):
-        from veil.life.virtual_cards import (MESSAGE_ID_RE, VirtualCardError, can_apply, card_text, event_payload,
-                                   event_text, next_status)
-
         if not isinstance(message_id, str) or not MESSAGE_ID_RE.fullmatch(message_id):
             raise VirtualCardError('无效的消息。', 'The message id is invalid.')
         if not isinstance(action, str):
@@ -579,8 +579,6 @@ class MessageDelivery:
         return updated, event, content
 
     def card_action(self, arguments):
-        from veil.life.virtual_cards import VirtualCardError
-
         try:
             args = decode_tool_arguments(arguments)
         except (ValueError, TypeError):
@@ -607,7 +605,6 @@ class MessageDelivery:
                 '成功', 'card_action')
 
     def virtual_card_context(self):
-        from veil.life.virtual_cards import card_context
         return card_context(self.history_events, self.cfg.name, user_name(self.cfg))
 
     def _paragraph_bubbles(self, args):
@@ -652,11 +649,9 @@ class MessageDelivery:
             pack_name, _, sticker_name = (sticker_ref.partition('/') if isinstance(sticker_ref, str) else ('', '', ''))
             found = self.sticker_library.find(pack_name, sticker_name) if sticker_name else None
             if not found:
-                from veil.chat import stickers as sticker_module
                 hint = sticker_module.not_found_hint(self.sticker_library, pack_name, sticker_name or None)
                 return ('No sticker "' + str(sticker_ref)[:80] + '"; nothing was sent. ' + hint
                         + ' Use the stickers tool to list a pack, and copy "pack/name" exactly.'), '被拒绝', 'send_message'
-            from veil.chat import stickers as sticker_module
             if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
                 # a sticker is always its own bubble. Words or attachments sent with it go next.
                 rest = {k: v for k, v in args.items() if k != 'sticker'}
@@ -818,7 +813,6 @@ class MessageDelivery:
             if isinstance(regeneration_parent, str) and regeneration_parent:
                 event['regeneration_parent_message_id'] = regeneration_parent
             if card is not None:
-                from veil.life.virtual_cards import card_text
                 event.update(virtual_card=card, content=card_text(card, message_id, user_name(self.cfg), self.cfg.name))
             if media:
                 event['media'] = media

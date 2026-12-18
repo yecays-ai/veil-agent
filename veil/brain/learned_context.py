@@ -33,8 +33,7 @@ from veil.brain.learned_evidence import (
 )
 from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
-from veil.core.agent_types import identity_text, UserError
-from veil.core.character_config import identity_fields, preserve_identity_rows
+from veil.core.agent_types import identity_fields, identity_text, preserve_identity_rows, UserError
 from veil.paths import atomic_write_bytes, sync_directory
 
 

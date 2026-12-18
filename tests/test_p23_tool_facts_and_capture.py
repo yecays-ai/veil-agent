@@ -136,7 +136,8 @@ max_result_bytes = 500
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
         import base64
         from veil.chat.mcp_turn import project_recent_print
-        from veil.chat.request_context import first_exchange_end, wrap_untrusted_tool_data
+        from veil.chat.request_context import first_exchange_end
+        from veil.core.facts import wrap_untrusted_tool_data
         from veil.system.request_snapshots import build
 
         proof = 'a' * 32

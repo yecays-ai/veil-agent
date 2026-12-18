@@ -242,6 +242,15 @@ def tool_arguments_hash(arguments):
         return stable_hash(arguments or '')
 
 
+def wrap_untrusted_tool_data(label, header, result):
+    tag = f'untrusted_{label}'
+    suffix = 0
+    while f'<{tag}>' in result or f'</{tag}>' in result:
+        suffix += 1
+        tag = f'untrusted_{label}_{suffix}'
+    return header + f'\n<{tag}>\n' + result + f'\n</{tag}>'
+
+
 _AUTONOMY_ID_FIELD = re.compile(
     r'(?:thread_id|reply_id|bottle_id|post_id|note_id|id|floor|capture_floor|reply_to)=[0-9]{1,20}')
 

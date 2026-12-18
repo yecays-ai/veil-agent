@@ -335,7 +335,7 @@ class HistoryCompactionTests(unittest.TestCase):
         saved, = compact_pending_chunks(chat, sync=True)
         self.assertIn(f'[chat:{wanted}]', saved['summary'])
         from veil.chat.chat_search import execute_chat_search
-        from veil.chat.request_context import wrap_untrusted_tool_data
+        from veil.core.facts import wrap_untrusted_tool_data
         out, *_ = execute_chat_search(chat, {'message_id': wanted}, wrap_untrusted_tool_data)
         self.assertIn(old['content'], out)
 
