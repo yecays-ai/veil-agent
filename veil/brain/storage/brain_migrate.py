@@ -111,11 +111,12 @@ def _migrate_events(connection, role_dir):
 
 def _repair_legacy_visibility(db):
     # An old cold backup can still carry flags that the current running role has long removed.
-    rows = db.execute(
-        "SELECT id,bucket,type FROM memories m WHERE NOT is_tombstone AND NOT is_deleted "
-        "AND (is_hidden=1 OR dont_surface=1) AND NOT EXISTS "
-        "(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
-    ).fetchall()
+    query = ("SELECT id,bucket,type FROM memories m WHERE NOT is_tombstone AND NOT is_deleted "
+             "AND (is_hidden=1 OR dont_surface=1)")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone():
+        query += (" AND NOT EXISTS (SELECT 1 FROM delete_requests d "
+                  "WHERE d.memory_id=m.id AND d.status='pending')")
+    rows = db.execute(query).fetchall()
     if not rows:
         return
     brain_writer.verify_trusted_digest(db)
