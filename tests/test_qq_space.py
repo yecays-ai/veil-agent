@@ -117,6 +117,7 @@ class QQSpaceTest(QQFixture):
         download.assert_called_once_with(IMAGE)
         calls = [(op, params) for op, params in self.endpoint.calls if op != 'get_login_info']
         self.assertIn(('get_qzone_feed_detail', {'tid': POST}), calls)
+        self.assertEqual(sum(op == 'get_qzone_msg_detail' for op, _ in calls), 1)
         comments = [params for op, params in calls if op == 'comment_qzone']
         self.assertEqual(
             comments,
@@ -144,6 +145,23 @@ class QQSpaceTest(QQFixture):
         )
         self.assertFalse(any(op == 'send_private_msg' for op, _ in calls))
         self.assertFalse(any(r.get('role') == 'user' for r in self.store.read(self.chat.path)))
+
+    def test_incomplete_feed_reports_no_guessed_time_and_returns_native_link(self):
+        def feeds(stamp):
+            return {'feeds': [{'uin': 2002, 'tid': POST, 'time': stamp, 'content': 'One post.'}]}
+
+        self.endpoint.responses['get_qzone_feeds'] = lambda _: feeds(None)
+        post = json.loads(self.call_space('space', {'action': 'feeds'}))['posts'][0]
+        self.assertEqual(post['url'], f'https://user.qzone.qq.com/2002/mood/{POST}')
+        self.assertIsNone(post['time'])
+        self.call_space('space', {'action': 'like', 'ref': post['ref']})
+        self.assertIn(('like_qzone', {'target_uin': 2002, 'tid': POST}), self.endpoint.calls)
+        self.endpoint.responses['get_qzone_feeds'] = lambda _: feeds(345)
+        updated = json.loads(self.call_space('space', {'action': 'feeds'}))['posts'][0]
+        self.assertEqual(updated['ref'], post['ref'])
+        self.assertEqual(updated['time'], 345)
+        self.call_space('space', {'action': 'unlike', 'ref': updated['ref']})
+        self.assertIn(('unlike_qzone', {'target_uin': 2002, 'tid': POST, 'abstime': 345}), self.endpoint.calls)
 
     def test_old_provider_timeline_fallback_reuses_exact_post_and_preserves_known_pictures(self):
         self.endpoint.responses.update(

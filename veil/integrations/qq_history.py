@@ -36,7 +36,7 @@ class QQHistory:
     def add(self, key, peer, kind, remote, timestamp, nickname, parts, state, *, main=None):
         with self.store.mutex:
             old = self._index().get(key)
-            if old and (kind != 'post' or old['parts'] == parts):
+            if old and (kind != 'post' or (old['parts'] == parts and old['stamp'] == timestamp)):
                 return False
             self.store.append(
                 self.path,

@@ -2,13 +2,17 @@
 
 import base64
 import re
-import time
+from contextvars import ContextVar
 from types import SimpleNamespace
 
 from veil.chat.attachment_utils import CaptureToolResult, read_attachment
 from veil.chat.stickers import MIME_BY_SUFFIX, download_image, sniff
 from veil.integrations.qq_history import event_key
 from veil.integrations.qq_protocol import ProtocolError, UnsupportedOperation, identifier
+
+
+space_request = ContextVar('qq_space_request', default=None)
+POST_TID = re.compile(r'[0-9a-fA-F]{24}')
 
 
 def tool(name, description, required=(), **properties):
@@ -130,6 +134,7 @@ def encode_image(raw):
 
 def event_view(row):
     text, images = compact_parts(row['parts'])
+    is_qzone_post = row['kind'] == 'post' and POST_TID.fullmatch(row['remote'])
     return {
         'ref': row['key'],
         'peer': row['peer'],
@@ -140,6 +145,7 @@ def event_view(row):
         'text': text,
         'pictures': len(images),
         'state': row['state'],
+        **({'url': f"https://user.qzone.qq.com/{row['peer']}/mood/{row['remote']}"} if is_qzone_post else {}),
     }
 
 
@@ -321,21 +327,34 @@ class Social:
         if not row or row['kind'] != 'post':
             raise ProtocolError('Choose a post reference from your QQ Space.')
         target = {'target_uin': int(row['peer']), 'tid': row['remote']}
+        scope = (space_request.get(), row['key'], self.receiver)
         if action == 'detail':
             data = self.space_comments(row, offset)
+            if scope[0] is not None:
+                self.space_comment_page = (scope, {
+                    str(c['comment_id']): (c['comment_id'], c['uin'])
+                    for c in data.get('comments') or []
+                    if isinstance(c, dict) and c.get('comment_id') is not None and c.get('uin')
+                })
             self.remember_post(space_item(data), row['peer'])
             return data
         if action in ('like', 'unlike'):
-            return self.write(action + '_qzone', {**target, 'abstime': row['stamp']})
+            if row['stamp'] is not None:
+                target['abstime'] = row['stamp']
+            return self.write(action + '_qzone', target)
         if action == 'comment':
             if not args.get('text'):
                 raise ProtocolError('An empty comment cannot be posted.')
             if args.get('reply'):
-                comments = self.space_comments(row, offset).get('comments') or []
-                parent = next((c for c in comments if str(c.get('comment_id')) == args['reply']), None)
-                if not parent or not parent.get('uin'):
-                    raise ProtocolError('Comment not found in this post page.')
-                target.update(comment_id=parent['comment_id'], comment_uin=parent['uin'])
+                page = self.space_comment_page
+                parent = page[1].get(args['reply']) if scope[0] is not None and page and page[0] == scope else None
+                if parent is None:
+                    comments = self.space_comments(row, offset).get('comments') or []
+                    match = next((c for c in comments if str(c.get('comment_id')) == args['reply']), {})
+                    if not match.get('uin'):
+                        raise ProtocolError('Comment not found in this post page.')
+                    parent = (match['comment_id'], match['uin'])
+                target.update(comment_id=parent[0], comment_uin=parent[1])
             return self.write('comment_qzone', {**target, 'content': args['text']})
         raise ProtocolError('Unsupported Space operation.')
 
@@ -352,7 +371,7 @@ class Social:
 
     def space_pictures(self, row, index):
         # The complete feed API takes only the documented 24-hex tid, not a timeline cursor or a peer.
-        if re.fullmatch(r'[0-9a-fA-F]{24}', row['remote']):
+        if POST_TID.fullmatch(row['remote']):
             try:
                 reply = self.read('get_qzone_feed_detail', {'tid': row['remote']})
             except UnsupportedOperation:
@@ -415,12 +434,13 @@ class Social:
         if len(pictures) < len(prior_pictures):
             pictures = prior_pictures
         parts = [{'type': 'text', 'data': {'text': str(post['text'] or saved_text)}}, *pictures]
+        stamp = post['time'] or saved.get('stamp')
         self.history.add(
             key,
             peer,
             'post',
             tid,
-            int(post['time'] or saved.get('stamp') or time.time()),
+            int(stamp) if stamp is not None else None,
             post['nickname'] or saved.get('nickname'),
             parts,
             'viewed',

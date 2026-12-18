@@ -308,6 +308,17 @@ class Hub(ScreenPopMixin):
                 item = self.inbox.queue.popleft()
                 self.inbox.not_full.notify()
             rows.append(item)
+        qq = getattr(self.chat, 'qq', None)
+        if qq is None or not qq.active():
+            allowed = []
+            for row in rows:
+                if isinstance(row, tuple) and len(row) > 5 and row[5] == 'qq':
+                    # The intake ledger keeps the original; don't replay an item whose channel is off.
+                    self.chat.cancel_incoming([row[3]], reason='qq_disabled')
+                    self.push('error', 'QQ 已关闭，这条排队消息未处理。', request_id=row[3])
+                else:
+                    allowed.append(row)
+            rows = allowed
         converted = [self._chat_input(row) for row in rows]
         converted = [row for row in converted if row is not None]
         if not converted:
@@ -988,8 +999,10 @@ def serve_chat(chat, hub, acceptance=False):
     hub.current_capabilities = chat.current_capability_snapshot
     if chat.runtime_monitor:
         hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)
-    from veil.integrations.qq_adapter import bind_qq
-    bind_qq(hub, chat)
+    qq_settings = chat.store.root / chat.cfg.id / 'qq-account.json'
+    if qq_settings.is_file():
+        from veil.integrations.qq_adapter import bind_qq
+        bind_qq(hub, chat, qq_settings)
     try:
         run_chat(chat, input_fn=hub.input_fn, output=hub.output, drop=lambda: False,
                  activity=hub.activity, autonomy=None if acceptance else hub.autonomy,

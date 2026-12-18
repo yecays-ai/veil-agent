@@ -1,6 +1,7 @@
 """Bind QQ's inbound listener and social tools to one existing Hub, Chat and MCP switch."""
 
 import contextvars
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import threading
@@ -10,7 +11,7 @@ from veil.chat.attachment_utils import CaptureToolResult, inspect_attachment
 from veil.core.agent_types import RequestFailed, UserError
 from veil.integrations.qq_history import QQHistory, event_key
 from veil.integrations.qq_protocol import EventReceiver, ProtocolError, QQProtocol, UnknownDelivery
-from veil.integrations.qq_social import Social, compact_parts, encode_image, external_image
+from veil.integrations.qq_social import Social, compact_parts, encode_image, external_image, space_request
 
 call_identity = contextvars.ContextVar('qq_tool_call', default=None)
 
@@ -21,10 +22,21 @@ class QQAdapter(Social):
         self.protocol = QQProtocol(path)
         self.history = QQHistory(hub.chat.store, hub.chat.cfg.id, self.protocol.account)
         self.audience = self.protocol.audience
+        self.space_comment_page = None
         self.lock = threading.RLock()
         self.projection = threading.Lock()
         self.receiver = None
         self.error = 'QQ is off.'
+
+    @contextmanager
+    def tool_context(self, request_id, tool_call_id):
+        identity = call_identity.set(f'{request_id}:{tool_call_id}' if request_id and tool_call_id else None)
+        scope = space_request.set(request_id or None)
+        try:
+            yield
+        finally:
+            call_identity.reset(identity)
+            space_request.reset(scope)
 
     def set_enabled(self, enabled):
         previous = None
@@ -37,6 +49,7 @@ class QQAdapter(Social):
                 receiver.start()
             elif not enabled and self.receiver is not None:
                 previous, self.receiver = self.receiver, None
+                self.space_comment_page = None
                 previous.close()
                 self.error = 'QQ is off.'
 
@@ -126,11 +139,11 @@ class QQAdapter(Social):
             )
 
     def read(self, operation, params):
-        self.protocol.verify()
         with self.lock:
             receiver = self.receiver
             if receiver is None:
                 raise ProtocolError('QQ is off.')
+        self.protocol.verify()
         result = self.protocol.call(operation, params)
         with self.lock:
             if self.receiver is not receiver:
@@ -145,10 +158,14 @@ class QQAdapter(Social):
             raise ProtocolError('Missing operation identity; nothing was sent.')
         peer = peer or self.protocol.account
         key = event_key(self.protocol.account, peer, operation, call)
+        with self.lock:
+            receiver = self.receiver
+            if receiver is None:
+                raise ProtocolError('QQ is off.')
         self.protocol.verify()
         with self.lock:
-            if not self.active():
-                raise ProtocolError('QQ is off.')
+            if self.receiver is not receiver:
+                raise ProtocolError('QQ was turned off before sending.')
             if not self.history.add(
                 key,
                 peer,
@@ -337,9 +354,8 @@ class QQAdapter(Social):
             return str(exc), '出错', 'qq:' + name
 
 
-def bind_qq(hub, chat):
-    path = chat.store.root / chat.cfg.id / 'qq-account.json'
-    if not path.is_file() or not (chat.cfg.tools or {}).get('enabled', True):
+def bind_qq(hub, chat, path):
+    if not (chat.cfg.tools or {}).get('enabled', True):
         return
     try:
         hub.qq = chat.qq = QQAdapter(hub, path)

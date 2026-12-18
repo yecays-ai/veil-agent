@@ -57,6 +57,19 @@ class QQReplyRoutingTest(QQFixture):
         eventually(self.sent)
         self.assertEqual([p['user_id'] for p in self.sent()], [1201])
 
+    def test_due_reply_after_qq_off_uses_no_model_or_protocol(self):
+        _, saved = self.delay()
+        due = saved['pending'][0]
+        self.chat.mcp_services.save(
+            {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]}
+        )
+        events_before = len(self.endpoint.calls)
+        self.script = None
+        reply_later_due(self.chat, due, self.hub.output)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.endpoint.calls), events_before)
+        self.assertTrue(any('QQ 已关闭，未运行' in e.get('text', '') for e in self.hub.events))
+
     def test_legacy_local_deferred_route_never_falls_through_to_new_qq_source(self):
         path, saved = self.delay('This message came from local.')
         saved['pending'][0].pop('reply_route')

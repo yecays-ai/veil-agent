@@ -112,10 +112,15 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             command_output = output
             is_qq_command = text.startswith('/') and getattr(raw_text, 'source', None) == 'qq'
             if is_qq_command:
+                qq = getattr(chat, 'qq', None)
+                if qq is None or not qq.active():
+                    chat.cancel_incoming([message_id], reason='qq_disabled')
+                    output(ChatOutput('QQ 已关闭，这条排队命令未执行。', request_id=message_id, is_error=True))
+                    continue
                 # The existing intake ledger reconciles a crash before execution or marks a started
                 # command uncertain. Never re-execute an operation whose outcome is unknown.
                 chat.mark_incoming_processing([message_id])
-                command_output = chat.qq.command_output(message_id, output)
+                command_output = qq.command_output(message_id, output)
             if text == '/quit':
                 if is_qq_command:
                     chat.commit_incoming([message_id])

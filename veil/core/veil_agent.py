@@ -473,15 +473,12 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
-    def _qq_receipts(self):
-        from veil.integrations.qq_history import QQHistory
-        return QQHistory(self.store, self.cfg.id, None)
-
     def reply_route_for_user(self, event):
         source = event.get('source')
         if source != 'qq':
             return [source]
-        binding = self._qq_receipts().reply_route(event.get('message_id'))
+        bridge = getattr(self, 'qq', None)
+        binding = bridge.history.reply_route(event.get('message_id')) if bridge is not None else None
         return ['qq', *(binding or ())]
 
     def reply_route_for_request(self, request_id):
@@ -499,9 +496,11 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def qq_reply_bridge(self):
         bridge = getattr(self, 'qq', None)
         binding = tuple(self.reply_route[1:])
-        if (bridge is None or binding != (bridge.protocol.account, bridge.protocol.owner)):
+        if bridge is None or binding != (bridge.protocol.account, bridge.protocol.owner):
             raise RequestFailed('原 QQ 回复没有发送：原绑定账号已变更或未连接。')
-        if self.reply_origin and self._qq_receipts().reply_uncertain(self.reply_origin, binding):
+        if not bridge.active():
+            raise RequestFailed('QQ 已关闭，未运行这条 QQ 回复。')
+        if self.reply_origin and bridge.history.reply_uncertain(self.reply_origin, binding):
             raise RequestFailed('这条 QQ 回复的回执还没确认，没有重发。')
         return bridge
 
