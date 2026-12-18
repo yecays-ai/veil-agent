@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from veil.core.agent_types import UserError
 from veil.integrations.qq_history import event_key
 
 
@@ -128,15 +129,20 @@ class EventReceiver:
     async def run(self):
         import aiohttp
 
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=5)
+        timeout = aiohttp.ClientTimeout(total=8, sock_connect=5)
+        pending = None
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as session:
             while not self.stop_event.is_set():
                 try:
+                    if pending is not None:
+                        await asyncio.to_thread(self.receive, pending)
+                        pending = None
                     await asyncio.to_thread(self.protocol.verify)
                     if self.stop_event.is_set():
                         return
                     async with session.ws_connect(
-                        self.protocol.ws_url, headers=self.protocol.ws_auth, max_msg_size=8 * 1024 * 1024
+                        self.protocol.ws_url, headers=self.protocol.ws_auth, max_msg_size=8 * 1024 * 1024,
+                        timeout=aiohttp.ClientWSTimeout(ws_receive=None, ws_close=2),
                     ) as ws:
                         self.status('')
                         while not self.stop_event.is_set():
@@ -149,7 +155,9 @@ class EventReceiver:
                                 break
                             event = incoming(json.loads(msg.data), self.protocol.account)
                             if event and not self.stop_event.is_set():
+                                pending = event
                                 await asyncio.to_thread(self.receive, event)
-                except (OSError, aiohttp.ClientError, KeyError, TypeError, ValueError, TimeoutError) as exc:
+                                pending = None
+                except (OSError, aiohttp.ClientError, KeyError, TypeError, ValueError, TimeoutError, UserError) as exc:
                     self.status(f'QQ event stream unavailable: {type(exc).__name__}')
                 await asyncio.to_thread(self.stop_event.wait, 3)

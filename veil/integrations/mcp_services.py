@@ -638,11 +638,12 @@ class MCPServices:
         self.sync_adapters()
 
     def sync_adapters(self):
-        for sid, adapter in self.adapters.copy().items():
-            if sync := getattr(adapter, 'set_enabled', None):
-                on = self.config['enabled'] and any(s.get('builtin') and s.get('adapter') == sid
-                                                    and s['enabled'] for s in self.config['services'])
-                sync(bool(on))
+        with self.lock:
+            for sid, adapter in self.adapters.copy().items():
+                if sync := getattr(adapter, 'set_enabled', None):
+                    on = self.config['enabled'] and any(s.get('builtin') and s.get('adapter') == sid
+                                                        and s['enabled'] for s in self.config['services'])
+                    sync(bool(on))
 
     def local_blocked(self, service):
         return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None

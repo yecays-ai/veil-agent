@@ -1,0 +1,61 @@
+from unittest.mock import patch
+
+from tests.qq_fixture import QQFixture, eventually
+from veil.core.agent_types import UserError
+from veil.integrations.qq_history import QQHistory, event_key
+
+
+class QQAdapterReliabilityTest(QQFixture):
+    def test_incoming_archive_retry_does_not_drop_the_dequeued_event(self):
+        real = self.hub.qq.history.add
+        denied = []
+
+        def fail_once(*args, **kwargs):
+            if not denied and args[2] == 'message':
+                denied.append(True)
+                raise UserError('fixture storage temporarily unavailable')
+            return real(*args, **kwargs)
+
+        with patch.object(self.hub.qq.history, 'add', side_effect=fail_once):
+            self.endpoint.emit(1200, 801, 'Durable after reconnect.')
+            eventually(lambda: len(self.requests) == 1)
+        events = [row for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
+        self.assertEqual(len(events), 1)
+        self.assertEqual(QQHistory(self.store, 'test', None).reply_route(events[0]['message_id']), ('1001', '1200'))
+
+    def test_storage_status_leaves_inbound_row_retryable(self):
+        real = self.hub.submit
+        refused = []
+
+        def fail_once(*args, **kwargs):
+            if not refused:
+                refused.append(True)
+                return 'storage'
+            return real(*args, **kwargs)
+
+        with patch.object(self.hub, 'submit', side_effect=fail_once):
+            self.endpoint.emit(1200, 802, 'Reattempt local admission.')
+            key = event_key('1001', '1200', 'message', 802)
+            eventually(lambda: (self.hub.qq.history.by_key(key) or {}).get('state') == 'admitted')
+        eventually(lambda: len(self.requests) == 1)
+        self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
+                              if row.get('message_id') == key]), 1)
+
+    def test_shutdown_after_durable_admission_preserves_recoverable_receipt(self):
+        real = self.chat.persist_incoming
+
+        def persist_then_stop(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.hub.request_stop()
+            return result
+
+        key = event_key('1001', '1200', 'message', 803)
+        with patch.object(self.chat, 'persist_incoming', side_effect=persist_then_stop):
+            self.endpoint.emit(1200, 803, 'Recover this on restart.')
+            eventually(lambda: self.hub.stopping)
+        rows = [r for r in self.store.read('test/incoming-submissions.jsonl') if r.get('message_id') == key]
+        self.assertEqual([r['state'] for r in rows], ['received'])
+        self.restart_product()
+        eventually(lambda: len(self.requests) == 1)
+        self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
+                              if row.get('message_id') == key]), 1)

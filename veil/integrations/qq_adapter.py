@@ -22,6 +22,7 @@ class QQAdapter(Social):
         self.history = QQHistory(hub.chat.store, hub.chat.cfg.id, self.protocol.account)
         self.audience = self.protocol.audience
         self.lock = threading.RLock()
+        self.projection = threading.Lock()
         self.receiver = None
         self.error = 'QQ is off.'
 
@@ -30,38 +31,42 @@ class QQAdapter(Social):
         with self.lock:
             if enabled and self.receiver is None:
                 self.error = 'Connecting to the configured QQ account.'
-                self.receiver = EventReceiver(self.protocol, self.receive, self.drain, self.status)
-                self.receiver.start()
+                receiver = EventReceiver(self.protocol, lambda event: self.receive(event, receiver),
+                                         lambda: self.drain(receiver), lambda error: self.status(error, receiver))
+                self.receiver = receiver
+                receiver.start()
             elif not enabled and self.receiver is not None:
                 previous, self.receiver = self.receiver, None
                 previous.close()
                 self.error = 'QQ is off.'
-        if previous:
-            previous.thread.join(timeout=3)
 
     def close(self):
-        self.set_enabled(False)
+        with self.lock:
+            receiver = self.receiver
+            self.set_enabled(False)
+        if receiver:
+            receiver.thread.join(timeout=3)
         self.protocol.client.close()
 
-    def status(self, error):
+    def status(self, error, receiver=None):
         with self.lock:
-            if self.receiver:
+            if self.receiver and (receiver is None or self.receiver is receiver):
                 self.error = error
 
     def active(self):
         return self.receiver is not None
 
-    def receive(self, event):
+    def receive(self, event, receiver=None):
         key, peer, kind, remote, stamp, nickname, parts = event
         with self.lock:
-            if not self.active():
+            if not self.active() or (receiver is not None and self.receiver is not receiver):
                 return
             state = 'pending' if peer == self.protocol.owner and kind == 'message' else 'unread'
             self.history.add(key, peer, kind, remote, stamp, nickname, parts, state)
 
-    def drain(self):
+    def drain(self, receiver=None):
         for row in self.history.pending():
-            if not self.active():
+            if not self.active() or (receiver is not None and self.receiver is not receiver):
                 return
             if row['kind'] == 'sent':
                 self.project(row)
@@ -93,32 +98,32 @@ class QQAdapter(Social):
                     continue
                 try:
                     raw, mime = external_image(url)
-                    name = f'qq-{index + 1}.{mime.split("/")[-1]}'
-                    saved = self.hub.media.save_media(mime, raw, name, upload_id=row['key'])
-                    if saved:
-                        # Each downloaded picture is durable even if the remaining album never arrives.
-                        saved = self.hub.media.commit_media(saved['id'], row['key'], None)
                 except (ValueError, OSError):
-                    saved = None
-                if saved:
-                    media.append(saved['id'])
-                else:
                     text = text.replace(f'[QQ image {index + 1}]', f'[QQ image {index + 1} unavailable]')
-            with self.lock:
-                if not self.active():
-                    return
-                result = self.hub.submit(
-                    text,
-                    row['key'],
-                    media[0] if len(media) == 1 else media or None,
-                    source='qq',
-                    received=datetime.fromtimestamp(row['stamp']).astimezone().isoformat(),
-                )
-                if result in ('busy', 'stopped'):
-                    return
-                self.history.state(
-                    row['key'], 'admitted' if result in ('accepted', 'duplicate') else f'failed:{result}'
-                )
+                    continue
+                name = f'qq-{index + 1}.{mime.split("/")[-1]}'
+                saved = self.hub.media.save_media(mime, raw, name, upload_id=row['key'])
+                if saved:
+                    saved = self.hub.media.commit_media(saved['id'], row['key'], None)
+                if not saved:
+                    raise UserError('QQ image could not be saved locally; the message is still pending.')
+                media.append(saved['id'])
+            if not self.active() or (receiver is not None and self.receiver is not receiver):
+                return
+            result = self.hub.submit(
+                text,
+                row['key'],
+                media[0] if len(media) == 1 else media or None,
+                source='qq',
+                received=datetime.fromtimestamp(row['stamp']).astimezone().isoformat(),
+            )
+            if result in ('storage', 'media_storage'):
+                raise UserError('QQ submission could not be saved locally; the message is still pending.')
+            if result in ('busy', 'stopped'):
+                return
+            self.history.state(
+                row['key'], 'admitted' if result in ('accepted', 'duplicate') else f'failed:{result}'
+            )
 
     def read(self, operation, params):
         self.protocol.verify()
@@ -166,20 +171,23 @@ class QQAdapter(Social):
             except ProtocolError:
                 self.history.state(key, 'failed')
                 raise
-            self.history.state(
-                key, 'pending' if project or main else 'accepted', str(mid) if mid is not None else None
-            )
-            if project:
-                try:
-                    self.project(self.history.by_key(key))
-                except (OSError, UserError):
-                    return {
-                        'receipt': 'accepted',
-                        'data': data,
-                        'reference': key,
-                        'shared_timeline': 'pending; do not resend',
-                    }
-            return {'receipt': 'accepted', 'data': data, 'reference': key}
+            try:
+                self.history.state(
+                    key, 'pending' if project or main else 'accepted', str(mid) if mid is not None else None
+                )
+            except (OSError, UserError) as exc:
+                raise UnknownDelivery('QQ accepted the operation but the local receipt could not be saved; do not resend.') from exc
+        if project:
+            try:
+                self.project(self.history.by_key(key))
+            except (OSError, UserError):
+                return {
+                    'receipt': 'accepted',
+                    'data': data,
+                    'reference': key,
+                    'shared_timeline': 'pending; do not resend',
+                }
+        return {'receipt': 'accepted', 'data': data, 'reference': key}
 
     def send_dm(self, peer, text, parts, assets, *, project=True, main=None):
         if not any(p['type'] == 'text' for p in parts) and not assets:
@@ -251,35 +259,35 @@ class QQAdapter(Social):
             ref = event_key(self.protocol.account, self.protocol.owner, 'send_private_msg', call_identity.get())
             relative = f'{chat.cfg.id}/qq-pending/{ref}.json'
             staged = chat.store.root / relative
-            with self.lock:
-                # The public receipt archive holds only a pointer. The complete, role-private chat
-                # event lives in an atomic temporary file until the existing timeline takes it.
-                if not staged.exists():
-                    chat.store.replace(relative, event)
-                try:
-                    result = self.send_dm(
-                        self.protocol.owner,
-                        text,
-                        [] if found else [{'type': 'text', 'data': {'text': text}}],
-                        pictures,
-                        project=False,
-                        main={'message_id': event['message_id']},
-                    )
-                    row = self.history.by_key(result['reference'])
-                    event.update(source='qq', qq_message_id=row['remote'])
-                    self.project(row)
-                finally:
-                    row = self.history.by_key(ref)
-                    if not row or row.get('state') != 'pending':
-                        staged.unlink(missing_ok=True)
-        except (OSError, KeyError, TypeError, ValueError) as exc:
+            # The public receipt archive holds only a pointer. The complete, role-private chat
+            # event lives in an atomic temporary file until the existing timeline takes it.
+            if not staged.exists():
+                chat.store.replace(relative, event)
+            try:
+                result = self.send_dm(
+                    self.protocol.owner,
+                    text,
+                    [] if found else [{'type': 'text', 'data': {'text': text}}],
+                    pictures,
+                    project=False,
+                    main={'message_id': event['message_id'],
+                          'request_id': event.get('reply_origin') or event.get('request_id')},
+                )
+                row = self.history.by_key(result['reference'])
+                event.update(source='qq', qq_message_id=row['remote'])
+                self.project(row)
+            finally:
+                row = self.history.by_key(ref)
+                if not row or row.get('state') not in ('pending', 'unknown'):
+                    staged.unlink(missing_ok=True)
+        except (OSError, KeyError, TypeError, ValueError, UserError) as exc:
             raise RequestFailed(f'QQ 回执：{exc}') from exc
         finally:
             call_identity.reset(token)
 
     def project(self, row):
         chat = self.hub.chat
-        with self.lock:
+        with self.projection:
             main = row.get('main') or {}
             key = main.get('message_id', row['key'])
             if not any(m.get('message_id') == key for m in chat.store.read_incremental(chat.path)):

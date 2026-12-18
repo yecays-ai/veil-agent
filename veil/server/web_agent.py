@@ -694,7 +694,8 @@ class Hub(ScreenPopMixin):
                     else:
                         self.busy = True
             if stopped:
-                if persisted and self.chat is not None:
+                # A durable QQ submission is recovered by the next service process.
+                if persisted and self.chat is not None and source != 'qq':
                     try:
                         self.chat.fail_incoming([request_id], reason='stopped')
                     except OSError:

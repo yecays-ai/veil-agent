@@ -91,3 +91,22 @@ class QQHistory:
     def by_key(self, key):
         with self.store.mutex:
             return self._index().get(key)
+
+    def reply_route(self, message_id):
+        """Find the original private route, including after an account change."""
+        for row in self.store.read_incremental(self.path):
+            if row.get('key') == message_id and row.get('kind') == 'message':
+                return row['account'], row['peer']
+        return None
+
+    def reply_uncertain(self, request_id, binding):
+        """Find an ordinary reply whose local or remote receipt remains unresolved."""
+        if not request_id or not binding:
+            return False
+        account, peer = binding
+        rows = {}
+        for row in self.store.read_incremental(self.path):
+            if row.get('account') == account:
+                rows.setdefault(row['key'], {}).update(row)
+        return any(row.get('peer') == peer and (row.get('main') or {}).get('request_id') == request_id
+                   and row.get('state') in ('unknown', 'pending') for row in rows.values())
