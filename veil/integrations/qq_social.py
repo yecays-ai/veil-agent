@@ -4,11 +4,13 @@ import base64
 import re
 from contextvars import ContextVar
 from types import SimpleNamespace
+from urllib.parse import urlsplit, urlunsplit
 
 from veil.chat.attachment_utils import CaptureToolResult, MAX_PHOTO_BYTES, read_attachment
 from veil.chat.stickers import MIME_BY_SUFFIX, download_image, sniff
+from veil.core.agent_types import UserError
 from veil.integrations.qq_history import event_key
-from veil.integrations.qq_protocol import ProtocolError, UnsupportedOperation, identifier
+from veil.integrations.qq_protocol import NullSpaceList, ProtocolError, UnknownDelivery, UnsupportedOperation, identifier
 
 
 space_request = ContextVar('qq_space_request', default=None)
@@ -51,13 +53,15 @@ TOOLS = [
     tool(
         'private_message',
         'Send one QQ DM to an account number or "owner". Include text, a sticker (pack/name), '
-        'or a picture from your Lab. A returned message ID is acceptance, not read.',
+        'or a picture from your Lab. A returned message ID is acceptance, not read. '
+        'To withdraw one of your own QQ messages, provide its sent reference as withdraw instead of message content.',
         ('peer',),
         peer='string',
         text='string',
         sticker='string',
         picture='string',
         reply_to='string',
+        withdraw='string',
     ),
     tool(
         'friend',
@@ -71,9 +75,10 @@ TOOLS = [
     tool(
         'space',
         'Read QQ Space feeds, an account timeline, or a post with comments; interact using references returned here. '
+        'Delete one of your own posts using its post reference from publish or timeline. '
         'Optional audience comes from local settings; otherwise the service chooses. Images use your shareable Lab picture.',
         ('action',),
-        action='feeds|timeline|detail|like|unlike|comment|publish',
+        action='feeds|timeline|detail|like|unlike|comment|publish|delete',
         peer='string',
         ref='string',
         reply='string',
@@ -133,7 +138,7 @@ def encode_image(raw):
 
 
 def event_view(row):
-    text, images = compact_parts(row['parts'])
+    text, images = ('[Message withdrawn]', []) if row['state'] == 'recalled' else compact_parts(row['parts'])
     is_qzone_post = row['kind'] == 'post' and POST_TID.fullmatch(row['remote'])
     return {
         'ref': row['key'],
@@ -164,6 +169,23 @@ def space_item(record):
     }
 
 
+def space_photo_url(value):
+    if not isinstance(value, str):
+        return None
+    if value.startswith('https://'):
+        return value
+    if value.startswith('http://'):
+        try:
+            parsed = urlsplit(value)
+        except ValueError:
+            return None
+        host = parsed.hostname or ''
+        # SnowLuma returns HTTP links for this QQ photo CDN, which also serves them over HTTPS.
+        if host.endswith('.photo.store.qq.com') and parsed.netloc.lower() == host:
+            return urlunsplit(parsed._replace(scheme='https'))
+    return None
+
+
 class Social:
     tools = TOOLS
 
@@ -192,6 +214,8 @@ class Social:
         row = self.history.by_key(args['ref'])
         if not row:
             raise ProtocolError('Unknown QQ source reference.')
+        if row['state'] == 'recalled':
+            raise ProtocolError('That QQ message was withdrawn.')
         urls = compact_parts(row['parts'])[1]
         idx = args.get('index', 0)
         if type(idx) is not int or idx < 0:
@@ -216,6 +240,10 @@ class Social:
 
     def private_message(self, args):
         peer = self.peer(args['peer'])
+        if 'withdraw' in args:
+            if any(k in args for k in ('text', 'sticker', 'picture', 'reply_to')):
+                raise ProtocolError('Choose either to send or to withdraw one message.')
+            return self.withdraw_private(peer, args['withdraw'])
         parts = []
         if args.get('reply_to'):
             quoted = self.history.by_key(args['reply_to'])
@@ -293,7 +321,16 @@ class Social:
                 if action == 'feeds'
                 else ('get_qzone_msg_list', {'target_uin': int(peer), 'pos': offset, 'num': 10}, 'msglist')
             )
-            response = self.read(operation, params)
+            try:
+                response = self.read(operation, params)
+            except NullSpaceList:
+                if action != 'timeline' or offset != 0:
+                    raise
+                # Check the same account's home page, not another person's timeline or a cached guess.
+                home = self.read('get_qzone_home_feeds', {'target_uin': int(peer)})
+                if not isinstance(home, dict) or home.get('feeds') != [] or home.get('has_more') is not False:
+                    raise
+                response = {'msglist': [], 'total': 0}
             entries = response.get(field) if isinstance(response, dict) else None
             if not isinstance(entries, list):
                 raise ProtocolError('QQ Space returned no recognizable feed list.')
@@ -322,10 +359,32 @@ class Social:
                 params['images'] = [encode_image(self.lab_picture(args['picture'])[0])]
             if not params['content'] and not params.get('images'):
                 raise ProtocolError('An empty post cannot be published.')
-            return self.write('send_qzone_msg', params)
+            receipt = self.write('send_qzone_msg', params)
+            data = receipt.get('data')
+            tid = data.get('tid') if isinstance(data, dict) else None
+            if isinstance(tid, str) and tid.strip():
+                try:
+                    post = self.remember_post({'id': tid, 'peer': self.protocol.account,
+                                               'text': params['content'], 'nickname': '',
+                                               'time': data.get('time'), 'pictures': []}, None)
+                except (OSError, TypeError, ValueError, UserError):
+                    return {**receipt, 'post_ref': None}
+                return {**receipt, 'post_ref': post['ref']}
+            return receipt
         row = self.history.by_key(args.get('ref'))
         if not row or row['kind'] != 'post':
             raise ProtocolError('Choose a post reference from your QQ Space.')
+        if action == 'delete':
+            if row['peer'] != self.protocol.account:
+                raise ProtocolError('You can delete only your own QQ Space posts.')
+            if row['state'] == 'deleted':
+                return {'receipt': 'already_deleted', 'post_ref': row['key']}
+            receipt = self.write('delete_qzone_msg', {'tid': row['remote']})
+            try:
+                self.history.state(row['key'], 'deleted')
+            except (OSError, UserError) as exc:
+                raise UnknownDelivery('QQ accepted the deletion but the local receipt could not be saved; do not resend.') from exc
+            return {**receipt, 'post_ref': row['key']}
         target = {'target_uin': int(row['peer']), 'tid': row['remote']}
         scope = (space_request.get(), row['key'], self.receiver)
         if action == 'detail':
@@ -382,7 +441,10 @@ class Social:
                     raise ProtocolError('QQ did not return recognizable complete post details.')
                 self.remember_space_match(feed, row)
                 urls = compact_parts(self.history.by_key(row['key'])['parts'])[1]
-                if index < len(urls):
+                media = feed.get('cell_media')
+                lists = (feed.get('images'), media.get('media_items') if isinstance(media, dict) else None)
+                sizes = [len(items) for items in lists if isinstance(items, list)]
+                if index < len(urls) or (sizes and index >= max(sizes)):
                     return urls
         page_size, offset = 10, 0
         for _ in range(3):  # Bounded compatibility lookup, not an exhaustive profile scan.
@@ -425,17 +487,23 @@ class Social:
         peer = identifier(peer)
         key = event_key(self.protocol.account, peer, 'post', tid)
         saved = self.history.by_key(key) or {}
+        if saved.get('state') == 'deleted':
+            return event_view(saved)
         saved_text, _ = compact_parts([part for part in saved.get('parts', []) if part['type'] == 'text'])
         prior_pictures = [part for part in saved.get('parts', []) if part['type'] == 'image']
         pictures = []
         for pic in post['pictures']:
-            values = (
-                (pic.get(k) for k in ('original_url', 'big_url', 'url', 'pic_url', 'small_url'))
-                if isinstance(pic, dict)
-                else (pic,)
-            )
+            if isinstance(pic, dict):
+                values = [pic.get(k) for k in ('original_url', 'big_url', 'url', 'pic_url', 'small_url')]
+                # The complete Space feed nests its image inside a media item.
+                image = pic.get('image')
+                default_url = image.get('default_url') if isinstance(image, dict) else None
+                if isinstance(default_url, dict):
+                    values.append(default_url.get('url'))
+            else:
+                values = [pic]
             url = next(
-                (value for value in values if isinstance(value, str) and value.startswith('https://')), None
+                (url for value in values if (url := space_photo_url(value))), None
             )
             if url:
                 pictures.append({'type': 'image', 'data': {'url': url}})

@@ -112,6 +112,13 @@ class QQHistory:
             row = self._index().get(key)
             return row if row and row['account'] == self.account else None
 
+    def sent_to_main(self, message_id, peer, remote):
+        with self.store.mutex:
+            return next((row for row in self._index().values()
+                         if row['account'] == self.account and row['kind'] == 'sent'
+                         and row['peer'] == peer and row['remote'] == remote
+                         and (row.get('main') or {}).get('message_id', row['key']) == message_id), None)
+
     def reply_route(self, message_id):
         """Find the original private route, including after an account change."""
         with self.store.mutex:

@@ -615,10 +615,15 @@ class RealHostFileToolsTests(unittest.TestCase):
         tools = FilesystemTools(self.root, cfg, store)
         path = self.workspace / 'draft.txt'
         path.write_bytes(b'original')
-        with unittest.mock.patch('veil.tools.tools_agent.keep_previous_version', side_effect=OSError('backup failed')):
+        def fail_copy(source, backup):
+            backup.write(source.read(2))
+            raise OSError('backup failed')
+
+        with unittest.mock.patch('veil.tools.host_files.shutil.copyfileobj', side_effect=fail_copy):
             result = tools.invoke('write_file', {'operation': 'delete', 'path': str(path)})
         self.assertIn('backup failed', result[0])
         self.assertEqual(path.read_bytes(), b'original')
+        self.assertEqual(list((store.root / 'test' / 'own-work-versions').rglob('*-draft.txt')), [])
 
     def test_new_file_preserves_user_create_at_commit(self):
         path = self.external / 'draft.txt'
@@ -990,18 +995,23 @@ enabled = true
             self.assertEqual(state, '被拒绝', receipt)
             self.assertNotIn('separate-role fixture', receipt)
 
-    def test_workspace_large_file_is_kept_when_backup_cannot_be_taken(self):
+    def test_workspace_large_file_requires_backup_but_delete_has_no_edit_size_limit(self):
         path = self.tools.workspace / 'draft.txt'
         self.tools.lab_max_write_bytes = 4
         path.write_bytes(b'user draft')
         for tool, args in [
             ('write_file', {'content': 'replacement'}),
             ('write_file', {'operation': 'edit', 'edits': [{'oldText': 'draft', 'newText': 'text'}]}),
-            ('write_file', {'operation': 'delete'}),
         ]:
             result = self.tools.invoke(tool, {'path': 'draft.txt', **args})
             self.assertEqual(result[1], '被拒绝', result)
             self.assertEqual(path.read_bytes(), b'user draft')
+
+        result = self.tools.invoke('write_file', {'operation': 'delete', 'path': 'draft.txt'})
+        self.assertEqual(result[1], '成功', result)
+        self.assertFalse(path.exists())
+        version, = (self.root / 'data/peter/own-work-versions/workspace').glob('*-draft.txt')
+        self.assertEqual(version.read_bytes(), b'user draft')
 
     def test_first_request_exposes_host_tools_and_fixes_external_project_without_approval(self):
         project = self.root / 'ext-repo'

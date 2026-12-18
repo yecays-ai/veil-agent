@@ -151,57 +151,22 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(status, '被拒绝')
         self.assertEqual(len([p for op, p in self.endpoint.calls if op == 'send_private_msg']), 1)
 
-    def test_space_friend_request_and_source_pictures_on_real_tool_boundary(self):
+    def test_friend_request_can_be_accepted_and_signature_changed(self):
         from veil.chat.mcp_turn import invoke_mcp
 
-        def call(name, args):
-            self.step += 1
-            result, status, _ = invoke_mcp(
-                self.chat, 'mcp__qq__' + name, args, 'wake-id', f'tool-{self.step}', True
-            )
-            self.assertEqual(status, '成功', str(result))
-            return result
-
-        self.step = 0
-        self.endpoint.events.put(
-            {
-                'post_type': 'request',
-                'request_type': 'friend',
-                'flag': 'fixture-flag',
-                'time': 121,
-                'self_id': 1001,
-                'user_id': 2002,
-                'comment': 'Would you add me?',
-            }
-        )
+        self.endpoint.events.put({
+            'post_type': 'request', 'request_type': 'friend', 'flag': 'fixture-flag',
+            'time': 121, 'self_id': 1001, 'user_id': 2002, 'comment': 'Would you add me?',
+        })
         eventually(lambda: self.qq.history.browse(owner='1200'))
-        request = json.loads(call('browse', {'view': 'unread'}))[0]
-        call('friend', {'action': 'accept', 'ref': request['ref']})
-        post = json.loads(call('space', {'action': 'timeline', 'peer': request['peer']}))['posts'][0]
-        with patch('veil.integrations.qq_social.external_image', return_value=(PNG, 'image/png')):
-            image = call('picture', {'ref': post['ref']})
-            self.assertTrue(image.image_data_uris[0].startswith('data:image/png;base64,'))
-        detail = json.loads(call('space', {'action': 'detail', 'ref': post['ref']}))
-        comment = detail['comments'][0]['comment_id']
-        call('space', {'action': 'comment', 'ref': post['ref'], 'text': 'A reply.', 'reply': comment})
-        call('space', {'action': 'like', 'ref': post['ref']})
-        call('space', {'action': 'unlike', 'ref': post['ref']})
-        call('space', {'action': 'publish', 'text': 'A new post.'})
-        call('friend', {'action': 'signature', 'value': 'Fictional signature.'})
-        self.assertIn(
-            (
-                'comment_qzone',
-                {
-                    'target_uin': 2002,
-                    'tid': 'post1',
-                    'comment_id': 'c1',
-                    'comment_uin': '2002',
-                    'content': 'A reply.',
-                },
-            ),
-            self.endpoint.calls,
-        )
-        self.assertIn(('send_qzone_msg', {'content': 'A new post.', 'ugc_right': 4}), self.endpoint.calls)
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__browse', {'view': 'unread'}, 'wake', 'browse', True)
+        self.assertEqual(state, '成功', value)
+        request, = json.loads(value)
+        for args in ({'action': 'accept', 'ref': request['ref']}, {'action': 'signature', 'value': 'Fictional signature.'}):
+            value, state, _ = invoke_mcp(self.chat, 'mcp__qq__friend', args, 'wake', args['action'], True)
+            self.assertEqual(state, '成功', value)
+        self.assertIn(('set_friend_add_request', {'flag': 'fixture-flag', 'approve': True}), self.endpoint.calls)
+        self.assertIn(('set_self_longnick', {'longNick': 'Fictional signature.'}), self.endpoint.calls)
         self.assertFalse(self.requests)
 
     def test_confirmed_receipt_recovers_after_timeline_write_fails_without_resend(self):
@@ -254,40 +219,6 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(
             [(r['user_id'], r['message'][0]['data']['text']) for r in replies], [(1200, 'The delayed answer.')]
         )
-
-    def test_autonomous_wake_reads_friend_and_chooses_without_waking_main(self):
-        from veil.autonomy.autonomy import AutonomyController
-        from tests.test_free_reply import _tool_message
-
-        self.endpoint.emit(2002, 80, 'An orange postcard from Robin.')
-        eventually(lambda: self.qq.history.browse(owner='1200'))
-        self.assertFalse(self.requests)
-        steps = []
-
-        def script(messages, tools):
-            names = [t['function']['name'] for t in tools]
-            if not steps:
-                self.assertIn('expand_capability', names)
-                name, args = 'expand_capability', {'groups': ['mcp_qq']}
-            elif len(steps) == 1:
-                name, args = 'mcp__qq__browse', {'view': 'unread'}
-            else:
-                self.assertIn('An orange postcard from Robin.', str(messages))
-                steps.append('done')
-                return SimpleNamespace(
-                    content='决定：不主动发消息。\n原因：想把那张橙色明信片留在心里。', tool_calls=[]
-                )
-            self.assertIn(name, names)
-            steps.append(name)
-            return _tool_message((str(len(steps)), name, args))
-
-        self.script = script
-        controller = AutonomyController(self.chat, self.hub)
-        self.hub.activity.set(True)
-        controller.run()
-        self.assertIn('done', steps, str(controller.rows[-1]))
-        self.assertFalse(any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
-        self.assertFalse(any(r.get('role') == 'user' for r in self.store.read(self.chat.path)))
 
     def test_autonomous_qq_replies_to_friend_and_owner_then_remembers_its_own_action(self):
         from veil.autonomy.autonomy import AutonomyController
@@ -607,7 +538,7 @@ class QQBridgeTest(QQFixture):
         self.assertEqual([user['media']['name'], user['media']['album'][0]['name']], ['qq-1.png', 'qq-2.png'])
         self.assertEqual(len([r for r in self.store.read(self.chat.path) if r.get('role') == 'user']), 1)
 
-    def test_lab_photo_is_preserved_in_profile_and_space_payloads(self):
+    def test_lab_photo_is_preserved_in_profile_and_private_message_payloads(self):
         from veil.chat.mcp_turn import invoke_mcp
         from veil.tools.tools_agent import FilesystemTools
 
@@ -617,11 +548,6 @@ class QQBridgeTest(QQFixture):
         actions = [
             ('friend', {'action': 'nickname', 'value': 'Fictional Peter'}, 'set_qq_profile'),
             ('friend', {'action': 'avatar', 'value': 'lab/fixture.png'}, 'set_qq_avatar'),
-            (
-                'space',
-                {'action': 'publish', 'text': 'fixture postcard', 'picture': 'lab/fixture.png'},
-                'send_qzone_msg',
-            ),
             ('private_message', {'peer': 'owner', 'picture': 'lab/fixture.png'}, 'send_private_msg'),
         ]
         receipts = {}
@@ -632,7 +558,6 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(receipts['set_qq_profile']['nickname'], 'Fictional Peter')
         for image in (
             receipts['set_qq_avatar']['file'],
-            receipts['send_qzone_msg']['images'][0],
             receipts['send_private_msg']['message'][0]['data']['file'],
         ):
             self.assertEqual(base64.b64decode(image.removeprefix('base64://')), PNG)

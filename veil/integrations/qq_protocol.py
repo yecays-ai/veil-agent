@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 import threading
 from urllib.parse import urlsplit
@@ -19,6 +20,10 @@ class ProtocolError(ValueError):
 
 class UnsupportedOperation(ProtocolError):
     """The provider does not implement this operation."""
+
+
+class NullSpaceList(ProtocolError):
+    """SnowLuma rejected a successful QQ response with a null list."""
 
 
 class UnknownDelivery(ProtocolError):
@@ -72,8 +77,8 @@ class QQProtocol:
     def call(self, operation, parameters, *, write=False):
         started = time.monotonic()
         try:
-            # Space fetches can take over 20s on a live QQ session; ordinary calls keep the short deadline.
-            options = {'timeout': httpx.Timeout(35, connect=5)} if not write and operation.startswith('get_qzone_') else {}
+            # Space reads and writes can outlast the normal QQ receipt window.
+            options = {'timeout': httpx.Timeout(35, connect=5)} if 'qzone' in operation.split('_') else {}
             response = self.client.post(operation, json=parameters, **options)
             if response.status_code in (401, 403, 404, 405):
                 error = UnsupportedOperation if response.status_code in (404, 405) else ProtocolError
@@ -81,6 +86,15 @@ class QQProtocol:
             response.raise_for_status()
             body = response.json()
             if isinstance(body, dict) and body.get('status') == 'failed':
+                if operation == 'get_qzone_msg_list' and body.get('retcode') == 100:
+                    # SnowLuma includes a truncated preview rather than the original JSON object.
+                    wording = body.get('wording') or body.get('message')
+                    if (isinstance(wording, str) and wording.startswith('无法获取空间说说列表（响应结构异常）:')
+                            and all(re.search(pattern, wording) for pattern in (
+                                r'"code"\s*:\s*0\s*[,}]', r'"auth_flag"\s*:\s*0\s*[,}]',
+                                r'"msglist"\s*:\s*null\s*[,}]',
+                            ))):
+                        raise NullSpaceList('QQ returned no timeline list; its contents were not confirmed.')
                 error = UnsupportedOperation if body.get("retcode") == 1404 else ProtocolError
                 raise error(f'{operation}: protocol refused ({body.get("retcode")}).')
             if not isinstance(body, dict) or body.get('status') != 'ok' or body.get('retcode') != 0:
