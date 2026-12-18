@@ -272,7 +272,7 @@ class DesktopLifeCalendarContractTests(unittest.TestCase):
     @unittest.skipUnless(NODE, 'Node.js is needed to execute the desktop renderer handlers')
     def test_calendar_navigation_and_todo_actions(self):
         result = subprocess.run(
-            [NODE, '-'], input=HARNESS.encode('utf-8'), cwd=ROOT,
+            [NODE, '-e', HARNESS], cwd=ROOT, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout.decode('utf-8', errors='replace'))

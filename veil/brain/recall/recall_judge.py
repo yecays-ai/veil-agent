@@ -156,7 +156,6 @@ class RecallJudge:
         self._keeper = None
         self._keeper_stop = threading.Event()
         self._keeper_lock = threading.Lock()
-        self._warm_lock = threading.Lock()
         self._warming = None
         self._closed = False
 
@@ -302,7 +301,7 @@ class RecallJudge:
 
     def _warm_model_async(self):
         """Open the judge connection off the recall pool: a blocked listing must not delay a query."""
-        with self._warm_lock:
+        with self._keeper_lock:
             if self._closed or (self._warming is not None and self._warming.is_alive()):
                 return
             self._warming = threading.Thread(target=self._warm_model, name='recall-warm', daemon=True)
@@ -367,6 +366,7 @@ class RecallJudge:
         timings = {'embedding_seconds': 0.0, 'model_seconds': 0.0}
         candidates, picked = [], []
         self._last_usage = {}
+        self._vector_note = {}
         self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
                             'context_mode': 'wake' if wake else 'chat',
                             'hybrid_limit': (self.settings['ombre_candidates']
@@ -389,8 +389,6 @@ class RecallJudge:
                 raise JudgeFailed('embedding_error', type(exc).__name__) from exc
             try:
                 extra = self._vector_candidates(query_vector, {key for key, _ in pool}.union(excluded))
-            except JudgeFailed:
-                raise
             except Exception as exc:
                 raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
             candidates = pool + extra
@@ -398,7 +396,7 @@ class RecallJudge:
             self.last_choice.update({'candidates': len(candidates),
                                      'hybrid_candidates': len(pool),
                                      'vector': vector_keys,
-                                     'vector_note': dict(getattr(self, '_vector_note', {}) or {})})
+                                     'vector_note': dict(self._vector_note)})
             if not candidates:
                 self.last_choice.update({'status': 'empty', 'outcome': 'no_candidates', **timings})
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
@@ -427,14 +425,12 @@ class RecallJudge:
             except FutureTimeout as exc:
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
                 raise JudgeFailed('timeout', 'model') from exc
-            except JudgeFailed:
-                raise
             except Exception as exc:
                 raise JudgeFailed('request_error', type(exc).__name__) from exc
             keys = parse_choice(text, letters, max_picks=max_picks)
             bodies = dict(candidates)
             picked = [(key, bodies[key]) for key in keys]
-            usage = dict(getattr(self, '_last_usage', {}) or {})
+            usage = dict(self._last_usage)
             outcome = 'chosen' if picked else 'normal_empty'
             self.last_choice.update({'status': 'chosen' if picked else 'empty', 'outcome': outcome,
                                      'usage': usage, **timings,
@@ -445,8 +441,7 @@ class RecallJudge:
         with self._lock:
             self.failures = 0
         self._record('ok' if picked else 'empty', started, candidates=len(candidates),
-                     picked=len(picked), outcome='chosen' if picked else 'normal_empty',
-                     usage=dict(getattr(self, '_last_usage', {}) or {}), **timings)
+                     picked=len(picked), outcome=outcome, usage=usage, **timings)
         return picked
 
     # --- bookkeeping --------------------------------------------------------------------------------------

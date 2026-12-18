@@ -576,6 +576,13 @@ class NativeMemoryTools:
                     'archive it. Save what is new as a separate memory with link_to instead.')
         return None
 
+    @staticmethod
+    def _event_note(saved):
+        note = ' Story revision pending.' if saved.get('story_pending') else ''
+        if saved.get('index_pending'):
+            note += ' The text is saved, but its search index is pending and will be retried.'
+        return note
+
     def _hold(self, args):
         summary = self.preview_summary('hold', args)
         content, title = args.get('content'), args.get('title')
@@ -690,8 +697,7 @@ class NativeMemoryTools:
                     return 'The experience could not be updated; nothing was saved.', '出错', summary
                 if saved.get('pending'):
                     return 'Stage journaled, awaiting recovery. Do not save again.', '出错', summary
-                note = ' Story revision pending.' if saved.get('story_pending') else ''
-                return f'Added to experience {event_id}.{note}', '成功', summary
+                return f'Added to experience {event_id}.{self._event_note(saved)}', '成功', summary
         if self.events is not None and target_id is None and link_to is None:
             try:
                 saved = self.events.record(content.strip(), title.strip(), why=why,
@@ -710,10 +716,7 @@ class NativeMemoryTools:
                 if not saved.get('changed'):
                     return ('The stage is saved; the story projection will be retried later.'), '出错', summary
                 head = ('Continued the same experience' if saved.get('updated') else 'New experience')
-                note = ' Stage saved. Story revision pending.' if saved.get('story_pending') else ''
-                if saved.get('index_pending'):
-                    # P2-A three-state feedback must survive the event layer too.
-                    note += ' The text is saved, but its search index is pending and will be retried.'
+                note = self._event_note(saved)
                 return (head + ': 《' + str(saved['title']) + '》 (event ' + str(saved['event_id'])
                         + '). Later parts of the same thing update this one; use memory_timeline to read it '
                           'from the start.' + note), '成功', f"故事：{summary}"

@@ -6,6 +6,7 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 import hashlib
 import json
@@ -56,6 +57,18 @@ def _rolled_back(connection, exc):
     return exc
 
 
+@contextmanager
+def _write_tx(connection):
+    try:
+        connection.execute('BEGIN IMMEDIATE')
+        yield
+        apply_digest(connection)
+        connection.commit()
+    except Exception as exc:
+        _rolled_back(connection, exc)
+        raise
+
+
 def _sha(value):
     data = value.encode('utf-8') if isinstance(value, str) else value
     return hashlib.sha256(data).hexdigest()
@@ -79,6 +92,8 @@ def verify_trusted_digest(connection):
 
 
 def ensure_schema(connection):
+    if getattr(connection, '_schema_ensured', False) and not connection.in_transaction:
+        return
     columns = {row[1] for row in connection.execute('PRAGMA table_info(memories)')}
     need_vector_state = 'vector_state' not in columns
     present = {row[0] for row in connection.execute(
@@ -87,6 +102,8 @@ def ensure_schema(connection):
     if not need_vector_state and not missing_tables:
         if connection.in_transaction:
             connection.commit()
+        if isinstance(connection, _TrackedWrite):
+            connection._schema_ensured = True
         return
     # P6-S2 review: run schema DDL and apply_digest() in ONE transaction (avoid executescript(),
     # which breaks transaction boundaries). Otherwise creating empty experience_recoveries before
@@ -113,6 +130,8 @@ def ensure_schema(connection):
             # write or import stores the digest.
             pass
         connection.commit()
+        if isinstance(connection, _TrackedWrite):
+            connection._schema_ensured = True
     except Exception:
         if connection.in_transaction:
             connection.rollback()
@@ -339,14 +358,14 @@ def _vector_compat(connection, vector, state, model):
     return vector, state, ''
 
 
-def _vector(record, vector, embedder):
+def _vector(body, vector, embedder):
     if vector is not None:
         values = _valid_vector(vector)
         return (values, 'ready') if values else (None, 'pending')
     if embedder is None:
         return None, 'pending'
     try:
-        values = _valid_vector(embedder(record['body']))
+        values = _valid_vector(embedder(body))
     except Exception:
         values = None
     return (values, 'ready') if values else (None, 'pending')
@@ -357,10 +376,6 @@ def _journal(connection, operation, memory_id, detail, status):
                        'VALUES(?,?,?,?,?)',
                        (now(), operation, memory_id,
                         json.dumps(detail, ensure_ascii=False, sort_keys=True), status))
-
-
-def _prepare_memory_vector(body, vector, embedder):
-    return _vector({'body': body}, vector, embedder)
 
 
 def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model='',
@@ -481,23 +496,30 @@ def create_memory(connection, record, *, vector=None, embedder=None, operation_i
     body = record.get('body') or ''
     if not body.strip():
         raise ValueError('empty memory body')
-    vector, state = _vector({**record, 'body': body}, vector, embedder)
+    vector, state = _vector(body, vector, embedder)
     model = embedding_model_of(embedder)
-    try:
-        connection.execute('BEGIN IMMEDIATE')
-        result = apply_create_memory(connection, record, vector=vector, state=state,
-                                     embedder_model=model, operation_id=operation_id)
-        apply_digest(connection)
-        connection.commit()
-    except Exception as exc:
-        _rolled_back(connection, exc)
-        raise
-    return result
+    with _write_tx(connection):
+        return apply_create_memory(connection, record, vector=vector, state=state,
+                                   embedder_model=model, operation_id=operation_id)
 
 
 def _vector_blob(values):
     import array
     return array.array('f', values).tobytes()
+
+
+def _check_expected_sha(connection, memory_id, expected_sha256):
+    if not expected_sha256:
+        return
+    row = connection.execute(
+        'SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?',
+        (memory_id,)).fetchone()
+    current = None
+    if row is not None:
+        current = (memory_edit_revision(row[0], row[2], row[3])
+                   if expected_sha256.startswith('v2:') else (row[1] or _sha(row[0] or '')))
+    if current != expected_sha256:
+        raise WriteConflict(memory_id)
 
 
 def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
@@ -513,74 +535,56 @@ def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
     body = changes.get('body') if body_changed else None
     if body_changed and (not isinstance(body, str) or not body.strip()):
         raise ValueError('empty memory body')
-    if body_changed:
-        vector, state = _vector({'body': body}, vector, embedder)
-    else:
-        vector, state = None, None
+    vector, state = _vector(body, vector, embedder) if body_changed else (None, None)
     model = embedding_model_of(embedder)
-    try:
-        connection.execute('BEGIN IMMEDIATE')
-        if expected_sha256:
-            row = connection.execute(
-                'SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?',
-                (memory_id,)).fetchone()
-            current = None
-            if row is not None:
-                current = (memory_edit_revision(row[0], row[2], row[3])
-                           if expected_sha256.startswith('v2:') else (row[1] or _sha(row[0] or '')))
-            if current != expected_sha256:
-                raise WriteConflict(memory_id)
-        result = apply_update_memory(
+    with _write_tx(connection):
+        _check_expected_sha(connection, memory_id, expected_sha256)
+        return apply_update_memory(
             connection, memory_id, changes, vector=vector, state=state,
             operation_reason=operation_reason, why_remembered=why_remembered,
             archive_raw=archive_raw, embedder_model=model, operation_id=operation_id)
-        apply_digest(connection)
-        connection.commit()
-    except Exception as exc:
-        _rolled_back(connection, exc)
-        raise
-    return result
+
+
+def apply_set_state(connection, memory_id, *, locked=None, archived=None, deleted=None,
+                    reason=''):
+    """Apply memory lifecycle state changes inside an already-open transaction."""
+    row = connection.execute('SELECT is_deleted,is_tombstone FROM memories WHERE id=?',
+                             (memory_id,)).fetchone()
+    if row is None or row[0] or row[1]:
+        raise KeyError(memory_id)
+    if deleted is not None:
+        connection.execute('UPDATE memories SET is_deleted=?,deleted_at=? WHERE id=?',
+                           (int(bool(deleted)), now() if deleted else None, memory_id))
+        _sidecar(connection, memory_id, 'deleted' if deleted else 'restored')
+    if archived is not None:
+        connection.execute("UPDATE memories SET bucket=?,type=? WHERE id=?",
+                           ('archive' if archived else 'dynamic',
+                            'archived' if archived else 'dynamic', memory_id))
+        _sidecar(connection, memory_id, 'archived' if archived else 'unarchived')
+        if not archived:
+            # Un-archiving ends the merge relationship; the folded log and the read paths must
+            # agree that this memory is no longer merged into another one.
+            connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
+                               (memory_id,))
+    if locked is not None:
+        connection.execute(
+            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,?, '[]','[]') "
+            'ON CONFLICT(memory_id) DO UPDATE SET locked=excluded.locked',
+            (memory_id, int(bool(locked))))
+        _sidecar(connection, memory_id, 'locked' if locked else 'unlocked', raw={'locked': bool(locked)})
+    _journal(connection, 'state', memory_id, {'locked': locked,
+                                               'archived': archived, 'deleted': deleted,
+                                               'reason_hash': _sha(reason)[:16]}, 'saved')
+    return {'status': 'saved', 'memory_id': memory_id}
 
 
 def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None,
               reason=''):
     """State changes keep the existing visibility contract; no blanket 'unsearchable'."""
     ensure_schema(connection)
-    row = connection.execute('SELECT is_deleted,is_tombstone FROM memories WHERE id=?',
-                             (memory_id,)).fetchone()
-    if row is None or row[0] or row[1]:
-        raise KeyError(memory_id)
-    try:
-        connection.execute('BEGIN IMMEDIATE')
-        if deleted is not None:
-            connection.execute('UPDATE memories SET is_deleted=?,deleted_at=? WHERE id=?',
-                               (int(bool(deleted)), now() if deleted else None, memory_id))
-            _sidecar(connection, memory_id, 'deleted' if deleted else 'restored')
-        if archived is not None:
-            connection.execute("UPDATE memories SET bucket=?,type=? WHERE id=?",
-                               ('archive' if archived else 'dynamic',
-                                'archived' if archived else 'dynamic', memory_id))
-            _sidecar(connection, memory_id, 'archived' if archived else 'unarchived')
-            if not archived:
-                # Un-archiving ends the merge relationship; the folded log and the read paths must
-                # agree that this memory is no longer merged into another one.
-                connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
-                                   (memory_id,))
-        if locked is not None:
-            connection.execute(
-                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,?, '[]','[]') "
-                'ON CONFLICT(memory_id) DO UPDATE SET locked=excluded.locked',
-                (memory_id, int(bool(locked))))
-            _sidecar(connection, memory_id, 'locked' if locked else 'unlocked', raw={'locked': bool(locked)})
-        _journal(connection, 'state', memory_id, {'locked': locked,
-                                                   'archived': archived, 'deleted': deleted,
-                                                   'reason_hash': _sha(reason)[:16]}, 'saved')
-        apply_digest(connection)
-        connection.commit()
-    except Exception as exc:
-        _rolled_back(connection, exc)
-        raise
-    return {'status': 'saved', 'memory_id': memory_id}
+    with _write_tx(connection):
+        return apply_set_state(connection, memory_id, locked=locked, archived=archived,
+                               deleted=deleted, reason=reason)
 
 
 def _sidecar(connection, memory_id, kind, raw=None):
@@ -730,8 +734,7 @@ def hard_delete(connection, memory_id, reason=''):
     ensure_schema(connection)
     if not connection.execute('SELECT 1 FROM memories WHERE id=?', (memory_id,)).fetchone():
         return {'status': 'missing', 'memory_id': memory_id}
-    try:
-        connection.execute('BEGIN IMMEDIATE')
+    with _write_tx(connection):
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         _erase_memory(connection, memory_id, tables)
@@ -739,11 +742,6 @@ def hard_delete(connection, memory_id, reason=''):
                            'VALUES(?,?,?)', (memory_id, now(), _sha(reason)[:16]))
         connection.execute("DELETE FROM delete_requests WHERE request_id=?", ('confirmed:' + memory_id,))
         _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')
-        apply_digest(connection)
-        connection.commit()
-    except Exception as exc:
-        _rolled_back(connection, exc)
-        raise
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 
@@ -768,23 +766,17 @@ def apply_merge_into(connection, source_id, target_id, reason=''):
 
 def merge_into(connection, source_id, target_id, reason=''):
     ensure_schema(connection)
-    try:
-        connection.execute('BEGIN IMMEDIATE')
+    with _write_tx(connection):
         apply_merge_into(connection, source_id, target_id, reason)
-        apply_digest(connection)
-        connection.commit()
-    except Exception as exc:
-        _rolled_back(connection, exc)
-        raise
     return {'status': 'saved', 'memory_id': source_id, 'merged_into': target_id}
 
 
-def retry_pending_vectors(connection, embedder):
+def retry_pending_vectors(connection, embedder, *, model=''):
     ensure_schema(connection)
     rows = connection.execute("SELECT id,body FROM memories WHERE vector_state='pending' "
                               "AND is_deleted=0 AND is_tombstone=0").fetchall()
     saved = 0
-    model = embedding_model_of(embedder)
+    model = str(model or '').strip() or embedding_model_of(embedder)
     stored_model = _meta_model(connection)
     if rows and stored_model and model and stored_model != model:
         # P6-S1 post-merge review: after an embedding-model switch the stored vectors (and the
@@ -801,7 +793,7 @@ def retry_pending_vectors(connection, embedder):
             values = None
         if not values:
             continue
-        # P6-S2 review: the embedding call runs outside the role write lock, so the body may have
+        # P6-S2 review: the embedding call runs outside the SQLite write transaction, so the body may have
         # been rewritten (or already indexed) while we waited. Only write the vector and mark the
         # row ready when it still holds the body we embedded and is still pending; a newer body
         # must never be replaced by this stale vector.
@@ -853,8 +845,7 @@ def prepare_embedding_reindex(connection, model):
         raise ValueError('the new embedding model name is required')
     live = connection.execute(
         "SELECT COUNT(*) FROM memories WHERE is_deleted=0 AND is_tombstone=0").fetchone()[0]
-    try:
-        connection.execute('BEGIN IMMEDIATE')
+    with _write_tx(connection):
         cleared = connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0]
         connection.execute('DELETE FROM vectors')
         connection.execute("UPDATE memories SET vector_state='pending' "
@@ -866,11 +857,6 @@ def prepare_embedding_reindex(connection, model):
         detail = {'model': model, 'vectors_cleared': int(cleared),
                   'memories_marked_pending': int(live)}
         _journal(connection, 'reindex-vectors', '', detail, 'saved')
-        apply_digest(connection)
-        connection.commit()
-    except Exception as exc:
-        _rolled_back(connection, exc)
-        raise
     return {'model': model, 'vectors_cleared': int(cleared),
             'memories_marked_pending': int(live)}
 

@@ -5,7 +5,6 @@ Brain SQLite (brain_writer / brain_read) is the sole memory authority.
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -72,8 +71,7 @@ class BrainAuthority:
 
     def call(self, name, args, embedder=None, *, operation_id=None, search_rows=False):
         if name in ('hold', 'trace'):
-            with write_lock(self.store, self.cfg.id):
-                return self._write(name, args, embedder, operation_id)
+            return self._write(name, args, embedder, operation_id)
         if name == 'breath':
             return self.breath()
         if name == 'breath_search':
@@ -85,17 +83,11 @@ class BrainAuthority:
 
     def _write(self, name, args, embedder, operation_id):
         embed = self._embed_callable(embedder)
-        with self.mutex:
-            connection = self._connect()
-            try:
-                if name == 'hold':
-                    result = self._hold(connection, args, embed, operation_id)
-                elif name == 'trace':
-                    result = self._trace(connection, args, embed, operation_id)
-                else:
-                    raise ValueError('unsupported authority tool: %s' % name)
-            finally:
-                connection.close()
+        with write_lock(self.store, self.cfg.id), self.mutex, closing(self._connect()) as connection:
+            if name == 'hold':
+                result = self._hold(connection, args, embed, operation_id)
+            else:
+                result = self._trace(connection, args, embed, operation_id)
         if embed is not None:
             # P2-A: a save whose embedding failed is queued as vector_state='pending'. Retry it
             # when an embedder is available again instead of leaving recall blind forever.
@@ -103,38 +95,19 @@ class BrainAuthority:
         return result
 
     def _retry_pending(self, embed):
-        now = time.monotonic()
-        # 0 means "no retry has happened yet" (and tests use it to force a retry). A fresh
-        # runner can have monotonic() below the 60 s interval, so checking 0 as a timestamp
-        # would wrongly skip the first retry on the CI machine.
-        if self._last_pending_retry and now - self._last_pending_retry < self._pending_retry_seconds:
-            return
-        # P6-S1 post-merge review: after an embedding-model switch every stored vector belongs to
-        # the old model. Skip the retry before taking the write lock / opening a payment path; the
-        # explicit embedding_reindex script is the intended operator step, not repeated paid calls.
-        model = self.embedding_model()
-        stored_model = ''
         try:
-            from veil.brain.storage import brain_read
-            with brain_read.BrainRead(self.db_path) as reader:
-                stored_model = reader.embedding_model()
+            with write_lock(self.store, self.cfg.id, timeout=0), closing(self._connect()) as db:
+                now = time.monotonic()
+                if self._last_pending_retry and now - self._last_pending_retry < self._pending_retry_seconds:
+                    return
+                if not db.execute("SELECT 1 FROM memories WHERE vector_state='pending' "
+                                  "AND is_deleted=0 AND is_tombstone=0 LIMIT 1").fetchone():
+                    return
+                self._last_pending_retry = now
+                brain_writer.retry_pending_vectors(db, embed, model=self.embedding_model())
         except Exception:
-            stored_model = ''
-        if stored_model and model and stored_model != model:
+            # The save already committed. Pending rows remain eligible on the next save.
             return
-        self._last_pending_retry = now
-        connection = None
-        try:
-            connection = self._connect()
-            brain_writer.retry_pending_vectors(connection, embed)
-        except Exception:
-            # P6-S2 review: callers invoke this after their bundle already committed. A reconnect or
-            # schema failure here must not turn a committed write into a reported failure; the memory
-            # simply stays vector_state='pending' for the next retry.
-            pass
-        finally:
-            if connection is not None:
-                connection.close()
 
     def _hold(self, connection, args, embedder, operation_id):
         content = args.get('content') or ''
@@ -217,27 +190,32 @@ class BrainAuthority:
             changes['pinned'] = args['pinned']
             if args['pinned']:
                 changes['importance'] = 10
-        if args.get('archive') or args.get('restore'):
-            operation_id = None  # The edit transaction cannot prove a later state change.
+        archive = args.get('archive') in (1, True)
+        restore = args.get('restore') in (1, True)
         body_changed = False
-        if changes:
-            result = brain_writer.update_memory(connection, memory_id, changes, embedder=embedder,
-                                                operation_reason=args.get('edit_reason') or 'trace',
-                                                why_remembered=args.get('why_remembered') or '',
-                                                archive_raw=bool(args.get('archive_raw')),
-                                                expected_sha256=str(args.get('expected_sha256') or ''),
-                                                operation_id=operation_id)
-            status = result['status']
-            body_changed = result.get('body_changed', False)
-        try:
-            if args.get('archive') in (1, True):
-                brain_writer.set_state(connection, memory_id, archived=True)
-            if args.get('restore') in (1, True):
-                brain_writer.set_state(connection, memory_id, archived=False, deleted=False)
-        except Exception as exc:
-            if changes or (args.get('archive') and args.get('restore')):
-                raise RuntimeError('memory operation may have partially completed') from exc
-            raise
+        if changes or archive or restore:
+            vector, state = (None, None)
+            if 'body' in changes:
+                if not changes['body'].strip():
+                    raise LocalWriteNotSent('empty memory content')
+                vector, state = brain_writer._vector(changes['body'], None, embedder)
+            embed_model = brain_writer.embedding_model_of(embedder)
+            with brain_writer._write_tx(connection):
+                if changes:
+                    brain_writer._check_expected_sha(
+                        connection, memory_id, str(args.get('expected_sha256') or ''))
+                    result = brain_writer.apply_update_memory(
+                        connection, memory_id, changes, vector=vector, state=state,
+                        operation_reason=args.get('edit_reason') or 'trace',
+                        why_remembered=args.get('why_remembered') or '',
+                        archive_raw=bool(args.get('archive_raw')),
+                        embedder_model=embed_model, operation_id=operation_id)
+                    status = result['status']
+                    body_changed = result.get('body_changed', False)
+                if archive:
+                    brain_writer.apply_set_state(connection, memory_id, archived=True)
+                if restore:
+                    brain_writer.apply_set_state(connection, memory_id, archived=False, deleted=False)
         reply = '已更新→%s%s' % (memory_id, self._pending_notice(status))
         return EditedMemoryBody(reply) if body_changed else reply
 
@@ -276,11 +254,16 @@ class BrainAuthority:
             date_from=date_from, date_to=date_to)
         return results
 
-    def write_event_rows(self, write):
-        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, db:
+    def write_event_rows(self, write, *, require_unlocked=()):
+        with write_lock(self.store, self.cfg.id), self.mutex, closing(self._connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
+            for key in require_unlocked:
+                if db.execute('SELECT 1 FROM sidecar_state WHERE memory_id=? AND locked=1',
+                              (key,)).fetchone():
+                    return False
             write(db)
             brain_writer.apply_digest(db)
+            return True
 
     def commit_event_bundle(self, *, event, stage=None, projection=None, title='',
                             importance=None, pinned=None, embedder=None,
@@ -309,7 +292,7 @@ class BrainAuthority:
                     vector, state = (None, None)
                     embed_model = brain_writer.embedding_model_of(embed)
                     if projection is not None and str(projection).strip():
-                        vector, state = brain_writer._prepare_memory_vector(projection, None, embed)
+                        vector, state = brain_writer._vector(projection, None, embed)
                     connection.execute('BEGIN IMMEDIATE')
                     if seen_event is not ...:
                         row = connection.execute('SELECT payload_json FROM events WHERE event_id=?',
@@ -326,12 +309,9 @@ class BrainAuthority:
                     # locked body. A prepared reviewed-story view is committed instead; without one a
                     # locked projection is refused so the caller can keep the stage retryable.
                     if memory_id:
-                        try:
-                            lock_row = connection.execute(
-                                'SELECT locked FROM sidecar_state WHERE memory_id=?',
-                                (memory_id,)).fetchone()
-                        except sqlite3.Error:
-                            lock_row = None
+                        lock_row = connection.execute(
+                            'SELECT locked FROM sidecar_state WHERE memory_id=?',
+                            (memory_id,)).fetchone()
                         locked = bool(lock_row and lock_row[0])
                     if locked:
                         if locked_event is not None:
@@ -403,10 +383,6 @@ class BrainAuthority:
                 finally:
                     connection.close()
         if embed is not None:
-            # Runs after this bundle committed, outside the role write lock (embedding is a network
-            # call). retry_pending_vectors re-checks body and vector_state inside its own write
-            # transaction, so a concurrent rewrite can never be indexed with a stale vector, and it
-            # never raises: a retry failure must not turn a committed write into a reported failure.
             self._retry_pending(embed)
         return {
             'memory_id': (result or {}).get('memory_id') or event.get('memory_id'),

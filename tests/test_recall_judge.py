@@ -70,6 +70,13 @@ class FakeJudgeModel:
         return (json.dumps({'ids': letters}), *self.usage)
 
 
+def completed_submit(fn, *args):
+    # Relevance tests use fake providers; timeout behavior is tested separately.
+    result = Future()
+    result.set_result(fn(*args))
+    return result
+
+
 class RecallJudgeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -104,8 +111,9 @@ class RecallJudgeTests(unittest.TestCase):
     # --- what it chooses ---------------------------------------------------------------------------------------
     def test_a_memory_found_only_by_vector_is_recalled_and_the_weak_hit_is_dropped(self):
         memory = self.memory()
-        refs, text = self.recall(memory)
-        self.assertEqual(['cactus'], refs)
+        with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
+            refs, text = self.recall(memory)
+        self.assertEqual(['cactus'], refs, memory.judge.last)
         self.assertIn('mint needs a schedule', text)
         self.assertNotIn('weather', text)
         self.assertEqual('ok', memory.judge.last['kind'])
@@ -120,12 +128,6 @@ class RecallJudgeTests(unittest.TestCase):
         """Ticket 419: no hard cap of two; the whole-round budget decides how many fit."""
         memory = self.memory(model=FakeJudgeModel(pick=['Kills plants', 'Mint schedule', 'Small earthquake', 'Weather']),
                              recall={'cooldown_turns': 0, 'association_enabled': False, 'dedup': False})
-        def completed_submit(fn, *args):
-            # This test checks relevance selection, not how quickly Windows schedules a thread.
-            result = Future()
-            result.set_result(fn(*args))
-            return result
-
         with patch.object(memory.judge._pool, 'submit', side_effect=completed_submit):
             refs, _ = self.recall(memory)
         self.assertEqual('chosen', memory.judge.last_choice['status'])
@@ -482,6 +484,18 @@ class RecallJudgeTests(unittest.TestCase):
 
 
 
+
+    def test_diagnostic_append_failure_does_not_fail_successful_judge_choice(self):
+        memory = self.memory()
+        real_append = memory.store.append
+        def fail_diag(path, row):
+            if path == memory.diagnostics:
+                raise OSError('disk full')
+            return real_append(path, row)
+        memory.store.append = fail_diag
+        refs, _ = self.recall(memory)
+        self.assertEqual(['cactus'], refs)
+        self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
 
 if __name__ == '__main__':
     unittest.main()
