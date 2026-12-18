@@ -199,7 +199,7 @@ def _last_user_source(chat_rows, stamp):
         if not isinstance(row, dict) or row.get('role') != 'user' or row.get('recalled'):
             continue
         source = row.get('source')
-        if source not in ('phone', 'desktop'):
+        if source not in ('phone', 'desktop', 'qq'):
             return ''
         when_text = ''
         ago_text = ''

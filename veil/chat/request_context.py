@@ -8,9 +8,8 @@ from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
-from veil.chat.delivery import project_open_read_receipts
 from veil.chat.history_compaction import compacted_history_context
-from veil.chat.interactions import project_open_interaction_states
+from veil.chat.interactions import autonomy_message_note, project_open_interaction_states, project_open_read_receipts
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import identity_text, identity_names, SubagentResult, TooLong, UserError, now
 from veil.core.facts import (
@@ -42,7 +41,7 @@ def _clip_tool_text(text, end, notice):
 
 
 def with_message_source(content, source):
-    if source not in ('phone', 'desktop'):
+    if source not in ('phone', 'desktop', 'qq'):
         return content
     prefix = f'[from {source}]'
     if isinstance(content, list):
@@ -139,8 +138,6 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
     The caller passes the silence facts for autonomous p.s. lines from the whole conversation; reading
     them from the visible events here would silently drift once the window rolls forward.
     """
-    from veil.life.life_state import local_time_label
-    facts = autonomy_facts
     model_history = []
     previous_time = None
     for message in events:
@@ -179,19 +176,8 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
             if parts:
                 marker = '[Shared captured image: ' + ' | '.join(parts) + ']'
                 content = (content + '\n' + marker) if content.strip() else marker
-        if message['role'] == 'assistant' and message.get('autonomy_run_id') and not message.get('recalled'):
-            # one p.s. per wake, carrying the silence facts fixed when it was sent.
-            fact = facts.get(message.get('message_id'))
-            if fact is not None:
-                last_user, wake_count = fact
-                origin = message.get('autonomy_origin')
-                place = f', after: {origin}' if isinstance(origin, str) and origin else ''
-                note = f'\n[p.s. you sent this on your own during an autonomous wake{place}'
-                if last_user:
-                    times = 'time' if wake_count == 1 else 'times'
-                    note += (f'; she had not written since {local_time_label(last_user)}'
-                             f'; you had woken and messaged her {wake_count} {times} since')
-                content += note + ']'
+        if note := autonomy_message_note(message, autonomy_facts):
+            content += note
         if message['role'] == 'user' and not message.get('recalled'):
             content = with_message_source(content, message.get('source'))
         if message.get('recalled'):

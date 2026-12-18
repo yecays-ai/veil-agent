@@ -32,7 +32,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
     from veil.core.budget import ActivityState
     from veil.core.agent_types import (
         BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed,
-        RequestNotSent, TooLong, UserError,
+        RequestNotSent, TooLong, UserError, external_chat_source,
     )
     from veil.core.agent_types import AUTONOMY_WAKE, GLANCE_WAKE
     from veil.tools import user_notices
@@ -109,49 +109,73 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 autonomy.glance.run()
                 continue
             text = raw_text.strip()
+            command_output = output
+            source = getattr(raw_text, 'source', None)
+            external_command = text.startswith('/') and external_chat_source(source)
+            if external_command:
+                channel = chat.mcp_services.channel(source)
+                if not channel or not channel.active():
+                    chat.cancel_incoming([message_id], reason=f'{source}_disabled')
+                    output(ChatOutput(f'{source.upper()} 已关闭，这条排队命令未执行。', request_id=message_id, is_error=True))
+                    continue
+                if not channel.command_binding_matches(message_id):
+                    chat.cancel_incoming([message_id], reason=f'{source}_binding_changed')
+                    output(ChatOutput(f'{source.upper()} 原绑定已变更，这条排队命令未执行。',
+                                      request_id=message_id, is_error=True))
+                    continue
+                # The existing intake ledger reconciles a crash before execution or marks a started
+                # command uncertain. Never re-execute an operation whose outcome is unknown.
+                chat.mark_incoming_processing([message_id])
+                command_output = channel.command_output(message_id, output)
             if text == '/quit':
+                if external_command:
+                    chat.commit_incoming([message_id])
                 break
             if text == '/new-en':
-                output(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
+                command_output(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
                 callback = getattr(raw_text, 'complete', None)
                 if callable(callback):
                     callback(False)
+                if external_command:
+                    chat.commit_incoming([message_id])
                 continue
             if text == '/new':
                 chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
-                output(ChatOutput(notice, reset=True))
+                command_output(ChatOutput(notice, reset=True))
+                if external_command:
+                    chat.commit_incoming([message_id])
                 continue
             if text == '/pause':
                 chat.set_activity_enabled(activity, False)
-                output('自主活动已暂停。')
+                command_output('自主活动已暂停。')
             elif text == '/resume':
                 chat.set_activity_enabled(activity, True)
-                output('自主活动已开启；常驻网页服务运行时按角色配置的间隔唤醒。')
+                command_output('自主活动已开启；常驻网页服务运行时按角色配置的间隔唤醒。')
             elif text == '/autonomy':
                 if autonomy:
-                    output(autonomy.command())
+                    command_output(autonomy.command())
                 else:
                     rows = chat.store.read(f'{chat.cfg.id}/autonomy.jsonl')[-10:]
-                    output('\n'.join(f"{row.get('started_at')} | {row.get('decision') or '未留下决定'} | "
+                    command_output('\n'.join(f"{row.get('started_at')} | {row.get('decision') or '未留下决定'} | "
                                      f"{row.get('result')}：{row.get('result_reason')} | ¥{row.get('cost_cny')}"
                                      for row in reversed(rows)) or '还没有自主活动记录。')
             elif text == '/cost':
                 total, cache, models = chat.budget.cost_lines(chat.cfg.id)
-                output(total)
-                output(cache + ('\n' + models if models else ''))
+                command_output(total)
+                command_output(cache + ('\n' + models if models else ''))
             elif text == '/self':
                 if chat.last_self is None:
-                    output('（尚未发送消息：这是当前说明的预览，发送前会刷新。）')
-                    output(build_self_description(chat.cfg, chat.budget, memory_mode(chat.memory), chat.tools,
+                    command_output('（尚未发送消息：这是当前说明的预览，发送前会刷新。）')
+                    command_output(build_self_description(chat.cfg, chat.budget, memory_mode(chat.memory), chat.tools,
                                                   chat.voice is not None and chat.tools is not None))
                 else:
-                    output(chat.last_self)
+                    command_output(chat.last_self)
             elif text == '/memory' or text.startswith(('/forget ', '/restore ', '/delete ')):
                 if chat.memory:
-                    output(chat.memory.command(text))
+                    command_output(chat.memory.command(text))
                 else:
-                    output('当前没有接入长期记忆。')
+                    command_output('当前没有接入长期记忆。')
             elif text:
                 # Storage and accounting errors stop the session rather than
                 # permitting a subsequent request on uncertain local state.
@@ -208,6 +232,8 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 chat.emit_reply_bubbles(output, reply)
                 calendar_agreements.consider(text,str(reply))
                 notify_dropped()
+            if external_command:
+                chat.commit_incoming([message_id])
     except (KeyboardInterrupt, EOFError):
         output('\n已退出，已保存的记录仍在；未完成请求的预留额可用 /cost 查看。')
     finally:

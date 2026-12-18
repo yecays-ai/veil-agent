@@ -29,7 +29,8 @@ from veil.persona.background import append_context_log, context_chars, request_k
 
 from veil.autonomy import long_tasks
 from veil.chat import delivery as chat_delivery
-from veil.core.agent_types import (identity_text, BudgetExceeded, EmptyReplyError,
+from veil.core.agent_types import (
+    external_chat_source, identity_text, BudgetExceeded, EmptyReplyError,
                          LifeNotice, ModelStopped, RequestFailed, RequestNotSent,
                          TooLong, UserError, now, timeline_time)
 from veil.chat.chat_search import (
@@ -445,6 +446,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _compact_media(media):
         compact = {key: media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
                    if isinstance(media.get(key), str)}
+        if media.get('album'):
+            compact['album'] = [Chat._compact_media(pic) for pic in media['album']]
         duration = media.get('duration')
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
             val = float(duration)
@@ -469,10 +472,36 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
-    def persist_incoming(self, text, message_id, media=None, source=None):
+    def reply_route_for_user(self, event):
+        source = event.get('source')
+        channel = self.mcp_services.channel(source) if external_chat_source(source) else None
+        return channel.reply_route(event.get('message_id')) if channel else [source]
+
+    def reply_route_for_request(self, request_id):
+        if request_id:
+            for row in reversed(self.store.read_incremental(self.path)):
+                if (row.get('role') == 'user' and not row.get('recalled')
+                        and request_id in (row.get('request_id'), row.get('message_id'))):
+                    return self.reply_route_for_user(row)
+        return [None]
+
+    def set_reply_route(self, route):
+        self.reply_route = route
+        self.reply_source = route[0]
+
+    def reply_channel(self):
+        if self.autonomy_mode or not external_chat_source(getattr(self, 'reply_source', None)):
+            return None
+        channel = self.mcp_services.channel(self.reply_source)
+        if channel is None:
+            raise RequestFailed('原聊天入口未连接，未发送回复。')
+        channel.check_reply(self.reply_route, self.reply_origin)
+        return channel
+
+    def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
                  'message_id': message_id or uuid.uuid4().hex,
-                 'time': now(), 'state': 'received', 'source': source}
+                 'time': received or now(), 'state': 'received', 'source': source}
         if isinstance(media, dict):
             event['media'] = self._compact_media(media)
         # HTTP admission runs on a request thread; Store.append is already synchronized and fsynced.
@@ -514,7 +543,13 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 continue
             if row.get('state') == 'received' and 'content' in row:
                 definitions[mid] = row
-            states[mid] = row.get('state')
+            state = row.get('state')
+            if state == 'failed' and row.get('reason') == 'stopped' and external_chat_source(
+                definitions.get(mid, {}).get('source')
+            ):
+                # Older builds marked a durable QQ submission as stopped before it could enter the queue.
+                state = 'received'
+            states[mid] = state
 
         for mid in committed_in_chat:
             states[mid] = 'committed'
@@ -549,6 +584,10 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _photo_content(self, text, media):
         if not isinstance(media, dict):
             return text
+        if media.get('album'):
+            first = {k:v for k,v in media.items() if k != 'album'}
+            return self._photo_content(text, first) + [part for pic in media['album']
+                for part in self._photo_content('', pic) if part['type'] == 'image_url']
         if media.get('kind') == 'voice':
             return self._format_voice_text(text, media)
         filename, mime = media.get('filename'), media.get('mime')
@@ -814,9 +853,21 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
               reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              allow_auto_resume=True):
+              allow_auto_resume=True, reply_route=None, reply_origin=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
+        route = [None]
+        if not autonomy and not regeneration_parent_message_id:
+            if user_events:
+                route = self.reply_route_for_user(user_events[-1])
+            elif reply_route is not None:
+                route = reply_route
+            elif retry_of_request_id:
+                route = self.reply_route_for_request(retry_of_request_id)
+        self.set_reply_route(route)
+        self.reply_origin = reply_origin or retry_of_request_id
+        if not persist_user:
+            self.reply_channel()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id
@@ -838,6 +889,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         tool_cfg = replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
             'max_output_tokens', self.cfg.max_output_tokens)) if self.tool_mode else self.cfg
         request_id = self.model_router.reserve_for_turn(self, tool_cfg, context, autonomy=autonomy)
+        self.reply_origin = self.reply_origin or request_id
         processing_batch = None
         try:
             processing_batch = self._commit_send_input(request_id, context, incoming_times, stamp, autonomy, persist_user)

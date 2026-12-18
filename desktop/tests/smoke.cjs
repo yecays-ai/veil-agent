@@ -776,6 +776,19 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
 
+  const albumView = await chat.webContents.executeJavaScript(`(() => {
+    const photo = id => ({id, mime:'image/png', filename:id+'.png'});
+    showEvent({id:9001,kind:'user',source:'qq',text:'Fictional QQ album',message_id:'qq-fixture',
+               media:{...photo('qq-one'),album:[photo('qq-two')]},time:new Date().toISOString()});
+    const rows = document.querySelectorAll('#log .msg[data-message-id="qq-fixture"]');
+    showEvent({id:9002,kind:'user',source:'qq',text:'Literal QQ',message_id:'qq-text-fixture',time:new Date().toISOString()});
+    showEvent({id:9003,kind:'assistant',source:'qq',text:'A reply',message_id:'qq-reply-fixture',time:new Date().toISOString()});
+    const text = id => document.querySelector('#log .msg[data-message-id="'+id+'"]')?.textContent;
+    return [rows.length, rows[0]?.querySelectorAll('img').length,
+            Boolean(rows[0]?.querySelector('.qq-source')), text('qq-text-fixture'), text('qq-reply-fixture')];
+  })()`);
+  assert.deepEqual(albumView, [1,2,false,'Literal QQ','A reply'],
+    'QQ messages render as ordinary bubbles without a source label or changing literal text');
   console.log('SMOKE PASS: local dark chat, history, audio-only permissions, >5 MB image compression and decode, automatic-language dictation, send-first voice with hidden transcript and appearance settings, right-click menu, audio loading, activity controls, hide/reopen, sandbox');
   clearTimeout(failSafe);
   server.close(); app.exit(0);

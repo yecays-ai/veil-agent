@@ -664,6 +664,30 @@ class MediaFiles:
             row['transcription_error'] = error
             self.rewrite_index()
 
+    def commit_uploads(self, ids, request_id, digest):
+        if not isinstance(ids, list):
+            return self.commit_media(ids, request_id, digest)
+        if not ids or len(ids) != len(set(ids)):
+            return None
+        rows = []
+        complete = False
+        with self.lock:
+            # Do not discard files which were committed by an earlier admission.
+            existing = {mid for mid in ids if mid in self.index}
+            try:
+                for mid in ids:
+                    row = self.commit_media(mid, request_id, digest)
+                    if not row:
+                        return None
+                    rows.append(row)
+                complete = True
+                return {**rows[0], 'album': rows[1:]}
+            finally:
+                if not complete:
+                    for row in rows:
+                        if row['id'] not in existing:
+                            self.discard(row['id'])
+
     def commit_media(self, media_id, request_id, submission_digest):
         """Move one uploaded image into durable history, or return an existing commit."""
         if media_id is None:
@@ -684,8 +708,9 @@ class MediaFiles:
             pending = self.pending_media.get(media_id)
             if not pending:
                 return None
-            row = {**pending, 'request_id': request_id,
-                   'submission_digest': submission_digest.hex()}
+            row = {**pending, 'request_id': request_id}
+            if submission_digest is not None:
+                row['submission_digest'] = submission_digest.hex()
             if row.get('kind') == 'voice':
                 row['delivery_pending'] = True
             source = self.upload_root / row['filename']

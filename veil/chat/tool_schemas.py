@@ -202,16 +202,13 @@ from pathlib import Path
 import re
 import time
 
-from veil.chat.request_context import (
-    wrap_untrusted_tool_data,
-)
 from veil.core.budget import ActivityState
 from veil.core.agent_types import (
     UserError, _ToolExecution,
     now,
 )
 from veil.core.facts import (
-    decode_tool_arguments,
+    decode_tool_arguments, wrap_untrusted_tool_data,
 )
 from veil.core.model_routing import MODEL_ROUTING_TOOL
 
