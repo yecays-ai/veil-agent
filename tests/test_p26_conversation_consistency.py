@@ -271,6 +271,39 @@ class ConversationConsistencyTests(unittest.TestCase):
                          [('user', 'hello'), ('user', 'actually just talk')])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
 
+    def test_supplement_keeps_user_input_when_private_context_no_longer_fits(self):
+        self.cfg = replace(self.cfg, tools={'enabled': False})
+        calls = []
+
+        def model(messages, **kwargs):
+            calls.append(copy.deepcopy(messages))
+            if len(calls) == 1:
+                return 'Sure.<heart>Still thinking about the blue paint.</heart>', 120, 12, 0
+            if len(calls) == 2:
+                hub.submit('One more thing: bring a brush.', 'brush')
+                return 'Old draft.', 120, 12, 0
+            return 'Brush, got it.', 120, 12, 0
+
+        chat, hub, _ = self.make_chat(model)
+        chat.send('Help with a painting.')
+        estimate = request_context.estimate_request_tokens
+
+        def limited(messages, *args, **kwargs):
+            text = str(messages)
+            if 'bring a brush' in text and (
+                'Still thinking about the blue paint.' in text
+                or 'A new message changes the conversation' in text
+            ):
+                return self.cfg.provider['max_input_tokens'] + 1
+            return estimate(messages, *args, **kwargs)
+
+        with patch.object(request_context, 'estimate_request_tokens', side_effect=limited):
+            self.assertEqual(chat.send('Before we start.', message_id='first'), 'Brush, got it.')
+        self.assertIn('Still thinking about the blue paint.', str(calls[1]))
+        self.assertIn('bring a brush', str(calls[2]))
+        self.assertNotIn('Still thinking about the blue paint.', str(calls[2]))
+        self.assertNotIn('Old draft.', str(self.store.read(chat.path)))
+
     def test_plain_chat_second_supplement_never_publishes_either_old_draft(self):
         self.cfg = replace(self.cfg, tools={'enabled': False})
         prompts = []

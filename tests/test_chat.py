@@ -240,9 +240,10 @@ output_cny_per_million = "8"
         self.chat.send('hello')
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
         chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        chat.tool_aliases = {'thought': 'my_ideas'}
         captured = []
         responses = iter([
-            (_tool_message(('list1', 'thought', {'action': 'list'})), 100, 20, 0),
+            (_tool_message(('list1', 'my_ideas', {'action': 'list'})), 100, 20, 0),
             (_text_message('I found it.'), 100, 20, 0),
         ])
 
@@ -517,7 +518,8 @@ output_cny_per_million = "8"
         chat.history, chat.rounds = chat.recent()
         for text in ('And now?', 'Another topic.', 'Anything new?'):
             chat.send(text)
-            self.assertNotIn('Your ongoing private feeling', str(self.model.call_args))
+            self.assertNotIn('Before the clear.', str(self.model.call_args))
+            self.assertNotIn('An update written before the clear.', str(self.model.call_args))
 
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots

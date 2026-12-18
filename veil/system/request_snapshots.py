@@ -178,7 +178,7 @@ def turn_sources(character, persona_path, user_persona, voice_style):
 
 def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), autonomy_run_id=None,
           estimated_tokens=0, cache_prefix=0, trim_note='', memory_ids=(), tools=None,
-          created_at=None, sent=True, sources=None, cfg=None):
+          created_at=None, sent=True, sources=None, cfg=None, thought_alias=None):
     blocks = []
     total = 0
     redacted = 0
@@ -186,7 +186,7 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     module_chars = {}
     private_thought_calls = {call.get('id') for message in messages if message.get('role') == 'assistant'
                              for call in message.get('tool_calls', ())
-                             if (call.get('function') or {}).get('name') == 'thought'}
+                             if (call.get('function') or {}).get('name') in {'thought', thought_alias or 'thought'}}
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
@@ -298,7 +298,8 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
                                                      image_tokens=image_tokens),
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
             memory_ids=getattr(chat, 'turn_memory_refs', []), tools=tools,
-            created_at=now(), sources=sources, cfg=chat.cfg))
+            created_at=now(), sources=sources, cfg=chat.cfg,
+            thought_alias=chat.tool_aliases.get('thought')))
     except Exception:
         pass
 

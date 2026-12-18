@@ -772,9 +772,9 @@ class InitialRequest:
         # Keep the writing protocol separate from the dated, removable experience.
         if self.heart_message:
             self.runtime_required.insert(0, self.heart_message)
-        if chat.heart_enabled:
-            changing += '\n\n' + heart_prompt
-        self.time_ledger = {'role': 'system', 'content': changing}
+        self.time_ledger_base = changing
+        self.time_ledger = {'role': 'system', 'content': (
+            changing + '\n\n' + heart_prompt if chat.heart_enabled else changing)}
         self.runtime_required.append(self.time_ledger)
         self.labels[id(self.time_ledger)] = 'time_ledger'
 
@@ -838,21 +838,26 @@ class InitialRequest:
         return estimate_request_tokens([*self.head, *h, *curr_tail, self.user], self.tool_schema, self.calibration,
                                        image_tokens=self.image_tokens)
 
-    def fit(self, *, autonomy, persist_user, reaction_notice=None):
+    def _fit_private_context(self, messages, over_limit):
         chat = self.chat
-        if chat.thought_offer and self.heart_time and self.bound([], [], []) > self.limit:
+        if self.heart_message in messages and chat.thought_offer and self.heart_time and over_limit():
             # Preserve the feeling before optional ideas under budget pressure.
             self.heart_message['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(
                 {'time': self.heart_time, 'text': chat.projected_heart}, ensure_ascii=False)
             chat.thought_offer = None
-        if self.heart_message and self.bound([], [], []) > self.limit:
-            # An oversized historic note must never prevent an otherwise valid turn.
-            self.runtime_required.remove(self.heart_message)
+        if self.heart_message in messages and over_limit():
+            messages.remove(self.heart_message)
             self.labels.pop(id(self.heart_message), None)
             self.heart_message = None
             chat.projected_heart = None
             chat.thought_offer = None
             self.heart_projection = 'omitted_for_budget'
+        if self.time_ledger['content'] != self.time_ledger_base and over_limit():
+            self.time_ledger['content'] = self.time_ledger_base
+
+    def fit(self, *, autonomy, persist_user, reaction_notice=None):
+        chat = self.chat
+        self._fit_private_context(self.runtime_required, lambda: self.bound([], [], []) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
             if estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
@@ -1081,8 +1086,6 @@ class InitialRequest:
         auxiliary_ids.add(id(self.background_message))
         auxiliary = [m for m in messages if id(m) in auxiliary_ids]
         eligible = {id(m) for m in (*history, *auxiliary)}
-        if not eligible:
-            return
         def current():
             keep = {id(m) for m in (*history, *auxiliary)}
             return [m for m in messages if id(m) not in eligible or id(m) in keep]
@@ -1090,6 +1093,8 @@ class InitialRequest:
                             lambda: estimate_request_tokens(current(), calibration=self.calibration,
                                 image_tokens=self.image_tokens) > self.limit, self.chat._degrade_oldest_history_photo)
         messages[:] = current()
+        self._fit_private_context(messages, lambda: estimate_request_tokens(
+            messages, calibration=self.calibration, image_tokens=self.image_tokens) > self.limit)
         self.history = history
         self.auxiliary_context = auxiliary
 
