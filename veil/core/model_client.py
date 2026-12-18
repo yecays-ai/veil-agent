@@ -4,10 +4,23 @@ from pathlib import Path
 
 from veil.core.agent_types import RequestNotSent
 from veil.core.facts import parse_cache_usage
-from veil.core.model_settings import connection_pool, output_capacity, read_request_key
+from veil.core.model_settings import output_capacity, read_request_key
 
 
 MODEL_TIMEOUT_SECONDS = 180
+# The recall path and the background memory work call the same provider every turn. Both providers
+# keep an idle HTTPS connection open far longer than one chat turn, while httpx drops idle sockets
+# after 5 s by default.
+CONNECTION_KEEPALIVE_SECONDS = 90.0
+CONNECTION_WARM_TIMEOUT_SECONDS = 10.0
+
+
+def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
+    """An HTTPS pool whose idle socket outlives one chat turn."""
+    import httpx
+    return httpx.Client(timeout=timeout,
+                        limits=httpx.Limits(max_connections=8, max_keepalive_connections=8,
+                                            keepalive_expiry=keepalive_seconds))
 
 
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):

@@ -761,13 +761,11 @@ class EventMemory(EventStory):
         return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
 
     def _event_model(self, messages, accounting, default):
+        from veil.core.facts import disable_thinking_for_story
         cfg = request_config(self.cfg, 'peter', default, ceiling=True)
-        provider = cfg.provider
-        options = {}
-        if (accounting == 'event-story' and provider.get('model') == 'deepseek-flash'
-                and (provider.get('base_url') or '').rstrip('/') in
-                ('https://api.deepseek.com', 'https://api.deepseek.com/v1')):
-            options['thinking'] = 'disabled'
+        options = {'thinking': 'disabled'} if (
+            accounting == 'event-story' and disable_thinking_for_story(cfg.provider)
+        ) else {}
         return self.budget.request_model(
             cfg, self.model, messages, accounting=accounting, category=self.cost_category or accounting,
             category_daily=self.daily_cap, detail=True, **options)

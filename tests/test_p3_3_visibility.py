@@ -276,7 +276,10 @@ class PageContractTests(unittest.TestCase):
     def test_page_uses_brain_library_without_legacy_groups(self):
         root = Path(__file__).resolve().parents[1]
         html = (root / 'desktop' / 'chat.html').read_text(encoding='utf-8')
-        js = (root / 'desktop' / 'workspace-brain.js').read_text(encoding='utf-8')
+        js = '\n'.join(
+            (root / 'desktop' / name).read_text(encoding='utf-8')
+            for name in ('workspace-memory-editors.js', 'workspace-brain.js')
+        )
         self.assertNotIn('data-memory-group=', html)
         self.assertIn('mountMemoryLibraryAddon', js)
         self.assertIn('/api/memory/library?', js)

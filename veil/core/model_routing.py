@@ -11,8 +11,27 @@ from veil.core.facts import is_deepseek_v4
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX, output_capacity, read_routing_state, save_routing_state
+from veil.core.model_settings import BUILTIN_PREFIX, output_capacity
+from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
+
+
+def read_routing_state(path):
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'version': 1, 'candidates': {}}
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
+    if not isinstance(state, dict):
+        raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
+    if not isinstance(state.get('candidates'), dict):
+        state['candidates'] = {}
+    return state
+
+
+def save_routing_state(path, state):
+    atomic_write_bytes(path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 MAX_TOTAL_ATTEMPTS = 3
 TRANSIENT_COOLDOWN_BASE_SECONDS = 60

@@ -2,7 +2,7 @@
 
 当前正式运行版本：2026-12-18 北京时间约 04:15，备份后更新至 #647（f7cda4f6）。Windows 桌面和后端已重启；原手机 HTTPS 网关已验证可访问。这是部署记录，不是 iPhone 真机或 P6 F 签收。双审计修订仍是未部署候选，见 [验收清单](docs/ACCEPTANCE.md)。
 
-双审计 #648 复审候选：聊天、CLI 和桌面费用同一次账本；暂停记录归长任务，Windows 未确认回执兼读旧记录。聊天补话、预算、截图与未知回执归现有入口。Brain 保留可无损重建的原文，经历候选、增长和 Dream 不再重复读写同一份状态。正式仍是 #647；P7 整体、P6 F 和现场项目未全部签收。
+P7 终审收尾候选（`p7/final-closeout`，基于 `#648`，未部署）：拆开 `desktop/workspace-brain.js` 的记忆库列表与详情生命周期至既有 `desktop/workspace-memory-editors.js`（均低于 1,100 行）；将 `veil/core/model_settings.py`（压线 1,200→1,164 行）的连接池与路由状态读写分别归位到 `model_client.py` / `model_routing.py`；将 DeepSeek 官方与中转站能力判定收拢到 `veil/core/facts.py`；合并 `workspace-shell.css` 重复规则并清死选择器。正式仍是 #647；P7 整体、P6 F、条件删除正式库核查和真机/付费现场项目未全部签收。
 
 聊天互动（#647 已部署）：Peter 的贴表情、收藏和回顾聊天跟语音回执一起滚动，由原有「聊天里显示互动通知」开关控制；重开页面不再弹出旧互动。表情仍贴在原消息上，手机系统推送规则不变。
 

@@ -137,9 +137,23 @@ def is_deepseek_v4(provider):
     return provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
 
 
+def is_deepseek_official(provider):
+    return urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'
+
+
+def requires_user_wake_after_system(provider):
+    """DeepSeek official and known relay thinking models reject a trailing system turn after assistant."""
+    return (is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner'
+            or is_deepseek_official(provider))
+
+
+def disable_thinking_for_story(provider):
+    """Event-story synthesis does not need thinking on official deepseek-flash."""
+    return provider.get('model') == 'deepseek-flash' and is_deepseek_official(provider)
+
+
 def native_token_limits(provider):
-    if (is_deepseek_v4(provider)
-            and urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
+    if is_deepseek_v4(provider) and is_deepseek_official(provider):
         return 393_216, 1_048_576
     return None, None
 
@@ -150,7 +164,7 @@ def image_tokens_for_provider(provider):
         configured = provider.get('image_tokens')
         if type(configured) is int and configured > 0:
             return configured
-        if urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com':
+        if is_deepseek_official(provider):
             return DEEPSEEK_IMAGE_TOKENS
     return DEFAULT_IMAGE_TOKENS
 

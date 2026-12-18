@@ -17,6 +17,9 @@
   --surface-muted: rgba(0, 0, 0, 0.035);
   --glass-card: rgb(var(--surface-rgb) / 0.84);
   --glass-card-strong: rgb(var(--surface-rgb) / 0.94);
+  --radius-card: 16px;
+  --radius-control: 10px;
+  --radius-pill: 999px;
 }
 
 :root[data-visual-theme="rose"] {
@@ -702,7 +705,7 @@ body:not(.detached-window) .topbar .top-actions {
 }
 
 /* Unified Buttons & Controls Across ALL Pages (excluding inline/seg-tabs/switch buttons) */
-.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.setting-help-button):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.together-grid button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button) {
+.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.setting-help-button):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(#life-records button):not(.life-calendar-days button):not(.together-grid button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button) {
   min-height: 32px;
   padding: 0 14px;
   border-radius: 10px !important;
@@ -714,7 +717,7 @@ body:not(.detached-window) .topbar .top-actions {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
   transition: background 140ms ease, border-color 140ms ease, transform 110ms ease;
 }
-.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.setting-help-button):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(.voice-transcript-toggle):not(#life-records button):not(.life-calendar-days button):not(.together-grid button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button):hover:not(:disabled) {
+.page button:not(.nav-item):not(.subnav-tab):not(.index-item):not(.tl-card):not(.kpi-card):not(.theme-pill-btn):not(.msg-avatar-trigger):not(.avatar-btn):not(.mcp-switch):not(.setting-help-button):not(.workspace-switch):not(.composer button):not(.msg button):not(.chat-photo-album button):not(.voice-play):not(.voice-retry):not(#life-records button):not(.life-calendar-days button):not(.together-grid button):not(.veil-select-trigger):not(.veil-select-option):not(.chat-action-item):not(.rail-row):not(.seg-tabs button):hover:not(:disabled) {
   border-color: var(--veil-accent) !important;
   background: var(--veil-accent-soft) !important;
 }
@@ -728,6 +731,7 @@ body:not(.detached-window) .topbar .top-actions {
   background: var(--veil-accent) !important;
   color: #fff !important;
   border-color: transparent !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(0, 0, 0, 0.06) !important;
 }
 .page button.primary:hover:not(:disabled),
 .page button[type="submit"]:hover:not(:disabled),
@@ -1019,12 +1023,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
    Flat Inner Feeds, Swatch Beads & Tactile Button States)
    ========================================================================== */
 
-:root {
-  --radius-card: 16px;
-  --radius-control: 10px;
-  --radius-pill: 999px;
-}
-
 .workspace-heading h2,
 .page-heading h2 {
   letter-spacing: -0.02em;
@@ -1115,15 +1113,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
 .theme-pill-btn:focus-visible {
   outline: none !important;
   box-shadow: 0 0 0 3px var(--veil-accent-soft) !important;
-}
-.page button.primary,
-.page button[type="submit"],
-.page #apply-css,
-.page #life-new,
-.page #mcp-add,
-.page #add-endpoint,
-.page #add-model {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 2px 6px rgba(0, 0, 0, 0.06) !important;
 }
 .page button:active:not(:disabled) {
   transform: translateY(0.5px) scale(0.985);

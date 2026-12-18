@@ -3,7 +3,6 @@
 import json
 import math
 import re
-from urllib.parse import urlsplit
 
 from veil import prompts
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
@@ -14,7 +13,8 @@ from veil.core.agent_types import identity_text, identity_names, SubagentResult,
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
-    estimate_request_tokens, image_tokens_for_provider, is_deepseek_v4, message_request_bytes,
+    estimate_request_tokens, image_tokens_for_provider, message_request_bytes,
+    requires_user_wake_after_system,
     MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
     request_byte_size as request_byte_size, request_schema_bytes,
 )
@@ -790,9 +790,7 @@ class InitialRequest:
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
         if system_event:
             self.labels[id(self.user)] = 'system_notice'
-            provider = chat.cfg.provider
-            if ((is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner')
-                    or urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
+            if requires_user_wake_after_system(chat.cfg.provider):
                 # Mark a fresh generation after historical replies. The event itself stays system.
                 from veil.life.life_state import local_time_label
                 self.runtime_required.append(self.user)

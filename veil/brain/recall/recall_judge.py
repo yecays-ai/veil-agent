@@ -18,7 +18,8 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.storage.brain_authority import settle_vector_billing, start_vector_billing
-from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS, request_config
+from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
+from veil.core.model_settings import request_config
 
 COST_CATEGORY = 'recall_judge'
 COST_ACCOUNTING = 'recall-judge'
