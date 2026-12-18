@@ -115,7 +115,7 @@ class RepoLayoutGuardTests(unittest.TestCase):
         for rel in tracked:
             if not rel.endswith('.py') or rel in allowed_shims:
                 continue
-            if rel in ('scripts/dev/migrate_layout.py', 'tests/test_repo_layout.py'):
+            if rel == 'tests/test_repo_layout.py':
                 continue
             if not (ROOT / rel).is_file():
                 continue

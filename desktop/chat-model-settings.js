@@ -78,7 +78,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     const v=modelsView;
     const use={...v.use};if(!v.use_explicit?.autonomy)delete use.autonomy;
     return {endpoints:v.endpoints.map(e=>({id:e.id,name:e.name,base_url:e.base_url})),
-      models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens','provider_output_tokens','reasoning_field','input_modalities'])if(m[k]!==undefined)out[k]=m[k];return out}),
+      models:v.models.filter(m=>!m.builtin).map(m=>{const out={};for(const k of ['id','endpoint','model','label','thinking','billing','cny_per_call','input_cny_per_million','cached_input_cny_per_million','output_cny_per_million','max_input_tokens','provider_output_tokens','reasoning_field','input_modalities','requires_user_wake','story_thinking'])if(m[k]!==undefined)out[k]=m[k];return out}),
       use,request_options:{...v.request_options},presets:{...v.presets},
       builtin_overrides:{...v.builtin_overrides},output_limits:{...v.output_limit_overrides}};
   }
@@ -95,7 +95,18 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     $('builtin-model-reasoning-field').value=model.reasoning_field||'';
     $('builtin-model-thinking').checked=model.thinking==='enabled';
     syncVeilSelect($('builtin-model-reasoning-field'));
+    populateProtocolOptions('builtin-model',model);
     $('builtin-model-name').focus();
+  }
+  function populateProtocolOptions(prefix, model){
+    const wake=$(prefix+'-wake-boundary'), story=$(prefix+'-story-thinking');
+    wake.value=typeof model?.requires_user_wake==='boolean'?String(model.requires_user_wake):'';
+    story.value=model?.story_thinking||'';
+    syncVeilSelect(wake); syncVeilSelect(story);
+  }
+  function readProtocolOptions(prefix){
+    const wake=$(prefix+'-wake-boundary').value, story=$(prefix+'-story-thinking').value;
+    return {...(wake?{requires_user_wake:wake==='true'}:{}),...(story?{story_thinking:story}:{})};
   }
   function closeBuiltinForm(){$('builtin-model-form').hidden=true;editingBuiltin=null}
   $('builtin-model-cancel').onclick=closeBuiltinForm;
@@ -107,7 +118,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
       input_cny_per_million:$('builtin-model-input-price').value,
       cached_input_cny_per_million:$('builtin-model-cached-price').value,
       output_cny_per_million:$('builtin-model-output-price').value,
-      reasoning_field:$('builtin-model-reasoning-field').value};
+      reasoning_field:$('builtin-model-reasoning-field').value,...readProtocolOptions('builtin-model')};
     const previous=modelsView.builtin_overrides[editingBuiltin.endpoint_name];
     if(previous?.input_modalities&&next.model===editingBuiltin.model&&next.base_url===editingBuiltin.base_url)next.input_modalities=previous.input_modalities;
     if($('builtin-model-max-output').value)next.max_output_tokens=Number($('builtin-model-max-output').value);
@@ -319,6 +330,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
     updateInputHint();
     $('model-reasoning-field').value=(m&&m.reasoning_field)||'';
     syncVeilSelect($('model-reasoning-field'));
+    populateProtocolOptions('model',m);
     $('model-thinking').checked=m?m.thinking:true;setBilling(m?m.billing:'call');$('model-name').focus();
   }
   function closeModelForm(){showModelsError('');$('model-form').hidden=true;$('add-model').hidden=false;$('model-fetch-box').hidden=true;$('model-fetch-status').hidden=true;editingModel=null}
@@ -327,7 +339,7 @@ window.createVeilModelSettings = function ({$, api, add, syncVeilSelect, isStopp
   $('model-form').onsubmit=async ev=>{
     ev.preventDefault();
     const item={endpoint:$('model-endpoint').value,model:$('model-name').value,label:$('model-label').value,thinking:$('model-thinking').checked,
-      billing:modelBilling,reasoning_field:$('model-reasoning-field').value};
+      billing:modelBilling,reasoning_field:$('model-reasoning-field').value,...readProtocolOptions('model')};
     const reported=catalogModel(item.endpoint,item.model);
     item.max_input_tokens=Number($('model-max-input').value)||reported?.max_input_tokens||32768;
     const same=editingModel?.model===item.model&&editingModel.endpoint===item.endpoint;

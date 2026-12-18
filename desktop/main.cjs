@@ -512,10 +512,11 @@ const MAIN_ONLY = [];
 const CHAT_GET = new Map([
   ['/api/events', [(p, keys) => {
     const order = keys.join(',');
+    if (order === 'photo_receipt') return /^photo-[a-f0-9-]{32,36}_[a-f0-9-]{32,36}$/.test(p.get('photo_receipt'));
     return /^[0-9]+$/.test(p.get('after')) && (order === 'after' ||
       (order === 'after,compact' && p.get('compact') === '1') ||
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
-  }, EVENT_VIEWS]],
+  }, p => p.has('photo_receipt') ? MAIN_ONLY : EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
@@ -917,23 +918,6 @@ ipcMain.handle('chat:open-nowhere', async (event, address) => {
   if (!service) return false;
   await shell.openExternal(url.href); return true;
 });
-ipcMain.handle('chat:open-maintenance', async (event, id) => {
-  // Ticket 432 review: the renderer may only name an entry, never a URL. The
-  // destination comes from the service's own configured list, so a page cannot
-  // open an arbitrary local port or path.
-  if (!fromChatPage(event) || typeof id !== 'string' || !/^[a-z_]{1,24}$/.test(id)) return false;
-  const state = await endpointRequest('/api/diagnostics/links');
-  const item = (state.items || []).find(entry => entry && entry.id === id &&
-    entry.state === 'ready' && typeof entry.url === 'string');
-  if (!item) return false;
-  let url;
-  try { url = new URL(item.url); } catch { return false; }
-  if (!['http:', 'https:'].includes(url.protocol)) return false;
-  if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return false;
-  if (url.username || url.password) return false;
-  await shell.openExternal(url.href);
-  return true;
-});
 ipcMain.handle('view:detach', async (event, view, point) => {
   if (!fromChatPage(event) || !VIEW_NAMES.has(view) || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
   return createDetachedWindow(view, point);
@@ -1079,18 +1063,6 @@ else {
           needsSave = true;
         } catch {}
       }
-    }
-    if ('activityDetached' in settings || 'activityBounds' in settings) {
-      if (settings.activityDetached === true && !Array.isArray(settings.detachedViews)) {
-        settings.detachedViews = ['activity'];
-      }
-      if (settings.activityBounds) {
-        settings.detachedBounds ||= {};
-        settings.detachedBounds.activity ||= settings.activityBounds;
-      }
-      delete settings.activityDetached;
-      delete settings.activityBounds;
-      needsSave = true;
     }
     if (needsSave) await save().catch(() => {});
     if (!backgroundFile()) settings.backgroundExt = null;

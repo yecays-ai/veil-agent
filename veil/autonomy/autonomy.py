@@ -681,117 +681,14 @@ class AutonomyController:
         return approvals.request_autonomy_budget_shortfall(self)
 
     def _context(self, wake_reason=None):
-        stamp = datetime.now().astimezone()
-        rows = self.chat.store.read(self.chat.path)
-        from veil.life.life_state import gap_text
-        elapsed = gap_text(rows, stamp.isoformat(), cfg=self.chat.cfg) or 'No previous visible user message is recorded.'
-        previous = activity_view(self.rows[-1]) if self.rows else None
-        unconfirmed = []
-        auto_day, auto_pending = self.chat.budget.category_totals(self.chat.cfg.id)
-        remaining = max(self.daily_budget - auto_day - auto_pending, 0)
-        if previous is None:
-            previous_text = 'System record | Last autonomous activity | No previous activity record.'
-        else:
-            tools = previous.get('tools', [])
-            unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
-            prev_payload = {
-                'note_then': previous.get('note') or previous.get('decision') or '',
-                'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
-                'successful_tools': [{**item, 'state': 'succeeded'} for item in tools
-                                     if item.get('state') == '成功'][-WAKE_PREVIOUS_TOOL_LIMIT:],
-                'successful_tool_count': sum(item.get('state') == '成功' for item in tools),
-                'unconfirmed_tools': unconfirmed,
-                'saved_files': previous.get('lab_files_changed', []),
-            }
-            if previous.get('deferred_thought'):
-                prev_payload['unsent_thought'] = previous.get('deferred_thought')
-            if previous.get('current_focus'):
-                prev_payload['earlier_focus'] = previous.get('current_focus')
-            if previous.get('next_step'):
-                prev_payload['earlier_next_step'] = previous.get('next_step')
-            previous_text = (
-                prompts.fill(prompts.text('autonomy.previous.frame'),
-                             {'started_at': previous.get('started_at', 'unknown')}) + '\n'
-                + json.dumps(prev_payload, ensure_ascii=False))
-        earlier_text = ''
-        if len(self.rows) > 1:
-            earlier = []
-            for row in reversed(self.rows[-1 - EARLIER_ACTIVITY_COUNT:-1]):
-                row = activity_view(row)
-                item = {
-                    'started_at': _short_context_value(row.get('started_at'), 40),
-                    'note_then': _short_context_value(row.get('note') or row.get('decision'), 120),
-                    'result': _short_context_value(row.get('result'), 20),
-                }
-                if row.get('current_focus'):
-                    item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
-                earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
-            earlier_text = (prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n')
-        task = self.chat.long_tasks.read()
-        task_text = ''
-        if task and task['status'] != 'completed' and not self._task_is_stale(task, stamp):
-            task_text = ('\nCurrent long-task state: ' + self.chat.long_tasks.context_text(task) + '\n')
-        lab_context = self._lab_context()
-        threads_text = self._threads_text()
-        reads_text = self._reads_text()
-        thoughts = getattr(self.chat, 'thoughts', None)
-        thought_text = thoughts.wake_text() if thoughts is not None else ''
-        life_text = ''
-        try:
-            # same compact life-record lines as ordinary chat.
-            from veil.life.life_state import state_brief
-            life_text = state_brief(life_rows=self.chat.life_records.read(), today=stamp.date().isoformat(),
-                                    moods=self.chat.life_records.moods(), reference=stamp.isoformat(), cfg=self.chat.cfg)
-            life_text = life_text + '\n' if life_text else ''
-        except (OSError, ValueError, AttributeError):
-            pass
-        missed_text = self._missed_alarm_text()
-        try:
-            approvals_text = self.chat.pending_approvals.context()
-        except UserError:
-            approvals_text = ''
-        scheduled_reason = ('Scheduled wake note: '
-                            + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
-        mcp_config = getattr(self.chat, 'mcp_services', None)
-        travel_option = ''
-        if (mcp_config and mcp_config.config.get('enabled')
-                and any(service.get('managed') == 'nowhere' and service.get('enabled')
-                        for service in mcp_config.config.get('services', []))):
-            travel_option = identity_text(prompts.text('autonomy.travel.option'), self.chat.cfg) + '\n'
-        presence = wake_context.presence_text(self, rows, stamp)
-        sections = {
-            'start': (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
-                      + (f'{presence}\n' if presence else '') + scheduled_reason
-                      + prompts.text('autonomy.wake.header') + '\n' + task_text),
-            'life': life_text,
-            'lab': lab_context + '\n',
-            'thoughts': thought_text + '\n' if thought_text else '',
-            'previous': previous_text + '\n',
-            'earlier': earlier_text,
-            'threads': threads_text,
-            'reads': reads_text,
-            'travel': travel_option,
-            'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
-                'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
-                'left': f'{remaining:.6f}', 'cap': self.daily_budget}) + '\n'
-                + self.wake_count_text() + '\n' + missed_text
-                + (f'{approvals_text}\n' if approvals_text else '') + prompts.text('autonomy.wake.rules')),
-        }
-        replacements = {
-            'reads': '', 'earlier': '', 'life': '',
-            'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
-            'travel': '', 'thoughts': '', 'threads': '',
-            'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
-                         'Use autonomy_history to read it.\n'),
-        }
-        text = ''.join(sections.values())
-        for section, replacement in replacements.items():
-            if len(text.encode('utf-8')) <= MAX_CONTEXT_BYTES:
-                break
-            if sections[section].strip():
-                sections[section] = replacement
-                text = ''.join(sections.values())
-        return text
+        return wake_context.build_wake_context(
+            self,
+            stamp=datetime.now().astimezone(),
+            wake_reason=wake_reason,
+            max_context_bytes=MAX_CONTEXT_BYTES,
+            previous_tool_limit=WAKE_PREVIOUS_TOOL_LIMIT,
+            earlier_activity_count=EARLIER_ACTIVITY_COUNT,
+        )
 
     def _missed_alarm_text(self):
         """Missed wakes Peter has not been told about; marked told only after the wake request succeeds."""

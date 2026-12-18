@@ -2589,18 +2589,18 @@ class StartupErrorTests(unittest.TestCase):
                 hub.stop()
                 waiter.join(5)
 
-    def test_launcher_uses_old_events_endpoint_for_an_older_running_service(self):
-        import io
+    def test_launcher_does_not_fall_back_when_health_endpoint_is_missing(self):
         from veil.server import web_launcher
+
         with tempfile.TemporaryDirectory() as tmp:
             endpoint = Path(tmp) / 'web_service.json'
             endpoint.write_text(json.dumps({'port': 12345, 'token': TOKEN}), encoding='utf-8')
-            old_service = io.BytesIO(b'{"ready": true, "stopped": false}')
             missing = urllib.error.HTTPError('http://127.0.0.1:12345/api/health', 404, 'not found', {}, None)
             with patch.object(web_launcher, 'ENDPOINT', endpoint), \
-                 patch.object(web_launcher, 'urlopen', side_effect=[missing, old_service]) as request:
-                self.assertIsNotNone(web_launcher.read_endpoint(require_ready=True))
-                self.assertTrue(request.call_args_list[1].args[0].full_url.endswith('/api/events?after=0'))
+                 patch.object(web_launcher, 'urlopen', side_effect=missing) as request:
+                self.assertIsNone(web_launcher.read_endpoint(require_ready=True))
+                request.assert_called_once()
+                self.assertTrue(request.call_args.args[0].full_url.endswith('/api/health'))
 
     def wait_for(self, condition):
         import time

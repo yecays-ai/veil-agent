@@ -63,6 +63,26 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertEqual(saved['evidence'][-1]['state'], '结果未确认')
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
 
+    def test_user_verified_nonexecution_releases_only_the_matching_checkpoint(self):
+        from veil.chat.chat_search import verify_autonomous_action
+        from veil.core.facts import tool_arguments_hash
+        import json
+
+        checkpoint = InvestigationCheckpoint(self.store, 'test')
+        for call_id in ('a', 'b'):
+            args = {'path': call_id + '.txt'}
+            checkpoint.record('Investigate A.', 'request-1', 'write_file', args, '结果未知',
+                              args['path'], '', call_id=call_id)
+            self.store.append('test/tools.jsonl', {
+                'request_id': 'request-1', 'call_id': call_id, 'tool': 'write_file', 'state': '结果未知',
+                'arguments_hash': tool_arguments_hash(json.dumps(args)), 'foreground_unknown': True,
+                'side_effect': True, 'path': args['path'],
+            })
+        self.assertTrue(verify_autonomous_action(self.store, 'test', 'request-1', 'a',
+                                                'not_executed', 'Confirmed in fixture', allow_foreground=True))
+        self.assertIsNone(checkpoint.resume_guard('write_file', {'path': 'a.txt'}))
+        self.assertIn('do not replay', checkpoint.resume_guard('write_file', {'path': 'b.txt'}))
+
     def test_rejected_stopped_and_unknown_side_effects_are_blocked(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         for state, path in (('被拒绝', 'rejected.txt'), ('已停止', 'stopped.txt'),

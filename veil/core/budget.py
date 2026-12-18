@@ -630,6 +630,11 @@ class Budget:
         return self.settle_estimate((request_id, None), accounting)
 
     @synchronized
+    def settle_rejected_payload(self, request_id):
+        """The provider received the request but rejected its body before generating a reply."""
+        return self.settle_estimate((request_id, None), 'provider-rejected-payload', settled_amount=0)
+
+    @synchronized
     def mark_dispatched(self, request_id):
         """Record that the provider request for this reservation is about to be sent.
 

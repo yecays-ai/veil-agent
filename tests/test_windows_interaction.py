@@ -179,7 +179,7 @@ class WindowsInteractionTests(unittest.TestCase):
                 backend._foreground_window = api.GetForegroundWindow
                 backend._uia = lambda: SimpleNamespace(UIAutomationInitializerInThread=contextlib.nullcontext,
                     ControlFromHandle=lambda _: SimpleNamespace(SetFocus=focus))
-                with patch('veil.windows.windows_interaction.ctypes.windll', SimpleNamespace(
+                with patch('veil.windows.windows_input.ctypes.windll', SimpleNamespace(
                         kernel32=SimpleNamespace(GetCurrentThreadId=lambda: 1)), create=True):
                     result = backend.manage_window({'id': WINDOW_ID, 'handle': 100}, 'activate',
                                                    lambda: False, FakeInputMonitor(), 0)

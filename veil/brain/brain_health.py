@@ -712,6 +712,35 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
         period['reason'] = 'scan_timeout_before_period_complete'
 
 
+def _read_health_memory_rows(conn, deadline):
+    """Read only columns used by the health checks and support older sidecar rows."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    _guard(deadline)
+    mem_rows = conn.execute(
+        'SELECT id, title, name, created, bucket, type, importance, pinned, '
+        'vector_state, is_tombstone, is_deleted, body, body_sha256, '
+        f'instr(({RAW_MARKDOWN_SQL}), char(13) || char(10)) AS has_crlf, why_remembered '
+        'FROM memories'
+    ).fetchall() if 'memories' in tables else []
+
+    _guard(deadline)
+    sidecar_columns = set()
+    if 'sidecar_state' in tables:
+        sidecar_columns = {row[1] for row in conn.execute('PRAGMA table_info(sidecar_state)')}
+    if 'sidecar_state' not in tables:
+        sidecar_rows = []
+    elif 'sources_json' in sidecar_columns:
+        sidecar_rows = conn.execute(
+            'SELECT memory_id, locked, links_json, sources_json, merged_into FROM sidecar_state'
+        ).fetchall()
+    else:
+        sidecar_rows = conn.execute(
+            'SELECT memory_id, locked, links_json, merged_into FROM sidecar_state'
+        ).fetchall()
+
+    return tables, mem_rows, sidecar_rows
+
+
 def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
                     experience_status=None, judge_status=None, timeout_s=5.0,
                     configured_embedding_model='', persist=True):
@@ -791,29 +820,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
 
         conn = _ro_connect(db)
         try:
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            _guard(deadline)
-            mem_rows = conn.execute(
-                'SELECT id, title, name, created, bucket, type, importance, pinned, '
-                'vector_state, is_tombstone, is_deleted, body, body_sha256, '
-                f'instr(({RAW_MARKDOWN_SQL}), char(13) || char(10)) AS has_crlf, why_remembered '
-                'FROM memories'
-            ).fetchall() if 'memories' in tables else []
-
-            _guard(deadline)
-            sidecar_columns = set()
-            if 'sidecar_state' in tables:
-                sidecar_columns = {row[1] for row in conn.execute('PRAGMA table_info(sidecar_state)')}
-            if 'sidecar_state' not in tables:
-                sidecar_rows = []
-            elif 'sources_json' in sidecar_columns:
-                sidecar_rows = conn.execute(
-                    'SELECT memory_id, locked, links_json, sources_json, merged_into FROM sidecar_state'
-                ).fetchall()
-            else:
-                sidecar_rows = conn.execute(
-                    'SELECT memory_id, locked, links_json, merged_into FROM sidecar_state'
-                ).fetchall()
+            tables, mem_rows, sidecar_rows = _read_health_memory_rows(conn, deadline)
 
             # Counts are exact; only bounded detail rows are loaded for the per-check samples.
             _guard(deadline)

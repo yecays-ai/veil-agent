@@ -58,7 +58,7 @@ class MemoryAuthorityTests(unittest.TestCase):
         self.memory.last_recall_debug = {}
         self.memory.retrieval_settings = {'backend': 'brain', 'weight_vector': 0.65,
                                          'weight_keyword': 0.35}
-        with patch('veil.brain.memory_agent.brain_retrieval_search', side_effect=RuntimeError('down')):
+        with patch('veil.brain.memory_lookup.brain_retrieval_search', side_effect=RuntimeError('down')):
             self.assertEqual(self.memory.search_candidates('anything', 5), [])
         self.assertEqual(self.memory.last_recall_debug['retrieval']['failed'], 'RuntimeError')
 

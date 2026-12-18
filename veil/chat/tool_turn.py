@@ -6,7 +6,7 @@ from dataclasses import replace
 from itertools import count
 
 from veil import prompts
-from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, is_deepseek_v4, stable_hash, tool_arguments_hash
+from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash, tool_arguments_hash
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.stickers import sticker_write_requested
@@ -109,9 +109,12 @@ class ToolTurn:
         observe_runtime = metadata.pop('_observe_runtime', True)
         path = path if isinstance(path, str) else name
         metadata['execution_task_id'] = self.execution_task_id
+        canonical = chat._resolve_tool_name(name, self.offered) or name
+        if not self.autonomy and call_id and metadata.get('side_effect') is True and state in (
+                '出错', '结果未知', '结果不确定', '结果未确认', '部分完成'):
+            metadata['foreground_unknown'] = True
         row = record_tool_activity(
-            chat.store, chat.cfg.id, self.request_id, name, path, state,
-            canonical_name=chat._resolve_tool_name(name, self.offered) or name,
+            chat.store, chat.cfg.id, self.request_id, name, path, state, canonical_name=canonical,
             retry_of_request_id=self.retry_of_request_id if not self.autonomy else None,
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
@@ -123,9 +126,11 @@ class ToolTurn:
             for receipt in visible_tool_timeline([row], ''):
                 publish(receipt)
         if observe_runtime and chat.runtime_monitor and state != '进行中':
-            monitor_name = chat._resolve_tool_name(name, self.offered) or name
-            receipt = f'receipt:{self.request_id}:{call_id}' if self.autonomy and call_id and not self.replay_task_id else None
-            chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, receipt=receipt, **metadata)
+            receipt = None
+            if call_id and not self.replay_task_id and (self.autonomy or metadata.get('foreground_unknown')):
+                prefix = 'receipt' if self.autonomy else 'foreground'
+                receipt = f'{prefix}:{self.request_id}:{call_id}'
+            chat.runtime_monitor.observe_tool(canonical, state, autonomy=self.autonomy, receipt=receipt, **metadata)
 
     def sync_trim_note(self):
         chat = self.chat
@@ -502,8 +507,7 @@ class ToolTurn:
         content = message.content or ''
         provider = self.active_cfg.provider
         short_wake_receipt = (self.autonomy and not chat.glance_mode
-                              and is_deepseek_v4(provider)
-                              and bool(getattr(message, reasoning_field_for(provider), None)))
+                              and bool(message_field(message, reasoning_field_for(provider))))
         if (content.strip() or short_wake_receipt) and not self.output_recovered and step + 1 < self.max_steps:
             try:
                 self.next_reservation = self.reserve_next_step(step, text_only=True)
@@ -807,7 +811,7 @@ class ToolTurn:
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                               '结果未知', summary,
                                               'Tool execution started; its outcome was not recorded.',
-                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name)
+                                              self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
                 try:
                     execution = chat._execute_tool_call(
                         call, self.request_id,
@@ -820,12 +824,12 @@ class ToolTurn:
                     if record_investigation:
                         chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                                   '结果未知', summary, note,
-                                                  self.checkpoint_resuming, replay_side_effect, checkpoint_name)
+                                                  self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
                     raise
             if record_investigation and (not replay_block or refused):
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
-                                          self.checkpoint_resuming, replay_side_effect, checkpoint_name)
+                                          self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
             args_hash = tool_arguments_hash(call.function.arguments)
             result_hash = stable_hash(execution.result)
             result_key = (canonical_name or call.function.name, args_hash)

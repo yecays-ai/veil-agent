@@ -159,6 +159,7 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
             with BrainRead(path) as reader:
                 original_markdown = reader.raw("control")
             db.execute("UPDATE memories SET raw_markdown=? WHERE id='control'", (original_markdown,))
+            db.execute("UPDATE memories SET is_hidden=1,dont_surface=1,bucket='archive',type='archived' WHERE id='control'")
             db.execute("DELETE FROM meta WHERE key='raw_card_prefix_v1'")
             refresh_digest(db)
         backup = self._create()  # Captures the original, full TEXT format.
@@ -199,8 +200,9 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
                     f"SELECT COUNT(*) FROM {table} WHERE memory_id=?", ("mem-backup-001",)
                 ).fetchone()[0], 0)
         self.assertFalse(search_rows(path, "amberfrog")[0])
-        self.assertTrue(search_rows(path, "pineapple")[0])
+        self.assertFalse(search_rows(path, "pineapple")[0])  # Archived backup still carries old visibility.
         migrate_role(store, "fixture")  # Reopen/upgrade the restored historical card.
+        self.assertTrue(search_rows(path, "pineapple")[0])
         with BrainRead(path) as reader:
             self.assertEqual(reader.raw("control"), original_markdown)
             self.assertIsInstance(reader.memory("control")["raw_markdown"], bytes)

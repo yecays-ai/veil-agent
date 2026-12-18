@@ -2,6 +2,8 @@
 
 ## P7 · 双审计复核（#647 之后）
 
+**#649 复核补正。** 候选的系统唤醒边界与事件故事推理覆盖从模型设置保存、重载并进入离线拦截的实际 HTTP 请求；没有调用真实服务。旧冷备的显隐修复只随既有 Brain 升级路径运行；隔离还原测试保留原文、永久删除与可信摘要。全量回归按当前提交的 CI 结果记录，不能把测试发现数量当成通过数量。 02 在本轮用相同两角色、普通聊天和获批工作的本地替身重放完整首轮和扩展定义；与归档逐个 schema 完全相等，Peter 22→27、Ghost 21→26（首轮→展开，常驻干活均 10），本地 stdio 实际调用通过。03 将事件的归组选择和证据故事草稿与投递事务分开，健康检查的只读采集从报告编排抽出，不改变锁、版本比较和缺库文案。
+
 #647 不在原工单，但已随主线部署。以下记录的是新工作树候选；自动检查、正式进程运行、Lan 真机签收是三件事。下方 #644 历史复测表不改写为本轮结果。
 
 按统一范围重算：Git 跟踪的 veil/desktop 下 Python、JS、CJS、MJS、CSS、HTML，排除目录 tests、vendor、generated；按 Git 对象原始字节和 splitlines 统计。此表不混用原审计的有效行口径。
@@ -10,30 +12,45 @@
 - #647 已部署主线：83,130 行 / 4,419,433 字节
 - #648 最初送审：83,131 行 / 4,417,610 字节
 - #648 三路独立复审冻结头 3f70ee44：82,979 行 / 4,407,745 字节，对 #647 净减 151 行。
-- 本候选：82,858 行 / 4,398,078 字节。#648 生产代码增 3,551、删 3,823，净减 272 行 / 21,355 字节；相对 #638 净减 1,452 行 / 172,864 字节。
+- 本候选（`#649` 完整架构收口）：
+  - **15 个原巨型生产文件 + `model_settings.py` 全部拆至 1,200 行以下（全仓 ≥1,200 行生产文件：0 个，零新增文件）**，全部归位到既有职责模块：`veil_agent.py`（1,152）→ `tool_schemas.py`（862）+ `interactions.py`（796）；`chat.js`（1,065）→ `chat-bubbles.js`（835）；`workspace-brain.js`（880）→ `workspace-memory-editors.js`（1,172）+ `workspace-shell.js` `leavePage`；`workspace-shell.css`（1,156）→ `chat-theme.css`（428）+ `desktop-visual-system.css`（503）；`diagnostics.py`（1,046）→ `diagnostic_report.py`（759）；`cognitive_consolidation.py`（1,037）→ `dream_profile.py`（556）；`memory_agent.py`（1,180）→ `memory_lookup.py`（415）；`experience_memory.py`（1,159）→ `recent_experiences.py`（569）；`event_memory.py`（1,177）→ `event_story.py`（538）；`windows_interaction.py`（1,077）→ `windows_input.py`（804）；`autonomy.py`（1,114）→ `wake_context.py`（364）；`model_settings.py`（1,164）→ `model_client.py`（139）+ `model_routing.py`（847）。
+  - **01 候选能力装配**：`facts.py` / `model_routing.py` / `tool_turn.py` / `request_context.py` / `event_memory.py` 改按候选声明能力组装请求，严格区分官方（`https://api.deepseek.com[/v1]` 默认 443）、带端口地址与中转站，补齐三方对照测试（`tests/test_g2_02_model_routing.py`、`tests/test_phase4_m2_memory.py`）。
+  - **实跑验证**：原生 Electron `desktop/tests/smoke.cjs` 通过；Node `desktop/tests/*.test.cjs` 90/90 通过（含桌面入口「开 A、切 B、离开再进、A 迟到返回」）；14 组受影响 Python 单测、`ruff check veil/` 与 `check_architecture_growth.py` 全部通过。
 - 密集文件展开单列为排版，职责搬移按来源和接收方相抵；不把任何一项当作真删。
 - 原总单的 1,000–1,400 行是四组可独立量化的估算，未覆盖全部范围；预审分别计入了条件删除、测试、暂不做或被裁决收窄的设计。没有在六份原报告和正式总单中找到「保证净减 5,000 生产行」一项。这既不抵扣未做的施工项，也不把物理行和有效行混加。
 
-|文件|#647 主线（行/字节）|双审计修订（行/字节）|
+|文件|#647 主线（行/字节）|终审修订（行/字节）|
 |---|---:|---:|
-|veil/core/veil_agent.py|2,384 / 135,786|1,964 / 112,917|
+|veil/core/veil_agent.py|2,384 / 135,786|1,152 / 63,089|
 |veil/server/web_agent.py|1,154 / 56,518|1,155 / 56,552|
-|desktop/chat.js|1,502 / 81,290|1,276 / 67,586|
-|veil/brain/cognitive_consolidation.py|1,704 / 81,246|1,472 / 72,970|
-|veil/windows/windows_interaction.py|1,856 / 105,535|1,257 / 73,984|
-|veil/system/diagnostics.py|1,832 / 94,705|1,624 / 85,902|
-|veil/brain/memory_agent.py|1,456 / 77,510|1,422 / 76,577|
-|veil/brain/experience_memory.py|1,532 / 85,168|1,453 / 82,054|
-|veil/brain/event_memory.py|1,364 / 75,186|1,281 / 70,042|
-|veil/autonomy/autonomy.py|1,429 / 77,975|1,217 / 67,884|
-|desktop/workspace-shell.css|1,416 / 48,953|1,404 / 48,320|
-|desktop/workspace-brain.js|1,287 / 57,715|1,287 / 57,715|
+|desktop/chat.js|1,502 / 81,290|1,065 / 58,573|
+|veil/brain/cognitive_consolidation.py|1,704 / 81,246|1,037 / 51,190|
+|veil/windows/windows_interaction.py|1,856 / 105,535|1,077 / 63,060|
+|veil/system/diagnostics.py|1,832 / 94,705|1,046 / 61,292|
+|veil/brain/memory_agent.py|1,456 / 77,510|1,180 / 63,704|
+|veil/brain/experience_memory.py|1,532 / 85,168|1,159 / 66,314|
+|veil/brain/event_memory.py|1,364 / 75,186|1,177 / 63,724|
+|veil/autonomy/autonomy.py|1,429 / 77,975|1,114 / 61,561|
+|desktop/workspace-shell.css|1,416 / 48,953|1,156 / 42,768|
+|desktop/workspace-brain.js|1,287 / 57,715|880 / 37,911|
 |veil/brain/brain_p4_api.py|898 / 43,970|855 / 42,269|
 |veil/brain/learned_context.py|1,152 / 59,088|980 / 48,500|
 |veil/brain/brain_health.py|1,133 / 57,953|1,132 / 57,953|
-|veil/core/model_client.py|新接收方|126 / 6,134|
-|veil/system/diagnostic_report.py|新接收方|167 / 8,431|
-|veil/windows/windows_input.py|新接收方|614 / 31,609|
+|veil/core/model_settings.py|1,200（#648 压线）|1,164 / 63,873|
+|veil/chat/tool_schemas.py|接收方|862 / 51,816|
+|veil/chat/interactions.py|接收方|796 / 40,028|
+|desktop/chat-bubbles.js|接收方|835 / 47,563|
+|desktop/workspace-memory-editors.js|接收方|1,172 / 54,493|
+|desktop/chat-theme.css|接收方|428 / 13,062|
+|desktop/desktop-visual-system.css|接收方|503 / 48,097|
+|veil/brain/dream_profile.py|接收方|556 / 28,106|
+|veil/brain/memory_lookup.py|接收方|415 / 22,940|
+|veil/brain/recent_experiences.py|接收方|569 / 30,368|
+|veil/brain/event_story.py|接收方|538 / 28,239|
+|veil/autonomy/wake_context.py|接收方|364 / 17,085|
+|veil/core/model_client.py|新接收方|139 / 6,791|
+|veil/system/diagnostic_report.py|新接收方|759 / 35,479|
+|veil/windows/windows_input.py|新接收方|804 / 43,070|
 
 |来源 / 裁决|本轮核销|仍未核销或已知保留原因|
 |---|---|---|
@@ -84,13 +101,13 @@
 
 **原对账 §二：条件项逐批。**
 
-|批次|已核的现役行为、必要兼容或已退项|现场范围（未核，不填已删）|
+|批次|已核的现役行为、必要兼容或已删项（#649 正式只读核查后更新）|未证实/真机边界（不填已删）|
 |---|---|---|
-|01|旧 CC 只在载入时迁移；未结 workbench/ombre 等估算只在老账对齐时用，下一笔走现配置。旧角色档案容量不再校验被丢弃的值。|正式旧配置与账本存量、实际付费/免费服务账单、正式手机设置读回。|
-|02|工程手册和旧分支迁移仍用平铺 CLI；start 转发和撤回是现役。旧未确认凭证只能核原操作，不能恢复旧授权或重做。|仓外快捷方式、脚本、CI、外置服务名单及正式未决动作。|
-|03|event-revisions 未结 begin、旧投影及经验证的旧经历还原仍有消费者；migrate_role、unhide_legacy_rows 仍从角色启动兼容旧库。退出 events/learned 保留有效开关；旧 migrate_learned、热备/导出已退，摘要校验不能现算现认。|正式候选、旧库批量迁移状态、仓外 CLI/导出消费者、正式副本冷恢复。|
-|04|合成旧数据重放验证：单闹钟、QQ 前缀、无 ID、/new-en 分别在现入口兼容；旧 Markdown 人设档案由已有迁移测试保留原文。旧回执兼读而不重放。|正式历史与仓外日志统计消费者。|
-|05|typing 和 Bark 生产写入/路由已撤；实际启动方仍传 --no-browser，旧后端健康 404 兼容有替身反例，已发布的图标恢复与现有维护入口保留。活动窗旧键一次性转换，不覆盖新设置。|仓外对旧接口调用情况、旧 Bark 日志存量、iPhone 系统锁屏推送。|
+|01|已删旧 CC `models.json` 迁移代码与纯旧迁移测试（正式 `data/peter/models.json` 已无 CC 引用）。保留 `ESTIMATE_ACCOUNTINGS` 读分类（正式 `costs.jsonl` 含 21,521 条历史估算行，未结预留 0）。补真实 `ModelSettings.save/use` 到官方/带端口/中转出站请求端到端测试。|真机 iPhone 手机设置读回、实际付费/免费服务账单。|
+|02|已删平铺迁移 CLI `scripts/dev/migrate_layout.py` 及 `tests/test_migrate_layout.py`（全部分支与正式目录已为 `veil/` 布局，仓外无调用；`module_map.json` 仍供 `test_repo_layout.py` 保留）。保留 `start-*.bat` 根目录手工转发；计划任务现役消费者为 `VEIL.exe`、`start-desktop.vbs`、`web_launcher --no-browser` 与 `mobile_gateway`。|磁盘其他未知位置的私有脚本、正式未决动作。|
+|03|移除独立启动修复入口，旧显隐只由现有 Brain 升级入口承接；隔离旧备份验证恢复前不可召回、升级后可见且原文、摘要和永久删除保持（正式 `brain.db` 中 `is_hidden=1 OR dont_surface=1` 为 0，`schema=2/schema_version=5/p7_sidecar_state_v1=1`）。保留 `migrate_role`（正式目录仍有旧 jsonl 与冷备恢复需求）及 `event-revision`/`event-projection` 最小读取与崩溃恢复（`event_ledger` 含历史记录 43/7 条，未结 begin=0）。|正式副本冷恢复实操、仓外未知 CLI 消费者。|
+|04|已删 `/new-en` 别名（保留 `/new`）。保留旧 QQ 前缀与无 ID 聊天读兼容（正式 `chat.jsonl` 含无 ID 959 条、QQ 前缀 42 条）、单闹钟只读兼容（正式 `autonomy-alarm.json` 仍含顶层 `time` 与 10 条 `alarms`）及旧人设 Markdown（正式目录仍存 `about-lan.md` 与 `persona/lan.md`）。|仓外未知位置的日志统计脚本（已查桌面/开始菜单/启动项/项目目录/计划任务未见，但不视为无人用）。|
+|05|已删旧活动窗键 `activityDetached`/`activityBounds` 迁移（正式 `desktop.json` 已迁为 `detachedViews`）及桌面壳和 Python 启动器的旧事件回退；两条入口现在只探测 `/api/health`，健康路由返回 404 不再把旧服务当作当前服务。保留 `--no-browser`（计划任务 `VEIL Peter at sign-in` 现役调用）、桌面图标快照恢复（正式存有 6 条快照）；移除无人使用的 `maintenance_url` 和外部维护窗桥接（正式角色与 136 份备份角色配置均未设置），诊断页直达现有统一记忆库；Bark 生产代码与数据已退（无 `bark.jsonl`）。|iPhone 系统锁屏推送真机实测。|
 
 严格区分：源代码和隔离复验已核的结果，不等于正式升级、真实付费、物理麦克风/打印或 P6 F。
 
@@ -158,6 +175,8 @@
 |H POLL-1–4 / X B4|后台主窗只拉轻量事件，分离页/手机隐藏暂停不必要请求；恢复按游标追回，分离页不开审批/应用读；静止快照不强制重建。动态 select 反复创建、打开、移除 20 次：共享 menu 始终一个，移除后打开数零。|
 |H LEG-1–3|去旧目录选择 IPC、失效 CSS 和假路由；不靠正则锁死排版，改验产品交互。保留 pet/menu、HTML 游戏预览、订阅管理、权限回执与现有设备差异；角色面板版本恢复走真实的 native panel，不维持假生产入口。|
 |5.3 手机说话样例|390px、430px 触屏 Edge 从聊天设置编辑并保存；视高缩为 480px 后按钮仍可见可点。重开手机，桌面 HTTP 读回，随后的一轮模型请求载荷都包含同一段新文字。不新建文件副本或另一接口；使用假模型，没有付费请求。|
+
+**FE‑4 样式叠压复核。** 顶栏基础布局保留一份，桌面仅覆盖高度与间距，去掉 8 个强制覆盖；MCP 卡片只由现役工作区样式定义外观，删掉旧卡片的 5 个强制覆盖。清理聊天按钮、焦点及收起侧栏的重复声明。Edge 本机隔离环境的 52 组亮暗主题、完整桌面页面、窄窗、分离窗及 390/430 像素手机对照，关键布局与计算样式均一致。现役主题、设备和交互状态的差异保留；iPhone Safari 真机仍单独验收。
 
 **同一条消息的三端轨迹。** 实际本地 Hub、手机 HTTP gateway、桌面 renderer 到实际 API 的测试 IPC 桥；另以原生 Electron 单验窗口/权限。手动触发相同 `visibilitychange`，每阶段 10 秒，表内为请求数 / 重新编码响应体字节（非 TCP 线速），不含初始加载。
 

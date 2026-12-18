@@ -25,7 +25,6 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.json_response import parse_json_object
 from veil.brain.event_story import CLOSED_FINISHED, EventStory, facts, is_finished, is_retired, preview
 from veil.brain.storage.brain_read import record_time
-from veil.brain.memory_tool_protocol import is_memory_tool_record
 from veil.brain.storage import brain_events
 from veil.brain.storage.brain_authority import ProjectionConflict, ProjectionLocked
 from veil.core.agent_types import identity_text
@@ -299,26 +298,8 @@ class EventMemory(EventStory):
                 'memory_id': event.get('memory_id'), 'updated': True, 'changed': True,
                 'locked': False, 'confidence': event.get('confidence'), 'duplicate': True}
 
-    @_serialized
-    def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
-               interpretation='', event_id=None, source=None, source_key=''):
-        authority = self.memory.brain_authority
-        saved_at = datetime.now().astimezone()
-        # When the caller knows when it happened (the tidy batch), use that. Peter's own save during a
-        # conversation happened around the latest message, not at whatever time the tidy job runs.
-        occurred = record_time(at) or self._infer_at(saved_at)
-        order_at = occurred or saved_at
-        text = ' '.join((text or '').split())
-        if not text:
-            raise ValueError('empty stage')
-        key = source_key or order_at.strftime('%Y-%m-%d')
-        stage_id = 's-' + hashlib.sha1(
-            f'{title or ""}|{text}|{key}'.encode('utf-8')).hexdigest()[:16]
-        existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
-        if existing is not None and existing['state'] == 'committed':
-            return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
-        if pending_reuse is not None:
-            stage_id = str(pending_reuse.get('stage_id') or stage_id)
+    def _record_target(self, event_id, pending_reuse, *, title, text, source, stage_id, occurred, saved_at):
+        """Resolve grouping or reuse the journaled target before doing any writes."""
         if pending_reuse is not None or event_id:
             if pending_reuse is not None:
                 reused_event_id = str(pending_reuse.get('event_id') or '')
@@ -348,6 +329,38 @@ class EventMemory(EventStory):
             seen_event = event if updated else None
             if updated:
                 event = _reopened(event, last_at=probe['at'])
+        return event, seen_event, updated, confidence
+
+    def _draft_record_story(self, event, stage):
+        """Gather evidence and generate the candidate outside the write transaction."""
+        collected, explicit_quotes, evidence = self._story_evidence_for_stage(stage)
+        draft = self._write_story(
+            self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
+        return collected, explicit_quotes, draft
+
+    @_serialized
+    def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
+               interpretation='', event_id=None, source=None, source_key=''):
+        authority = self.memory.brain_authority
+        saved_at = datetime.now().astimezone()
+        # When the caller knows when it happened (the tidy batch), use that. Peter's own save during a
+        # conversation happened around the latest message, not at whatever time the tidy job runs.
+        occurred = record_time(at) or self._infer_at(saved_at)
+        order_at = occurred or saved_at
+        text = ' '.join((text or '').split())
+        if not text:
+            raise ValueError('empty stage')
+        key = source_key or order_at.strftime('%Y-%m-%d')
+        stage_id = 's-' + hashlib.sha1(
+            f'{title or ""}|{text}|{key}'.encode('utf-8')).hexdigest()[:16]
+        existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
+        if existing is not None and existing['state'] == 'committed':
+            return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
+        if pending_reuse is not None:
+            stage_id = str(pending_reuse.get('stage_id') or stage_id)
+        event, seen_event, updated, confidence = self._record_target(
+            event_id, pending_reuse, title=title, text=text, source=source,
+            stage_id=stage_id, occurred=occurred, saved_at=saved_at)
         limit = self.settings.get('stage_chars') or 0
         stage = {
             'stage_id': stage_id, 'at': occurred.isoformat() if occurred else None,
@@ -368,12 +381,10 @@ class EventMemory(EventStory):
             db, stage, event, supersede=bool(pending_reuse is not None and source_key)))
         old_story = event.get('story')
         memory_id = event.get('memory_id')
-        # P6-S2 review: capture the committed projection baseline before calling the story model so
-        # any panel edit committed while the model runs is detected inside the write transaction.
+        # Capture the committed projection before generating; the bundle rechecks it under lock.
         old_projection = self.memory.content_for(memory_id, refresh=True) if memory_id else None
-        collected, explicit_quotes, evidence = self._story_evidence_for_stage(stage)
-        story, story_source, through, story_pending = self._write_story(
-            self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
+        collected, explicit_quotes, draft = self._draft_record_story(event, stage)
+        story, story_source, through, story_pending = draft
         projection = self._projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
         current, committed_now = self._record_snapshot(event['event_id'])
@@ -736,38 +747,12 @@ class EventMemory(EventStory):
                 add(event['event_id'], 1, 'recent event')
         return scores
 
-    def _evidence_rows(self, kind, filename, limit, now):
-        cutoff = now - timedelta(minutes=max(1, self.settings['evidence_minutes']))
-        try:
-            rows = self.store.read_tail(f'{self.cfg.id}/{filename}.jsonl', limit)
-        except Exception as exc:
-            if kind == 'autonomy':
-                logging.getLogger(__name__).warning('autonomy evidence unreadable (%s)', type(exc).__name__)
-            return
-        for row in rows:
-            stamp = record_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
-            if stamp is None or not cutoff <= stamp <= now:
-                continue
-            keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
-                ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
-            texts = tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip()))
-            if texts:
-                yield row, stamp, ' '.join((' '.join(texts) if kind == 'autonomy' else texts[0]).split())
-
-    def _evidence_preview(self, now, source=None):
-        out = [(stamp, text[:300]) for kind, filename in (('chat', 'chat'), ('autonomy', 'autonomy'), ('tool', 'tools'))
-               for row, stamp, text in self._evidence_rows(kind, filename, 20, now)
-               if self._in_source(kind, row, source)]
-        return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
-
     def _event_model(self, messages, accounting, default):
+        from veil.core.facts import disable_thinking_for_story
         cfg = request_config(self.cfg, 'peter', default, ceiling=True)
-        provider = cfg.provider
-        options = {}
-        if (accounting == 'event-story' and provider.get('model') == 'deepseek-flash'
-                and (provider.get('base_url') or '').rstrip('/') in
-                ('https://api.deepseek.com', 'https://api.deepseek.com/v1')):
-            options['thinking'] = 'disabled'
+        options = {'thinking': 'disabled'} if (
+            accounting == 'event-story' and disable_thinking_for_story(cfg.provider)
+        ) else {}
         return self.budget.request_model(
             cfg, self.model, messages, accounting=accounting, category=self.cost_category or accounting,
             category_daily=self.daily_cap, detail=True, **options)
@@ -1202,80 +1187,3 @@ class EventMemory(EventStory):
     def _review(self, event_id, reason):
         self.append_ledger('event-review', {'at': datetime.now().astimezone().isoformat(),
                                              'event_id': event_id, 'reason': reason})
-
-    # --- evidence --------------------------------------------------------------------------
-    def _stage_evidence_ledger(self, stage, event_id, collected, explicit_quotes, saved_at):
-        """Ledger rows and user quotes for one stage; shared by record() and retry_pending()."""
-        stage_id = stage.get('stage_id')
-        at = stage.get('at') or (saved_at.isoformat() if saved_at is not None else '')
-        rows = [('stage-evidence', {**item, 'stage_id': stage_id, 'event_id': event_id})
-                for item in collected]
-        explicit_ids = ((stage.get('source') or {}).get('message_ids')
-                        if isinstance(stage.get('source'), dict) else [])
-        if explicit_ids:
-            resolved_ids = {item['message_id'] for item in explicit_quotes}
-            rows.append(('stage-evidence', {
-                'at': at, 'stage_id': stage_id, 'event_id': event_id, 'kind': 'chat-message-ids',
-                'message_ids': list(dict.fromkeys(explicit_ids)),
-                'unresolved_message_ids': [mid for mid in dict.fromkeys(explicit_ids)
-                                           if mid not in resolved_ids],
-                'text': ''}))
-            for quote in explicit_quotes:
-                rows.append(('stage-evidence', {
-                    'at': at, 'stage_id': stage_id, 'event_id': event_id, 'kind': 'chat',
-                    'role': 'user', 'message_id': quote['message_id'], 'text': quote['text']}))
-        quotes = []
-        quote_seen = set()
-        for quote in ([{'speaker': 'user', 'text': item.get('text')}
-                       for item in collected
-                       if item.get('kind') == 'chat' and item.get('role') == 'user' and item.get('text')]
-                      + [{'speaker': 'user', 'text': item['text']} for item in explicit_quotes]):
-            key = (quote['speaker'], quote['text'])
-            if key not in quote_seen:
-                quote_seen.add(key)
-                quotes.append(quote)
-        return rows, quotes
-
-    @staticmethod
-    def _in_source(kind, row, source):
-        ids = source.get('message_ids') if isinstance(source, dict) else None
-        return not ids or kind != 'chat' or (row.get('message_id') or row.get('id')) in ids
-
-    def _capture_evidence(self, stage):
-        now = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
-        by_kind = {'chat': [], 'tool': [], 'autonomy': []}
-        for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
-            for row, stamp, text in self._evidence_rows(kind, filename, 40, now):
-                if (kind == 'tool' and is_memory_tool_record(row)) or not self._in_source(kind, row, stage.get('source')):
-                    continue
-                item = {'kind': kind, 'at': stamp.isoformat(),
-                        'saved_at': datetime.now().astimezone().isoformat(),
-                        'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
-                        'text': text[:self.settings['evidence_chars']]}
-                if kind == 'chat' and isinstance(row.get('role'), str):
-                    item['role'] = row['role']
-                if kind == 'tool':
-                    item.update(tool=row.get('canonical_name') or row.get('tool'), state=row.get('state'))
-                by_kind[kind].append(item)
-        # Guarantee chat evidence is never squeezed out by high-frequency tool calls:
-        # reserve per-kind quotas (prioritizing user chat messages) then fill remaining slots chronologically.
-        limit = max(1, self.settings['evidence_items'])
-        user_chat = [item for item in by_kind['chat'] if item.get('role') == 'user']
-        chat_pick = (user_chat[-3:] if user_chat else by_kind['chat'][-3:])
-        seen_keys = set()
-        picked = []
-        for pool in (chat_pick, by_kind['tool'][-2:], by_kind['autonomy'][-1:]):
-            for item in pool:
-                key = (item['kind'], item.get('message_id'), item['at'])
-                if key not in seen_keys and len(picked) < limit:
-                    seen_keys.add(key)
-                    picked.append(item)
-        rest = sorted(by_kind['chat'] + by_kind['tool'] + by_kind['autonomy'], key=lambda x: x['at'])
-        for item in reversed(rest):
-            if len(picked) >= limit:
-                break
-            key = (item['kind'], item.get('message_id'), item['at'])
-            if key not in seen_keys:
-                seen_keys.add(key)
-                picked.append(item)
-        return sorted(picked, key=lambda x: x['at'])

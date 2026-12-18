@@ -2,6 +2,7 @@
 
 The tool layer owns approvals and receipts; this module owns input and Win32 effects.
 """
+import base64
 import contextlib
 import ctypes
 import json
@@ -9,6 +10,8 @@ import ntpath
 import os
 import shlex
 import subprocess
+import tempfile
+from pathlib import Path
 import threading
 import time
 
@@ -17,7 +20,7 @@ from veil.windows import guest_profiles
 from veil.windows.desktop_access import program_input_made, register_input_tracker
 from veil.windows.windows_discovery import sensitive_control_label
 from veil.windows.windows_observer import (
-    MAX_CONTROLS, ObservationError, ObservationPaused, ProtectedWindow, WindowsDesktopBackend,
+    MAX_CONTROLS, ObservationError, ObservationPaused, ProtectedWindow, WindowsDesktopBackend, WindowsToolResult,
     _control_identity, _control_patterns, _text,
 )
 
@@ -612,3 +615,188 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         if profile_directory:
             guest_profiles.WATCHER.watch(process, profile_directory)
         return process
+
+
+@contextlib.contextmanager
+def _locked_lab_directories(lab, parent):
+    """Keep each directory in the destination chain from being renamed on Windows."""
+    handles = []
+    try:
+        chain = (*reversed(lab.parents), lab, *parent.relative_to(lab).parts)
+        for directory in chain:
+            if not isinstance(directory, Path):
+                directory = handles[-1][0] / directory
+            if not directory.exists():
+                directory.mkdir()
+            if os.name == 'nt':
+                kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+                kernel.CreateFileW.argtypes = (ctypes.c_wchar_p, ctypes.c_uint32,
+                    ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p)
+                kernel.CreateFileW.restype = ctypes.c_void_p
+                kernel.GetFileAttributesW.argtypes = (ctypes.c_wchar_p,)
+                kernel.GetFileAttributesW.restype = ctypes.c_uint32
+                handle = kernel.CreateFileW(str(directory), 0, 0x1 | 0x2, None, 3,
+                                            0x02000000 | 0x00200000, None)
+                if handle == ctypes.c_void_p(-1).value:
+                    raise OSError(ctypes.get_last_error(), 'Lab directory could not be locked')
+                handles.append((directory, handle))
+                if directory == lab or directory.is_relative_to(lab):
+                    redirected = bool(kernel.GetFileAttributesW(str(directory)) & 0x400)
+                else:
+                    redirected = False
+                if redirected:
+                    raise ObservationError('Lab destination contains a redirected directory.')
+            else:
+                handles.append((directory, None))
+            if ((directory == lab or directory.is_relative_to(lab))
+                    and directory.resolve() != directory) or not directory.is_dir():
+                raise ObservationError('Lab destination directory changed.')
+        yield
+    finally:
+        if os.name == 'nt':
+            for _, handle in reversed(handles):
+                ctypes.WinDLL('kernel32').CloseHandle(ctypes.c_void_p(handle))
+
+
+def canvas_action(tools, args, should_stop, summary):
+    action = args.get('action')
+    if (not isinstance(args.get('app_id'), str)
+            or not tools._valid_window_id(args.get('window_id'))
+            or action not in ('click', 'drag', 'stroke', 'save_to_lab')):
+        return WindowsToolResult('Use allowlisted app_id, window_id, and click/drag/stroke/save_to_lab action.', activity_detail='参数无效。'), '被拒绝'
+
+    app = tools.get_app(args['app_id'])
+    if app is None:
+        return WindowsToolResult('That app_id is not allowlisted or discovered.', activity_detail=f'{summary} 未找到该应用。'), '被拒绝'
+    if app.get('discovered') and not app.get('can_interact'):
+        return WindowsToolResult('This discovered application has observation-only permissions; interaction is not authorized.', activity_detail=f'{summary} 交互权限未开放。'), '被拒绝'
+    if app.get('actions') is not None and len(app.get('actions')) == 0:
+        return WindowsToolResult('This application has no interaction actions authorized.', activity_detail=f'{summary} 未授权交互动作。'), '被拒绝'
+
+    is_canvas_app = (
+        app['app_id'] == 'mspaint'
+        or 'canvas' in app.get('actions', [])
+        or any('mspaint' in str(p).lower() for p in app.get('process_paths', []))
+    )
+    if not is_canvas_app:
+        return WindowsToolResult('Canvas actions are only permitted on authorized drawing applications (such as Paint).', activity_detail=f'{summary} 非画图类应用。'), '被拒绝'
+
+    if should_stop and should_stop():
+        return WindowsToolResult('The autonomous activity is paused; no canvas action was started.', activity_detail=f'{summary} 自主活动暂停；未操作。'), '中断'
+
+    if action == 'save_to_lab':
+        return save_canvas(tools, app, args, should_stop, summary)
+
+    params = {}
+    if action in ('click', 'drag'):
+        keys = ('x', 'y') if action == 'click' else ('x', 'y', 'to_x', 'to_y')
+        if any(key not in args for key in keys):
+            return WindowsToolResult(
+                f'{action} requires {", ".join(keys)} coordinates.',
+                activity_detail='缺少坐标。'), '被拒绝'
+        try:
+            params = {key: int(args[key]) for key in keys}
+        except (ValueError, TypeError):
+            return WindowsToolResult(f'{action} coordinates must be integers.',
+                                     activity_detail='坐标无效。'), '被拒绝'
+
+    elif action == 'stroke':
+        strokes = args.get('strokes')
+        points = args.get('points') or args.get('path')
+        if not strokes and not points:
+            return WindowsToolResult('stroke requires points or strokes list.', activity_detail='缺少笔画坐标。'), '被拒绝'
+        if strokes:
+            if not isinstance(strokes, list):
+                return WindowsToolResult('strokes must be a list of stroke points.', activity_detail='笔画格式无效。'), '被拒绝'
+            params['strokes'] = strokes
+        else:
+            if not isinstance(points, list) or len(points) < 2:
+                return WindowsToolResult('points must be a list of at least 2 [x, y] coordinates.', activity_detail='笔画点过少。'), '被拒绝'
+            params['points'] = points
+
+    def do_canvas_action(stop):
+        current = tools._selected_window(app['app_id'], args['window_id'], stop)
+        result, _snapshot = tools._run_action_with_input_guard(
+            lambda inner_stop, input_snapshot: tools.backend.apply_canvas_action(
+                current, action, params, inner_stop, tools.input_monitor, input_snapshot),
+            stop)
+        detail = f'画布操作已执行（{action}）。'
+        summary_msg = f'{app["label"]} 画布操作 {action} 完成。'
+        return tools._success({
+            'app_id': app['app_id'],
+            'window_id': current['id'],
+            'action': action,
+            'confirmed': result.get('confirmed', True),
+            'result': result,
+        }, detail, summary_msg)
+
+    return tools._run(do_canvas_action, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)
+
+def save_canvas(tools, app, args, should_stop, summary):
+    lab_path = args.get('lab_path') or args.get('save_path') or (args.get('path') if isinstance(args.get('path'), str) else None)
+    if not isinstance(lab_path, str) or not lab_path.strip():
+        return WindowsToolResult('save_to_lab requires a destination lab_path (e.g. drawings/sun.png).', activity_detail='参数无效。'), '被拒绝'
+    cleaned = lab_path.strip().replace('\\', '/')
+    if '..' in cleaned or cleaned.startswith('/'):
+        return WindowsToolResult('lab_path must be a relative path without ".." segments.', activity_detail='路径无效。'), '被拒绝'
+    if not cleaned.lower().endswith('.png'):
+        cleaned += '.png'
+    if tools.lab is None:
+        return WindowsToolResult('Lab directory is not configured.', activity_detail='Lab 不可用。'), '被拒绝'
+    lab_info = tools.lab.lstat()
+    if tools.lab.is_symlink() or getattr(lab_info, 'st_file_attributes', 0) & 0x400:
+        return WindowsToolResult('Lab directory was redirected.', activity_detail='Lab 路径已改变。'), '被拒绝'
+    lab_root = tools.lab.resolve()
+    dest_file = (tools.lab / cleaned).resolve()
+    if not dest_file.is_relative_to(lab_root):
+        return WindowsToolResult('Destination path escapes Lab directory.', activity_detail='越界路径被拒绝。'), '被拒绝'
+    if dest_file.exists():
+        return WindowsToolResult('The destination already exists; choose a new Lab path.', activity_detail='目标已存在。'), '被拒绝'
+
+    def save_action(stop):
+        current = tools._selected_window(app['app_id'], args['window_id'], stop)
+        def do_save(inner_stop, _snapshot):
+            capture = tools.backend.capture_window(current, inner_stop)
+            if not capture or not capture.startswith('data:image/png;base64,'):
+                raise ObservationError('Could not capture window canvas for Lab saving.')
+            b64 = capture.split('data:image/png;base64,', 1)[1]
+            png_bytes = base64.b64decode(b64)
+            max_bytes = getattr(tools, 'lab_max_write_bytes', None)
+            if max_bytes is not None and len(png_bytes) > max_bytes:
+                raise ObservationError(f'Artwork size ({len(png_bytes)} bytes) exceeds Lab max write limit ({max_bytes} bytes).')
+            with _locked_lab_directories(lab_root, dest_file.parent):
+                if dest_file.parent.resolve() != dest_file.parent:
+                    raise ObservationError('Lab destination directory changed.')
+                # Publish only a complete PNG. Windows rename refuses an existing
+                # destination; POSIX link has the same no-replace guarantee.
+                fd, temporary_name = tempfile.mkstemp(
+                    prefix=f'.{dest_file.name}.', suffix='.tmp', dir=dest_file.parent)
+                temporary = Path(temporary_name)
+                try:
+                    with os.fdopen(fd, 'wb') as handle:
+                        handle.write(png_bytes)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    if os.name == 'nt':
+                        os.rename(temporary, dest_file)
+                    else:
+                        os.link(temporary, dest_file)
+                finally:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            return png_bytes
+        png_bytes, _snapshot = tools._run_action_with_input_guard(do_save, stop)
+        rel_saved = str(dest_file.relative_to(lab_root)).replace('\\', '/')
+        detail = f'画图作品已保存至 Lab: lab/{rel_saved} ({len(png_bytes)} 字节)。'
+        summary_msg = f'已将作品保存至 lab/{rel_saved}。'
+        return tools._success({
+            'app_id': app['app_id'],
+            'window_id': current['id'],
+            'saved_path': f'lab/{rel_saved}',
+            'bytes': len(png_bytes),
+            'confirmed': True,
+        }, detail, summary_msg)
+
+    return tools._run(save_action, summary, should_stop, timeout=tools.timeout_seconds, side_effect=True)

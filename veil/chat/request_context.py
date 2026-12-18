@@ -3,7 +3,6 @@
 import json
 import math
 import re
-from urllib.parse import urlsplit
 
 from veil import prompts
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
@@ -14,7 +13,8 @@ from veil.core.agent_types import identity_text, identity_names, SubagentResult,
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
-    estimate_request_tokens, image_tokens_for_provider, is_deepseek_v4, message_request_bytes,
+    estimate_request_tokens, image_tokens_for_provider, message_request_bytes,
+    requires_user_wake_after_system,
     MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
     request_byte_size as request_byte_size, request_schema_bytes,
 )
@@ -788,17 +788,19 @@ class InitialRequest:
         # boundary and minute the model reads now are exactly what it re-reads next request.
         user_content = with_timeline(user_content, previous_time, event_time)
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
+        self.system_notice_boundary = None
         if system_event:
-            self.labels[id(self.user)] = 'system_notice'
-            provider = chat.cfg.provider
-            if ((is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner')
-                    or urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'):
-                # Mark a fresh generation after historical replies. The event itself stays system.
-                from veil.life.life_state import local_time_label
-                self.runtime_required.append(self.user)
-                self.user = {'role': 'user', 'content':
-                             f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
-                self.labels[id(self.user)] = 'runtime_wake'
+            from veil.life.life_state import local_time_label
+
+            notice = self.user
+            wake = {'role': 'user', 'content':
+                    f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
+            self.system_notice_boundary = (notice, wake)
+            self.labels[id(notice)] = 'system_notice'
+            self.labels[id(wake)] = 'runtime_wake'
+            if requires_user_wake_after_system(chat.cfg.provider):
+                self.runtime_required.append(notice)
+                self.user = wake
         observed_ratio = chat.budget.input_token_ratio(chat.cfg)
         self.calibration = conservative_token_ratio(observed_ratio)
         self.image_tokens = image_tokens_for_provider(chat.cfg.provider)
@@ -856,10 +858,12 @@ class InitialRequest:
         history_with_search = (project_search_history(
             self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
             wrap_untrusted_tool_data) if self.history else {})
-        project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)
         project_open_interaction_states(chat, self.history, model_events, reaction_notice=reaction_notice)
+        # Print proofs insert synthetic image messages, with no matching row in model_events.
+        # Apply row-aligned projections first so they never attach to a neighboring message.
+        project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None
@@ -912,7 +916,8 @@ class InitialRequest:
         if (self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit
                 and not chat.model_router.has_wider_candidate(
                     chat, [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,
-                           *self.runtime_required, self.user], self.tool_schema, autonomy=autonomy)):
+                           *self.runtime_required, self.user], self.tool_schema, autonomy=autonomy,
+                    boundary=self.system_notice_boundary)):
             if not autonomy and persist_user and self.mids:
                 chat.fail_incoming(self.mids, reason='too_long')
             necessary_components = [

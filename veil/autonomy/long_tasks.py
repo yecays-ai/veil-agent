@@ -10,8 +10,10 @@ from types import SimpleNamespace
 import uuid
 
 from veil.core.agent_types import identity_text, RequestFailed, TooLong, UserError, format_cny, now
-from veil.core.model_routing import RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact
-from veil.core.model_settings import read_routing_state, save_routing_state
+from veil.core.model_routing import (
+    RATE_LIMIT_COOLDOWN_BASE_SECONDS, _can_auto_resume, _parse_iso, _redact,
+    read_routing_state, save_routing_state,
+)
 from veil.system import ledger_recovery
 from veil.tools.tool_access import SIDE_EFFECT_TOOLS, current_execution_task, job_control, task_jobs
 

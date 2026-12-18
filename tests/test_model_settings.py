@@ -47,6 +47,24 @@ class ModelSettingsTests(unittest.TestCase):
         (self.root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
         (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
 
+    def test_old_backup_choices_migrate_once_without_accepting_unrelated_corruption(self):
+        cfg = load_character(self.root, 'test')
+        file = cfg.models.path
+        original = {'use': {'peter': 'builtin:claude_agent', 'background': 'builtin:claude_agent_opus',
+                            'glance': 'builtin:other'}}
+        file.write_text(json.dumps(original), encoding='utf-8')
+        cfg.models.reload()
+        self.assertEqual(cfg.models.data['use'], {'peter': 'builtin:fake', 'background': 'builtin:fake',
+                                                  'glance': 'builtin:other'})
+        backup = file.with_name(file.name + '.cc-removal-backup')
+        self.assertEqual(json.loads(backup.read_text(encoding='utf-8')), original)
+        self.assertEqual(load_character(self.root, 'test').models.selected('peter'), 'builtin:fake')
+        original['use']['glance'] = 'unknown-model'
+        file.write_text(json.dumps(original), encoding='utf-8')
+        with self.assertRaises(SettingsError):
+            cfg.models.reload()
+        self.assertEqual(json.loads(file.read_text(encoding='utf-8')), original)
+
     def add_relay(self, per_call=True):
         cfg = load_character(self.root, 'test')
         view = cfg.models.save(RELAY)
@@ -229,41 +247,6 @@ class ModelSettingsTests(unittest.TestCase):
         settings.use('glance', FOLLOW_CHAT)
         self.assertEqual(settings.chosen('glance')[0], settings.chosen('peter')[0])
 
-    def test_retired_claude_code_choices_are_migrated_once_with_backup(self):
-        path, raw = self._write_legacy_models({
-            'peter': 'builtin:claude_agent',
-            'autonomy': 'builtin:claude_agent_opus',
-            'background': 'builtin:claude_agent_haiku',
-            'glance': 'builtin:claude',
-            'delegate': 'builtin:claude_agent',
-        })
-        before = path.read_bytes()
-        cfg = load_character(self.root, 'test')
-        view = cfg.models.public()
-        self.assertEqual(cfg.provider['model'], 'fake-model')
-        self.assertEqual(cfg.background_provider['model'], 'fake-model')
-        self.assertEqual(view['use']['peter'], 'builtin:fake')
-        self.assertEqual(view['use']['background'], 'builtin:fake')
-        self.assertEqual(view['use']['autonomy'], FOLLOW_CHAT)
-        self.assertEqual(view['use']['glance'], FOLLOW_CHAT)
-        self.assertIsNone(view['use']['delegate'])
-        self.assertEqual(len(view['endpoints']), 1)
-        self.assertEqual(len(view['models']), 3)  # fake, other and the preserved custom API model
-        self.assertEqual(view['limits'], {'daily_cny': '30', 'monthly_cny': '600'})
-        self.assertIn('Claude Code 专用模型已下线', view['migration_notice'])
-        self.assertIn('请重新选择委派模型', view['migration_notice'])
-        backup = path.with_name('models.json.cc-removal-backup')
-        self.assertTrue(backup.exists())
-        self.assertEqual(backup.read_bytes(), before)
-        self.assertNotIn('builtin:claude_agent', path.read_text(encoding='utf-8'))
-        # A second start does not migrate again, recreate the old models or overwrite a later manual choice.
-        cfg.models.use('peter', 'mabcdef')
-        self.assertEqual(load_character(self.root, 'test').provider['model'], 'plain-api')
-        self.assertEqual(backup.read_bytes(), before)
-        again = load_character(self.root, 'test').models.public()
-        self.assertEqual(again['use']['peter'], 'mabcdef')
-        self.assertNotIn('Claude Code 专用模型已下线；聊天', again['migration_notice'])
-
     def test_normal_anthropic_api_model_named_claude_is_kept(self):
         toml = TOML + '''
 [providers.claude]
@@ -281,7 +264,6 @@ output_cny_per_million = "2"
         self.assertEqual(cfg.provider['model'], 'claude-api-model')
         self.assertEqual(cfg.models.public()['use']['peter'], 'builtin:claude')
         self.assertEqual(cfg.models.public()['migration_notice'], '')
-        self.assertFalse(path.with_name('models.json.cc-removal-backup').exists())
 
     def test_custom_api_model_with_claude_in_its_name_is_kept(self):
         models = [{'id': 'mabcdef', 'endpoint': 'eabcdef', 'model': '[k]claude-sonnet-5.5',
@@ -291,24 +273,6 @@ output_cny_per_million = "2"
         cfg = load_character(self.root, 'test')
         self.assertEqual(cfg.provider['model'], '[k]claude-sonnet-5.5')
         self.assertEqual(cfg.models.public()['use']['peter'], 'mabcdef')
-        self.assertFalse(path.with_name('models.json.cc-removal-backup').exists())
-
-    def test_valid_choices_for_other_roles_survive_cc_migration(self):
-        path, _ = self._write_legacy_models({
-            'peter': 'builtin:fake',
-            'autonomy': 'builtin:claude_agent_haiku',
-            'background': 'builtin:other',
-            'glance': 'builtin:other',
-            'delegate': 'builtin:claude_agent',
-        })
-        cfg = load_character(self.root, 'test')
-        view = cfg.models.public()
-        self.assertEqual(view['use']['peter'], 'builtin:fake')
-        self.assertEqual(view['use']['background'], 'builtin:other')
-        self.assertEqual(view['use']['glance'], 'builtin:other')
-        self.assertEqual(view['use']['autonomy'], FOLLOW_CHAT)
-        self.assertIsNone(view['use']['delegate'])
-        self.assertTrue(path.with_name('models.json.cc-removal-backup').exists())
 
     def test_stale_cc_provider_in_character_toml_is_not_registered(self):
         toml = TOML + '''
@@ -401,63 +365,12 @@ max_output_tokens = 50
         self.assertIsNone(cfg.models.public()['use']['peter'])
         self.assertIn('还没有可用的聊天模型', cfg.models.public()['migration_notice'])
 
-    def test_migration_prefers_a_keyed_custom_model_when_default_key_is_missing(self):
-        cfg, model_id = self.add_relay()
-        env = self.root / '.env'
-        kept = [line for line in env.read_text(encoding='utf-8').splitlines()
-                if not line.startswith('FAKE_KEY=')]
-        env.write_text('\n'.join(kept) + '\n', encoding='utf-8')
-        raw = json.loads(cfg.models.path.read_text(encoding='utf-8'))
-        raw['use'] = {'peter': 'builtin:claude_agent', 'background': 'builtin:claude_agent_haiku'}
-        cfg.models.path.write_text(json.dumps(raw), encoding='utf-8')
-
-        cfg = load_character(self.root, 'test')
-        view = cfg.models.public()
-        self.assertEqual(cfg.provider['model'], '[k]fake-sonnet')
-        self.assertEqual(cfg.background_provider['model'], '[k]fake-sonnet')
-        self.assertEqual(view['use']['peter'], model_id)
-        self.assertEqual(view['use']['background'], model_id)
-        self.assertIn('已恢复为可用的 API 模型「Sonnet」', view['migration_notice'])
-        self.assertNotIn('没有找到已填写 Key', view['migration_notice'])
-
-    def test_migration_does_not_claim_a_model_is_available_when_every_key_is_missing(self):
-        (self.root / '.env').write_text('UNRELATED=fake\n', encoding='utf-8')
-        path, _ = self._write_legacy_models({
-            'peter': 'builtin:claude_agent',
-            'background': 'builtin:claude_agent_opus',
-        })
-        cfg = load_character(self.root, 'test')
-        view = cfg.models.public()
-        self.assertEqual(cfg.provider['model'], 'fake-model')
-        self.assertEqual(view['use']['peter'], 'builtin:fake')
-        self.assertIn('没有找到已填写 Key 的 API 模型', view['migration_notice'])
-        self.assertIn('暂用「fake-model」', view['migration_notice'])
-        self.assertNotIn('已恢复为可用的 API 模型', view['migration_notice'])
-        fake = next(item for item in view['models'] if item['id'] == 'builtin:fake')
-        self.assertFalse(fake['key_set'])
-
     def test_saving_settings_keeps_a_missing_key_warning(self):
         (self.root / '.env').write_text('UNRELATED=fake\n', encoding='utf-8')
         cfg = load_character(self.root, 'test')
         cfg.models.save({'endpoints': [], 'models': [],
                          'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
         self.assertIn('缺少 API Key', cfg.models.public()['migration_notice'])
-
-    def test_migration_recovers_when_the_default_model_is_not_available(self):
-        other = {'model': 'other-model', 'base_url': 'https://other.invalid/v1',
-                 'api_key_env': 'OTHER_KEY', 'thinking': 'enabled', 'max_input_tokens': 6000,
-                 'input_cny_per_million': Decimal('1'), 'cached_input_cny_per_million': Decimal('1'),
-                 'output_cny_per_million': Decimal('2')}
-        (self.root / '.env').write_text('OTHER_KEY=present\n', encoding='utf-8')
-        self._write_legacy_models({
-            'peter': 'builtin:claude_agent',
-            'background': 'builtin:claude_agent_haiku',
-        })
-        settings = ModelSettings(self.root, 'test', {'other': other}, 'missing-default')
-        view = settings.public()
-        self.assertEqual(view['use']['peter'], 'builtin:other')
-        self.assertEqual(view['use']['background'], 'builtin:other')
-        self.assertIn('已恢复为可用的 API 模型「other-model」', view['migration_notice'])
 
     def test_only_cc_providers_start_without_a_model_and_keep_settings_usable(self):
         toml = '''name = "Test"
@@ -471,16 +384,11 @@ model = "sonnet"
 max_input_tokens = 200000
 '''
         (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        path = self.root / 'data' / 'test' / 'models.json'
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'use': {'peter': 'builtin:claude_agent',
-                                            'background': 'builtin:claude_agent'}}), encoding='utf-8')
         cfg = load_character(self.root, 'test')
         self.assertTrue(cfg.provider.get('missing'))
         view = cfg.models.public()
         self.assertIsNone(view['use']['peter'])
-        self.assertIn('没有可用的 API 模型', view['migration_notice'])
-        self.assertTrue(path.with_name('models.json.cc-removal-backup').exists())
+        self.assertIn('还没有可用的聊天模型', view['migration_notice'])
         from dataclasses import replace
         from veil.core.veil_agent import memory_available
         self.assertFalse(memory_available(replace(cfg, memory={'enabled': True})))
@@ -534,16 +442,15 @@ model = "sonnet"
             call([{'role': 'user', 'content': 'fake'}])
         self.assertIn('API Key', str(result.exception))
 
-    def test_invalid_unrelated_choice_blocks_migration_without_touching_file(self):
-        path, raw = self._write_legacy_models({
-            'peter': 'builtin:claude_agent',
+    def test_invalid_choice_rejects_load_without_touching_file(self):
+        path, _ = self._write_legacy_models({
+            'peter': 'builtin:fake',
             'background': 'not-a-model',
         })
         before = path.read_bytes()
         with self.assertRaises(UserError):
             load_character(self.root, 'test')
         self.assertEqual(path.read_bytes(), before)
-        self.assertFalse(path.with_name('models.json.cc-removal-backup').exists())
 
     def test_stale_instance_can_reload_and_edit_again(self):
         first = load_character(self.root, 'test')
@@ -1256,6 +1163,30 @@ model = "sonnet"
                                 key='fixture-new-key')
             self.assertEqual(get.call_args.args[0], 'https://other.invalid/v1/models')
             self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture-new-key')
+
+    def test_protocol_options_use_rollback_safe_storage_and_recover_failed_save(self):
+        models = self.add_relay()[0].models
+        view = models.public()
+        custom = {**models.data['models'][0], 'requires_user_wake': True}
+        models.save({
+            'endpoints': [{k: v for k, v in x.items() if k in ('id', 'name', 'base_url')}
+                          for x in view['endpoints']],
+            'models': [custom],
+            'builtin_overrides': {'other': {'story_thinking': 'disabled', 'requires_user_wake': False}},
+        })
+        self.assertNotIn('requires_user_wake', models.path.read_text(encoding='utf-8'))
+        self.assertNotIn('story_thinking', models.path.read_text(encoding='utf-8'))
+        prior = models.protocol_path.read_bytes()
+        with patch.object(models, '_write', side_effect=OSError('fixture write failed')):
+            with self.assertRaises(OSError):
+                models.save({'builtin_overrides': {}})
+        self.assertEqual(models.protocol_path.read_bytes(), prior)
+        models = load_character(self.root, 'test').models
+        self.assertIs(models._provider(models.data, 'builtin:other')['requires_user_wake'], False)
+        self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
+        self.assertIs(models._provider(models.data, custom['id'])['requires_user_wake'], True)
+        models.save({'builtin_overrides': {}})
+        self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
 
     def test_separate_autonomy_model_uses_its_own_output_limit(self):
         cfg = load_character(self.root, 'test')
