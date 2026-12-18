@@ -128,7 +128,7 @@ class QQEndpoint:
             await asyncio.sleep(0.025)
         await runner.cleanup()
 
-    def emit(self, peer, mid, content, *, extra=(), account=1001):
+    def emit(self, peer, mid, content, *, extra=(), account=1001, nickname='Fictional'):
         self.events.put(
             {
                 'post_type': 'message',
@@ -137,7 +137,7 @@ class QQEndpoint:
                 'self_id': account,
                 'user_id': peer,
                 'message_id': mid,
-                'sender': {'nickname': 'Fictional'},
+                'sender': {'nickname': nickname},
                 'message': [{'type': 'text', 'data': {'text': content}}, *extra],
             }
         )
@@ -148,6 +148,8 @@ class QQEndpoint:
 
 
 class QQFixture(unittest.TestCase):
+    use_brain = False
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -163,11 +165,17 @@ class QQFixture(unittest.TestCase):
             encoding='utf-8',
         )
         cfg = replace(
-            load_character(self.root, 'test'), tools={'enabled': True, 'max_steps': 20, 'tool_groups': ['other']}
+            load_character(self.root, 'test'),
+            tools={'enabled': True, 'max_steps': 20,
+                   'tool_groups': ['other', 'memory_admin'] if self.use_brain else ['other']},
         )
         self.store = Store(self.root / 'data')
         role = self.store.root / 'test'
         role.mkdir(exist_ok=True)
+        if self.use_brain:
+            from veil.brain.storage.brain_authority_init import prepare
+
+            prepare(self.store, cfg.id)
         self.endpoint = QQEndpoint()
         self.addCleanup(self.endpoint.close)
         port = self.endpoint.port
@@ -200,7 +208,7 @@ class QQFixture(unittest.TestCase):
         self.hub = Hub(
             'Test', ActivityState(role / 'state.json'), media_root=role / 'media', data_root=self.store.root
         )
-        self.chat = Chat(cfg, self.store, Budget(self.store), model, output=self.hub.output)
+        self.chat = self.make_chat(cfg)
         self.chat.life_records.set_auto_record_enabled(False)
         self.chat.mcp_services.save(
             {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': True}]}
@@ -216,6 +224,17 @@ class QQFixture(unittest.TestCase):
         self.addCleanup(stop)
         self.assertTrue(self.endpoint.connected.wait(6))
 
+    def make_chat(self, cfg):
+        budget = Budget(self.store)
+        memory = tools = None
+        if self.use_brain:
+            from veil.brain.memory_agent import Memory
+            from veil.brain.memory_native import NativeMemoryTools, ToolSet
+
+            memory = self.enterContext(Memory(cfg, self.store, budget, self.offline_model))
+            tools = ToolSet(SimpleNamespace(tools=[], description=''), NativeMemoryTools(memory, model=self.offline_model))
+        return Chat(cfg, self.store, budget, self.offline_model, memory, tools, output=self.hub.output)
+
     def restart_product(self):
         cfg = self.chat.cfg
         self.hub.request_stop()
@@ -226,7 +245,7 @@ class QQFixture(unittest.TestCase):
         self.hub = Hub(
             'Test', ActivityState(role / 'state.json'), media_root=role / 'media', data_root=self.store.root
         )
-        self.chat = Chat(cfg, self.store, Budget(self.store), self.offline_model, output=self.hub.output)
+        self.chat = self.make_chat(cfg)
         self.chat.life_records.set_auto_record_enabled(False)
         self.addCleanup(self.chat.mcp_services.close)
         previous = self.endpoint.connection_number
