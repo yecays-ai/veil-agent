@@ -6,7 +6,7 @@ import re
 
 from veil import prompts
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
-from veil.chat.delivery import project_open_read_receipts
+from veil.chat.interactions import project_open_read_receipts
 from veil.chat.interactions import project_open_interaction_states
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import identity_text, identity_names, SubagentResult, TooLong, UserError, now
@@ -38,7 +38,7 @@ def _clip_tool_text(text, end, notice):
 
 
 def with_message_source(content, source):
-    if source not in ('phone', 'desktop'):
+    if source not in ('phone', 'desktop', 'qq'):
         return content
     prefix = f'[from {source}]'
     if isinstance(content, list):

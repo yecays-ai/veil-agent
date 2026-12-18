@@ -776,6 +776,14 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
 
+  const albumView = await chat.webContents.executeJavaScript(`(() => {
+    const photo = id => ({id, mime:'image/png', filename:id+'.png'});
+    showEvent({id:9001,kind:'user',source:'qq',text:'Fictional QQ album',message_id:'qq-fixture',
+               media:{...photo('qq-one'),album:[photo('qq-two')]},time:new Date().toISOString()});
+    const rows = document.querySelectorAll('#log .msg[data-message-id="qq-fixture"]');
+    return [rows.length, rows[0]?.querySelectorAll('img').length, rows[0]?.querySelector('.qq-source')?.textContent];
+  })()`);
+  assert.deepEqual(albumView, [1,2,'QQ'], 'QQ album must have one bubble, two images, and the original source');
   console.log('SMOKE PASS: local dark chat, history, audio-only permissions, >5 MB image compression and decode, automatic-language dictation, send-first voice with hidden transcript and appearance settings, right-click menu, audio loading, activity controls, hide/reopen, sandbox');
   clearTimeout(failSafe);
   server.close(); app.exit(0);

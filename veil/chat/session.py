@@ -111,8 +111,12 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             text = raw_text.strip()
             if text == '/quit':
                 break
+            command_output = output
+            if (text.startswith('/') and getattr(raw_text, 'source', None) == 'qq'
+                    and getattr(chat, 'qq', None) is not None):
+                command_output = chat.qq.command_output(message_id, output)
             if text == '/new-en':
-                output(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
+                command_output(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
                 callback = getattr(raw_text, 'complete', None)
                 if callable(callback):
                     callback(False)
@@ -120,38 +124,38 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             if text == '/new':
                 chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
-                output(ChatOutput(notice, reset=True))
+                command_output(ChatOutput(notice, reset=True))
                 continue
             if text == '/pause':
                 chat.set_activity_enabled(activity, False)
-                output('自主活动已暂停。')
+                command_output('自主活动已暂停。')
             elif text == '/resume':
                 chat.set_activity_enabled(activity, True)
-                output('自主活动已开启；常驻网页服务运行时按角色配置的间隔唤醒。')
+                command_output('自主活动已开启；常驻网页服务运行时按角色配置的间隔唤醒。')
             elif text == '/autonomy':
                 if autonomy:
-                    output(autonomy.command())
+                    command_output(autonomy.command())
                 else:
                     rows = chat.store.read(f'{chat.cfg.id}/autonomy.jsonl')[-10:]
-                    output('\n'.join(f"{row.get('started_at')} | {row.get('decision') or '未留下决定'} | "
+                    command_output('\n'.join(f"{row.get('started_at')} | {row.get('decision') or '未留下决定'} | "
                                      f"{row.get('result')}：{row.get('result_reason')} | ¥{row.get('cost_cny')}"
                                      for row in reversed(rows)) or '还没有自主活动记录。')
             elif text == '/cost':
                 total, cache, models = chat.budget.cost_lines(chat.cfg.id)
-                output(total)
-                output(cache + ('\n' + models if models else ''))
+                command_output(total)
+                command_output(cache + ('\n' + models if models else ''))
             elif text == '/self':
                 if chat.last_self is None:
-                    output('（尚未发送消息：这是当前说明的预览，发送前会刷新。）')
-                    output(build_self_description(chat.cfg, chat.budget, memory_mode(chat.memory), chat.tools,
+                    command_output('（尚未发送消息：这是当前说明的预览，发送前会刷新。）')
+                    command_output(build_self_description(chat.cfg, chat.budget, memory_mode(chat.memory), chat.tools,
                                                   chat.voice is not None and chat.tools is not None))
                 else:
-                    output(chat.last_self)
+                    command_output(chat.last_self)
             elif text == '/memory' or text.startswith(('/forget ', '/restore ', '/delete ')):
                 if chat.memory:
-                    output(chat.memory.command(text))
+                    command_output(chat.memory.command(text))
                 else:
-                    output('当前没有接入长期记忆。')
+                    command_output('当前没有接入长期记忆。')
             elif text:
                 # Storage and accounting errors stop the session rather than
                 # permitting a subsequent request on uncertain local state.

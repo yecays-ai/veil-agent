@@ -696,3 +696,40 @@ def build_self_description(cfg, budget, memory=False, capabilities=None, voice=F
     stable, changing = self_facts(cfg, budget, memory, capabilities, voice)
     live = ((getattr(capabilities, 'description', '') or '').strip() if capabilities else '')
     return stable + '\n' + ((live + '\n') if live else '') + changing
+
+
+def read_receipts(chat):
+    receipts = {}
+    for row in chat.store.read_incremental(f'{chat.cfg.id}/message-processing.jsonl'):
+        for message_id in row.get('viewed_message_ids', ()):
+            receipts.setdefault(message_id, row['time'])
+    return receipts
+
+
+def project_open_read_receipts(chat, history, events):
+    """A new human reply closes the earlier run of outgoing messages."""
+    from veil.life.life_state import local_time_label
+    receipts = read_receipts(chat) if events else {}
+    reader = user_name(chat.cfg)
+    for event, message in reversed(list(zip(events, history))):
+        if event.get('recalled'):
+            continue
+        if event.get('role') == 'user' or message.get('role') == 'user':
+            break
+        if (event.get('role') == message.get('role') == 'assistant' and event.get('origin') == 'reply'
+                and isinstance(message.get('content'), str)):
+            seen = receipts.get(event.get('message_id'))
+            status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
+                      'QQ accepted; remote read status unknown' if event.get('source') == 'qq' else f'Unread by {reader}')
+            message['content'] += f'\n[{status}]'
+
+
+def record_read_receipts(chat, message_ids):
+    if (not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
+            or any(not isinstance(mid, str) or not 1 <= len(mid) <= 100 for mid in message_ids)):
+        raise UserError('无效的已读消息。')
+    visible = {row.get('message_id') for row in chat.history_events
+               if row.get('role') == 'assistant' and row.get('origin') == 'reply' and not row.get('recalled')}
+    new = (set(message_ids) & visible) - read_receipts(chat).keys()
+    if new:
+        chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {'viewed_message_ids': sorted(new)})

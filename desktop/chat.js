@@ -341,10 +341,13 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     }else if(media&&media.id&&media.mime?.startsWith('audio/')){
       d.appendChild(createVoiceBubble(kind,text,media));
     }else if(media&&media.id){
-      renderChatPhoto(d,media,text,photoGroup);
+      renderChatAlbum(d,media,text,photoGroup);
     }else if(virtualCard)renderVirtualCard(d,virtualCard);
     else if(virtualCardEvent)renderVirtualCard(d,virtualCardEvent,true);
     else if(!pending||preview||d.dataset.previewText!==text){if(!stickerBubble(d,text))d.innerHTML=render(text);}
+    if(event?.source==='qq'&&!d.querySelector('.qq-source')){
+      const label=document.createElement('small');label.className='qq-source';label.textContent='QQ';d.appendChild(label);
+    }
     if(preview)d.dataset.previewText=text;else delete d.dataset.previewText;
     for(const attachment of Array.isArray(attachments)?attachments:[]){const card=createAttachmentCard(attachment);if(card)d.appendChild(card)}
     if(event?.recalled){d.classList.add('recalled');d.textContent='已撤回这条消息'}

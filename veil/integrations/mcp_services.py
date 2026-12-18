@@ -83,6 +83,9 @@ def _local_observer_url(instructions):
     return None
 
 
+BUILTIN_ADAPTERS = {'github', 'xiaohongshu', 'qq'}
+
+
 class MCPConflict(MCPConfigError):
     pass
 
@@ -97,7 +100,7 @@ def _validate_service(raw):
         adapter_id = raw.get('adapter', service_id)
         if (not isinstance(service_id, str) or not NAME.fullmatch(service_id)
                 or '__' in service_id or service_id.endswith('_')
-                or not isinstance(adapter_id, str) or adapter_id not in {'github', 'xiaohongshu'}
+                or not isinstance(adapter_id, str) or adapter_id not in BUILTIN_ADAPTERS
                 or type(raw.get('enabled')) is not bool):
             raise MCPConfigError('内置 MCP 服务配置无效。')
         return {'id': service_id, 'adapter': adapter_id, 'builtin': True, 'enabled': raw['enabled'],
@@ -439,7 +442,7 @@ class MCPServices:
                                  if item.get('builtin')}
             additions = [{'id': service_id, 'adapter': service_id, 'builtin': True, 'enabled': bool(enabled)}
                          for service_id, enabled in initial_integrations.items()
-                         if service_id in {'github', 'xiaohongshu'} and service_id not in existing_adapters]
+                         if service_id in BUILTIN_ADAPTERS and service_id not in existing_adapters]
             for row in additions:
                 if row['id'] in existing:
                     base = 'veil_' + row['adapter']
@@ -529,12 +532,12 @@ class MCPServices:
         services = raw.get('services')
         has_nowhere = isinstance(services, list) and any(
             isinstance(item, dict) and item.get('managed') == 'nowhere' for item in services)
-        if (not isinstance(services, list) or len(services) > 23
-                or sum(item.get('builtin') is True for item in services if isinstance(item, dict)) > 2
+        if (not isinstance(services, list) or len(services) > 24
+                or sum(item.get('builtin') is True for item in services if isinstance(item, dict)) > len(BUILTIN_ADAPTERS)
                 or sum(item.get('builtin') is not True for item in services if isinstance(item, dict))
                    > (21 if has_nowhere else 20)
                 or sum(item.get('managed') == 'nowhere' for item in services if isinstance(item, dict)) > 1):
-            raise MCPConfigError('最多配置 20 个本地 MCP 服务、1 个乌有乡服务及 2 个内置集成。')
+            raise MCPConfigError('最多配置 20 个本地 MCP 服务、1 个乌有乡服务及 3 个内置集成。')
         result = []
         for item in services:
             if (isinstance(item, dict) and item.get('managed') == 'nowhere'
@@ -606,6 +609,7 @@ class MCPServices:
             with self.lock:
                 if not worker.thread.is_alive() and self.retiring.get(key) is worker:
                     self.retiring.pop(key, None)
+        self.sync_adapters()
         return self.view()
 
     def can_enable(self, service_id):
@@ -626,10 +630,19 @@ class MCPServices:
                     {**row, 'enabled': True} if row['id'] == service_id else row for row in rows]})
 
     def register_adapter(self, service_id, adapter):
-        if service_id not in {'github', 'xiaohongshu'}:
+        if service_id not in BUILTIN_ADAPTERS:
             raise ValueError('Unknown built-in MCP adapter.')
         with self.lock:
             self.adapters[service_id] = adapter
+
+        self.sync_adapters()
+
+    def sync_adapters(self):
+        for sid, adapter in self.adapters.copy().items():
+            if sync := getattr(adapter, 'set_enabled', None):
+                on = self.config['enabled'] and any(s.get('builtin') and s.get('adapter') == sid
+                                                    and s['enabled'] for s in self.config['services'])
+                sync(bool(on))
 
     def local_blocked(self, service):
         return service['permission'] == 'direct' and not self.host_execution_allowed() and local_script(service) is not None
@@ -783,7 +796,8 @@ class MCPServices:
             if not self._service_available(service, False):
                 return False
             if service.get('builtin'):
-                return service.get('adapter', service_id) in self.adapters
+                adapter_id = service.get('adapter', service_id)
+                return adapter_id != 'qq' and adapter_id in self.adapters  # QQ includes social writes.
             return name in READ_ONLY_TOOLS and service_id not in {'github', 'xiaohongshu'}
 
     def needs_checkpoint(self, name):
@@ -989,9 +1003,10 @@ class MCPServices:
                 if service.get('builtin'):
                     adapter = self.adapters.get(service.get('adapter', service['id']))
                     active = bool(self.config['enabled'] and service['enabled'] and adapter)
-                    rows.append({**service, 'status': 'connected' if active else 'off',
+                    transport_error = getattr(adapter, 'error', '') if active else ''
+                    rows.append({**service, 'status': ('error' if transport_error else 'connected') if active else 'off',
                                  'tools': [tool.name for tool in adapter.tools] if active else [],
-                                 'error': self.errors.get(service['id']),
+                                 'error': transport_error or self.errors.get(service['id']),
                                  'error_at': self.error_times.get(service['id'])})
                     continue
                 if self.local_blocked(service):
@@ -1144,6 +1159,9 @@ class MCPServices:
 
     def close(self):
         self.healer_stop.set()
+        for adapter in self.adapters.values():
+            if close := getattr(adapter, 'close', None):
+                close()
         with self.lock:
             old = self.workers
             self.workers = {}

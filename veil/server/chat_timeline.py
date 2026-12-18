@@ -75,7 +75,7 @@ def post_message_action(handler, body):
         try:
             with handler.hub.cond:
                 if action == 'read':
-                    from veil.chat.delivery import record_read_receipts
+                    from veil.chat.interactions import record_read_receipts
                     record_read_receipts(handler.hub.chat, body.get('message_ids'))
                     extra = {}
                 elif action == 'react':
@@ -281,7 +281,7 @@ def restore_chat_timeline(hub, chat):
         state = states.get(message['message_id']) or {}
 
         hub.push(message['role'], message['content'], time=message['time'], history=True,
-                 message_id=message['message_id'], request_id=message.get('request_id'),
+                 message_id=message['message_id'], request_id=message.get('request_id'), source=message.get('source'),
                  favorite=message.get('favorite') is True,
                  memory_refs=message.get('memory_refs', []),
                  **({'reactions': state['reactions']} if state.get('reactions') else {}),

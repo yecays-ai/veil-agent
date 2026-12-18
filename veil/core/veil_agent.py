@@ -99,6 +99,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         filesystem_tools = getattr(tools, 'files', tools)
         legacy_web = getattr(cfg, 'web', None) or {}
         tools_enabled = bool(filesystem_tools and getattr(filesystem_tools, 'enabled', False))
+        if (store.root / cfg.id / 'qq-account.json').is_file():
+            integrations['qq'] = False
         integrations['github'] = bool(tools_enabled and legacy_web.get('github_readonly') is True)
         integrations['xiaohongshu'] = bool(tools_enabled and legacy_web.get('enabled') is True
                                            and legacy_web.get('xiaohongshu_readonly') is True)
@@ -445,6 +447,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _compact_media(media):
         compact = {key: media[key] for key in ('id', 'filename', 'mime', 'name', 'kind', 'transcript')
                    if isinstance(media.get(key), str)}
+        if media.get('album'):
+            compact['album'] = [Chat._compact_media(pic) for pic in media['album']]
         duration = media.get('duration')
         if isinstance(duration, (int, float)) and not isinstance(duration, bool):
             val = float(duration)
@@ -469,10 +473,10 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
-    def persist_incoming(self, text, message_id, media=None, source=None):
+    def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
                  'message_id': message_id or uuid.uuid4().hex,
-                 'time': now(), 'state': 'received', 'source': source}
+                 'time': received or now(), 'state': 'received', 'source': source}
         if isinstance(media, dict):
             event['media'] = self._compact_media(media)
         # HTTP admission runs on a request thread; Store.append is already synchronized and fsynced.
@@ -549,6 +553,10 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _photo_content(self, text, media):
         if not isinstance(media, dict):
             return text
+        if media.get('album'):
+            first = {k:v for k,v in media.items() if k != 'album'}
+            return self._photo_content(text, first) + [part for pic in media['album']
+                for part in self._photo_content('', pic) if part['type'] == 'image_url']
         if media.get('kind') == 'voice':
             return self._format_voice_text(text, media)
         filename, mime = media.get('filename'), media.get('mime')
@@ -814,9 +822,13 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
               reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              allow_auto_resume=True):
+              allow_auto_resume=True, reply_source=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
+        self.reply_source = None if autonomy else ((user_events or [{}])[-1].get('source') or reply_source)
+        if regeneration_parent_message_id:
+            # Regeneration edits the local timeline; it does not duplicate an accepted external message.
+            self.reply_source = None
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id

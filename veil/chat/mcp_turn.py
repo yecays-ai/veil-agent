@@ -79,9 +79,14 @@ def invoke_mcp(self, name, args, request_id, tool_call_id, autonomy):
             args = preview_args(args, self.attachment_reader)
         except ValueError as exc:
             return str(exc), '被拒绝', name
-    result, state, summary = self.mcp_services.invoke(
-        name, args, self.approval, should_stop=should_stop,
-        host_task=not autonomy and self.host_turn.host_access())
+    from veil.integrations.qq_adapter import call_identity
+    identity = call_identity.set((str(request_id) + ':' + str(tool_call_id)) if request_id and tool_call_id else None)
+    try:
+        result, state, summary = self.mcp_services.invoke(
+            name, args, self.approval, should_stop=should_stop,
+            host_task=not autonomy and self.host_turn.host_access())
+    finally:
+        call_identity.reset(identity)
     if name == 'mcp__printer__submit_print' and state == '成功':
         try:
             notice = self._deliver_message(

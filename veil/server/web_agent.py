@@ -372,7 +372,7 @@ class Hub(ScreenPopMixin):
             return event_id
 
     def _publish_output(self, text):
-        media = getattr(text, 'media', None)
+        media, source = getattr(text, 'media', None), getattr(text, 'source', None)
         attachments, reply_to = getattr(text, 'attachments', None), getattr(text, 'reply_to', None)
         message_id = getattr(text, 'message_id', None)
         request_id = getattr(text, 'request_id', None)
@@ -402,6 +402,7 @@ class Hub(ScreenPopMixin):
             voice = self.media.register_voice_media(media)
             safe_attachments = timeline_attachments(self, attachments)
             settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
+                      **({'source': 'qq'} if source == 'qq' else {}),
                       **({'media': voice} if voice else {}),
                       **({'attachments': safe_attachments} if safe_attachments else {}),
                       **({'reply_to': reply_to} if reply_to else {}),
@@ -432,7 +433,7 @@ class Hub(ScreenPopMixin):
                 return
         self._publish_output(text)
 
-    def finish_media_submission(self, committed, text, media, request_id):
+    def finish_media_submission(self, committed, text, media, request_id, source=None, received=None):
         if not committed:
             self.mark_voice_unsent(media)
             if self.chat is not None and request_id:
@@ -443,7 +444,7 @@ class Hub(ScreenPopMixin):
             media = self.media.finish_voice(media)
         with self.cond:
             if committed and media:
-                self.push('user', text, media=media, request_id=request_id, message_id=request_id)
+                self.push('user', text, media=media, request_id=request_id, message_id=request_id, source=source, **({'time':received} if received else {}))
             if self.batch_flush_hold:
                 return
             buffered = self.deferred_outputs
@@ -631,12 +632,12 @@ class Hub(ScreenPopMixin):
             raise
         return self.refresh_models()
 
-    def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None):
-        digest_input = text.encode('utf-8') + b'\0' + (media_id.encode() if isinstance(media_id, str) else b'')
-        text_digest = hashlib.sha256(digest_input).digest()
-        if media_id is not None and (
-                not isinstance(media_id, str) or not MEDIA_ID_PATTERN.fullmatch(media_id)):
+    def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None, received=None):
+        ids = media_id if source == 'qq' and isinstance(media_id, list) else [media_id] if media_id is not None else []
+        if any(not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) for mid in ids):
             return 'media'
+        digest_input = text.encode('utf-8') + b'\0' + ','.join(ids).encode()
+        text_digest = hashlib.sha256(digest_input).digest()
         if media_id is not None and text.lstrip().startswith('/'):
             return 'media_command'
         # Check busy and register the accepted request atomically for all handlers.
@@ -654,7 +655,7 @@ class Hub(ScreenPopMixin):
         # excludes concurrent submissions and new autonomy work until publication.
         try:
             try:
-                media = self.media.commit_media(media_id, request_id, text_digest)
+                media = self.media.commit_uploads(media_id, request_id, text_digest)
             except OSError:
                 with self.cond:
                     self.submit_errors[request_id] = '图片或语音文件没能保存到本机。'
@@ -664,7 +665,7 @@ class Hub(ScreenPopMixin):
             persisted = False
             if self.chat is not None and not text.lstrip().startswith('/'):
                 try:
-                    self.chat.persist_incoming(text, request_id, media, source)
+                    self.chat.persist_incoming(text, request_id, media, source, **({'received':received} if received else {}))
                     persisted = True
                 except (OSError, ValueError, UserError) as exc:
                     # The real reason (for example a damaged ledger) must reach Lan; it is not a media fault.
@@ -679,9 +680,9 @@ class Hub(ScreenPopMixin):
                 stopped = self.stopping or self.stopped
                 if not stopped:
                     def complete(committed):
-                        self.finish_media_submission(committed, text, media, request_id)
+                        self.finish_media_submission(committed, text, media, request_id, source, received)
                     if not media:
-                        self.push('user', text, request_id=request_id, message_id=request_id)
+                        self.push('user', text, request_id=request_id, message_id=request_id, source=source, **({'time':received} if received else {}))
                     self.emitted_error_requests.pop(request_id, None)
                     self.submissions[request_id] = text_digest
                     if len(self.submissions) > MAX_SUBMISSIONS:
@@ -706,15 +707,18 @@ class Hub(ScreenPopMixin):
                 self.cond.notify_all()
 
     def _remove_unreferenced_media(self, media):
-        candidates = media if isinstance(media, list) else [media]
-        media_ids = {item.get('id') for item in candidates
-                     if isinstance(item, dict) and isinstance(item.get('id'), str)}
-        for media_id in media_ids:
-            if any(media_id in ({(row.get('media') or {}).get('id')} |
-                                {item.get('id') for item in (row.get('attachments') or [])
-                                 if isinstance(item, dict)})
-                   for row in self.chat.store.read(self.chat.path)):
-                continue
+        def ids(items):
+            return {item['id'] for item in items if isinstance(item, dict) and isinstance(item.get('id'), str)}
+
+        def album(item):
+            return [item, *(item.get('album') or [])] if isinstance(item, dict) else []
+
+        candidates = ids(media if isinstance(media, list) else album(media))
+        if not candidates:
+            return
+        for row in self.chat.store.read(self.chat.path):
+            candidates.difference_update(ids([*album(row.get('media')), *(row.get('attachments') or [])]))
+        for media_id in candidates:
             self.media.discard(media_id)
 
     def approval(self, prompt):
@@ -960,10 +964,10 @@ def serve_chat(chat, hub, acceptance=False):
         req_id = row.get('request_id') or mid
         text = row.get('content') or ''
         media = row.get('media')
-        def complete(committed, r_text=text, r_media=media, r_id=req_id):
-            hub.finish_media_submission(committed, r_text, r_media, r_id)
+        def complete(committed, r_text=text, r_media=media, r_id=req_id, source=row.get('source'), stamp=row.get('time')):
+            hub.finish_media_submission(committed, r_text, r_media, r_id, source, stamp)
         if not media:
-            hub.push('user', text, request_id=req_id, message_id=mid)
+            hub.push('user', text, request_id=req_id, message_id=mid, source=row.get('source'), time=row.get('time'))
         digest_input = text.encode('utf-8') + b'\0' + (media['id'].encode() if isinstance(media, dict) and isinstance(media.get('id'), str) else b'')
         hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
         hub.inbox.put((text, media, complete, req_id, True, row.get('source')))
@@ -981,6 +985,8 @@ def serve_chat(chat, hub, acceptance=False):
     hub.current_capabilities = chat.current_capability_snapshot
     if chat.runtime_monitor:
         hub.runtime_status = lambda: chat.runtime_monitor.snapshot(chat.long_tasks, chat.tools)
+    from veil.integrations.qq_adapter import bind_qq
+    bind_qq(hub, chat)
     try:
         run_chat(chat, input_fn=hub.input_fn, output=hub.output, drop=lambda: False,
                  activity=hub.activity, autonomy=None if acceptance else hub.autonomy,
