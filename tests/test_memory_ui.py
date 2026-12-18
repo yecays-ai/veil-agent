@@ -47,6 +47,7 @@ class MemoryUIFlowTests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         requests = []
+        edit_statuses = []
 
         def request(route, body=None):
             requests.append(route)
@@ -61,6 +62,8 @@ class MemoryUIFlowTests(unittest.TestCase):
             except urllib.error.HTTPError as exc:
                 response = exc
             with response:
+                if route == '/api/memory/edit':
+                    edit_statuses.append(response.status)
                 return {'ok': response.status < 400, 'status': response.status,
                         'data': json.loads(response.read())}
 
@@ -129,7 +132,8 @@ class MemoryUIFlowTests(unittest.TestCase):
                     expected_sha256=memory_sha256(hub, memory_id))
                 self.assertTrue(ok, message)
                 page.get_by_role('button', name='保存修改', exact=True).click()
-                page.get_by_text('并发冲突 (409)', exact=False).wait_for()
+                page.get_by_text('版本冲突 (409)', exact=False).wait_for()
+                self.assertEqual(edit_statuses[-1], 409)
                 self.assertEqual(editor.input_value(), 'My unsaved draft')
                 page.get_by_role('button', name='刷新全库', exact=True).click()
                 title = page.get_by_role('textbox', name='记忆标题', exact=True)
@@ -137,8 +141,16 @@ class MemoryUIFlowTests(unittest.TestCase):
                 expect(title).to_have_value('Updated title')
                 expect(reason).to_have_value('Updated reason')
                 expect(editor).to_have_value('My unsaved draft')
-                page.get_by_role('button', name='保存修改', exact=True).click()
+                save = page.get_by_role('button', name='保存修改', exact=True)
+                expect(save).to_be_disabled()
+                self.assertEqual(edit_statuses, [409], 'refresh cannot resubmit or accept a new revision')
+                self.assertEqual(request('/api/memory/library?q=' + memory_id)['data']['items'][0]['body_exact'],
+                                 'Background correction')
+                page.get_by_role('button', name='已核对新版，继续编辑草稿', exact=True).click()
+                expect(save).to_be_enabled()
+                save.click()
                 page.get_by_text('你有未保存的草稿', exact=False).wait_for(state='hidden')
+                self.assertEqual(edit_statuses, [409, 200])
                 saved = request('/api/memory/library?q=' + memory_id)['data']['items'][0]
                 self.assertEqual((saved['title'], saved['why'], saved['body_exact']),
                                  ('Updated title', 'Updated reason', 'My unsaved draft'))
@@ -147,12 +159,14 @@ class MemoryUIFlowTests(unittest.TestCase):
                                                         expected_sha256=memory_sha256(hub, memory_id))
                 self.assertTrue(ok, message)
                 page.get_by_role('button', name='保存修改', exact=True).click()
-                page.get_by_text('并发冲突 (409)', exact=False).wait_for()
+                page.get_by_text('版本冲突 (409)', exact=False).wait_for()
+                self.assertEqual(edit_statuses[-1], 409)
                 self.assertEqual(request('/api/memory/library?q=' + memory_id)['data']['items'][0]['title'],
                                  'Newer title')
                 page.get_by_role('button', name='刷新全库', exact=True).click()
                 page.get_by_role('button', name='丢弃我的草稿，改用服务器版本', exact=True).click()
                 expect(title).to_have_value('Newer title')
+                self.assertEqual(edit_statuses, [409, 200, 409], 'discard does not write over the server')
             editor.fill('Fictional user correction to the charcoal story.')
             editor.evaluate("node => { node.dataset.beforeSave = 'true'; }")
             page.get_by_role('button', name='保存修改', exact=True).click()
