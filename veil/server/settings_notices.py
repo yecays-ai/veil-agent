@@ -221,6 +221,8 @@ def publish_maintenance(hub):
                 emit('recall_health', 'warning', '当前进程的运行巡检有提醒。历史窗口与当前进程明细见 Brain 健康页 H-8。')
             elif h8.get('severity') == 'good':
                 emit('recall_health', '', '本次巡检未发现当前进程的运行异常，历史问题的恢复仍以实际回执为准。')
+        elif h8.get('runtime') and h8.get('runtime') != current:
+            emit('recall_health', '', '当前进程尚无运行巡检结果；以前的巡检保留在 Brain 健康页。')
         if scheduler.get('status') == 'error' and (scheduler.get('time') or '') >= stamp:
             emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
         elif report.get('incomplete'):
@@ -249,16 +251,20 @@ def publish_maintenance(hub):
         last = state.get('last') or {}
         thread = worker._thread
         tick = getattr(worker, '_tick_started', None)
+        recovery = state.get('recovery') or {}
         if state.get('enabled') and state.get('available'):
             if thread and (not thread.is_alive() or tick and now - tick > timedelta(seconds=3 * TICK_SECONDS)):
                 emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
+            elif (last.get('kind') == 'error' and state.get('pending_chars') == 0
+                  and recovery.get('pending') == 0 and recovery.get('needs-review') == 0
+                  and recovery.get('needs-source') == 0):
+                emit('experience', '', '旧整理失败有记录，但当前没有遇阻的整理任务。')
             elif last.get('kind') == 'error':
                 emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
             elif last.get('kind') == 'checkpoint':
                 emit('experience', '', '经历整理已写入新的检查点。')
         elif not state.get('enabled'):
             emit('experience', '', '自动经历整理已关闭。先前的失败记录仍可回查。')
-        recovery = state.get('recovery') or {}
         review = int(recovery.get('needs-review') or 0)
         source = int(recovery.get('needs-source') or 0)
         if review or source:
@@ -335,7 +341,13 @@ def publish_maintenance(hub):
 
         crash = service_error_path(root)
         if crash.is_file():
-            emit('service_exit', crash.stat().st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
+            marker = crash.stat()
+            if 0 < marker.st_mtime < getattr(hub, 'started_at', 0):
+                emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
+            else:
+                emit('service_exit', marker.st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
+        else:
+            emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
 
     for publish in (health, experience, mcp, runtime, autonomy, service):
         try:

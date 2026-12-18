@@ -362,6 +362,43 @@ class RuntimeMonitorTests(unittest.TestCase):
         })
         self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
 
+    def test_maintenance_clears_only_superseded_or_empty_work(self):
+        from veil.brain.brain_health import runtime_identity
+        from veil.system.diagnostic_report import service_error_path
+
+        root = self.store.root
+        notices = UserNotices(root, 'fixture')
+        worker_state = {'enabled': True, 'available': True, 'last': {'kind': 'error'},
+                        'pending_chars': 500, 'recovery': {'pending': 1, 'needs-review': 0, 'needs-source': 0}}
+        crash = service_error_path(root)
+        crash.write_text('historical failure', encoding='utf-8')
+        hub = SimpleNamespace(started_at=crash.stat().st_mtime - 2, chat=SimpleNamespace(
+            cfg=SimpleNamespace(id='fixture'), store=self.store, user_notices=notices,
+            budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
+            experience=SimpleNamespace(status=lambda: worker_state, _thread=None),
+        ))
+        save_health_settings(root, 'fixture', {'enabled': True, 'schedule': 'every_6h'})
+        report = {'scanned_at': now(), 'summary': {'warn_count': 2, 'error_count': 0},
+                  'checks': [{'id': 'H-5', 'severity': 'warn'},
+                             {'id': 'H-8', 'severity': 'warn', 'runtime': runtime_identity(),
+                              'scope': 'current+retained-history'}]}
+        _save_report(root, 'fixture', report)
+        self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True)
+        settings_notices.publish_maintenance(hub)
+        self.assertEqual({row['source'] for row in notices.maintenance_items()},
+                         {'service_exit', 'experience', 'health', 'recall_health', 'runtime'})
+        hub.started_at = crash.stat().st_mtime + 2
+        worker_state.update(pending_chars=0, recovery={'pending': 0, 'needs-review': 0, 'needs-source': 0})
+        report['checks'][1]['runtime'] = {'process_started_at': 'old-process'}
+        _save_report(root, 'fixture', report)
+        settings_notices.publish_maintenance(hub)
+        self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
+        self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        worker_state['recovery']['needs-source'] = 1
+        settings_notices.publish_maintenance(hub)
+        self.assertIn('experience_review', {row['source'] for row in notices.maintenance_items()})
+
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory
 
