@@ -618,14 +618,37 @@ class MessageInteractions:
         return index, row
 
     def recall_message(self, message_id, role='user'):
-        index, row = self.check_recallable(message_id, role)
+        _, row = self.check_recallable(message_id, role)
         if role == 'assistant' and self.is_replaced_reply(row):
             raise RecallRejected('This reply is being replaced, not withdrawn.')
-        self.store.update_record(self.path, index, {
-            'message_id': message_id, 'content': '[Message recalled]', 'recalled': True,
-            'media': None, 'attachments': [], 'capture_source': None,
-            'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
-        })
+        if row.get('source') == 'qq':
+            if role != 'assistant':
+                raise RecallRejected('请在原 QQ 会话撤回自己发到 QQ 的消息。')
+            bridge = self.mcp_services.channel('qq')
+            if bridge is None:
+                raise RecallRejected('原 QQ 账号未连接。')
+            try:
+                bridge.withdraw_main(message_id, row.get('qq_message_id'))
+            except (OSError, ValueError, UserError) as exc:
+                raise RecallRejected(f'QQ 撤回未确认：{exc}') from exc
+        return self.finish_message_recall(message_id, role, qq_message_id=row.get('qq_message_id')) or row
+
+    def finish_message_recall(self, message_id, role, *, qq_message_id=None):
+        # A remote request can take time. Resolve the row again after it completes.
+        with self.store.mutex:
+            match = next(((index, row) for index, row in enumerate(self._chat_rows())
+                          if row.get('message_id') == message_id and row.get('role') == role
+                          and not row.get('recalled')
+                          and (qq_message_id is None or
+                               row.get('source') == 'qq' and row.get('qq_message_id') == qq_message_id)), None)
+            if match is None:
+                return None
+            index, row = match
+            self.store.update_record(self.path, index, {
+                'message_id': message_id, 'content': '[Message recalled]', 'recalled': True,
+                'media': None, 'attachments': [], 'capture_source': None,
+                'virtual_card': None, 'virtual_card_event': None, 'reply_to': None,
+            })
         self.history, self.rounds = self.recent()
         return row
 

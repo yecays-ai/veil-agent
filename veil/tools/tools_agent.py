@@ -721,13 +721,13 @@ class FilesystemTools:
             return 'The target already exists and overwriting is not allowed. Choose a new filename or use an authorized append operation.', '被拒绝', summary
         return 'The new file was created.', '成功', summary
 
-    def _maybe_keep_version(self, target, old_bytes):
+    def _maybe_keep_version(self, target, previous):
         resolved = Path(target)
         if resolved.is_relative_to(self.workspace):
-            if len(old_bytes) > getattr(self, 'lab_max_write_bytes', 200000):
+            if isinstance(previous, bytes) and len(previous) > getattr(self, 'lab_max_write_bytes', 200000):
                 raise ValueError('This workspace file is too large to keep a previous version. Nothing was changed.')
             root, relative = self._version_store(resolved)
-            keep_previous_version(root, relative, old_bytes)
+            keep_previous_version(root, relative, previous)
 
     def _checked_own_path(self, raw):
         """One safe path inside Peter's workspace (relative to it, no links, no Windows-invalid names)."""

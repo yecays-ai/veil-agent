@@ -43,7 +43,7 @@ class QQSpaceTest(QQFixture):
                     'feed': {
                         'uin': 2002,
                         'cell_common': {'feed_id': 'provider-internal'},
-                        'cell_media': {'media_items': [{'original_url': IMAGE}]},
+                        'cell_media': {'media_items': [{'image': {'default_url': {'url': IMAGE}}}]},
                     },
                     'attach_info': 'unused-comment-cursor',
                 },
@@ -59,6 +59,45 @@ class QQSpaceTest(QQFixture):
         value, state, _ = invoke_mcp(self.chat, 'mcp__qq__' + name, args, 'fixture-space', str(args), True)
         self.assertEqual(state, '成功', value)
         return value
+
+    def test_published_post_can_be_deleted_directly_by_reference(self):
+        self.endpoint.responses.update({
+            'send_qzone_msg': lambda _: {'tid': POST, 'time': 123},
+            'delete_qzone_msg': lambda _: None,
+        })
+        published = json.loads(self.call_space('space', {'action': 'publish', 'text': 'A test post.'}))
+        self.assertEqual(published['receipt'], 'accepted')
+        query = {'action': 'delete', 'ref': published['post_ref']}
+        deleted = json.loads(self.call_space('space', query))
+        self.assertEqual(deleted['receipt'], 'accepted')
+        self.assertEqual(self.qq.history.by_key(query['ref'])['state'], 'deleted')
+        again = json.loads(self.call_space('space', query))
+        self.assertEqual(again['receipt'], 'already_deleted')
+        calls = [(op, args) for op, args in self.endpoint.calls if op != 'get_login_info']
+        self.assertEqual(calls, [('send_qzone_msg', {'content': 'A test post.', 'ugc_right': 4}),
+                                 ('delete_qzone_msg', {'tid': POST})])
+
+    def test_friend_ref_cannot_delete_a_post_from_peters_account(self):
+        friend, = json.loads(self.call_space('space', {'action': 'feeds'}))['posts']
+        args = {'action': 'delete', 'ref': friend['ref']}
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__space', args, 'fixture-space', 'friend-delete', True)
+        self.assertNotEqual(state, '成功')
+        self.assertIn('only your own', value)
+        self.assertFalse(any(op == 'delete_qzone_msg' for op, _ in self.endpoint.calls))
+
+    def test_own_timeline_snowluma_http_photo_reads_over_https_without_detail_lookup(self):
+        path = 'photogzmaz.photo.store.qq.com/fixture.jpg?token=simulated'
+        self.endpoint.responses['get_qzone_msg_list'] = lambda _: {'msglist': [
+            {'tid': POST, 'images': ['http://' + path]},
+            {'tid': 'unsafe', 'images': ['http://photogzmaz.photo.store.qq.com.evil.invalid/photo']},
+        ]}
+        result = json.loads(self.call_space('space', {'action': 'timeline'}))
+        self.assertEqual([x['pictures'] for x in result['posts']], [1, 0])
+        with patch('veil.integrations.qq_social.download_image', return_value=PNG) as download:
+            photo = self.call_space('picture', {'ref': result['posts'][0]['ref']})
+        download.assert_called_once_with('https://' + path, max_bytes=MAX_PHOTO_BYTES)
+        self.assertEqual(photo.image_data_uris, ['data:image/png;base64,' + base64.b64encode(PNG).decode()])
+        self.assertFalse(any(op == 'get_qzone_feed_detail' for op, _ in self.endpoint.calls))
 
     def test_autonomous_tool_can_read_feed_picture_then_comment_and_publish(self):
         names = []

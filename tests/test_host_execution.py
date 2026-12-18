@@ -615,10 +615,15 @@ class RealHostFileToolsTests(unittest.TestCase):
         tools = FilesystemTools(self.root, cfg, store)
         path = self.workspace / 'draft.txt'
         path.write_bytes(b'original')
-        with unittest.mock.patch('veil.tools.tools_agent.keep_previous_version', side_effect=OSError('backup failed')):
+        def fail_copy(source, backup):
+            backup.write(source.read(2))
+            raise OSError('backup failed')
+
+        with unittest.mock.patch('veil.tools.host_files.shutil.copyfileobj', side_effect=fail_copy):
             result = tools.invoke('write_file', {'operation': 'delete', 'path': str(path)})
         self.assertIn('backup failed', result[0])
         self.assertEqual(path.read_bytes(), b'original')
+        self.assertEqual(list((store.root / 'test' / 'own-work-versions').rglob('*-draft.txt')), [])
 
     def test_new_file_preserves_user_create_at_commit(self):
         path = self.external / 'draft.txt'

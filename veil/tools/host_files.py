@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 from types import SimpleNamespace
 import uuid
@@ -214,14 +215,25 @@ class HostImageResult(str):
 
 
 def keep_previous_version(root, relative, data):
-    """Save bytes that are about to be replaced under root, outside the live workspace."""
+    """Save bytes or an open file before replacement, outside the live workspace."""
     stamp = datetime.now().astimezone().strftime('%Y%m%dT%H%M%S%f')
     target = Path(root) / Path(*relative.parts[:-1]) / f'{stamp}-{relative.name}'
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open('xb') as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
+    handle = target.open('xb')
+    try:
+        with handle:
+            if isinstance(data, bytes):
+                handle.write(data)
+            else:
+                before = _file_identity(os.fstat(data.fileno()))
+                shutil.copyfileobj(data, handle)
+                if _file_identity(os.fstat(data.fileno())) != before:
+                    raise OSError('File changed while keeping a previous version.')
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return target
 
 
@@ -691,10 +703,13 @@ def _handle_delete(target, summary, version_hook):
     if target.is_dir() and not target.is_symlink():
         return f'Cannot delete a directory with delete_file: {target}', '被拒绝', summary
     expected = target.lstat()
-    old_raw = target.read_bytes() if stat.S_ISREG(expected.st_mode) else None
-    if old_raw is not None and version_hook:
-        version_hook(target, old_raw)
-    size = len(old_raw) if old_raw is not None else 0
+    regular = stat.S_ISREG(expected.st_mode)
+    if regular and version_hook:
+        with target.open('rb') as previous:
+            if _file_identity(os.fstat(previous.fileno()))[:3] != _file_identity(expected)[:3]:
+                raise OSError(f'File changed during the operation; read it again: {target}')
+            version_hook(target, previous)
+    size = expected.st_size if regular else 0
     _check_unchanged(target, expected)
     target.unlink()
     return f'Deleted {target} ({size} bytes).', '成功', summary

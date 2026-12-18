@@ -339,9 +339,51 @@ class QQAdapter(Social):
         finally:
             call_identity.reset(token)
 
+    def withdraw_main(self, message_id, remote):
+        peer = self.protocol.owner
+        receipt = self.history.sent_to_main(message_id, peer, remote) if remote else None
+        if not receipt:
+            raise ProtocolError('The original QQ delivery does not belong to this binding.')
+        self.withdraw_private(peer, receipt['key'], sync_main=False)
+
+    def withdraw_private(self, peer, ref, *, sync_main=True):
+        row = self.history.by_key(ref)
+        if (not row or row['kind'] != 'sent' or row['peer'] != peer
+                or row['state'] not in ('accepted', 'pending', 'projected', 'recalled')):
+            raise ProtocolError('Choose an accepted message you sent in this QQ conversation.')
+        try:
+            message_id = int(row['remote'])
+            if not -(2 ** 31) <= message_id < 2 ** 31:
+                raise ValueError('message ID out of range')
+        except ValueError as exc:
+            raise ProtocolError('The original QQ message has no usable withdrawal ID.') from exc
+
+        if row['state'] != 'recalled':
+            token = call_identity.set('withdraw:' + ref)
+            try:
+                self.write('delete_msg', {'message_id': message_id}, peer=peer)
+            finally:
+                call_identity.reset(token)
+        with self.projection:
+            current = self.history.by_key(ref)
+            if current['state'] != 'recalled':
+                self.history.state(ref, 'recalled')
+            if sync_main and peer == self.protocol.owner:
+                chat = self.hub.chat
+                local_id = (row.get('main') or {}).get('message_id', ref)
+                original = chat.finish_message_recall(local_id, 'assistant', qq_message_id=row['remote'])
+                if original:
+                    chat.publish_own_recall(original)
+            if row.get('main'):
+                chat = self.hub.chat
+                (chat.store.root / chat.cfg.id / 'qq-pending' / (ref + '.json')).unlink(missing_ok=True)
+        return {'receipt': 'accepted', 'reference': ref, 'withdrawn': True}
+
     def project(self, row):
         chat = self.hub.chat
         with self.projection:
+            if (self.history.by_key(row['key']) or {}).get('state') == 'recalled':
+                return
             main = row.get('main') or {}
             key = main.get('message_id', row['key'])
             if not any(m.get('message_id') == key for m in chat.store.read_incremental(chat.path)):
