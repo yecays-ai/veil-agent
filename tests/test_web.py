@@ -1865,6 +1865,40 @@ output_cny_per_million = "8"
         self.assertEqual(len(charges), 2)
         self.assertEqual(charges[0]['amount'], charges[0]['reserved_amount'])
 
+    def test_budget_blocked_photo_never_enters_chat_or_retries(self):
+        from decimal import Decimal
+
+        photo_id = 'photo-' + 'a' * 32 + '_' + 'b' * 32
+        photo = self.hub.media.save_media('image/png', b'\x89PNG\r\n\x1a\nfictional')
+        self.model.return_value = ('Reply to the next text.', 100, 20, 0)
+
+        def scenario(_result):
+            self.assertTrue(self.wait(lambda: self.hub.ready and not self.hub.busy))
+            budget = self.hub.chat.budget
+            budget.bind_model_settings(None)
+            budget.daily = Decimal('0.000001')
+            self.assertEqual(self.call('/api/send', {
+                'text': 'discard this photo and caption', 'request_id': photo_id, 'media': {'id': photo['id']},
+            })[0], 200)
+            self.assertTrue(self.wait(lambda: any(e['kind'] == 'error' and e.get('request_id') == photo_id
+                                                  for e in self.hub.snapshot(0)['events'])))
+            self.assertEqual(self.model.call_count, 0)
+            incoming = self.store.read('test/incoming-submissions.jsonl')
+            self.assertEqual([row['state'] for row in incoming if row.get('message_id') == photo_id][-1], 'failed')
+            self.assertFalse(any(e.get('message_id') == photo_id and e['kind'] == 'user'
+                                 for e in self.hub.snapshot(0)['events']))
+            budget.daily = Decimal('10')
+            self.assertEqual(self.call('/api/send', {'text': 'A new draft', 'request_id': 'new-text'})[0], 200)
+            self.assertTrue(self.wait(lambda: any(e.get('text') == 'Reply to the next text.'
+                                                  for e in self.hub.snapshot(0)['events'])))
+            self.assertNotIn('discard this photo and caption', str(self.model.call_args))
+            self.assertNotIn('image_url', str(self.model.call_args))
+
+        self.run_loop(scenario)
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual([r.get('message_id') for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'],
+                         ['new-text'])
+
     def test_request_reply_recovers_failure_without_resending_user_message(self):
         self.model.side_effect = [RuntimeError('private provider detail'),
                                   ('Recovered reply', 100, 20, 10)]

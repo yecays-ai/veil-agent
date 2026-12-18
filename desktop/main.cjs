@@ -512,11 +512,10 @@ const MAIN_ONLY = [];
 const CHAT_GET = new Map([
   ['/api/events', [(p, keys) => {
     const order = keys.join(',');
-    if (order === 'photo_receipt') return /^photo-[a-f0-9-]{32,36}_[a-f0-9-]{32,36}$/.test(p.get('photo_receipt'));
     return /^[0-9]+$/.test(p.get('after')) && (order === 'after' ||
       (order === 'after,compact' && p.get('compact') === '1') ||
       (order === 'after,context' && ['none', 'voice'].includes(p.get('context'))));
-  }, p => p.has('photo_receipt') ? MAIN_ONLY : EVENT_VIEWS]],
+  }, EVENT_VIEWS]],
   ['/api/life', [noQuery, ['life']]],
   ['/api/stickers', [noQuery, MAIN_ONLY]],
   ['/api/windows-apps', [noQuery, SETTINGS_VIEWS]],
