@@ -564,7 +564,7 @@ class EventMemory(EventStory):
             return False
         old_projection = None
         if memory_id:
-            if self._lan_edited(event) or (callable(self.locked) and self.locked(memory_id)):
+            if self._lan_edited(event) or self._is_locked(memory_id):
                 self.last_revise_status = 'locked'
                 return False
             old_projection = self.memory.content_for(memory_id, refresh=True)
@@ -579,10 +579,7 @@ class EventMemory(EventStory):
         stamp = datetime.now().astimezone().isoformat()
         projection = self._projection(text)
         explicit_title = title.strip()[:100] if isinstance(title, str) and title.strip() else ''
-        authority = getattr(self.memory, 'brain_authority', None)
-        if authority is None:
-            self.last_revise_status = 'write_failed'
-            return False
+        authority = self.memory.brain_authority
         updated_event = _reopened(event) if is_finished(event) else dict(event)
         updated_event.update({
             'story': text, 'dirty': bool(event.get('story_pending')), 'last_story_at': stamp,
@@ -945,7 +942,7 @@ class EventMemory(EventStory):
     def _refresh_event(self, db, event_id, *, close_empty=False):
         event = next(iter(brain_events.read_rows(db, 'events', event_id)), None)
         if not event:
-            return None, None
+            return None
         stages = self._committed_stages(brain_events.read_rows(db, 'event-stages', event_id))
         if not stages and close_empty:
             event.update({'story': '', 'stage_count': 0, 'status': 'closed',
@@ -966,11 +963,11 @@ class EventMemory(EventStory):
                         db, memory_id, archived=True, reason='事件清空归档')
                     archived_id = memory_id
             brain_events.upsert_event(db, event, commit=False, ensure=False)
-            return event, archived_id
+            return archived_id
         event.update(stage_count=len(stages), story_pending=True, dirty=True,
                      belief_history=brain_events.belief_history(stages))
         brain_events.upsert_event(db, event, commit=False, ensure=False)
-        return event, None
+        return None
 
     @_serialized
     def move_stage(self, stage_id, to_event_id, why='纠正归组'):
@@ -990,23 +987,24 @@ class EventMemory(EventStory):
         if self._lan_edited(source) or self._lan_edited(target):
             self._review(source_id, identity_text('{user_name} edited this event; a stage move was blocked', self.cfg))
             return False
-        archived_id = [None]
+        archived_id = None
         def apply(db):
+            nonlocal archived_id
             if is_finished(target):
                 # A new development joins a matter Peter had let rest: it is going on again.
                 brain_events.upsert_event(db, _reopened(target), commit=False, ensure=False)
             brain_events.upsert_stage(db, {**stage, 'event_id': to_event_id, 'state': 'committed'},
                                       commit=False, ensure=False)
-            _, archived_id[0] = self._refresh_event(db, source_id, close_empty=True)
+            archived_id = self._refresh_event(db, source_id, close_empty=True)
             self._refresh_event(db, to_event_id)
             brain_events.append_ledger(db, 'event-op', {
                 'at': datetime.now().astimezone().isoformat(), 'op': 'move',
                 'stage': stage_id, 'from': source_id, 'to': to_event_id, 'why': why})
         self.memory.brain_authority.write_event_rows(apply)
-        if archived_id[0]:
-            self.memory.bucket_details_cache.pop(archived_id[0], None)
+        if archived_id:
+            self.memory.bucket_details_cache.pop(archived_id, None)
             if callable(getattr(self.memory, 'refresh_visibility', None)):
-                self.memory.refresh_visibility(archived_id[0])
+                self.memory.refresh_visibility(archived_id)
         self.retry_dirty()
         return True
 
@@ -1090,7 +1088,7 @@ class EventMemory(EventStory):
             return 'not_single'
         if self._lan_edited(source) or self._lan_edited(target):
             return 'edited'
-        if any(self.locked and self.locked(row['memory_id']) for row in (source, target)):
+        if any(self._is_locked(row.get('memory_id')) for row in (source, target)):
             return 'locked'
         if not story or not snapshots:
             return 'needs_full_revision'

@@ -328,7 +328,8 @@ class RecallJudge:
             (getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
         return brain_retrieval.get_index(authority.db_path, settings)
 
-    def _vector_candidates(self, query_vector, taken, *, diagnostics=None):
+    def _vector_candidates(self, query_vector, taken):
+        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
         index = self._index()
         if index is None:
             return []
@@ -336,7 +337,7 @@ class RecallJudge:
                              getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
         return index.vector_candidates(
             query_vector, model=current_model, limit=self.settings['vector_candidates'],
-            excluded=taken, diagnostics=diagnostics,
+            excluded=taken, diagnostics=self._vector_note,
         )
 
     def _ask(self, messages):
@@ -346,12 +347,12 @@ class RecallJudge:
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
             json_output=True, thinking='disabled', request_timeout=self.settings['timeout_seconds'])
         cached_tokens = getattr(cached_tokens, 'tokens', cached_tokens)
-        usage = {
+        self._last_usage = {
             'prompt_tokens': int(prompt_tokens or 0) if type(prompt_tokens) is int else 0,
             'completion_tokens': int(completion_tokens or 0) if type(completion_tokens) is int else 0,
             'cached_tokens': int(cached_tokens or 0) if type(cached_tokens) is int else 0,
         }
-        return output, usage
+        return output
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
                recent=None, excluded=(), embedding_wait_expired=False):
@@ -363,7 +364,9 @@ class RecallJudge:
         # (the timeout parameter itself is unchanged and still waiting for the S4 experiment).
         embed_deadline = started + self.settings['timeout_seconds'] + 0.5
         timings = {'embedding_seconds': 0.0, 'model_seconds': 0.0}
-        candidates, picked, usage = [], [], {}
+        candidates, picked = [], []
+        self._last_usage = {}
+        self._vector_note = {}
         self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
                             'context_mode': 'wake' if wake else 'chat',
                             'hybrid_limit': (self.settings['ombre_candidates']
@@ -384,10 +387,8 @@ class RecallJudge:
                 raise
             except Exception as exc:
                 raise JudgeFailed('embedding_error', type(exc).__name__) from exc
-            vector_note = {'skipped_dim': 0, 'skipped_model': False}
             try:
-                extra = self._vector_candidates(
-                    query_vector, {key for key, _ in pool}.union(excluded), diagnostics=vector_note)
+                extra = self._vector_candidates(query_vector, {key for key, _ in pool}.union(excluded))
             except Exception as exc:
                 raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
             candidates = pool + extra
@@ -395,7 +396,7 @@ class RecallJudge:
             self.last_choice.update({'candidates': len(candidates),
                                      'hybrid_candidates': len(pool),
                                      'vector': vector_keys,
-                                     'vector_note': vector_note})
+                                     'vector_note': dict(self._vector_note)})
             if not candidates:
                 self.last_choice.update({'status': 'empty', 'outcome': 'no_candidates', **timings})
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
@@ -419,7 +420,7 @@ class RecallJudge:
             model_started = self.clock()
             model_deadline = model_started + self.settings['timeout_seconds'] + 0.5
             try:
-                text, usage = future.result(timeout=max(0.05, model_deadline - self.clock()))
+                text = future.result(timeout=max(0.05, model_deadline - self.clock()))
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
             except FutureTimeout as exc:
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
@@ -429,6 +430,7 @@ class RecallJudge:
             keys = parse_choice(text, letters, max_picks=max_picks)
             bodies = dict(candidates)
             picked = [(key, bodies[key]) for key in keys]
+            usage = dict(self._last_usage)
             outcome = 'chosen' if picked else 'normal_empty'
             self.last_choice.update({'status': 'chosen' if picked else 'empty', 'outcome': outcome,
                                      'usage': usage, **timings,
