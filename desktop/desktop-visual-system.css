@@ -71,11 +71,11 @@ body.rail-visible:not(.detached-window) .desktop-rail{display:flex!important}
 .rail-approval{padding:12px;border:1px solid color-mix(in srgb,var(--veil-warn) 28%,var(--veil-rule));border-radius:9px;background:color-mix(in srgb,var(--veil-warn) 8%,var(--veil-paper))}
 .page-heading{gap:16px;margin-bottom:16px}.page-heading h2,.life-header h2{color:var(--veil-ink);font:650 22px/1.2 "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;letter-spacing:-.015em}
 .eyebrow,.page-heading .eyebrow{color:var(--veil-soft)}
-.surface,.mcp-card{border:1px solid var(--veil-rule);border-radius:9px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)));box-shadow:none}
+.surface{border:1px solid var(--veil-rule);border-radius:9px;background:rgb(var(--surface-rgb)/var(--view-alpha,var(--window-alpha)));box-shadow:none}
 .surface h3,.section-heading h3{color:var(--veil-ink);font:650 14px/1.35 "Segoe UI Variable Text","Segoe UI",sans-serif}
 .surface p,.muted,.label,.section-heading>span{color:var(--veil-soft)}
 .state-pill{background:var(--veil-accent-soft);color:var(--veil-accent)}
-.tools-card button,.appearance-card button,#runtime button,.life-filter button,.life-section button,.tool-row button{box-shadow:none}
+.life-filter button,.life-section button{box-shadow:none}
 .tools-card button:hover,.appearance-card button:hover,#runtime button:hover{border-color:var(--veil-accent)}
 .timestamp{color:var(--veil-soft)}.think-block summary{color:var(--veil-accent)!important}
 input,textarea,select,.veil-select-trigger{accent-color:var(--veil-accent)}

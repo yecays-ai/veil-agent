@@ -1,11 +1,11 @@
 *{box-sizing:border-box}
 .top-actions #theme{width:auto;min-width:46px;padding:0 7px;background:var(--panel-2);border-color:var(--line);color:var(--text);font-size:11px}
 :root{font:14px/1.45 "Segoe UI","Microsoft YaHei",sans-serif;}
-button,select{font:inherit;color:inherit}button:disabled,select:disabled{opacity:.5;cursor:default}
+select{font:inherit;color:inherit}select:disabled{opacity:.5;cursor:default}
 .topbar{flex:none;}.top-actions #activity-status{font-size:11px;color:var(--muted);max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tool-row{display:flex;flex-wrap:wrap;gap:6px}
 .tool-row button,#runtime button{padding:5px 9px;font-size:12px}
-.tool-row button:hover,#runtime button:hover{border-color:var(--accent)}
+.tool-row button:hover{border-color:var(--accent)}
 #runtime{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:11px;color:var(--muted)}
 #runtime .label{flex-basis:100%}
 details{font-size:12px;color:var(--muted);margin-top:8px}

@@ -16,8 +16,13 @@ body:not(.detached-window) .topbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 10px 14px;
   padding: 8px 18px;
+}
+:where(html:not(.mobile)) body:not(.detached-window) .topbar {
+  min-height: 56px;
+  gap: 8px 14px;
 }
 
 .page.active {
@@ -525,16 +530,6 @@ body.sidebar-collapsed .workspace-nav-group{border-bottom:1px solid var(--line);
    Global Unified Controls, Non-Overlapping Topbar, Bento Grids & Rail Feed
    ========================================================================== */
 
-:where(html:not(.mobile)) body:not(.detached-window) .topbar {
-  display: flex !important;
-  flex-wrap: wrap !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 8px 14px !important;
-  min-height: 56px !important;
-  height: auto !important;
-  padding: 8px 18px !important;
-}
 body:not(.detached-window) .topbar .identity {
   flex: 0 0 auto;
   min-width: 0;
