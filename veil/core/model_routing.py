@@ -6,9 +6,9 @@ import json
 import re
 import threading
 import time
-from urllib.parse import urlsplit
-
-from veil.core.facts import is_deepseek_official, requires_user_wake_after_system, thinking_enabled
+from veil.core.facts import (
+    is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled,
+)
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
@@ -576,8 +576,7 @@ class ModelRouter:
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
                             short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        accepts_thinking_switch = urlsplit(cfg.provider.get('base_url') or '').hostname != 'api.openai.com'
-        thinking_wake = (role == 'autonomy' and tool_turn and accepts_thinking_switch
+        thinking_wake = (role == 'autonomy' and tool_turn and not is_openai_official(cfg.provider)
                          and thinking_enabled(cfg.provider))
         short_receipt = short_receipt or (thinking_wake and tools is None)
         if short_receipt:

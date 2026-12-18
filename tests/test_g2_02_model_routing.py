@@ -1769,6 +1769,28 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
+    def test_official_openai_request_never_gets_the_relay_thinking_field(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace(
+            'model = "fake-primary"',
+            'model = "fake-primary"\nthinking = "enabled"',
+        ).replace('https://primary.example.invalid/v1', 'https://api.openai.com/v1'), encoding='utf-8')
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _request: httpx.Response(200, json=_completion_json('fake-primary', 'Ack.')),
+        })
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Fictional autonomy request.', autonomy=True), 'Ack.')
+            # A caller may also explicitly disable thinking, bypassing the autonomous output fitter.
+            _, model = make_model(self.root, cfg)
+            model([{'role': 'user', 'content': 'Synthetic fixture.'}], thinking='disabled',
+                  _provider={**cfg.provider, '_request_options': {
+                      'extra_body': {'thinking': {'type': 'enabled'}, 'seed': 19},
+                  }})
+        self.assertEqual(len(harness.calls), 2)
+        self.assertTrue(all(call['thinking'] is None for call in harness.calls))
+        self.assertTrue(all(call['url'].startswith('https://api.openai.com/') for call in harness.calls))
+
     def test_official_deepseek_json_rejection_settles_zero_without_failover(self):
         config = self.root / 'characters' / 'test' / 'character.toml'
         config.write_text(CHARACTER_TOML.replace('https://primary.example.invalid/v1', 'https://api.deepseek.com/v1'),

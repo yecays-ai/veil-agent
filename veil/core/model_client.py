@@ -3,7 +3,7 @@ import threading
 from pathlib import Path
 
 from veil.core.agent_types import RequestNotSent
-from veil.core.facts import parse_cache_usage
+from veil.core.facts import is_openai_official, parse_cache_usage
 from veil.core.model_settings import output_capacity, read_request_key
 
 
@@ -79,9 +79,14 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             extra['extra_body'] = dict(options['extra_body'])
         if options.get('extra_headers'):
             extra['extra_headers'] = dict(options['extra_headers'])
+        official_openai = is_openai_official(p)
+        if official_openai and 'extra_body' in extra:
+            extra['extra_body'].pop('thinking', None)
+            if not extra['extra_body']:
+                extra.pop('extra_body')
         if (thinking or p.get('thinking')) == 'disabled':
             extra.pop('reasoning_effort', None)
-            if p.get('thinking') or 'thinking' in extra.get('extra_body', {}):
+            if not official_openai and (p.get('thinking') or 'thinking' in extra.get('extra_body', {})):
                 extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}

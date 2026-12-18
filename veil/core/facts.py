@@ -137,6 +137,10 @@ def is_deepseek_v4(provider):
     return provider.get('model') in ('deepseek-flash', 'deepseek-v4-pro')
 
 
+def is_openai_official(provider):
+    return urlsplit(provider.get('base_url') or '').hostname == 'api.openai.com'
+
+
 def is_deepseek_official(provider):
     """True only for the official DeepSeek HTTPS endpoint without a custom port or extra path."""
     parsed = urlsplit(provider.get('base_url') or '')
