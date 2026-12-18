@@ -295,7 +295,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         texts = [row['text'] for row in request('/api/diagnostics/overview')['maintenance']]
         self.assertEqual(len(texts), 6, texts)
         for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
-                         'MCP 服务 fake', '费用账本待人工核实', '自主操作待核实'):
+                         'MCP 服务 fake', '费用账本待人工核实', '工具操作待核实'):
             self.assertTrue(any(expected in text for text in texts), texts)
         self.assertTrue(hub.inbox.empty())
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
