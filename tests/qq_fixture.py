@@ -40,6 +40,7 @@ class QQEndpoint:
         self.connected = threading.Event()
         self.connection_number = 0
         self.calls = []
+        self.responses = {}
         self.account, self.delivery = 1001, 'ok'
         self.thread = threading.Thread(target=lambda: asyncio.run(self.serve()), daemon=True)
         self.thread.start()
@@ -51,7 +52,12 @@ class QQEndpoint:
                 return web.Response(status=401)
             op, params = req.match_info['op'], await req.json()
             self.calls.append((op, params))
-            if op == 'get_login_info':
+            if op in self.responses:
+                result = self.responses[op](params)
+                if isinstance(result, web.Response):
+                    return result
+                data = result
+            elif op == 'get_login_info':
                 data = {'user_id': self.account, 'nickname': 'Fictional'}
             elif op == 'send_private_msg':
                 uncertain = self.delivery(params) if callable(self.delivery) else self.delivery == 'unknown'

@@ -1,0 +1,201 @@
+"""Exercise authenticated QQ Space tool calls with the real autonomous model-tool loop."""
+
+import base64
+import json
+import re
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from aiohttp import web
+from tests.qq_fixture import PNG, QQFixture
+from tests.test_free_reply import _tool_message
+from veil.autonomy.autonomy import AutonomyController
+from veil.chat.mcp_turn import invoke_mcp
+from veil.tools.tools_agent import FilesystemTools
+
+
+POST = '0123456789abcdef01234567'
+IMAGE = 'https://example.invalid/fixture.png'
+
+
+class QQSpaceTest(QQFixture):
+    def setUp(self):
+        super().setUp()
+        self.endpoint.responses.update(
+            {
+                'get_qzone_feeds': lambda _: {
+                    'feeds': [
+                        {
+                            'uin': 2002,
+                            'nickname': 'Fictional Friend',
+                            'tid': POST,
+                            'time': 123,
+                            'content': 'There is a bird on this postcard.',
+                            'content_complete': False,
+                            'images': None,
+                        }
+                    ],
+                    'has_more': True,
+                    'next_cursor': 'opaque-cursor',
+                },
+                'get_qzone_feed_detail': lambda _: {
+                    'feed': {
+                        'uin': 2002,
+                        'cell_common': {'feed_id': 'provider-internal'},
+                        'cell_media': {'media_items': [{'original_url': IMAGE}]},
+                    },
+                    'attach_info': 'unused-comment-cursor',
+                },
+                'get_qzone_msg_detail': lambda _: {
+                    'tid': POST,
+                    'uin': 2002,
+                    'comments': [{'comment_id': '0', 'uin': 3003, 'content': 'I want to print this one.'}],
+                },
+            }
+        )
+
+    def call_space(self, name, args):
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__' + name, args, 'fixture-space', str(args), True)
+        self.assertEqual(state, '成功', value)
+        return value
+
+    def test_autonomous_tool_can_read_feed_picture_then_comment_and_publish(self):
+        names = []
+        refs = []
+        files = FilesystemTools(self.root, self.chat.cfg, self.store)
+        (files.lab / 'postcard.png').write_bytes(PNG)
+        self.chat.attachment_reader = files.read_lab_attachment
+
+        def script(messages, tools):
+            step = len(names)
+            if step == 0:
+                name, args = 'expand_capability', {'groups': ['mcp_qq']}
+            elif step == 1:
+                name, args = 'mcp__qq__space', {'action': 'feeds'}
+            elif step == 2:
+                self.assertIn('There is a bird on this postcard.', str(messages))
+                self.assertIn('opaque-cursor', str(messages))
+                self.assertIn('pictures_may_be_missing', str(messages))
+                refs.append(re.findall(r'qq-[0-9a-f]{32}', str(messages))[-1])
+                name, args = 'mcp__qq__picture', {'ref': refs[0], 'index': 0}
+            elif step == 3:
+                image_parts = [
+                    part
+                    for msg in messages
+                    for part in (msg['content'] if isinstance(msg.get('content'), list) else [])
+                    if part.get('type') == 'image_url'
+                ]
+                self.assertEqual(len(image_parts), 1)
+                self.assertEqual(base64.b64decode(image_parts[0]['image_url']['url'].split(',', 1)[1]), PNG)
+                name, args = 'mcp__qq__space', {'action': 'comment', 'ref': refs[0], 'text': 'Lovely postcard.'}
+            elif step == 4:
+                name, args = 'mcp__qq__space', {'action': 'detail', 'ref': refs[0]}
+            elif step == 5:
+                self.assertIn('I want to print this one.', str(messages))
+                name, args = (
+                    'mcp__qq__space',
+                    {'action': 'comment', 'ref': refs[0], 'reply': '0', 'text': 'It would look good in print.'},
+                )
+            elif step == 6:
+                name, args = (
+                    'mcp__qq__space',
+                    {'action': 'publish', 'text': 'A postcard of my own.', 'picture': 'lab/postcard.png'},
+                )
+            else:
+                names.append('done')
+                return SimpleNamespace(content='决定：已经交流过，不必发其他消息。', tool_calls=[])
+            self.assertIn(name, [tool['function']['name'] for tool in tools])
+            names.append(name)
+            return _tool_message((str(step), name, args))
+
+        self.script = script
+        self.hub.activity.set(True)
+        controller = AutonomyController(self.chat, self.hub)
+        with patch('veil.integrations.qq_social.download_image', return_value=PNG) as download:
+            controller.run()
+        self.assertIn('done', names, str(controller.rows[-1]))
+        download.assert_called_once_with(IMAGE)
+        calls = [(op, params) for op, params in self.endpoint.calls if op != 'get_login_info']
+        self.assertIn(('get_qzone_feed_detail', {'tid': POST}), calls)
+        comments = [params for op, params in calls if op == 'comment_qzone']
+        self.assertEqual(
+            comments,
+            [
+                {'target_uin': 2002, 'tid': POST, 'content': 'Lovely postcard.'},
+                {
+                    'target_uin': 2002,
+                    'tid': POST,
+                    'comment_id': '0',
+                    'comment_uin': 3003,
+                    'content': 'It would look good in print.',
+                },
+            ],
+        )
+        self.assertIn(
+            (
+                'send_qzone_msg',
+                {
+                    'content': 'A postcard of my own.',
+                    'ugc_right': 4,
+                    'images': ['base64://' + base64.b64encode(PNG).decode()],
+                },
+            ),
+            calls,
+        )
+        self.assertFalse(any(op == 'send_private_msg' for op, _ in calls))
+        self.assertFalse(any(r.get('role') == 'user' for r in self.store.read(self.chat.path)))
+
+    def test_old_provider_timeline_fallback_reuses_exact_post_and_preserves_known_pictures(self):
+        self.endpoint.responses.update(
+            {
+                'get_qzone_feed_detail': lambda _: web.Response(status=404),
+                'get_qzone_msg_list': lambda _: {
+                    'msglist': [
+                        {
+                            'tid': 'unrelated',
+                            'uin': 2002,
+                            'images': [{'url': 'https://example.invalid/wrong.png'}],
+                        },
+                        {'tid': POST, 'uin': 2002, 'content': 'Full story', 'images': [{'url': IMAGE}]},
+                    ]
+                },
+            }
+        )
+        page = json.loads(self.call_space('space', {'action': 'feeds', 'cursor': 'old-page'}))
+        ref = page['posts'][0]['ref']
+        self.assertEqual(page['posts'][0]['pictures'], 0)
+        with patch('veil.integrations.qq_social.download_image', return_value=PNG) as download:
+            photo = self.call_space('picture', {'ref': ref})
+        download.assert_called_once_with(IMAGE)
+        self.assertEqual(base64.b64decode(photo.image_data_uris[0].split(',', 1)[1]), PNG)
+        self.assertIn(('get_qzone_feeds', {'cursor': 'old-page'}), self.endpoint.calls)
+        self.assertIn(('get_qzone_msg_list', {'target_uin': 2002, 'pos': 0, 'num': 10}), self.endpoint.calls)
+        again = json.loads(self.call_space('space', {'action': 'feeds'}))
+        self.assertEqual(again['posts'][0]['pictures'], 1)
+        self.assertEqual(again['posts'][0]['ref'], ref)
+
+    def test_internal_feed_id_does_not_create_an_interactive_post_reference(self):
+        self.endpoint.responses['get_qzone_feeds'] = lambda _: {
+            'feeds': [
+                {
+                    'uin': 2002,
+                    'cell_common': {'feed_id': POST},
+                    'content': 'Old provider summary.',
+                }
+            ]
+        }
+        post = json.loads(self.call_space('space', {'action': 'feeds'}))['posts'][0]
+        self.assertEqual(post['text'], 'Old provider summary.')
+        self.assertIsNone(post['ref'])
+
+    def test_denied_or_mismatched_complete_post_does_not_read_another_post(self):
+        ref = json.loads(self.call_space('space', {'action': 'feeds'}))['posts'][0]['ref']
+        for index, detail in enumerate(
+            (lambda _: web.Response(status=403), lambda _: {'feed': {'uin': 2003, 'tid': POST}})
+        ):
+            self.endpoint.responses['get_qzone_feed_detail'] = detail
+            with patch('veil.integrations.qq_social.download_image') as download:
+                _, state, _ = invoke_mcp(self.chat, 'mcp__qq__picture', {'ref': ref}, 'fixture', str(index), True)
+            self.assertEqual(state, '出错')
+            download.assert_not_called()
+        self.assertFalse(any(op == 'get_qzone_msg_list' for op, _ in self.endpoint.calls))

@@ -15,6 +15,10 @@ class ProtocolError(ValueError):
     pass
 
 
+class UnsupportedOperation(ProtocolError):
+    """The provider does not implement this operation."""
+
+
 class UnknownDelivery(ProtocolError):
     """Call dispatched; receipt missing. Do not retry."""
 
@@ -67,11 +71,13 @@ class QQProtocol:
         try:
             response = self.client.post(operation, json=parameters)
             if response.status_code in (401, 403, 404, 405):
-                raise ProtocolError(f'{operation}: HTTP {response.status_code}, refused or unsupported.')
+                error = UnsupportedOperation if response.status_code in (404, 405) else ProtocolError
+                raise error(f'{operation}: HTTP {response.status_code}, refused or unsupported.')
             response.raise_for_status()
             body = response.json()
             if isinstance(body, dict) and body.get('status') == 'failed':
-                raise ProtocolError(f'{operation}: protocol refused ({body.get("retcode")}).')
+                error = UnsupportedOperation if body.get("retcode") == 1404 else ProtocolError
+                raise error(f'{operation}: protocol refused ({body.get("retcode")}).')
             if not isinstance(body, dict) or body.get('status') != 'ok' or body.get('retcode') != 0:
                 raise ValueError('missing final receipt')
             return body.get('data')
