@@ -1,5 +1,7 @@
 """Compose the story of an event from its committed stages."""
+from datetime import datetime, timedelta
 import json
+import logging
 import re
 
 from veil import prompts
@@ -436,3 +438,101 @@ class EventStory:
             head = int(limit * 0.65)
             text = text[:head].rstrip() + ' … ' + text[-(limit - head - 3):].lstrip()
         return text[:limit]
+
+    def _evidence_rows(self, kind, filename, limit, now):
+        cutoff = now - timedelta(minutes=max(1, self.settings['evidence_minutes']))
+        try:
+            rows = self.store.read_tail(f'{self.cfg.id}/{filename}.jsonl', limit)
+        except Exception as exc:
+            if kind == 'autonomy':
+                logging.getLogger(__name__).warning('autonomy evidence unreadable (%s)', type(exc).__name__)
+            return
+        for row in rows:
+            stamp = record_time(row.get('finished_at') if kind == 'autonomy' else row.get('time'))
+            if stamp is None or not cutoff <= stamp <= now:
+                continue
+            keys = ('result', 'result_reason', 'note', 'decision') if kind == 'autonomy' else (
+                ('content',) if kind == 'chat' else ('detail', 'path', 'text', 'summary'))
+            texts = tuple(dict.fromkeys(row[k] for k in keys if isinstance(row.get(k), str) and row[k].strip()))
+            if texts:
+                yield row, stamp, ' '.join((' '.join(texts) if kind == 'autonomy' else texts[0]).split())
+
+    def _evidence_preview(self, now, source=None):
+        out = [(stamp, text[:300]) for kind, filename in (('chat', 'chat'), ('autonomy', 'autonomy'), ('tool', 'tools'))
+               for row, stamp, text in self._evidence_rows(kind, filename, 20, now)
+               if self._in_source(kind, row, source)]
+        return [text for _, text in sorted(out, key=lambda entry: entry[0])[-self.settings['evidence_items']:]]
+
+    def _stage_evidence_ledger(self, stage, event_id, collected, explicit_quotes, saved_at):
+        """Ledger rows and user quotes for one stage; shared by record() and retry_pending()."""
+        stage_id = stage.get('stage_id')
+        at = stage.get('at') or (saved_at.isoformat() if saved_at is not None else '')
+        rows = [('stage-evidence', {**item, 'stage_id': stage_id, 'event_id': event_id})
+                for item in collected]
+        explicit_ids = ((stage.get('source') or {}).get('message_ids')
+                        if isinstance(stage.get('source'), dict) else [])
+        if explicit_ids:
+            resolved_ids = {item['message_id'] for item in explicit_quotes}
+            rows.append(('stage-evidence', {
+                'at': at, 'stage_id': stage_id, 'event_id': event_id, 'kind': 'chat-message-ids',
+                'message_ids': list(dict.fromkeys(explicit_ids)),
+                'unresolved_message_ids': [mid for mid in dict.fromkeys(explicit_ids)
+                                           if mid not in resolved_ids],
+                'text': ''}))
+            for quote in explicit_quotes:
+                rows.append(('stage-evidence', {
+                    'at': at, 'stage_id': stage_id, 'event_id': event_id, 'kind': 'chat',
+                    'role': 'user', 'message_id': quote['message_id'], 'text': quote['text']}))
+        quotes = []
+        quote_seen = set()
+        for quote in ([{'speaker': 'user', 'text': item.get('text')}
+                       for item in collected
+                       if item.get('kind') == 'chat' and item.get('role') == 'user' and item.get('text')]
+                      + [{'speaker': 'user', 'text': item['text']} for item in explicit_quotes]):
+            key = (quote['speaker'], quote['text'])
+            if key not in quote_seen:
+                quote_seen.add(key)
+                quotes.append(quote)
+        return rows, quotes
+
+    @staticmethod
+    def _in_source(kind, row, source):
+        ids = source.get('message_ids') if isinstance(source, dict) else None
+        return not ids or kind != 'chat' or (row.get('message_id') or row.get('id')) in ids
+
+    def _capture_evidence(self, stage):
+        now = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
+        by_kind = {'chat': [], 'tool': [], 'autonomy': []}
+        for kind, filename in (('chat', 'chat'), ('tool', 'tools'), ('autonomy', 'autonomy')):
+            for row, stamp, text in self._evidence_rows(kind, filename, 40, now):
+                if (kind == 'tool' and is_memory_tool_record(row)) or not self._in_source(kind, row, stage.get('source')):
+                    continue
+                item = {'kind': kind, 'at': stamp.isoformat(),
+                        'saved_at': datetime.now().astimezone().isoformat(),
+                        'message_id': row.get('message_id') or row.get('call_id') or row.get('id') or row.get('started_at'),
+                        'text': text[:self.settings['evidence_chars']]}
+                if kind == 'chat' and isinstance(row.get('role'), str):
+                    item['role'] = row['role']
+                if kind == 'tool':
+                    item.update(tool=row.get('canonical_name') or row.get('tool'), state=row.get('state'))
+                by_kind[kind].append(item)
+        limit = max(1, self.settings['evidence_items'])
+        user_chat = [item for item in by_kind['chat'] if item.get('role') == 'user']
+        chat_pick = (user_chat[-3:] if user_chat else by_kind['chat'][-3:])
+        seen_keys = set()
+        picked = []
+        for pool in (chat_pick, by_kind['tool'][-2:], by_kind['autonomy'][-1:]):
+            for item in pool:
+                key = (item['kind'], item.get('message_id'), item['at'])
+                if key not in seen_keys and len(picked) < limit:
+                    seen_keys.add(key)
+                    picked.append(item)
+        rest = sorted(by_kind['chat'] + by_kind['tool'] + by_kind['autonomy'], key=lambda x: x['at'])
+        for item in reversed(rest):
+            if len(picked) >= limit:
+                break
+            key = (item['kind'], item.get('message_id'), item['at'])
+            if key not in seen_keys:
+                seen_keys.add(key)
+                picked.append(item)
+        return sorted(picked, key=lambda x: x['at'])

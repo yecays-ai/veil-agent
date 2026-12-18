@@ -3,11 +3,24 @@ import threading
 from pathlib import Path
 
 from veil.core.agent_types import RequestNotSent
-from veil.core.facts import parse_cache_usage
-from veil.core.model_settings import connection_pool, output_capacity, read_request_key
+from veil.core.facts import is_openai_official, parse_cache_usage
+from veil.core.model_settings import output_capacity, read_request_key
 
 
 MODEL_TIMEOUT_SECONDS = 180
+# The recall path and the background memory work call the same provider every turn. Both providers
+# keep an idle HTTPS connection open far longer than one chat turn, while httpx drops idle sockets
+# after 5 s by default.
+CONNECTION_KEEPALIVE_SECONDS = 90.0
+CONNECTION_WARM_TIMEOUT_SECONDS = 10.0
+
+
+def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
+    """An HTTPS pool whose idle socket outlives one chat turn."""
+    import httpx
+    return httpx.Client(timeout=timeout,
+                        limits=httpx.Limits(max_connections=8, max_keepalive_connections=8,
+                                            keepalive_expiry=keepalive_seconds))
 
 
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
@@ -66,9 +79,14 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
             extra['extra_body'] = dict(options['extra_body'])
         if options.get('extra_headers'):
             extra['extra_headers'] = dict(options['extra_headers'])
+        official_openai = is_openai_official(p)
+        if official_openai and 'extra_body' in extra:
+            extra['extra_body'].pop('thinking', None)
+            if not extra['extra_body']:
+                extra.pop('extra_body')
         if (thinking or p.get('thinking')) == 'disabled':
             extra.pop('reasoning_effort', None)
-            if p.get('thinking') or 'thinking' in extra.get('extra_body', {}):
+            if not official_openai and (p.get('thinking') or 'thinking' in extra.get('extra_body', {})):
                 extra['extra_body'] = {**extra.get('extra_body', {}), 'thinking': {'type': 'disabled'}}
         if json_output:
             extra['response_format'] = {'type': 'json_object'}

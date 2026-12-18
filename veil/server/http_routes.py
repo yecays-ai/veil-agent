@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sqlite3
 import time
 from decimal import Decimal
@@ -14,6 +15,7 @@ from veil.core.agent_types import identity_text, user_name, UserError, format_cn
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
 from veil.system import diagnostics
+from veil.system.diagnostic_report import links as maintenance_links
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +93,9 @@ class ApiRoutes:
 
     def _get_events(self, query):
         if self._header_guard():
+            if 'photo_receipt' in query:
+                self._get_photo_receipt(query['photo_receipt'])
+                return
             self.hub.last_client_seen = time.time()
             try:
                 after = max(0, int((query.get('after') or ['0'])[0]))
@@ -123,6 +128,26 @@ class ApiRoutes:
             context = (query.get('context') or ['full'])[0]
             snapshot = self.hub.snapshot(after, compact=compact, context=context)
             self._send(200, snapshot)
+
+    def _get_photo_receipt(self, ids):
+        if len(ids) != 1 or not re.fullmatch(r'photo-[a-f0-9-]{32,36}_[a-f0-9-]{32,36}', ids[0]):
+            self._send(400, {'error': 'invalid photo request'})
+            return
+        chat = self.hub.chat
+        if chat is None:
+            self._send(503, {'error': 'chat unavailable'})
+            return
+        try:
+            rows = chat.store.read_tail(f'{chat.cfg.id}/incoming-submissions.jsonl', 200)
+            state = next((row.get('state') for row in reversed(rows)
+                          if isinstance(row, dict) and row.get('message_id') == ids[0]), 'unconfirmed')
+        except (OSError, UserError):
+            self._send(503, {'error': 'receipt unavailable'})
+            return
+        # Report durability only; an admission/processing receipt is not a model reply.
+        if state not in ('received', 'processing', 'committed', 'failed', 'cancelled'):
+            state = 'unconfirmed'
+        self._send(200, {'photo_receipt': state})
 
     def _get_mcp(self, query):
         if not self._header_guard():
@@ -828,10 +853,12 @@ class ApiRoutes:
         try:
             data = diagnostics.overview(self.hub.data_root, role, hub=self.hub, inventory=inventory)
             if getattr(chat, 'user_notices', None):
-                from veil.chat.chat_search import unresolved_autonomous_actions
+                from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
                 data['maintenance'] = chat.user_notices.maintenance_items()
                 data['unverified_actions'] = list(unresolved_autonomous_actions(
                     chat.store, role, getattr(chat, 'autonomy_run_id', None), recent_limit=20))
+                if not self.hub.busy:
+                    data['unverified_actions'].extend(unresolved_foreground_actions(chat.store, role))
             diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
         except Exception:
             logger.exception('diagnostics overview failed')
@@ -921,11 +948,11 @@ class ApiRoutes:
     def _get_diagnostics_links(self):
         if not self._header_guard():
             return
-        chat, role, _inventory = self._diagnostic_context()
+        chat, _, _ = self._diagnostic_context()
         if chat is None:
             self._send(503, {'error': '服务还没准备好。'})
             return
-        self._send(200, {'items': diagnostics.links(self.hub.data_root, role, chat.cfg)})
+        self._send(200, {'items': maintenance_links()})
 
     def _post_brain(self, url, body):
         path = url.path

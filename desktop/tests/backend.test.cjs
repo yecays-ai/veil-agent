@@ -98,11 +98,10 @@ test('reuses a ready authenticated service without launching or writing Agent da
   for (const file of ['web_launcher.py', 'web_agent.py', '.venv/Scripts/python.exe'])
     await fs.writeFile(path.join(root, file), 'fake fixture');
   const token = 'fictional_token_123456789';
-  let ready = true, stopped = false, legacy = false;
+  let ready = true, stopped = false;
   const server = http.createServer((req, res) => {
     assert.equal(req.headers['x-token'], token);
-    if (legacy && req.url === '/api/health') { res.writeHead(404); res.end(); return; }
-    assert.equal(req.url, legacy ? '/api/events?after=0' : '/api/health');
+    assert.equal(req.url, '/api/health');
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ name: 'Fictional', ready, stopped }));
   });
@@ -118,9 +117,6 @@ test('reuses a ready authenticated service without launching or writing Agent da
   const endpoint = await connect(root, launcher);
   assert.equal(launches, 0);
   assert.equal(new URL(endpoint.url).hostname, '127.0.0.1');
-  legacy = true;
-  assert.ok(await readEndpoint(root));
-  legacy = false;
   ready = false;
   assert.equal(await readEndpoint(root), null);
   await connect(root, launcher);
@@ -183,6 +179,12 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/events?after=0&context=full', 'GET'), false);
   assert.equal(allowed('/api/events?after=0&context=none&compact=1', 'GET'), false);
   assert.equal(allowed('/api/events?after=0', 'GET', 'unknown-window'), false);
+  const receipt = '/api/events?photo_receipt=photo-' + 'a'.repeat(32) + '_' + 'b'.repeat(32);
+  assert.equal(allowed(receipt, 'GET'), true);
+  assert.equal(allowed(receipt, 'GET', 'chat'), true);
+  assert.equal(allowed(receipt, 'GET', 'activity'), false);
+  assert.equal(allowed(receipt + '&after=0', 'GET'), false);
+  assert.equal(allowed('/api/events?photo_receipt=no', 'GET'), false);
   assert.equal(allowed('/api/mcp?retry=1', 'GET', 'mcp'), true);
   assert.equal(allowed('/api/mcp?retry=1', 'GET', 'more'), false);
   assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), true);

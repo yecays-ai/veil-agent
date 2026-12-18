@@ -18,7 +18,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from dataclasses import replace
 from veil.core.runtime_env import env_file
-from veil.core.agent_types import RequestNotSent, UserError, format_cny
+from veil.core.agent_types import RequestNotSent, format_cny
 from veil.core.facts import native_token_limits
 from veil.core.runtime_env import exclusive_file_lock
 from veil.paths import atomic_write_bytes, snapshot_base64, sync_directory
@@ -27,29 +27,8 @@ BUILTIN_PREFIX = 'builtin:'
 ROLES = ('peter', 'autonomy', 'background', 'glance', 'delegate')
 GLANCE_DEFAULT_MODEL = 'grok-4.6'
 FOLLOW_CHAT = 'follow-chat'  # glance only: use whatever Peter's chat model is
-# Ticket 317: Claude Code built-in providers were removed. Only these confirmed provider names are
-# migrated; a user's own API model that merely contains "claude" in its name is left untouched.
-RETIRED_CC_BUILTINS = frozenset({'claude_agent', 'claude_agent_haiku', 'claude_agent_opus', 'claude'})
 ROLE_LABELS = {'peter': '聊天', 'autonomy': '自主活动', 'background': '记忆后台',
                'glance': '瞄一眼', 'delegate': '委派任务'}
-
-# The recall path and the background memory work call the same provider every turn. Both providers
-# keep an idle HTTPS connection open far longer than one chat turn (measured on this machine: the
-# same socket still answered after 120 s idle for api.siliconflow.cn and api.deepseek.com), while
-# httpx drops idle sockets after 5 s by default. A turn that started more than five seconds after the
-# previous one therefore paid a fresh DNS/TCP/TLS handshake every time - measured 1.3-1.8 s cold
-# against 0.40 s warm for the embedding host and 1.0 s cold against 0.45 s warm for the judge host.
-CONNECTION_KEEPALIVE_SECONDS = 90.0
-CONNECTION_WARM_TIMEOUT_SECONDS = 10.0
-
-
-def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
-    """An HTTPS pool whose idle socket outlives one chat turn."""
-    import httpx
-    return httpx.Client(timeout=timeout,
-                        limits=httpx.Limits(max_connections=8, max_keepalive_connections=8,
-                                            keepalive_expiry=keepalive_seconds))
-
 
 DEFAULT_DAILY = Decimal('10')
 DEFAULT_MONTHLY = Decimal('300')
@@ -83,24 +62,6 @@ def _validate_extra(body, *, nested=False):
                   or re.search(r'key|token|secret|password|authorization|cookie', key, re.I)):
                 raise SettingsError('自定义请求体包含保留字段或凭据字段。')
             _validate_extra(value, nested=True)
-
-
-def read_routing_state(path):
-    try:
-        state = json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return {'version': 1, 'candidates': {}}
-    except (OSError, ValueError, UnicodeError) as exc:
-        raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
-    if not isinstance(state, dict):
-        raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
-    if not isinstance(state.get('candidates'), dict):
-        state['candidates'] = {}
-    return state
-
-
-def save_routing_state(path, state):
-    atomic_write_bytes(path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 
 def output_capacity(provider, data, role, tool_turn):
@@ -204,6 +165,7 @@ class ModelSettings:
         self.root = Path(root)
         self.env_path = env_file(self.root)
         self.path = self.root / 'data' / character_id / 'models.json'
+        self.protocol_path = self.path.with_name('model-protocol.json')
         self.journal = self.root / f'.env.models-{character_id}.pending'
         self.env_stage = self.root / f'.env.models-{character_id}.stage'
         self.builtins = dict(builtins)
@@ -215,153 +177,30 @@ class ModelSettings:
         self._source_bytes = None
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             self._recover()
-            raw = self._migrate_retired_cc_choices(self._read())
-            self.data = self._clean(raw)
+            self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
             self._source_bytes = self._current_bytes()
 
     def _current_bytes(self):
-        try:
-            return self.path.read_bytes()
-        except FileNotFoundError:
-            return None
+        def read(path):
+            try:
+                return path.read_bytes()
+            except FileNotFoundError:
+                return None
+        return read(self.path), read(self.protocol_path)
 
     def reload(self):
         """Re-read models.json so an instance that lost a race can edit again after a refresh."""
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 self._recover()
-            raw = self._migrate_retired_cc_choices(self._read())
-            self.data = self._clean(raw)
+            self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
             self._source_bytes = self._current_bytes()
             self.revision += 1
         return self.public()
 
-
-    # ---- ticket 317: old Claude Code choices ---------------------------------
-    def _retired_cc_ref(self, value):
-        """True only for a confirmed retired Claude Code built-in, never for a normal Anthropic model."""
-        if not isinstance(value, str):
-            return False
-        name = value[len(BUILTIN_PREFIX):] if value.startswith(BUILTIN_PREFIX) else value
-        return name in RETIRED_CC_BUILTINS and name not in self.builtins
-
-    def _backup_before_cc_migration(self):
-        backup = self.path.with_name(self.path.name + '.cc-removal-backup')
-        if backup.exists():
-            return
-        try:
-            atomic_write_bytes(backup, self.path.read_bytes())
-        except OSError as exc:
-            raise SettingsError('模型配置迁移前无法保留备份；原文件未改动，请检查磁盘权限。') from exc
-
     def _key_available(self, provider, env=None):
         env = self._env_values() if env is None else env
         return bool((env.get(provider.get('api_key_env') or '') or '').strip())
-
-    def _fallback_choice(self, raw):
-        """The first structurally valid API model, preferring one whose API Key is present.
-
-        A keyless model is still a valid startup choice (Peter starts and tells Lan to fill the key),
-        but it must never be described as an available model. A missing default must not stop startup
-        when another configured API model exists.
-        """
-        try:
-            probe = self._clean({**raw, 'use': {}, 'migration': None})
-        except SettingsError:
-            probe = {'models': [], 'endpoints': []}
-        candidates = [self.default]
-        candidates.extend(BUILTIN_PREFIX + name for name in self.builtins)
-        raw_ids = {item.get('id') for item in raw.get('models') or [] if isinstance(item, dict)}
-        candidates.extend(item['id'] for item in probe.get('models', []) if item['id'] in raw_ids)
-        env = self._env_values()
-        structural, seen = [], set()
-        for model_id in candidates:
-            if model_id in seen:
-                continue
-            seen.add(model_id)
-            provider = self._provider(probe, model_id)
-            if provider is None:
-                continue
-            label = provider.get('label') or provider.get('model') or model_id
-            structural.append((model_id, label, self._key_available(provider, env)))
-        usable = [item for item in structural if item[2]]
-        if usable:
-            return usable[0]
-        return structural[0] if structural else (None, '', False)
-
-    def _migrate_retired_cc_choices(self, raw):
-        """Replace only retired Claude Code model references, atomically and once.
-
-        The original file is backed up first. Other roles, custom models, endpoints, keys, limits and
-        already-valid API choices are preserved. The change is written only after the migrated data
-        passes the same validation as a normal load, so a failed migration leaves the original intact.
-        """
-        if not isinstance(raw, dict) or not isinstance(raw.get('use'), dict):
-            return raw
-        use = raw['use']
-        affected = [role for role in ROLES if self._retired_cc_ref(use.get(role))]
-        if not affected:
-            return raw
-        fallback, fallback_label, fallback_keyed = self._fallback_choice(raw)
-        new_use = dict(use)
-        for role in affected:
-            if role in ('peter', 'background'):
-                # Prefer an existing keyed API model; a keyless one still starts, with a warning.
-                if fallback:
-                    new_use[role] = fallback
-                else:
-                    new_use.pop(role, None)
-            else:
-                # Autonomy inherits the chat model, glance follows chat/grok, and delegate stays opt-in.
-                new_use.pop(role, None)
-        migrated = dict(raw)
-        migrated['use'] = new_use
-        migrated['migration'] = {'cc_removed': {'roles': affected, 'fallback': fallback,
-                                                'fallback_label': fallback_label,
-                                                'fallback_keyed': fallback_keyed}}
-        self._clean(migrated)  # validate before touching the real file
-        self._backup_before_cc_migration()
-        atomic_write_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
-        return migrated
-
-    @staticmethod
-    def _forget_migration_role(data, role):
-        migration = data.get('migration')
-        record = migration.get('cc_removed') if isinstance(migration, dict) else None
-        if not isinstance(record, dict):
-            return
-        roles = [item for item in record.get('roles') or [] if item != role]
-        if roles:
-            data['migration'] = {'cc_removed': {**record, 'roles': roles}}
-        else:
-            data.pop('migration', None)
-
-    @staticmethod
-    def _migration_notice(migration):
-        record = migration.get('cc_removed') if isinstance(migration, dict) else None
-        if not isinstance(record, dict):
-            return ''
-        roles = [role for role in record.get('roles') or [] if role in ROLES]
-        if not roles:
-            return ''
-        parts = []
-        recovered = [role for role in roles if role != 'delegate']
-        if recovered:
-            names = '、'.join(ROLE_LABELS[role] for role in recovered)
-            fallback = record.get('fallback')
-            label = record.get('fallback_label') or fallback or '默认模型'
-            if not any(role in roles for role in ('peter', 'background')):
-                parts.append(f'Claude Code 专用模型已下线；{names}已恢复默认选择。')
-            elif not fallback:
-                parts.append('Claude Code 专用模型已下线；没有可用的 API 模型，请先在模型设置里添加并选择。')
-            elif record.get('fallback_keyed'):
-                parts.append(f'Claude Code 专用模型已下线；{names}已恢复为可用的 API 模型「{label}」。')
-            else:
-                parts.append(f'Claude Code 专用模型已下线；没有找到已填写 Key 的 API 模型，'
-                             f'{names}暂用「{label}」，请填写 Key 或在模型设置里重新选择。')
-        if 'delegate' in roles:
-            parts.append('委派任务原先选择的 Claude Code 模型已失效，委派已暂时关闭；请重新选择委派模型。')
-        return ''.join(parts)
 
     # ---- reading -------------------------------------------------------
     def _recover(self):
@@ -375,7 +214,10 @@ class ModelSettings:
         try:
             record = json.loads(self.journal.read_text(encoding='utf-8'))
             if record['state'] == 'prepared':
-                for path, key in ((self.env_path, 'env'), (self.path, 'models')):
+                files = ((self.env_path, 'env'), (self.path, 'models'), (self.protocol_path, 'protocol'))
+                for path, key in files:
+                    if key not in record:  # Recovery journal written by the old two-file transaction.
+                        continue
                     original = record[key]
                     if original is None:
                         path.unlink(missing_ok=True)
@@ -394,6 +236,41 @@ class ModelSettings:
             self.blocked = True
             raise SettingsError('模型设置上次保存未完成且无法自动恢复；已停止模型请求，请检查磁盘权限并保留配置文件。') from None
 
+    def _upgrade_retired_choices(self, raw):
+        # Old cold backups can still contain these confirmed retired built-in IDs.
+        use = raw.get('use')
+        if not isinstance(use, dict):
+            return raw
+        retired = {'claude_agent', 'claude_agent_haiku', 'claude_agent_opus', 'claude'}
+        roles = [role for role, value in use.items() if role in ROLES and isinstance(value, str)
+                 and value.removeprefix(BUILTIN_PREFIX) in retired
+                 and value.removeprefix(BUILTIN_PREFIX) not in self.builtins]
+        if not roles:
+            return raw
+        probe = self._clean({**raw, 'use': {}})
+        roles = [role for role in roles if not self._choice_ok(probe, role, use[role])]
+        if not roles:
+            return raw
+        candidates = [self.default, *(BUILTIN_PREFIX + name for name in self.builtins),
+                      *(model['id'] for model in probe['models'])]
+        available = [(model_id, self._provider(probe, model_id)) for model_id in candidates]
+        available = [(model_id, provider) for model_id, provider in available if provider]
+        env = self._env_values()
+        fallback = next((mid for mid, provider in available if self._key_available(provider, env)),
+                        available[0][0] if available else None)
+        updated = dict(use)
+        for role in roles:
+            updated.pop(role)
+            if role in ('peter', 'background') and fallback:
+                updated[role] = fallback
+        migrated = {**raw, 'use': updated}
+        self._clean(migrated)  # An unrelated invalid choice must not be hidden by the migration.
+        backup = self.path.with_name(self.path.name + '.cc-removal-backup')
+        if not backup.exists():
+            atomic_write_bytes(backup, self.path.read_bytes())
+        atomic_write_bytes(self.path, (json.dumps(migrated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        return migrated
+
     def _read(self):
         try:
             value = json.loads(self.path.read_text(encoding='utf-8'))
@@ -404,6 +281,49 @@ class ModelSettings:
         if not isinstance(value, dict):
             raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
         return value
+
+    def _read_protocol(self, value):
+        try:
+            raw = json.loads(self.protocol_path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return value
+        except (OSError, ValueError, UnicodeError):
+            raise SettingsError('模型协议配置无法读取；原文件已保留。') from None
+        if not isinstance(raw, dict) or any(not isinstance(item, dict) for item in raw.values()):
+            raise SettingsError('模型协议配置格式错误；原文件已保留。')
+        # A builtin can have only protocol options, so its old-compatible row can be absent.
+        value.setdefault('builtin_overrides', {})
+        if isinstance(value.get('builtin_overrides'), dict):
+            for name in self.builtins:
+                opts = self._protocol_overrides(raw.get('builtin:' + name, {}))
+                if opts:
+                    row = value['builtin_overrides'].setdefault(name, {})
+                    if isinstance(row, dict):
+                        row.update(opts)
+        for row in value.get('models', []) if isinstance(value.get('models'), list) else ():
+            if isinstance(row, dict):
+                row.update(self._protocol_overrides(raw.get(self._protocol_model_key(row), {})))
+        return value
+
+    @staticmethod
+    def _protocol_model_key(row):
+        # Do not attach options to a different model reusing an ID in an older version.
+        return json.dumps([row.get(key) for key in ('id', 'endpoint', 'model')], ensure_ascii=False)
+
+    def _split_protocol(self, data):
+        old = {**data, 'models': [dict(row) for row in data['models']],
+               'builtin_overrides': {name: dict(row) for name, row in data['builtin_overrides'].items()}}
+        protocol = {}
+        for key, row in [
+            *((self._protocol_model_key(row), row) for row in old['models']),
+            *(('builtin:' + name, row) for name, row in old['builtin_overrides'].items()),
+        ]:
+            options = self._protocol_overrides(row)
+            if options:
+                protocol[key] = options
+                for field in options:
+                    row.pop(field)
+        return old, protocol
 
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
@@ -442,9 +362,6 @@ class ModelSettings:
             data['limits'] = self._limits(limits) if limits else {}
         except SettingsError as exc:
             raise SettingsError(f'模型配置 models.json 的费用上限无效：{exc}；原文件已保留。') from None
-        migration = raw.get('migration')
-        if isinstance(migration, dict) and migration:
-            data['migration'] = migration
         data['request_options'] = self._request_options(raw.get('request_options', {}))
         data['presets'] = self._presets(raw.get('presets', {}))
         data['builtin_overrides'] = self._builtin_overrides(raw.get('builtin_overrides', {}), persisted=True)
@@ -483,9 +400,19 @@ class ModelSettings:
         return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}),
                 **self.data['output_limits']}
 
+    @staticmethod
+    def _protocol_overrides(raw):
+        values = {key: raw[key] for key in ('requires_user_wake', 'story_thinking') if key in raw}
+        if 'requires_user_wake' in values and type(values['requires_user_wake']) is not bool:
+            raise SettingsError('系统唤醒边界必须是布尔值。')
+        if 'story_thinking' in values and values['story_thinking'] not in ('enabled', 'disabled'):
+            raise SettingsError('事件故事推理仅可开启或关闭。')
+        return values
+
     def _builtin_overrides(self, raw, *, persisted=False):
         fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
-                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities'}
+                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities',
+                  'requires_user_wake', 'story_thinking'}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
@@ -494,6 +421,7 @@ class ModelSettings:
                 value = {key: item for key, item in value.items() if key != 'supports_tools'}
             if not isinstance(value, dict) or set(value) - fields:
                 raise SettingsError('内置模型字段无效。')
+            self._protocol_overrides(value)
             base = self.builtins[name]
             merged = {**base, **value}
             if not isinstance(merged['model'], str) or not merged['model'].strip() or len(merged['model']) > 200:
@@ -643,6 +571,7 @@ class ModelSettings:
                     or any(value not in ('text', 'image') for value in modalities)):
                 raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
             model['input_modalities'] = modalities
+        model.update(self._protocol_overrides(item))
         return model
 
     @staticmethod
@@ -674,6 +603,7 @@ class ModelSettings:
                     'thinking': 'enabled' if model['thinking'] else 'disabled',
                     'max_input_tokens': model['max_input_tokens'],
                     'label': model['label'] or model['model'], 'endpoint_name': endpoint['name']}
+        provider.update(self._protocol_overrides(model))
         if model.get('provider_output_tokens'):
             provider['provider_output_tokens'] = model['provider_output_tokens']
         if model.get('reasoning_field'):
@@ -847,6 +777,7 @@ class ModelSettings:
                                'max_input_tokens': effective['max_input_tokens'],
                                'max_output_tokens': effective.get('max_output_tokens'),
                                'reasoning_field': effective.get('reasoning_field', ''),
+                               **self._protocol_overrides(effective),
                                'input_modalities': effective.get('input_modalities'),
                                'input_cny_per_million': str(effective['input_cny_per_million']),
                                'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),
@@ -860,13 +791,12 @@ class ModelSettings:
                                'key_set': keys.get(item['endpoint'], False)})
             daily, monthly = self.limits()
             use = {role: self._public_use(role) for role in ROLES}
-            notice = self._migration_notice(self.data.get('migration'))
-            if not notice:
-                choice = self.startup_choice('peter')
-                if choice is None:
-                    notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
-                elif not self._key_available(choice[2]):
-                    notice = '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
+            notice = ''
+            choice = self.startup_choice('peter')
+            if choice is None:
+                notice = '还没有可用的聊天模型；请在模型设置里添加接口和模型。'
+            elif not self._key_available(choice[2]):
+                notice = '当前聊天模型缺少 API Key；请填写 Key 或在模型设置里重新选择。'
             return {'endpoints': endpoints, 'models': models, 'use': use,
                     'use_explicit': {role: role in self.data['use'] for role in ROLES},
                     'migration_notice': notice,
@@ -1003,7 +933,11 @@ class ModelSettings:
                 if self._choice_ok(data, role, model_id):
                     data['use'][role] = model_id
             removed = [item['key_env'] for item in self.data['endpoints'] if item['id'] not in endpoint_ids]
-            if not new_keys and not removed:
+            _, protocol = self._split_protocol(data)
+            current_protocol = self._current_bytes()[1]
+            protocol_bytes = self._json_bytes(protocol, stable=True) if protocol or current_protocol is not None else None
+            protocol_changed = protocol_bytes != current_protocol
+            if not new_keys and not removed and not protocol_changed:
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -1011,10 +945,13 @@ class ModelSettings:
                 return self.public()
             record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
                       'models': snapshot_base64(self.path),
+                      'protocol': snapshot_base64(self.protocol_path),
                       'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
             atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
             try:
                 self._write_env(new_keys, removed)
+                if protocol_changed:
+                    atomic_write_bytes(self.protocol_path, protocol_bytes)
                 self._write(data)
                 atomic_write_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
             except Exception:
@@ -1028,7 +965,7 @@ class ModelSettings:
                 self.journal.unlink()
                 sync_directory(self.journal.parent)
             except OSError:
-                # Both files and the committed marker are durable. A leftover marker is
+                # The files and the committed marker are durable. A leftover marker is
                 # cleaned on restart; cleanup must not turn a committed save into failure.
                 pass
             return self.public()
@@ -1044,7 +981,6 @@ class ModelSettings:
             if role == 'delegate' and model_id in (None, ''):
                 data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
                                              if key != 'delegate'}}
-                self._forget_migration_role(data, role)
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -1053,7 +989,6 @@ class ModelSettings:
             if role == 'autonomy' and model_id == FOLLOW_CHAT:
                 data = {**self.data, 'use': {key: value for key, value in self.data['use'].items()
                                              if key != 'autonomy'}}
-                self._forget_migration_role(data, role)
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -1062,15 +997,19 @@ class ModelSettings:
             if not self._choice_ok(self.data, role, model_id):
                 raise SettingsError('这个模型已经不在列表里了。')
             data = {**self.data, 'use': {**self.data['use'], role: model_id}}
-            self._forget_migration_role(data, role)
             self._write(data)
             self.data = data
             self._source_bytes = self._current_bytes()
             self.revision += 1
             return self.chosen(role)
 
+    @staticmethod
+    def _json_bytes(data, *, stable=False):
+        return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=stable) + '\n').encode('utf-8')
+
     def _write(self, data):
-        atomic_write_bytes(self.path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        old, _ = self._split_protocol(data)
+        atomic_write_bytes(self.path, self._json_bytes(old))
 
     def _write_env(self, new_keys, removed):
         if not new_keys and not removed:

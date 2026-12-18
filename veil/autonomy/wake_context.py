@@ -1,9 +1,11 @@
 """Wake facts kept out of the autonomy timer core (B1 2.2)."""
 from datetime import datetime, timedelta
+import json
 import os
 from pathlib import Path
 
-from veil.core.agent_types import UserError
+from veil import prompts
+from veil.core.agent_types import UserError, identity_text
 from veil.core.facts import UNCONFIRMED_STATES, activity_view, short_activity_text as _short_context_value
 from veil.core.model_settings import SettingsError
 
@@ -246,3 +248,114 @@ def routes_cooling(chat):
         return bool(router and router.all_routes_cooling(chat, 'autonomy') is True)
     except (UserError, SettingsError):
         return True  # Keep the due alarm pending while routing state is unreadable.
+
+
+def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_bytes, previous_tool_limit, earlier_activity_count):
+    stamp = stamp or datetime.now().astimezone()
+    rows = controller.chat.store.read(controller.chat.path)
+    from veil.life.life_state import gap_text
+    elapsed = gap_text(rows, stamp.isoformat(), cfg=controller.chat.cfg) or 'No previous visible user message is recorded.'
+    previous = activity_view(controller.rows[-1]) if controller.rows else None
+    unconfirmed = []
+    auto_day, auto_pending = controller.chat.budget.category_totals(controller.chat.cfg.id)
+    remaining = max(controller.daily_budget - auto_day - auto_pending, 0)
+    if previous is None:
+        previous_text = 'System record | Last autonomous activity | No previous activity record.'
+    else:
+        tools = previous.get('tools', [])
+        unconfirmed = [item for item in tools if item.get('state') in UNCONFIRMED_STATES]
+        prev_payload = {
+            'note_then': previous.get('note') or previous.get('decision') or '',
+            'result': previous.get('result'), 'result_reason': previous.get('result_reason'),
+            'successful_tools': [{**item, 'state': 'succeeded'} for item in tools
+                                 if item.get('state') == '成功'][-previous_tool_limit:],
+            'successful_tool_count': sum(item.get('state') == '成功' for item in tools),
+            'unconfirmed_tools': unconfirmed,
+            'saved_files': previous.get('lab_files_changed', []),
+        }
+        if previous.get('deferred_thought'):
+            prev_payload['unsent_thought'] = previous.get('deferred_thought')
+        if previous.get('current_focus'):
+            prev_payload['earlier_focus'] = previous.get('current_focus')
+        if previous.get('next_step'):
+            prev_payload['earlier_next_step'] = previous.get('next_step')
+        previous_text = (
+            prompts.fill(prompts.text('autonomy.previous.frame'),
+                         {'started_at': previous.get('started_at', 'unknown')}) + '\n'
+            + json.dumps(prev_payload, ensure_ascii=False))
+    earlier_text = ''
+    if len(controller.rows) > 1:
+        earlier = []
+        for row in reversed(controller.rows[-1 - earlier_activity_count:-1]):
+            row = activity_view(row)
+            item = {
+                'started_at': _short_context_value(row.get('started_at'), 40),
+                'note_then': _short_context_value(row.get('note') or row.get('decision'), 120),
+                'result': _short_context_value(row.get('result'), 20),
+            }
+            if row.get('current_focus'):
+                item['earlier_focus'] = _short_context_value(row.get('current_focus'), 90)
+            earlier.append(json.dumps(item, ensure_ascii=False, separators=(',', ':')))
+        earlier_text = (prompts.text('autonomy.earlier.frame') + '\n' + '\n'.join(earlier) + '\n')
+    task = controller.chat.long_tasks.read()
+    task_text = ''
+    if task and task['status'] != 'completed' and not controller._task_is_stale(task, stamp):
+        task_text = ('\nCurrent long-task state: ' + controller.chat.long_tasks.context_text(task) + '\n')
+    lab_context = controller._lab_context()
+    threads_text = controller._threads_text()
+    reads_text = controller._reads_text()
+    life_text = ''
+    try:
+        from veil.life.life_state import state_brief
+        life_text = state_brief(life_rows=controller.chat.life_records.read(), today=stamp.date().isoformat(),
+                                moods=controller.chat.life_records.moods(), reference=stamp.isoformat(),
+                                cfg=controller.chat.cfg)
+        life_text = life_text + '\n' if life_text else ''
+    except (OSError, ValueError, AttributeError):
+        pass
+    missed_text = controller._missed_alarm_text()
+    try:
+        approvals_text = controller.chat.pending_approvals.context()
+    except UserError:
+        approvals_text = ''
+    scheduled_reason = ('Scheduled wake note: '
+                        + json.dumps(wake_reason, ensure_ascii=False) + '\n') if wake_reason else ''
+    mcp_config = getattr(controller.chat, 'mcp_services', None)
+    travel_option = ''
+    if (mcp_config and mcp_config.config.get('enabled')
+            and any(service.get('managed') == 'nowhere' and service.get('enabled')
+                    for service in mcp_config.config.get('services', []))):
+        travel_option = identity_text(prompts.text('autonomy.travel.option'), controller.chat.cfg) + '\n'
+    presence = presence_text(controller, rows, stamp)
+    sections = {
+        'start': (f'This autonomous activity started at {stamp.isoformat()}. {elapsed}\n'
+                  + (f'{presence}\n' if presence else '') + scheduled_reason
+                  + prompts.text('autonomy.wake.header') + '\n' + task_text),
+        'life': life_text,
+        'lab': lab_context + '\n',
+        'previous': previous_text + '\n',
+        'earlier': earlier_text,
+        'threads': threads_text,
+        'reads': reads_text,
+        'travel': travel_option,
+        'end': (prompts.fill(prompts.text('autonomy.budget.line'), {
+            'used': f'{auto_day:.6f}', 'pending': f'{auto_pending:.6f}',
+            'left': f'{remaining:.6f}', 'cap': controller.daily_budget}) + '\n'
+            + controller.wake_count_text() + '\n' + missed_text
+            + (f'{approvals_text}\n' if approvals_text else '') + prompts.text('autonomy.wake.rules')),
+    }
+    replacements = {
+        'reads': '', 'earlier': '', 'life': '',
+        'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
+        'travel': '', 'threads': '',
+        'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
+                     'Use autonomy_history to read it.\n'),
+    }
+    text = ''.join(sections.values())
+    for section, replacement in replacements.items():
+        if len(text.encode('utf-8')) <= max_context_bytes:
+            break
+        if sections[section].strip():
+            sections[section] = replacement
+            text = ''.join(sections.values())
+    return text

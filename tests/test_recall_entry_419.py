@@ -149,7 +149,7 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
         from unittest.mock import patch
         only_s2 = ([{'id': 's2', 'title': 'The misunderstanding', 'body': self.rows['s2']['content']}],
                    {'channel': 'fake', 'candidate_count': 1})
-        with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=only_s2):
+        with patch('veil.brain.memory_lookup.brain_retrieval_search', return_value=only_s2):
             chat.send('I thought she had abandoned the cat', message_id='read-through')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         first_request = '\n'.join(

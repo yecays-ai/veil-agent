@@ -209,11 +209,32 @@ class InvestigationCheckpoint:
             return None
         protected = ('结果未确认', '部分完成') if unknown_only else ('成功', '被拒绝', '已停止', '结果未确认', '部分完成')
         if not item.get('read_only') and item.get('state') in protected:
+            if item.get('state') == '结果未确认' and self._verified_not_executed(task, item, arguments):
+                other_unknown = (row for row in task['evidence'] if row is not item and row.get('call') == call
+                                 and not row['read_only'] and row['state'] == '结果未确认')
+                if all(self._verified_not_executed(task, row, arguments) for row in other_unknown):
+                    return None
             return 'This side effect was already completed, rejected, stopped, or has an unknown outcome; do not replay it automatically.'
         return None
 
+    def _verified_not_executed(self, task, item, arguments):
+        from veil.chat.chat_search import tool_fact_rows
+
+        request_id = item.get('request_id') or task['request_id']
+        call_id = item.get('call_id')
+        arguments_hash = tool_arguments_hash(json.dumps(arguments))
+        rows = (row for row in self.store.read_incremental(f'{self.character_id}/tools.jsonl')
+                if isinstance(row, dict) and row.get('request_id') == request_id and row.get('call_id')
+                and row.get('tool') == item['tool']
+                and (call_id is None or row['call_id'] == call_id))
+        matches = [row for row, orphaned in tool_fact_rows(rows)
+                   if not orphaned and row.get('arguments_hash') == arguments_hash]
+        # Old checkpoints had only the request and arguments; never guess among repeated calls.
+        return (len(matches) == 1 and matches[0].get('verified_by') == 'user'
+                and matches[0]['state'] == '已核实未执行')
+
     def record(self, goal, request_id, name, arguments, state, summary, result, resuming=False,
-               side_effect=None, canonical_name=None):
+               side_effect=None, canonical_name=None, *, call_id=None):
         # the model calls the role's alias (for example read_the_notes), while
         # the permission and read-only tables use the canonical name (read_text_file).
         # Classify with the canonical name, but keep the model-facing name in the evidence
@@ -243,6 +264,8 @@ class InvestigationCheckpoint:
             item = {'time': now(), 'tool': name, 'call': _signature(name, arguments),
                     'state': state, 'read_only': not side_effect,
                     'source': str(summary)[:240], 'evidence': safe_tool_activity_detail(result, limit=600)}
+            if call_id:
+                item.update(request_id=request_id, call_id=call_id)
             if state != '结果未确认' and task['evidence'] and task['evidence'][-1].get('call') == item['call'] \
                     and task['evidence'][-1].get('state') == '结果未确认':
                 task['evidence'][-1] = item

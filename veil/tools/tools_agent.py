@@ -22,6 +22,7 @@ from veil.integrations.github_readonly import GitHubReadTools
 from veil.integrations.xiaohongshu_tools import XiaohongshuTools
 from veil.tools.host_execution import HOST_COMMAND_TOOL_NAME, HOST_TOOL_SCHEMAS, invoke_run_command
 from veil.tools.host_files import (
+    GIFT_PREFIXES,
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
     file_tool_for_role,
@@ -840,12 +841,15 @@ class FilesystemTools:
                     not all(isinstance(args[key], str) for key in ('source', 'destination'))):
                 return 'Move requires source and destination workspace paths. No file was moved.', '被拒绝', summary
             source_raw, destination_raw = args['source'], args['destination']
+            if any(re.split(r'[/\\]', path, maxsplit=1)[0].casefold() in GIFT_PREFIXES
+                   for path in (source_raw, destination_raw)):
+                return 'Use workspace paths, not host folders like @desktop. No file was moved.', '被拒绝', summary
             source = self._checked_own_path(source_raw)
             destination = self._checked_own_path(destination_raw)
             summary = f'{_summary(self.workspace, source)} -> {_summary(self.workspace, destination)}'
             if self._is_journal(source) or self._is_journal(destination):
                 return 'The growth journal cannot be moved. No file was moved.', '被拒绝', summary
-            if source.is_symlink() or _redirected(source) or not source.is_file():
+            if source.is_symlink() or not source.is_file() or _redirected(source):
                 return 'Only an existing regular file can be moved. No file was moved.', '被拒绝', summary
             info = source.stat(follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -855,7 +859,7 @@ class FilesystemTools:
             # no-replace operation. Existing case-insensitive aliases are resolved too.
             source = self._checked_own_path(source_raw)
             destination = self._checked_own_path(destination_raw)
-            if source.is_symlink() or _redirected(source) or not source.is_file():
+            if source.is_symlink() or not source.is_file() or _redirected(source):
                 return 'The source changed while preparing the move. No file was moved.', '被拒绝', summary
             if destination.exists() or destination.is_symlink():
                 return 'The destination already exists; nothing was overwritten or moved. Choose another destination.', '被拒绝', summary
@@ -906,7 +910,9 @@ class FilesystemTools:
             return 'The destination already exists; nothing was overwritten or moved. Choose another destination.', '被拒绝', summary
         except ValueError:
             return 'The move path is outside the workspace or crosses a link. No file was moved.', '被拒绝', summary
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
+            if isinstance(exc, FileNotFoundError) and not move_completed:
+                return 'The source or its folder is missing. No file was moved.', '被拒绝', summary
             if (move_completed and moved_identity is not None
                     and source is not None and destination is not None):
                 try:

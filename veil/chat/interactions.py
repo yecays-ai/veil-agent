@@ -6,6 +6,8 @@ import re
 import uuid
 
 from veil.core.facts import decode_tool_arguments
+from veil import prompts
+from veil.prompts import fill
 from veil.core.agent_types import UserError, identity_text, now, user_name
 
 PROCESSING_LOG = 'message-processing.jsonl'
@@ -618,3 +620,50 @@ class MessageInteractions:
                 'You may decide to retract your own eligible recent message without waiting for user approval. '
                 'Use the tool only when you personally decide to withdraw that message.\n'
                 + '\n'.join(lines))
+
+
+def memory_mode(memory):
+    return 'native' if memory else False
+
+def self_facts(cfg, budget, memory=False, capabilities=None, voice=False):
+    """(stable, changing): the stable part is identical every request so the provider can cache it;
+    the changing part (time, spending ledger) is sent after the chat history."""
+    stamp = budget.clock()
+    local_time = datetime.fromisoformat(stamp)
+    weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[local_time.weekday()]
+    memory_line = (identity_text('Long-term memory: you decide what to save and call the hold tool yourself (the user need not say '
+                   '"remember"); relevant memories are also recalled automatically each turn; '
+                   '{user_name} can read, edit and delete them on the memory page. ', cfg)
+                   if memory else 'You have no long-term memory; after restart you know only restored recent rounds. ')
+    # The live inventory belongs in the per-request tail. Keeping it here made every
+    # expand/collapse rewrite the otherwise stable system prefix.
+    tools_enabled = bool(cfg.tools and cfg.tools.get('enabled', True))
+    tools_line = ('Current tool availability is described by the runtime capability block. '
+                  if capabilities else
+                  ('Tools are enabled for this role, but the tool runtime is not available in this request; '
+                   'no tools can be called. ' if tools_enabled else
+                   'You have no tools (cannot open files/folders or run scripts). '))
+    voice_line = ('You can speak in voice messages with send_message voice: true. '
+                  if voice and capabilities else 'You have no voice. ')
+    capability_line = ('Your callable tools are the ones defined for this request; capability_history has the dated '
+                       'record of changes. ' if capabilities else '')
+    # the wording lives in prompts/defaults/system.facts.md; only the values are filled here.
+    stable = fill(identity_text(prompts.text('system.facts'), cfg), {
+        'name': json.dumps(cfg.name, ensure_ascii=False),
+        'provider': json.dumps(cfg.provider_name, ensure_ascii=False),
+        'model': json.dumps(cfg.provider['model'], ensure_ascii=False),
+        'rounds': str(cfg.history_rounds),
+        'memory': memory_line,
+        'tools': tools_line,
+        'voice': voice_line,
+        'capabilities': capability_line,
+        'maintenance': '',  # Retired placeholder in saved system.facts overrides.
+    })
+    changing = (f'Local time: {stamp} ({weekday}).\n'
+                + budget.context_line(stamp, cfg.id))
+    return stable, changing
+
+def build_self_description(cfg, budget, memory=False, capabilities=None, voice=False):
+    stable, changing = self_facts(cfg, budget, memory, capabilities, voice)
+    live = ((getattr(capabilities, 'description', '') or '').strip() if capabilities else '')
+    return stable + '\n' + ((live + '\n') if live else '') + changing

@@ -29,9 +29,10 @@ def project_open_read_receipts(chat, history, events):
     for event, message in reversed(list(zip(events, history))):
         if event.get('recalled'):
             continue
-        if event['role'] == 'user':
+        if event.get('role') == 'user' or message.get('role') == 'user':
             break
-        if event['role'] == 'assistant' and event.get('origin') == 'reply':
+        if (event.get('role') == message.get('role') == 'assistant' and event.get('origin') == 'reply'
+                and isinstance(message.get('content'), str)):
             seen = receipts.get(event.get('message_id'))
             status = f'Read by {reader} at {local_time_label(seen)}' if seen else f'Unread by {reader}'
             message['content'] += f'\n[{status}]'

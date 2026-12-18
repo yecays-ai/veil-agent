@@ -6,13 +6,33 @@ import json
 import re
 import threading
 import time
-
-from veil.core.facts import is_deepseek_v4
+from veil.core.facts import (
+    is_deepseek_official, is_openai_official, requires_user_wake_after_system, thinking_enabled,
+)
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_settings import BUILTIN_PREFIX, output_capacity, read_routing_state, save_routing_state
+from veil.core.model_settings import BUILTIN_PREFIX, output_capacity
+from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
+
+
+def read_routing_state(path):
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'version': 1, 'candidates': {}}
+    except (OSError, ValueError) as exc:
+        raise UserError('模型切换记录无法读取；暂停派发，原记录未覆盖。') from exc
+    if not isinstance(state, dict):
+        raise UserError('模型切换记录格式无效；暂停派发，原记录未覆盖。')
+    if not isinstance(state.get('candidates'), dict):
+        state['candidates'] = {}
+    return state
+
+
+def save_routing_state(path, state):
+    atomic_write_bytes(path, (json.dumps(state, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
 
 MAX_TOTAL_ATTEMPTS = 3
 TRANSIENT_COOLDOWN_BASE_SECONDS = 60
@@ -119,6 +139,8 @@ def classify_provider_error(exc):
     detail = str(getattr(exc, 'message', None) or exc)
     lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
     retry_after = _retry_after_seconds(exc)
+    if status == 422 and 'failed to deserialize the json body into the target type' in lowered:
+        return 'invalid_payload', False, None
     if any(marker in lowered for marker in CONTEXT_LIMIT_MARKERS):
         return 'context_limit', True, None
     if _is_tool_schema_rejection(status, lowered):
@@ -140,6 +162,8 @@ def request_failed(chat, exc, provider):
             else '超时' if 'Timeout' in type(exc).__name__
             else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
     reason = classify_provider_error(exc)[0]
+    if reason == 'invalid_payload' and is_deepseek_official(provider):
+        return RequestFailed('模型接口拒绝了消息格式（HTTP 422）。本次生成未计费，请不要反复重试。')
     if reason == 'context_limit':
         kind = '模型输入上下文上限'
     elif reason == 'tool_schema_rejected':
@@ -552,8 +576,9 @@ class ModelRouter:
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
                             short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        deepseek_wake = role == 'autonomy' and tool_turn and is_deepseek_v4(cfg.provider)
-        short_receipt = short_receipt or (deepseek_wake and tools is None)
+        thinking_wake = (role == 'autonomy' and tool_turn and not is_openai_official(cfg.provider)
+                         and thinking_enabled(cfg.provider))
+        short_receipt = short_receipt or (thinking_wake and tools is None)
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
@@ -569,8 +594,8 @@ class ModelRouter:
                                         context_window=window, output_budget_divisor=share)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
-        # Tight DeepSeek wakes must leave room for actual text or complete tool arguments.
-        if deepseek_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
+        # Tight thinking wakes must leave room for actual text or complete tool arguments.
+        if thinking_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
             self.turn.autonomy_no_thinking = True  # Do not re-enable thinking within the tool exchange.
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)
@@ -606,22 +631,41 @@ class ModelRouter:
                             set_cooldown=kind in ('rate_limit', 'timeout', 'unavailable', 'auth'),
                             retry_after=retry_after)
 
-    def has_wider_candidate(self, chat, messages, tools, *, autonomy):
+    def has_wider_candidate(self, chat, messages, tools, *, autonomy, boundary=None):
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         for candidate in self._ordered_candidates(chat, role):
             if (candidate['is_default'] or candidate['provider'].get('max_input_tokens', 0)
                     <= chat.cfg.provider['max_input_tokens']):
                 continue
             ok, _, _, _ = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
+                chat, candidate, role=role, tools=tools,
+                messages=self._candidate_messages(chat, candidate, messages, boundary=boundary),
                 check_key=self._should_check_key(chat),
             )
             if ok:
                 return True
         return False
 
+    def _candidate_messages(self, chat, candidate, messages, *, boundary=None):
+        boundary = boundary or getattr(self.turn, 'system_notice_boundary', None)
+        if not boundary:
+            return messages
+        notice, wake = boundary
+        index = next((i for i, row in enumerate(messages) if row is notice), None)
+        if index is None:
+            return messages
+        following = messages[index + 1] if index + 1 < len(messages) else None
+        provider = chat.cfg.provider if candidate.get('is_default') else candidate['provider']
+        if requires_user_wake_after_system(provider):
+            if following is None or following.get('role') != 'user':
+                return [*messages[:index + 1], wake, *messages[index + 1:]]
+        elif following is wake:
+            return [*messages[:index + 1], *messages[index + 2:]]
+        return messages
+
     def reserve_for_turn(self, chat, tool_cfg, context, *, autonomy):
         """Reserve initial turn budget, falling back to an authorized candidate if default exceeds budget."""
+        self.turn.system_notice_boundary = getattr(context, 'system_notice_boundary', None)
         role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
         planned = self.planning_output(tool_cfg, role, tool_turn=context.tool_schema is not None)
         try:
@@ -640,8 +684,9 @@ class ModelRouter:
         for candidate in self._ordered_candidates(chat, role):
             if candidate.get('is_default'):
                 continue
+            candidate_messages = self._candidate_messages(chat, candidate, messages)
             ok, _reason, cand_cfg, tokens = self.verify_candidate(
-                chat, candidate, role=role, messages=messages, tools=tools,
+                chat, candidate, role=role, messages=candidate_messages, tools=tools,
                 check_key=has_real_models,
             )
             if not ok:
@@ -656,10 +701,11 @@ class ModelRouter:
 
     def wake_tool_route_fits(self, chat, messages, tools, room):
         for candidate in self._candidates_for_role(chat, 'autonomy'):
+            candidate_messages = self._candidate_messages(chat, candidate, messages)
             ok, _, cfg, tokens = self.verify_candidate(
-                chat, candidate, role='autonomy', messages=messages, tools=tools,
+                chat, candidate, role='autonomy', messages=candidate_messages, tools=tools,
                 check_key=self._should_check_key(chat), dispatch=True)
-            if ok and chat.budget.fit_output(cfg, 1, messages=messages, tools=tools,
+            if ok and chat.budget.fit_output(cfg, 1, messages=candidate_messages, tools=tools,
                                              wake_room=room, estimated_input_tokens=tokens):
                 return True
         return False
@@ -698,10 +744,12 @@ class ModelRouter:
             cand_id = candidate['id']
             previous_id = last_sent_candidate_id or active_candidate_id
             same = cand_id == previous_id if previous_id else candidate.get('is_default')
-            attempt_messages = _without_reasoning(messages) if tool_turn and not same else messages
+            candidate_messages = self._candidate_messages(chat, candidate, messages)
+            attempt_messages = _without_reasoning(candidate_messages) if tool_turn and not same else candidate_messages
             ok, reason, cand_cfg, tokens = self.verify_candidate(
                 chat, candidate, role=role, messages=attempt_messages, tools=tools,
-                check_key=has_real_models, precomputed_tokens=precomputed_tokens if same else None, dispatch=True,
+                check_key=has_real_models, precomputed_tokens=precomputed_tokens if same and attempt_messages is messages else None,
+                dispatch=True,
             )
             if not ok:
                 failed_reasons.append({'id': cand_id, 'reason': reason})
@@ -766,11 +814,15 @@ class ModelRouter:
             except Exception as exc:
                 run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
                 source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
-                classified = (('image_unsupported', True, None) if has_images and chat._is_image_input_rejection(exc)
-                              else classify_provider_error(exc))
+                classified = classify_provider_error(exc)
+                if classified[0] != 'invalid_payload' and has_images and chat._is_image_input_rejection(exc):
+                    classified = ('image_unsupported', True, None)
                 kind, allow_failover, _ = classified
-                reason = 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
-                chat.budget.settle_upper_bound(attempt_res, accounting=reason)
+                if kind == 'invalid_payload' and is_deepseek_official(cand_cfg.provider):
+                    chat.budget.settle_rejected_payload(attempt_res)
+                else:
+                    reason = 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
+                    chat.budget.settle_upper_bound(attempt_res, accounting=reason)
                 self.record_provider_error(cand_cfg, cand_id, exc, request_id, source=source,
                                            run_id=run_id, classified=classified)
                 last_exc, last_cand_cfg = exc, cand_cfg
@@ -823,6 +875,7 @@ class ModelRouter:
         if total_attempts == MAX_TOTAL_ATTEMPTS:
             err.chat_message = '\u5df2\u8bd5\u8fc7\u4e09\u6761\u6a21\u578b\u7ebf\u8def\uff0c\u672c\u8f6e\u5df2\u505c\u6b62\u3002' + str(err)
         err.all_candidates_unavailable = not short_receipt and total_attempts < MAX_TOTAL_ATTEMPTS and not (
-            failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
+            failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported', 'invalid_payload')
+                                    for r in failed_reasons)
         )
         raise err

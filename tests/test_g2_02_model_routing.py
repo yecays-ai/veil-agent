@@ -1686,5 +1686,239 @@ class G202ModelRoutingTests(unittest.TestCase):
                     self.assertEqual(chat.send('Check progress.'), 'Done.')
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
 
+    def test_candidate_capabilities_compare_official_ported_and_relay_endpoints(self):
+        from veil.core.facts import (
+            DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, disable_thinking_for_story,
+            image_tokens_for_provider, is_deepseek_official, native_token_limits,
+            requires_user_wake_after_system, thinking_enabled,
+        )
+
+        official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1', 'thinking': 'enabled'}
+        ported = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com:8443/v1', 'thinking': 'disabled'}
+        local_port = {'model': 'custom-think', 'base_url': 'http://127.0.0.1:8080/v1', 'thinking': 'enabled'}
+        relay_thinking = {'model': 'custom-think', 'base_url': 'https://relay.example.invalid/v1', 'thinking': 'enabled'}
+        relay_plain = {'model': 'deepseek-flash', 'base_url': 'https://relay.example.invalid/v1', 'thinking': 'disabled'}
+        relay_override = {
+            'model': 'custom-think',
+            'base_url': 'https://relay.example.invalid/v1',
+            'thinking': 'enabled',
+            'image_tokens': 512,
+            'story_thinking': 'disabled',
+            'requires_user_wake': False,
+        }
+
+        # 1. Only official HTTPS default-port endpoint gets official DeepSeek defaults
+        self.assertTrue(is_deepseek_official(official))
+        self.assertEqual(native_token_limits(official), (393_216, 1_048_576))
+        self.assertEqual(image_tokens_for_provider(official), DEEPSEEK_IMAGE_TOKENS)
+        self.assertTrue(disable_thinking_for_story(official))
+
+        for non_official in (ported, local_port, relay_thinking, relay_plain):
+            with self.subTest(base_url=non_official['base_url']):
+                self.assertFalse(is_deepseek_official(non_official))
+                self.assertEqual(native_token_limits(non_official), (None, None))
+                self.assertEqual(image_tokens_for_provider(non_official), DEFAULT_IMAGE_TOKENS)
+                self.assertFalse(disable_thinking_for_story(non_official))
+
+        # 2. Explicit candidate capability overrides work on relays/ports regardless of model name
+        self.assertEqual(image_tokens_for_provider(relay_override), 512)
+        self.assertTrue(disable_thinking_for_story(relay_override))
+        self.assertFalse(requires_user_wake_after_system(relay_override))
+
+        # 3. Thinking & user-wake follow declared candidate capability, not just model name
+        self.assertTrue(thinking_enabled(relay_thinking))
+        self.assertTrue(thinking_enabled(local_port))
+        self.assertFalse(thinking_enabled(ported))
+        self.assertFalse(thinking_enabled(relay_plain))
+        self.assertTrue(requires_user_wake_after_system(official))
+        self.assertTrue(requires_user_wake_after_system(relay_thinking))
+        self.assertTrue(requires_user_wake_after_system(local_port))
+        self.assertFalse(requires_user_wake_after_system(ported))
+        self.assertFalse(requires_user_wake_after_system(relay_plain))
+
+    def test_custom_thinking_model_on_relay_uses_capability_not_model_name(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(
+            CHARACTER_TOML.replace(
+                'model = "fake-primary"',
+                'model = "custom-think"\nthinking = "enabled"\nreasoning_field = "reasoning"',
+            ).replace('https://primary.example.invalid/v1', 'https://relay.example.invalid/v1'),
+            encoding='utf-8',
+        )
+
+        def primary(request):
+            if len(harness.calls) == 1:
+                cut = _completion_json('custom-think', completion_tokens=128)
+                cut['choices'][0]['finish_reason'] = 'length'
+                cut['choices'][0]['message']['reasoning'] = 'internal reasoning on relay'
+                return httpx.Response(200, json=cut)
+            if len(harness.calls) == 2:
+                self.assertIsNone(request['tools'])
+                self.assertEqual(request['thinking'], {'type': 'disabled'})
+                self.assertLessEqual(request['max_tokens'], 512)
+                return httpx.Response(200, json=_completion_json('custom-think', 'Relay done.'))
+            return httpx.Response(200, json=_completion_json('custom-think', 'Noted.'))
+
+        harness = FakeProviderHarness({'custom-think': primary})
+        _, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Check relay work.', autonomy=True), 'Relay done.')
+            # System notice after assistant also gets user wake boundary because thinking=enabled
+            chat.send('Background task finished.', system_event=True, persist_user=False)
+        self.assertEqual(len(harness.calls), 3)
+        self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
+        self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
+
+    def test_official_openai_request_never_gets_the_relay_thinking_field(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace(
+            'model = "fake-primary"',
+            'model = "fake-primary"\nthinking = "enabled"',
+        ).replace('https://primary.example.invalid/v1', 'https://api.openai.com/v1'), encoding='utf-8')
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _request: httpx.Response(200, json=_completion_json('fake-primary', 'Ack.')),
+        })
+        cfg, _, _, chat, _ = self._make_chat(harness, authorized=[])
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            self.assertEqual(chat.send('Fictional autonomy request.', autonomy=True), 'Ack.')
+            # A caller may also explicitly disable thinking, bypassing the autonomous output fitter.
+            _, model = make_model(self.root, cfg)
+            model([{'role': 'user', 'content': 'Synthetic fixture.'}], thinking='disabled',
+                  _provider={**cfg.provider, '_request_options': {
+                      'extra_body': {'thinking': {'type': 'enabled'}, 'seed': 19},
+                  }})
+        self.assertEqual(len(harness.calls), 2)
+        self.assertTrue(all(call['thinking'] is None for call in harness.calls))
+        self.assertTrue(all(call['url'].startswith('https://api.openai.com/') for call in harness.calls))
+
+    def test_official_deepseek_json_rejection_settles_zero_without_failover(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('https://primary.example.invalid/v1', 'https://api.deepseek.com/v1'),
+                          encoding='utf-8')
+        bad = {'error': {'message': 'Failed to deserialize the JSON body into the target type: fixture block',
+                         'type': 'invalid_request_error', 'code': 'invalid_request_error'}}
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _request: httpx.Response(422, json=bad),
+            'fake-backup': lambda _request: httpx.Response(200, json=_completion_json('fake-backup', 'Not used')),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Fictional malformed request')
+        self.assertEqual(len(harness.calls), 1)
+        settlements = [row for row in store.read('costs.jsonl')
+                       if row.get('accounting') == 'provider-rejected-payload']
+        self.assertEqual(len(settlements), 1)
+        self.assertEqual(Decimal(settlements[0]['amount']), Decimal(0))
+        self.assertEqual(settlements[0]['released_amount'], settlements[0]['reserved_amount'])
+        self.assertTrue(any(row['type'] == 'dispatch' and row['id'] == settlements[0]['id']
+                            for row in store.read('costs.jsonl')))
+
+    def test_notice_wake_boundary_is_chosen_for_actual_route(self):
+        from veil.core.model_routing import ModelRouter
+
+        router = ModelRouter.__new__(ModelRouter)
+        router.turn = SimpleNamespace()
+        notice = {'role': 'system', 'content': 'Synthetic notice'}
+        wake = {'role': 'user', 'content': 'Synthetic wake marker'}
+        real_user = {'role': 'user', 'content': 'Real user message'}
+        router.turn.system_notice_boundary = (notice, wake)
+        chat = SimpleNamespace(cfg=SimpleNamespace(provider={'requires_user_wake': False}))
+        primary = {'is_default': True}
+        fallback = {'is_default': False, 'provider': {'requires_user_wake': True}}
+        self.assertEqual(router._candidate_messages(chat, fallback, [notice]), [notice, wake])
+        self.assertEqual(router._candidate_messages(chat, primary, [notice, wake]), [notice])
+        self.assertEqual(router._candidate_messages(chat, fallback, [notice, real_user]), [notice, real_user])
+
+    def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
+        from types import SimpleNamespace
+
+        from veil.brain.event_memory import EventMemory
+        from veil.core.facts import native_token_limits
+
+        cfg = load_character(self.root, 'test')
+        saved = cfg.models.save({
+            'endpoints': [
+                {'name': 'DeepSeek Official', 'base_url': 'https://api.deepseek.com/v1', 'key': 'fixture-official'},
+                {'name': 'DeepSeek Ported', 'base_url': 'https://api.deepseek.com:8443/v1', 'key': 'fixture-ported'},
+                {'name': 'Custom Relay', 'base_url': 'https://relay.example.invalid/v1', 'key': 'fixture-relay'},
+            ],
+            'models': [],
+            'limits': {'daily_cny': '30', 'monthly_cny': '600'},
+        })
+        ep_by_name = {item['name']: item['id'] for item in saved['endpoints']}
+        saved = cfg.models.save({
+            'endpoints': [
+                {'id': ep_by_name['DeepSeek Official'], 'name': 'DeepSeek Official',
+                 'base_url': 'https://api.deepseek.com/v1'},
+                {'id': ep_by_name['DeepSeek Ported'], 'name': 'DeepSeek Ported',
+                 'base_url': 'https://api.deepseek.com:8443/v1'},
+                {'id': ep_by_name['Custom Relay'], 'name': 'Custom Relay',
+                 'base_url': 'https://relay.example.invalid/v1'},
+            ],
+            'models': [
+                {'endpoint': ep_by_name['DeepSeek Official'], 'model': 'deepseek-flash', 'label': 'Official DS',
+                 'thinking': True, 'billing': 'tokens',
+                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
+                {'endpoint': ep_by_name['DeepSeek Ported'], 'model': 'deepseek-flash', 'label': 'Ported DS',
+                 'thinking': False, 'billing': 'tokens',
+                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
+                {'endpoint': ep_by_name['Custom Relay'], 'model': 'relay-think', 'label': 'Relay Think',
+                 'thinking': True, 'billing': 'tokens',
+                 'requires_user_wake': False, 'story_thinking': 'disabled',
+                 'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
+            ],
+            'limits': {'daily_cny': '30', 'monthly_cny': '600'},
+        })
+        model_by_label = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
+
+        cases = [
+            ('Official DS', 'https://api.deepseek.com/v1/chat/completions', 'Bearer fixture-official',
+             None, True, (393_216, 1_048_576)),
+            ('Ported DS', 'https://api.deepseek.com:8443/v1/chat/completions', 'Bearer fixture-ported',
+             {'type': 'disabled'}, False, (None, None)),
+            ('Relay Think', 'https://relay.example.invalid/v1/chat/completions', 'Bearer fixture-relay',
+             None, False, (None, None)),
+        ]
+        for label, expected_url, expected_auth, expected_thinking, expect_wake, expected_limits in cases:
+            with self.subTest(label=label):
+                cfg.models.use('peter', model_by_label[label])
+                reloaded = load_character(self.root, 'test')
+                self.assertEqual(native_token_limits(reloaded.provider), expected_limits)
+                harness = FakeProviderHarness({
+                    'deepseek-flash': lambda _: httpx.Response(200, json=_completion_json('deepseek-flash', 'OK.')),
+                    'relay-think': lambda _: httpx.Response(200, json=_completion_json('relay-think', 'OK.')),
+                })
+                store = Store(self.root / 'data')
+                budget = Budget(store, *reloaded.models.limits())
+                with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                    clients, call = make_model(self.root, reloaded)
+                    self.addCleanup(clients.close)
+                    chat = Chat(reloaded, store, budget, call)
+                    self.assertEqual(chat.send(f'Hello {label}.'), 'OK.')
+                    chat.send('Background task finished.', system_event=True, persist_user=False)
+                    if label == 'Relay Think':
+                        model = next(m for m in reloaded.models.public()['models'] if m['label'] == label)
+                        self.assertIs(model['requires_user_wake'], False)
+                        self.assertEqual(model['story_thinking'], 'disabled')
+                        events = EventMemory(SimpleNamespace(cfg=reloaded, store=store), model=call, budget=budget)
+                        events._event_model([{'role': 'user', 'content': 'Synthesize this event.'}],
+                                            'event-story', 512)
+                first, second, *story = harness.calls
+                if label == 'Relay Think':
+                    self.assertEqual(len(story), 1)
+                    self.assertEqual(story[0]['url'], expected_url)
+                    self.assertEqual(story[0]['thinking'], {'type': 'disabled'})
+                else:
+                    self.assertEqual(story, [])
+                self.assertEqual(first['url'], expected_url)
+                self.assertEqual(first['auth'], expected_auth)
+                self.assertEqual(first['thinking'], expected_thinking)
+                if expect_wake:
+                    self.assertEqual(second['messages'][-1]['role'], 'user')
+                    self.assertIn('not a user message', second['messages'][-1]['content'])
+                else:
+                    self.assertEqual(second['messages'][-1]['role'], 'system')
+
 if __name__ == '__main__':
     unittest.main()

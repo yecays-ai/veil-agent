@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
-from veil.system.diagnostics import (classify_denial, config_findings, links, module_states, overview,
+from veil.system.diagnostic_report import links
+from veil.system.diagnostics import (classify_denial, config_findings, module_states, overview,
                          recent_issues, report_text)
 
 
@@ -305,13 +306,10 @@ class ReportTests(Base):
         self.assertTrue(first)
         self.assertFalse(second)
 
-    def test_links_wait_for_the_memory_page_and_never_guess_a_url(self):
-        items = links(self.root, self.role)
-        memory = next(item for item in items if item['id'] == 'memory')
-        self.assertEqual(memory['state'], 'not_ready')
-        cfg = SimpleNamespace(memory={'maintenance_url': 'http://127.0.0.1:8123/'})
-        ready = next(item for item in links(self.root, self.role, cfg) if item['id'] == 'memory')
-        self.assertEqual(ready['state'], 'ready')
+    def test_memory_maintenance_opens_the_existing_memory_library(self):
+        memory = next(item for item in links() if item['id'] == 'memory')
+        self.assertEqual((memory['state'], memory['page']), ('page', 'memory'))
+        self.assertNotIn('url', memory)
 
 
     def test_memory_drafts_never_reach_the_report(self):

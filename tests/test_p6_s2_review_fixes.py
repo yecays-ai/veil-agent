@@ -192,7 +192,7 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
             return [{'time': now.isoformat(), 'content': 'chat still available'}]
 
         em.store = SimpleNamespace(read_tail=read_tail)
-        with self.assertLogs('veil.brain.event_memory', level='WARNING') as logs:
+        with self.assertLogs('veil.brain.event_story', level='WARNING') as logs:
             self.assertEqual(em._evidence_preview(now), ['chat still available'])
         self.assertIn('autonomy evidence unreadable (OSError)', logs.output[0])
         self.assertNotIn('private storage details', logs.output[0])

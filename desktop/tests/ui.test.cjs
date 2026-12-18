@@ -234,7 +234,7 @@ test('a confirmed timeline receipt wins over a late photo HTTP failure; an uncon
     findMessageBubble: id => confirmed.has(id) ? {dataset:{messageId:id}} : null,
     api: async (_path, body) => { requests.push(body); return response; },
   };
-  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('async function sendPhotoGroup(')), ctx);
+  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
   const pending = {photoRequestId:'pending-photo',media:{id:'uploaded-photo'}};
   response = {ok:false,status:503,json:async () => ({error:'storage'})};
   await assert.rejects(ctx.sendOneImage(pending,'first caption'), /storage/);
@@ -254,6 +254,62 @@ test('a confirmed timeline receipt wins over a late photo HTTP failure; an uncon
   release({error:'storage'});
   await send;
   assert.equal(delivered.requestPayload.caption, 'keep this caption');
+});
+
+
+test('an accepted photo with a lost send reply reconciles the durable receipt without resubmitting', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat-photos.js');
+  const calls = [];
+  let receipt = 'received';
+  const ctx = {
+    uploadImage: async () => ({id:'uploaded-photo'}),
+    findMessageBubble: () => null,
+    api: async (url, body) => {
+      calls.push([url, body]);
+      return url.startsWith('/api/events?') ?
+        {ok:true,json:async()=>({photo_receipt:receipt})} :
+        {ok:false,status:504,json:async()=>({error:'timeout'})};
+    },
+  };
+  vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
+  const image = {photoRequestId:'local-photo'};
+  await assert.rejects(ctx.sendOneImage(image, 'One caption'), {uncertain:true});
+  const original = image.requestPayload;
+  receipt = 'processing';
+  await assert.rejects(ctx.sendOneImage(image, 'Do not change an uncertain request'), {uncertain:true});
+  receipt = 'committed';
+  await ctx.sendOneImage(image, 'Still the original caption');
+  assert.equal(image.requestPayload, original);
+  assert.deepEqual(calls.map(([url])=>url), Array(3).fill(['/api/send', '/api/events?photo_receipt=local-photo']).flat());
+  assert.equal(calls[0][1].request_id, 'local-photo');
+  assert.equal(image.requestPayload.caption, 'One caption');
+});
+
+test('late photo confirmation removes the photo without clearing a newer identical draft', async () => {
+  const vm = require('node:vm');
+  const script = await read('chat-photos.js');
+  const box = {value:'same'};
+  const quote = {text:'original'};
+  let clearCount = 0;
+  const context = {
+    box, pendingQuote:quote, photoDraftRevision:2, draftActive:true,
+    resizeBox() {}, syncComposing() {}, renderImagePreviews() {},
+    clearQuote: () => { clearCount++; },
+    window: {},
+  };
+  vm.runInNewContext(script.slice(script.indexOf('function clearSentPhotoDraft('),
+    script.indexOf('async function sendPhotoGroup(')), context);
+  const image = {photoRequestId:'old', awaitingReceipt:true,
+    onLateReceipt:() => context.clearSentPhotoDraft('same', quote, true, 1)};
+  context.selectedImages = [image];
+  context.confirmLatePhoto('old');
+  assert.equal(context.selectedImages.length, 0);
+  assert.equal(box.value, 'same');
+  assert.equal(clearCount, 0);
+  context.clearSentPhotoDraft('same', quote, true, 2);
+  assert.equal(box.value, '');
+  assert.equal(clearCount, 1);
 });
 
 test('an acknowledged text with a late HTTP error does not restore the draft or reuse its ID', async () => {

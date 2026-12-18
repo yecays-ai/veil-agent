@@ -88,13 +88,19 @@ class DesktopComposerContract(unittest.TestCase):
         const start = script.indexOf('async function send(text)');
         const end = script.indexOf("$('new-chat').onclick=", start);
         assert.ok(start >= 0 && end > start, 'send()');
-        const posts = [], errors = [], responses = [], origins = [];
+        const posts = [], receipts = [], errors = [], errorIds = [], responses = [], origins = [];
         let uuid = 0;
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
         const ctx = vm.createContext({
           crypto: {randomUUID: () => 'fx' + (++uuid)},
           newMessageId: () => 'fx' + (++uuid),
           api: async (path, body) => {
+            if (path.startsWith('/api/events?photo_receipt=')) {
+              assert.equal(body, undefined, 'receipt lookup is read-only');
+              receipts.push(decodeURIComponent(path.split('=')[1]));
+              return {ok: true, status: 200, json: async () => ({photo_receipt: 'unconfirmed'})};
+            }
+            assert.equal(path, '/api/send');
             posts.push({path, body});
             const next = responses.shift() || {ok: true};
             if (next instanceof Error) throw next;
@@ -112,11 +118,12 @@ class DesktopComposerContract(unittest.TestCase):
           flushRevealQueue() {}, syncMessageReceipt() {},
           scrollIfFollowing: action => action(),
           renderBubbleWithMotion: (_event, render) => render(),
-          add: (kind, message) => {
-            if (kind === 'error') errors.push(message);
+          add: (kind, message, _a, _b, _c, _d, id) => {
+            if (kind === 'error') { errors.push(message); errorIds.push(id); }
             return {remove() {}};
           },
-          resizeBox() {}, reportTyping() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
+          resizeBox() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
+          window: {}, draftActive: false,
           imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
           log: {scrollTop: 0, scrollHeight: 0},
           busy: false, stopping: false, stopped: false, sending: false, choosingImage: false, voiceSending: false, stopReplyInFlight: false,
@@ -142,8 +149,11 @@ class DesktopComposerContract(unittest.TestCase):
           ctx.choosingImage = false;
           responses.push(new Error('network timeout'));
           await vm.runInContext('send()', ctx);
-          assert.equal(posts.length, 1, 'the network-lost attempt was posted');
+          assert.equal(posts.length, 1, 'the network-lost attempt only posted once');
+          assert.deepEqual(receipts, [posts[0].body.request_id], 'look up the exact admitted photo');
           assert.equal(ctx.selectedImages.length, 1, 'the photo stays in the tray for a retry');
+          assert.equal(first.status, '等待收回执');
+          assert.deepEqual(errors, [], 'an unconfirmed receipt must not show a red send error');
           responses.push({ok: true});
           await vm.runInContext('send()', ctx);
           assert.equal(posts.length, 2, 'the retry submitted the photo');
@@ -152,7 +162,6 @@ class DesktopComposerContract(unittest.TestCase):
           assert.match(posts[0].body.request_id, /^photo-[a-z0-9-]+_[a-z0-9-]+$/);
           assert.deepEqual(origins, posts.map(post => ({id: post.body.request_id, source: ctx.box})));
           assert.equal(ctx.selectedImages.length, 0, 'the photo left the tray after it was accepted');
-          assert.ok(errors.some(message => message.includes('网络未确认')));
 
           posts.length = 0; errors.length = 0; responses.length = 0;
           const rejected = photo('r1');
@@ -161,6 +170,7 @@ class DesktopComposerContract(unittest.TestCase):
           responses.push({error: 'media_storage', status: 500, message: '（磁盘满了）'});
           await vm.runInContext('send()', ctx);
           assert.ok(errors.some(message => message.includes('消息没存上') && message.includes('磁盘满了')));
+          assert.deepEqual(errorIds, [posts[0].body.request_id], 'real failures retain their photo request ID');
           const extra = photo('r2');
           ctx.selectedImages.push(extra);
           ctx.box.value = 'new caption';
@@ -191,12 +201,12 @@ class DesktopComposerContract(unittest.TestCase):
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
         const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const section = (start, end) => {
-          const offset = script.indexOf(start);
+        const section = (start, end, source = script) => {
+          const offset = source.indexOf(start);
           assert.notEqual(offset, -1, start);
-          const finish = script.indexOf(end, offset);
+          const finish = source.indexOf(end, offset);
           assert.ok(finish > offset, end);
-          return script.slice(offset, finish);
+          return source.slice(offset, finish);
         };
         const nodes = new Map();
         const node = id => {
@@ -233,7 +243,8 @@ class DesktopComposerContract(unittest.TestCase):
         vm.runInContext([
           section('const composerMore=', "col.addEventListener('click'"),
           section('imageButton.onclick=', "['dragenter','dragover']"),
-          section('stickerButton.onclick=', "$('sticker-manage').onclick"),
+          section('stickerButton.onclick=', "$('sticker-manage').onclick",
+                  fs.readFileSync('desktop/chat-bubbles.js', 'utf8')),
         ].join('\n'), ctx);
         const tap = id => node(id).onclick({ stopPropagation() {} });
         const tray = node('composer-tray');
@@ -397,12 +408,12 @@ class DesktopComposerContract(unittest.TestCase):
         const assert = require('node:assert/strict');
         const script = fs.readFileSync('desktop/chat.js', 'utf8');
         const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
-        const section = (start, end) => {
-          const offset = script.indexOf(start);
+        const section = (start, end, source = script) => {
+          const offset = source.indexOf(start);
           assert.notEqual(offset, -1, start);
-          const finish = script.indexOf(end, offset);
+          const finish = source.indexOf(end, offset);
           assert.ok(finish > offset, end);
-          return script.slice(offset, finish);
+          return source.slice(offset, finish);
         };
 
         const rendered = [], prefetched = [];

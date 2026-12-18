@@ -26,7 +26,8 @@ from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, 
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.model_client import make_model
-from veil.core.veil_agent import Chat, background_cfg, make_voice, memory_available, run_chat
+from veil.chat.session import run_chat
+from veil.core.veil_agent import Chat, background_cfg, make_voice, memory_available
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.tools import user_notices
 from veil.server import settings_notices

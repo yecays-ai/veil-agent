@@ -336,6 +336,8 @@ class OfficialStoryThinkingScopeTests(unittest.TestCase):
         cases = (
             ('deepseek-flash', 'https://api.deepseek.com', True),
             ('deepseek-flash', 'https://api.deepseek.com/v1/', True),
+            ('deepseek-flash', 'https://api.deepseek.com:8443/v1', False),
+            ('deepseek-flash', 'http://127.0.0.1:8080/v1', False),
             ('deepseek-flash', 'https://relay.invalid/v1', False),
             ('deepseek-v4-pro', 'https://api.deepseek.com', False),
             ('deepseek-flash', 'https://api.deepseek.com.evil.invalid', False),

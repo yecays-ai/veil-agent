@@ -73,7 +73,7 @@ class RecallDiagnosticsTests(unittest.TestCase):
              {'id': 'rose', 'title': 'garden roses', 'body': ''}],
             {'channel': 'fake', 'candidate_count': 2},
         )
-        with patch('veil.brain.memory_agent.brain_retrieval_search', return_value=stale_hits):
+        with patch('veil.brain.memory_lookup.brain_retrieval_search', return_value=stale_hits):
             self.memory.context('archived garden roses')
         hidden = self.memory.last_recall_debug['hidden']
         self.assertIn({'id': 'archived_rose', 'reason': 'archived'}, hidden)

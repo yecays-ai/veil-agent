@@ -295,7 +295,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         texts = [row['text'] for row in request('/api/diagnostics/overview')['maintenance']]
         self.assertEqual(len(texts), 6, texts)
         for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
-                         'MCP 服务 fake', '费用账本待人工核实', '自主操作待核实'):
+                         'MCP 服务 fake', '费用账本待人工核实', '工具操作待核实'):
             self.assertTrue(any(expected in text for text in texts), texts)
         self.assertTrue(hub.inbox.empty())
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
@@ -361,6 +361,64 @@ class RuntimeMonitorTests(unittest.TestCase):
             'result': '完成',
         })
         self.assertIsNone(guard()('append_file', different, 'append_file', True, 'Lab/synthetic.txt'))
+
+    def test_maintenance_clears_only_superseded_or_empty_work(self):
+        from veil.brain.brain_health import runtime_identity
+        from veil.system.diagnostic_report import service_error_path
+
+        root = self.store.root
+        notices = UserNotices(root, 'fixture')
+        worker_state = {'enabled': True, 'available': True, 'last': {'kind': 'error'},
+                        'pending_chars': 500, 'recovery': {'pending': 1, 'needs-review': 0, 'needs-source': 0}}
+        crash = service_error_path(root)
+        crash.write_text('historical failure', encoding='utf-8')
+        hub = SimpleNamespace(started_at=crash.stat().st_mtime - 2, chat=SimpleNamespace(
+            cfg=SimpleNamespace(id='fixture'), store=self.store, user_notices=notices,
+            budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
+            experience=SimpleNamespace(status=lambda: worker_state, _thread=None),
+        ))
+        save_health_settings(root, 'fixture', {'enabled': True, 'schedule': 'every_6h'})
+        report = {'scanned_at': now(), 'summary': {'warn_count': 2, 'error_count': 0},
+                  'checks': [{'id': 'H-5', 'severity': 'warn'},
+                             {'id': 'H-8', 'severity': 'warn', 'runtime': runtime_identity(),
+                              'scope': 'current+retained-history'}]}
+        _save_report(root, 'fixture', report)
+        self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True)
+        settings_notices.publish_maintenance(hub)
+        self.assertEqual({row['source'] for row in notices.maintenance_items()},
+                         {'service_exit', 'experience', 'health', 'recall_health', 'runtime'})
+        hub.started_at = crash.stat().st_mtime + 2
+        worker_state.update(pending_chars=0, recovery={'pending': 0, 'needs-review': 0, 'needs-source': 0})
+        report['checks'][1]['runtime'] = {'process_started_at': 'old-process'}
+        _save_report(root, 'fixture', report)
+        settings_notices.publish_maintenance(hub)
+        self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
+        self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        worker_state['recovery']['needs-source'] = 1
+        settings_notices.publish_maintenance(hub)
+        self.assertIn('experience_review', {row['source'] for row in notices.maintenance_items()})
+
+    def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
+        from veil.chat.chat_search import unresolved_foreground_actions, verify_autonomous_action
+
+        for call_id in ('original', 'unrelated'):
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': 'fixture-turn', 'call_id': call_id, 'tool': 'run_command',
+                'state': '\u51fa\u9519', 'time': now(), 'side_effect': True, 'foreground_unknown': True,
+            })
+        self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True, receipt='foreground:fixture-turn:original')
+        self.monitor.observe_tool('run_command', '\u6210\u529f')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        self.assertEqual(len(list(unresolved_foreground_actions(self.store, 'fixture'))), 2)
+        args = (self.store, 'fixture', 'fixture-turn', 'original', 'not_executed', 'Local parser rejected the script.')
+        self.assertFalse(verify_autonomous_action(*args))
+        self.assertTrue(verify_autonomous_action(*args, allow_foreground=True))
+        self.monitor.verify_tool_receipt('receipt:fixture-turn:original')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_recovery')
+        self.assertEqual([row['call_id'] for row in unresolved_foreground_actions(self.store, 'fixture')],
+                         ['unrelated'])
+        self.assertFalse(verify_autonomous_action(*args, allow_foreground=True))
 
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory

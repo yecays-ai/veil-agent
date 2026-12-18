@@ -193,7 +193,7 @@ def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
     from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
-    from veil.chat.chat_search import unresolved_autonomous_actions
+    from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -221,6 +221,8 @@ def publish_maintenance(hub):
                 emit('recall_health', 'warning', '当前进程的运行巡检有提醒。历史窗口与当前进程明细见 Brain 健康页 H-8。')
             elif h8.get('severity') == 'good':
                 emit('recall_health', '', '本次巡检未发现当前进程的运行异常，历史问题的恢复仍以实际回执为准。')
+        elif h8.get('runtime') and h8.get('runtime') != current:
+            emit('recall_health', '', '当前进程尚无运行巡检结果；以前的巡检保留在 Brain 健康页。')
         if scheduler.get('status') == 'error' and (scheduler.get('time') or '') >= stamp:
             emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
         elif report.get('incomplete'):
@@ -249,16 +251,20 @@ def publish_maintenance(hub):
         last = state.get('last') or {}
         thread = worker._thread
         tick = getattr(worker, '_tick_started', None)
+        recovery = state.get('recovery') or {}
         if state.get('enabled') and state.get('available'):
             if thread and (not thread.is_alive() or tick and now - tick > timedelta(seconds=3 * TICK_SECONDS)):
                 emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
+            elif (last.get('kind') == 'error' and state.get('pending_chars') == 0
+                  and recovery.get('pending') == 0 and recovery.get('needs-review') == 0
+                  and recovery.get('needs-source') == 0):
+                emit('experience', '', '旧整理失败有记录，但当前没有遇阻的整理任务。')
             elif last.get('kind') == 'error':
                 emit('experience', 'error', '经历整理失败，已保留进度。请查看 Brain 健康页。')
             elif last.get('kind') == 'checkpoint':
                 emit('experience', '', '经历整理已写入新的检查点。')
         elif not state.get('enabled'):
             emit('experience', '', '自动经历整理已关闭。先前的失败记录仍可回查。')
-        recovery = state.get('recovery') or {}
         review = int(recovery.get('needs-review') or 0)
         source = int(recovery.get('needs-source') or 0)
         if review or source:
@@ -299,18 +305,19 @@ def publish_maintenance(hub):
         change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
         cached = getattr(hub, '_maintenance_tool_actions', None)
         if not cached or cached[0] != change:
-            cached = change, list(unresolved_autonomous_actions(chat.store, role, active_run))
+            cached = change, [*unresolved_autonomous_actions(chat.store, role, active_run),
+                              *unresolved_foreground_actions(chat.store, role)]
             hub._maintenance_tool_actions = cached
         pending = cached[1]
         emit('unverified_actions', [pending[-1]['call_id'], len(pending)] if pending else '',
-             f'有 {len(pending)} 项自主操作待核实，已保留目标并阻止重发。请在诊断核实。'
+             f'有 {len(pending)} 项工具操作待核实，已保留目标并阻止重发。请在诊断核实。'
              if pending else '诊断已收到自主操作的核实证据。')
         monitor = getattr(chat, 'runtime_monitor', None)
         if isinstance(monitor, RuntimeMonitor):
             state = monitor.snapshot()
             if state.get('classification') == 'unknown' and not state.get('receipt_managed'):
                 emit('runtime', state.get('code'), '操作效果尚未核实，禁止重发。请查看诊断和工具记录。')
-            elif state.get('state') == 'recovered':
+            elif state.get('state') == 'recovered' or state.get('receipt_managed'):
                 emit('runtime', '', '诊断已记录可核实的恢复。')
 
     def autonomy():
@@ -335,7 +342,13 @@ def publish_maintenance(hub):
 
         crash = service_error_path(root)
         if crash.is_file():
-            emit('service_exit', crash.stat().st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
+            marker = crash.stat()
+            if 0 < marker.st_mtime < getattr(hub, 'started_at', 0):
+                emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
+            else:
+                emit('service_exit', marker.st_mtime_ns, '服务先前异常退出。当前进程已启动，原因和接续状态见诊断。')
+        else:
+            emit('service_exit', '', '服务已恢复，旧的退出记录保留在诊断页。')
 
     for publish in (health, experience, mcp, runtime, autonomy, service):
         try:
@@ -437,9 +450,10 @@ def post_maintenance_action(routes, path, body):
             arguments = [body.get(key) for key in ('request_id', 'call_id', 'outcome')]
             if not all(isinstance(value, str) and value for value in arguments):
                 raise UserError('缺少操作标识或核实结果。')
-            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
-                                            active_run=getattr(chat, 'autonomy_run_id', None))
             monitor = getattr(chat, 'runtime_monitor', None)
+            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
+                                            active_run=getattr(chat, 'autonomy_run_id', None),
+                                            allow_foreground=not routes.hub.busy)
             if item and monitor is not None:
                 monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
     except UserError as exc:

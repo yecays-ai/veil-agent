@@ -109,33 +109,22 @@ def _migrate_events(connection, role_dir):
     return {'events': len(events), 'stages': len(stages)}
 
 
-def unhide_legacy_rows(store, role):
-    """P3-3: old hidden/dont_surface rows return to normal visibility.
-
-    Only visibility metadata changes; body/title/why and the P6 cognitive fields are untouched.
-    A hidden row that had been folded into archive is moved back to a normal dynamic memory so it
-    is visible and recall-eligible. Digested/resolved values are kept as legacy data but ignored.
-    """
-    role_dir = Path(store.root) / role
-    db_path = role_dir / 'brain.db'
-    if not db_path.is_file():
-        return 0
-    with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db, db:
-        db.execute('BEGIN IMMEDIATE')
-        rows = db.execute(
-            "SELECT id,bucket,type FROM memories m WHERE is_tombstone=0 AND is_deleted=0 "
-            "AND (is_hidden=1 OR dont_surface=1) AND NOT EXISTS "
-            "(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
-        ).fetchall()
-        if rows:
-            brain_writer.verify_trusted_digest(db)
-            for memory_id, bucket, kind in rows:
-                normal = bucket in ('dynamic', 'permanent') and kind != 'archived'
-                db.execute(
-                    'UPDATE memories SET is_hidden=0, dont_surface=0, bucket=?, type=? WHERE id=?',
-                    (bucket if normal else 'dynamic', kind if normal else 'note', memory_id))
-            brain_writer.apply_digest(db)
-        return len(rows)
+def _repair_legacy_visibility(db):
+    # An old cold backup can still carry flags that the current running role has long removed.
+    query = ("SELECT id,bucket,type FROM memories m WHERE NOT is_tombstone AND NOT is_deleted "
+             "AND (is_hidden=1 OR dont_surface=1)")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone():
+        query += (" AND NOT EXISTS (SELECT 1 FROM delete_requests d "
+                  "WHERE d.memory_id=m.id AND d.status='pending')")
+    rows = db.execute(query).fetchall()
+    if not rows:
+        return
+    brain_writer.verify_trusted_digest(db)
+    for memory_id, bucket, kind in rows:
+        normal = bucket in ('dynamic', 'permanent') and kind != 'archived'
+        db.execute('UPDATE memories SET is_hidden=0,dont_surface=0,bucket=?,type=? WHERE id=?',
+                   (bucket if normal else 'dynamic', kind if normal else 'note', memory_id))
+    brain_writer.apply_digest(db)
 
 
 def reconcile_sidecar_state(connection):
@@ -217,6 +206,9 @@ def migrate_role(store, role, archive_root=None):
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
         reconcile_sidecar_state(db)
         compact_cards(db)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            _repair_legacy_visibility(db)
     if not files and not event_files and not state_path.is_file():
         return {'migrated_files': 0, 'rows': 0}
     archive = Path(archive_root) if archive_root else _archive_dir(role_dir)

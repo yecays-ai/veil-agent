@@ -468,7 +468,7 @@ class QueryEmbedder:
 
     def __init__(self, base_url, model, api_key, timeout=20,
                  keepalive_seconds=None):
-        from veil.core.model_settings import CONNECTION_KEEPALIVE_SECONDS
+        from veil.core.model_client import CONNECTION_KEEPALIVE_SECONDS
         self.base_url, self.model, self.api_key, self.timeout = base_url, model, api_key, timeout
         self.keepalive_seconds = CONNECTION_KEEPALIVE_SECONDS if keepalive_seconds is None else keepalive_seconds
         self._client = None
@@ -506,7 +506,7 @@ class QueryEmbedder:
                 self.api_key = key
                 try:
                     from openai import OpenAI
-                    from veil.core.model_settings import connection_pool
+                    from veil.core.model_client import connection_pool
                     self._client = OpenAI(api_key=self.api_key, base_url=self.base_url,
                                           timeout=self.timeout, max_retries=0,
                                           http_client=connection_pool(self.timeout, self.keepalive_seconds))
@@ -541,7 +541,7 @@ class QueryEmbedder:
         except Exception:
             return
         try:
-            from veil.core.model_settings import CONNECTION_WARM_TIMEOUT_SECONDS
+            from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
             client.models.list(timeout=CONNECTION_WARM_TIMEOUT_SECONDS)
         except Exception:
             pass

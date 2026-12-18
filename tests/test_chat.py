@@ -1684,7 +1684,7 @@ output_cny_per_million = "8"
         self.chat.recent()
         self.assertEqual([row['message_id'] for row in self.chat.history_events], ids)
         output = []
-        run_chat(self.chat, Mock(side_effect=['/new-en', '/quit']), output.append)
+        run_chat(self.chat, Mock(side_effect=['/new', '/quit']), output.append)
         self.assertEqual(self.chat.session_start, 2)
         self.assertTrue(any(getattr(item, 'reset', False) for item in output))
         self.assertEqual(self.store.read(self.chat.path), rows)
