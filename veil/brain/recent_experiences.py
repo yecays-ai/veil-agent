@@ -265,3 +265,305 @@ def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False)
     return (prompts.text('memory.recent_experiences.frame').rstrip('\n') + '\nRecords: '
             + json.dumps(combined, ensure_ascii=False, separators=(',', ':')))
 
+
+RECOVERY_ATTEMPTS = 3     # ticket 478: bounded automatic retries for one recovery item
+RECOVERY_RETRY = timedelta(hours=1)
+RECOVERY_BATCH = 3        # per run, so a broken item never blocks normal tidying
+
+
+class ExperienceRecoveryMixin:
+    def recovery_items(self, rows=None):
+        """All durable pending/closed drafts, with the latest state per (source_key, ref)."""
+        rows = self._events() if rows is None else rows
+        reviews = {}
+        for row in rows:
+            kind = row.get('kind')
+            if kind == 'deferred-update':
+                key = str(row.get('deferred_key') or '')
+                if key:
+                    item = {'kind': 'update', 'id': row.get('memory_id'), 'ref': 'deferred',
+                            'draft': row.get('text'), 'seen': row.get('seen'), 'source_key': key,
+                            'message_ids': list(row.get('message_ids') or []), 'source': row.get('source'),
+                            'covers': list(row.get('covers') or []), 'time': row.get('time') or '',
+                            'deferred': True, 'legacy': True}
+                    reviews[self._recovery_key(key, 'deferred')] = item
+                continue
+            if kind not in ('manual-review', 'update-pending-review'):
+                continue
+            items = row.get('items')
+            if not isinstance(items, list) or not items:
+                if kind == 'update-pending-review':
+                    items = [{
+                        'ref': row.get('ref') or f"update:{row.get('memory_id') or ''}",
+                        'kind': 'update', 'id': row.get('memory_id'),
+                        'draft': row.get('draft'), 'seen': row.get('seen'), 'dismissed_at': row.get('dismissed_at'),
+                        'problem': 'fact_mismatch', 'what': 'fact_mismatch',
+                    }]
+                else:
+                    continue
+            for index, raw in enumerate(items):
+                if not isinstance(raw, dict):
+                    continue
+                item = dict(raw)
+                item['ref'] = str(item.get('ref') or f"{row.get('time') or ''}:{index}")
+                item['kind'] = str(item.get('kind') or ('update' if row.get('memory_id') else 'entry'))
+                item['source_key'] = str(row.get('source_key') or '')
+                item['covers'] = list(row.get('covers') or item.get('covers') or [])
+                item['message_ids'] = list(row.get('message_ids') or item.get('message_ids') or [])
+                item['source'] = row.get('source') or item.get('source')
+                item['legacy'] = bool(row.get('legacy'))
+                item['time'] = item.get('failure_time') or row.get('time') or ''
+                item['entry_index'] = int(item.get('entry_index') or (index if item['kind'] == 'entry' else 0))
+                reviews[self._recovery_key(item['source_key'], item['ref'])] = item
+        states = self._latest_recovery_states(rows)
+        old_finished = {row.get('deferred_key'): row.get('kind') for row in rows
+                        if row.get('kind') in ('deferred-applied', 'deferred-conflict')}
+        out = []
+        for key, item in reviews.items():
+            state = states.get(key) or {}
+            status = 'historical' if item.get('dismissed_at') else str(state.get('status') or '')
+            if not status and item.get('deferred') and item['source_key'] in old_finished:
+                status = 'recovered' if old_finished[item['source_key']] == 'deferred-applied' else 'historical'
+            if not status:
+                if item['kind'] == 'update' and not isinstance(item.get('seen'), str):
+                    status = 'needs-review'
+                elif not item['source_key'] or not item['message_ids']:
+                    status = 'needs-source'
+                else:
+                    status = 'pending'
+            item['status'] = status
+            item['attempts'] = int(state.get('attempts') or 0)
+            item['last_error'] = str(state.get('last_error') or '')
+            item['next_retry_at'] = str(state.get('next_retry_at') or '')
+            item['memory_id'] = str(state.get('memory_id') or item.get('id') or '')
+            item['event_id'] = str(state.get('event_id') or '')
+            item['state_time'] = str(item.get('dismissed_at') or state.get('time') or '')
+            out.append(item)
+        out.sort(key=lambda row: str(row.get('time') or ''))
+        return out
+
+    def recovery_summary(self, events=None):
+        items = self.recovery_items(events)
+        counts = {'pending': 0, 'needs-review': 0, 'needs-source': 0,
+                  'recovered': 0, 'covered': 0, 'historical': 0, 'archived': 0}
+        for item in items:
+            if item['status'] in counts:
+                counts[item['status']] += 1
+        clean = [{'ref': item['ref'], 'kind': item['kind'], 'status': item['status'],
+                  'title': str(item.get('title') or '')[:80],
+                  'memory_id': item['memory_id'],
+                  'time': str(item.get('time') or '')[:19],
+                  'attempts': item['attempts'],
+                  'chars': len(str(item.get('draft') or '')),
+                  'last_error': item['last_error'][:120]}
+                 for item in items[:12]]
+        terminal_times = [item.get('state_time') or '' for item in items
+                          if item['status'] in ('recovered', 'covered', 'historical', 'archived')]
+        return {'total': len(items), **counts,
+                'last_terminal_time': max(terminal_times, default=''), 'items': clean}
+
+    def _ensure_recovery_ledger(self, rows=None):
+        """Import every retained failure draft not already represented in the durable ledger."""
+        rows = self._events() if rows is None else rows
+        try:
+            failures = self.store.read(self.failures_path)
+        except Exception:
+            return {}
+        known = {str(item['ref']) for row in rows if row.get('kind') == 'manual-review'
+                 for item in row.get('items') or [] if isinstance(item, dict) and item.get('ref')}
+        known.update(str(row.get('ref') or '') for row in rows
+                     if row.get('kind') == 'update-pending-review' and row.get('draft'))
+        legacy_sources = {}
+        added = 0
+        for failure in failures:
+            draft = failure.get('draft')
+            if not isinstance(draft, str) or not draft.strip():
+                continue
+            ref = self.legacy_failure_ref(failure)
+            if ref in known:
+                if failure.get('source_key'):
+                    legacy_sources[ref] = dict(source_key=failure['source_key'],
+                                              message_ids=failure.get('message_ids') or [])
+                continue
+            review = {
+                'ref': ref,
+                'kind': str(failure.get('kind') or ('update' if failure.get('id') else 'entry')),
+                'id': failure.get('id'),
+                'title': failure.get('title'),
+                'continues': failure.get('continues'),
+                'seen': failure.get('seen'),
+                'entry_index': int(failure.get('entry_index') or 0),
+                'problem': failure.get('problem') or failure.get('what') or 'legacy failure',
+                'draft': draft,
+                'failure_time': failure.get('time') or '',
+                'model': failure.get('model') or '',
+                'what': failure.get('what') or 'legacy',
+            }
+            receipt = {
+                'kind': 'manual-review',
+                'legacy': True,
+                'source_key': failure.get('source_key') or '',
+                'covers': list(failure.get('covers') or []),
+                'message_ids': list(failure.get('message_ids') or []),
+                'items': [review],
+                'time': failure.get('time') or self.budget.clock(),
+            }
+            self.store.append(self.path, receipt)
+            rows.append(receipt)
+            self._queue_recovery(review, failure.get('source_key'), failure.get('covers'),
+                                 failure.get('message_ids'), None, rows)
+            known.add(ref)
+            added += 1
+        if added:
+            self.store.append(self.path, {'kind': 'legacy-import', 'version': 2, 'added': added,
+                                          'time': self.budget.clock()})
+        return legacy_sources
+
+    def _message_coverage(self, message_ids, event_id):
+        """Fraction of this batch's messages already present in an existing event stage."""
+        wanted = {str(item) for item in (message_ids or []) if item}
+        if not wanted or not event_id:
+            return 0.0
+        try:
+            for stage in self.events.stages(event_id):
+                source = stage.get('source') if isinstance(stage.get('source'), dict) else {}
+                got = {str(item) for item in (source.get('message_ids') or [])}
+                if wanted & got:
+                    return len(wanted & got) / len(wanted)
+        except Exception:
+            return 0.0
+        return 0.0
+
+    @staticmethod
+    def _normalized(text):
+        return ' '.join(str(text or '').split())
+
+    def _recover_item(self, item):
+        kind = item.get('kind')
+        source_key = item.get('source_key') or ''
+        covers = item.get('covers') or []
+        message_ids = item.get('message_ids') or []
+        draft = str(item.get('draft') or '').strip()
+        if not draft or self._problem(draft):
+            return 'needs-review', {'reason': 'draft fails safety or length review'}
+        if kind == 'entry':
+            if not source_key or not message_ids or not draft or not item.get('title'):
+                return 'needs-source', {'reason': 'missing source window or title'}
+            if item.get('problem'):
+                return 'needs-review', {'reason': 'draft still fails quality review'}
+            source = item.get('source') or {'kind': 'chat', 'from': covers[0] if covers else '',
+                                            'to': covers[-1] if covers else '',
+                                            'message_ids': message_ids, 'count': len(message_ids)}
+            memory_id = self._save_entry(
+                {'title': item['title'], 'text': draft,
+                 **({'continues': item['continues']} if item.get('continues') else {})},
+                covers, source, source_key, int(item.get('entry_index') or 0))
+            if memory_id:
+                return 'recovered', {'memory_id': memory_id}
+            return 'covered', {'reason': 'same batch/index already written'}
+        if kind == 'update':
+            memory_id = str(item.get('id') or item.get('memory_id') or '')
+            if not memory_id or not self._alive(memory_id):
+                return 'historical', {'reason': 'target missing or hidden'}
+            if self.sidecar.locked(memory_id):
+                return 'pending', {'reason': 'target locked'}
+            event = self._source_event(memory_id)
+            if self._event_status(event) in ('merged', 'closed'):
+                return 'historical', {'reason': 'target event merged or closed'}
+            if self._message_coverage(message_ids, (event or {}).get('event_id')) >= 0.5:
+                return 'covered', {'reason': 'messages already in the target event'}
+            seen = item.get('seen')
+            if not isinstance(seen, str) or not seen.strip():
+                return 'needs-review', {'reason': 'missing source version'}
+            current = self.memory.content_for(memory_id, refresh=True)
+            if current is None:
+                return 'historical', {'reason': 'target missing'}
+            if self._normalized(current) != self._normalized(seen):
+                if self._normalized(draft) and self._normalized(draft) in self._normalized(current):
+                    return 'covered', {'reason': 'draft already present in target'}
+                return 'needs-review', {'reason': 'target changed since the draft'}
+            if item.get('problem'):
+                return 'needs-review', {'reason': 'draft still fails quality review'}
+            saved = self._save_update({'id': memory_id, 'text': draft}, seen,
+                                      source_key=source_key if item.get('deferred') else f'{source_key}:{memory_id}',
+                                      source=item.get('source'))
+            if saved is True:
+                return 'recovered', {'memory_id': memory_id}
+            if saved == 'locked':
+                return 'pending', {'reason': 'target locked during write'}
+            if saved == 'closed':
+                return 'historical', {'reason': 'target event closed'}
+            return 'needs-review', {'reason': 'target changed or update not saved'}
+        return 'needs-review', {'reason': 'unknown recovery kind'}
+
+    @staticmethod
+    def _verified_recovery_item(item, visible):
+        source_key = item.get('source_key') or ''
+        ids = item.get('message_ids') or []
+        if source_key.startswith('chat:') and not item.get('deferred'):
+            ids = [part.split('#', 1)[0] for part in source_key[5:].split('|')]
+        if not source_key or not ids or any(mid not in visible for mid in ids):
+            return None
+        ids = list(dict.fromkeys(ids))
+        start, end = visible[ids[0]]['time'], visible[ids[-1]]['time']
+        source = item.get('source')
+        return {**item, 'message_ids': ids,
+                'covers': [start.isoformat(timespec='minutes'), end.isoformat(timespec='minutes')],
+                'source': {**(source if isinstance(source, dict) else {}), 'kind': 'chat',
+                           'from': start.isoformat(), 'to': end.isoformat(),
+                           'message_ids': ids, 'count': len(ids)}}
+
+    def _recover_pending(self, force=False, legacy_sources=None, rows=None):
+        """Consume the durable pending queue with a bounded, per-item try/except. Never blocks tidying."""
+        attempted = written = 0
+        visible = None
+        for item in self.recovery_items(rows):
+            if item['status'] not in ('pending', 'needs-source', 'needs-review'):
+                continue
+            next_retry = aware_record_time(item.get('next_retry_at'))
+            if item.get('deferred') and item.get('memory_id') and self.sidecar.locked(item['memory_id']):
+                continue
+            if next_retry is not None and self._now() < next_retry and not force:
+                continue
+            if attempted == RECOVERY_BATCH:
+                break
+            attempted += 1
+            try:
+                if not item.get('draft') or item.get('problem') not in ('', None, 'fact_mismatch'):
+                    status, detail = 'archived', {'reason': 'draft cannot be verified for automatic recovery'}
+                else:
+                    if visible is None:
+                        visible = {row['id']: row for row in self._visible(self.store.read(self.chat_path))
+                                   if row.get('id')}
+                    # Recover older imports' source fields without changing their ledger identity.
+                    source = item if item.get('source_key') else {**item, **(legacy_sources or {}).get(item['ref'], {})}
+                    verified = self._verified_recovery_item(source, visible)
+                    if verified is None:
+                        status, detail = 'archived', {'reason': 'no visible source messages'}
+                    else:
+                        status, detail = self._recover_item(verified)
+                        if status in ('needs-source', 'needs-review'):
+                            status = 'archived'
+                written += status == 'recovered'
+                next_at = ((self._now() + RECOVERY_RETRY).isoformat(timespec='seconds') if status == 'pending' else '')
+                self._set_recovery_state(item, status, attempts=item['attempts'],
+                                         last_error=str(detail.get('reason') or ''),
+                                         memory_id=str(detail.get('memory_id') or ''),
+                                         next_retry_at=next_at)
+            except Exception as exc:
+                attempts = int(item.get('attempts') or 0) + 1
+                next_at = ((self._now() + RECOVERY_RETRY).isoformat(timespec='seconds')
+                           if attempts < RECOVERY_ATTEMPTS else '')
+                self._set_recovery_state(item, 'pending' if attempts < RECOVERY_ATTEMPTS else 'archived',
+                                         attempts=attempts, last_error=type(exc).__name__,
+                                         next_retry_at=next_at)
+                try:
+                    self._record_failure('recovery', 'apply_failed', error=type(exc).__name__,
+                                         detail=str(exc)[:300],
+                                         source_key=item.get('source_key') or '',
+                                         covers=item.get('covers') or [],
+                                         message_ids=item.get('message_ids') or [])
+                except Exception:
+                    pass
+        return {'attempted': attempted, 'written': written}
+

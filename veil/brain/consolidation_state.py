@@ -1,3 +1,5 @@
+import hashlib
+from datetime import timedelta
 """Dream reply parsing, persistent state and redacted run log serialization."""
 import json
 from datetime import datetime, timezone
@@ -138,6 +140,8 @@ def load_state(path):
     return state
 
 
+DREAM_WINDOW = timedelta(hours=8)
+MAX_COMMIT_ATTEMPTS = 3
 POLICY_VERSION = 's6-3.v1'
 
 
@@ -344,3 +348,8 @@ def _redact_run_for_log(record):
         'cache_status': record.get('cache_status'),
         'duration_ms': record.get('duration_ms'),
     }
+
+
+def _sha(payload):
+    encoded = json.dumps(payload, ensure_ascii=True, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(encoded.encode('ascii')).hexdigest()

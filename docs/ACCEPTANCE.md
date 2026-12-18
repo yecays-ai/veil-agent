@@ -10,35 +10,45 @@
 - #647 已部署主线：83,130 行 / 4,419,433 字节
 - #648 最初送审：83,131 行 / 4,417,610 字节
 - #648 三路独立复审冻结头 3f70ee44：82,979 行 / 4,407,745 字节，对 #647 净减 151 行。
-- 本候选（`#649` 终审补修）：
-  - **05 生命周期拆分**：`desktop/workspace-brain.js`（1,287→880 行）保留 `createBrainHomeController`（`mount`/`leave` 序号防迟到），记忆库列表（`createMemoryLibraryController`）与详情（`createMemoryDetailController`）的挂载/切换/清理拆入既有 `desktop/workspace-memory-editors.js`（651→1,172 行，零新文件），`desktop/workspace-shell.js` 在 `onPage` 离页时调用 `veilBrain.leavePage(previousPage)`；桌面入口实跑「开 A、切 B、离开再进、A 的旧请求最后返回」及离开首页丢弃迟到概览通过（`desktop/tests/workspace-memory-selection.test.cjs`）。
-  - **01 候选能力装配**：`veil/core/model_settings.py`（1,200→1,164 行）将连接池迁回 `veil/core/model_client.py`、路由状态读写迁回 `veil/core/model_routing.py`；请求组装按候选声明能力取值（`thinking_enabled` / `requires_user_wake_after_system` / `disable_thinking_for_story`，`tool_turn.py` 截断续跑改按候选推理字段而非型号名），严格区分官方（`https://api.deepseek.com[/v1]` 默认 443）、带端口地址与中转站，补齐三方对照测试（`tests/test_g2_02_model_routing.py`、`tests/test_phase4_m2_memory.py`）。
-  - **05 CSS 去重**：`desktop/workspace-shell.css`（1,404→1,393 行）合并重复 `:root` 与主按钮声明、移除死排除 `:not(.voice-transcript-toggle)`。
+- 本候选（`#649` 完整架构收口）：
+  - **15 个原巨型生产文件 + `model_settings.py` 全部拆至 1,200 行以下（全仓 ≥1,200 行生产文件：0 个，零新增文件）**，全部归位到既有职责模块：`veil_agent.py`（1,152）→ `tool_schemas.py`（862）+ `interactions.py`（796）；`chat.js`（1,065）→ `chat-bubbles.js`（835）；`workspace-brain.js`（880）→ `workspace-memory-editors.js`（1,172）+ `workspace-shell.js` `leavePage`；`workspace-shell.css`（1,156）→ `chat-theme.css`（428）+ `desktop-visual-system.css`（503）；`diagnostics.py`（1,046）→ `diagnostic_report.py`（759）；`cognitive_consolidation.py`（1,037）→ `dream_profile.py`（556）；`memory_agent.py`（1,180）→ `memory_lookup.py`（415）；`experience_memory.py`（1,159）→ `recent_experiences.py`（569）；`event_memory.py`（1,177）→ `event_story.py`（538）；`windows_interaction.py`（1,077）→ `windows_input.py`（804）；`autonomy.py`（1,114）→ `wake_context.py`（364）；`model_settings.py`（1,164）→ `model_client.py`（139）+ `model_routing.py`（847）。
+  - **01 候选能力装配**：`facts.py` / `model_routing.py` / `tool_turn.py` / `request_context.py` / `event_memory.py` 改按候选声明能力组装请求，严格区分官方（`https://api.deepseek.com[/v1]` 默认 443）、带端口地址与中转站，补齐三方对照测试（`tests/test_g2_02_model_routing.py`、`tests/test_phase4_m2_memory.py`）。
+  - **实跑验证**：原生 Electron `desktop/tests/smoke.cjs` 通过；Node `desktop/tests/*.test.cjs` 90/90 通过（含桌面入口「开 A、切 B、离开再进、A 迟到返回」）；14 组受影响 Python 单测、`ruff check veil/` 与 `check_architecture_growth.py` 全部通过。
 - 密集文件展开单列为排版，职责搬移按来源和接收方相抵；不把任何一项当作真删。
 - 原总单的 1,000–1,400 行是四组可独立量化的估算，未覆盖全部范围；预审分别计入了条件删除、测试、暂不做或被裁决收窄的设计。没有在六份原报告和正式总单中找到「保证净减 5,000 生产行」一项。这既不抵扣未做的施工项，也不把物理行和有效行混加。
 
-|文件|#647 主线（行/字节）|双审计修订（行/字节）|
+|文件|#647 主线（行/字节）|终审修订（行/字节）|
 |---|---:|---:|
-|veil/core/veil_agent.py|2,384 / 135,786|1,964 / 112,917|
+|veil/core/veil_agent.py|2,384 / 135,786|1,152 / 63,089|
 |veil/server/web_agent.py|1,154 / 56,518|1,155 / 56,552|
-|desktop/chat.js|1,502 / 81,290|1,276 / 67,586|
-|veil/brain/cognitive_consolidation.py|1,704 / 81,246|1,472 / 72,970|
-|veil/windows/windows_interaction.py|1,856 / 105,535|1,257 / 73,984|
-|veil/system/diagnostics.py|1,832 / 94,705|1,624 / 85,902|
-|veil/brain/memory_agent.py|1,456 / 77,510|1,422 / 76,577|
-|veil/brain/experience_memory.py|1,532 / 85,168|1,453 / 82,054|
-|veil/brain/event_memory.py|1,364 / 75,186|1,279 / 69,926|
-|veil/autonomy/autonomy.py|1,429 / 77,975|1,217 / 67,884|
-|desktop/workspace-shell.css|1,416 / 48,953|1,393 / 48,105|
+|desktop/chat.js|1,502 / 81,290|1,065 / 58,573|
+|veil/brain/cognitive_consolidation.py|1,704 / 81,246|1,037 / 51,190|
+|veil/windows/windows_interaction.py|1,856 / 105,535|1,077 / 63,060|
+|veil/system/diagnostics.py|1,832 / 94,705|1,046 / 61,292|
+|veil/brain/memory_agent.py|1,456 / 77,510|1,180 / 63,704|
+|veil/brain/experience_memory.py|1,532 / 85,168|1,159 / 66,314|
+|veil/brain/event_memory.py|1,364 / 75,186|1,177 / 63,724|
+|veil/autonomy/autonomy.py|1,429 / 77,975|1,114 / 61,561|
+|desktop/workspace-shell.css|1,416 / 48,953|1,156 / 42,768|
 |desktop/workspace-brain.js|1,287 / 57,715|880 / 37,911|
-|desktop/workspace-memory-editors.js|651 / 32,631|1,172 / 54,493|
-|veil/core/model_settings.py|1,164 / 63,884（原 #648 压线 1,200）|1,164 / 63,884|
 |veil/brain/brain_p4_api.py|898 / 43,970|855 / 42,269|
 |veil/brain/learned_context.py|1,152 / 59,088|980 / 48,500|
 |veil/brain/brain_health.py|1,133 / 57,953|1,132 / 57,953|
+|veil/core/model_settings.py|1,200（#648 压线）|1,164 / 63,873|
+|veil/chat/tool_schemas.py|接收方|862 / 51,816|
+|veil/chat/interactions.py|接收方|796 / 40,028|
+|desktop/chat-bubbles.js|接收方|835 / 47,563|
+|desktop/workspace-memory-editors.js|接收方|1,172 / 54,493|
+|desktop/chat-theme.css|接收方|428 / 13,062|
+|desktop/desktop-visual-system.css|接收方|503 / 48,097|
+|veil/brain/dream_profile.py|接收方|556 / 28,106|
+|veil/brain/memory_lookup.py|接收方|415 / 22,940|
+|veil/brain/recent_experiences.py|接收方|569 / 30,368|
+|veil/brain/event_story.py|接收方|538 / 28,239|
+|veil/autonomy/wake_context.py|接收方|364 / 17,085|
 |veil/core/model_client.py|新接收方|139 / 6,791|
-|veil/system/diagnostic_report.py|新接收方|167 / 8,431|
-|veil/windows/windows_input.py|新接收方|614 / 31,609|
+|veil/system/diagnostic_report.py|新接收方|759 / 35,479|
+|veil/windows/windows_input.py|新接收方|804 / 43,070|
 
 |来源 / 裁决|本轮核销|仍未核销或已知保留原因|
 |---|---|---|

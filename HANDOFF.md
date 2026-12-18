@@ -1,6 +1,6 @@
 # HANDOFF
 
-P7 代码级收尾在 `p7/final-closeout`（基于已合入的 `#648`）：已拆 `desktop/workspace-brain.js`（1,287→855 行）至 `workspace-memory-editors.js`，已降 `veil/core/model_settings.py`（1,200→1,164 行）并将连接池/路由状态读写归位，已收拢 DeepSeek 能力判定至 `facts.py` 并清理 `workspace-shell.css` 重复声明。正式源码仍是 `#647`，本 PR 未部署。逐项状态和条件边界只看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 顶部；桌面 P7 的 02 原 JSON 含四组完整前后首轮 schema。不要再为代码收尾新开 PR，剩余仅条件删除正式库核查、部署与现场/P6 F 签收。
+P7 代码与架构收尾全部集中在 `#649`（`p7/final-closeout`，基于 `#648`）：全仓 15 个原巨型生产文件 + `model_settings.py` 已全部归位到既有模块并降到 1,200 行以下（≥1,200 行生产文件为 0），Brain 首页/列表/详情生命周期已拆开，请求组装改按候选能力取值，原生 Electron `smoke.cjs`、Node 90/90 与受影响 Python 单测通过。正式源码仍是 `#647`，本 PR 未部署。逐项状态和条件边界只看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 顶部。剩余仅条件删除正式库只读核查、部署与现场/P6 F 签收。
 
 P7-03：实际存储入口看 BrainRead、brain_writer 和 brain_events；页面区间查询由 brain_growth 负责，Dream 通过 dream_profile 返回明确的写入结果。复验使用一份合成的旧库和冷备，核对原文换行、锁、版本、历史证据及删除恢复；保留历史反馈读取只供冷恢复，真实冷恢复不依赖已退役热备。正式库不直接试跑迁移，付费和 P6 F 另验。
 
