@@ -385,3 +385,29 @@ test('acknowledging an update identical to the draft clears the draft instead of
   assert.equal(button(view, '丢弃我的草稿，采用服务器版本'), undefined);
   assert.equal(editor(view).value, 'Converged');
 });
+
+test('an older A write cannot leave the current B detail stale after both lock', async () => {
+  const {view, calls} = workspace();
+  const models = locked => ({items: ['A', 'B'].map(id => ({
+    ...editable('r1', 'Before').items[0], memory_id: id, title: id, locked,
+  })), filtered: 2, total: 2});
+  calls[0].respond(models(false));
+  await settle();
+  button(view, '\u9501\u5b9a\uff08\u4ed6\u4e0d\u80fd\u6539\uff09').listeners.click();
+  const writeA = calls[1];
+  view.querySelectorAll('.index-item')[1].listeners.click();
+  button(view, '\u9501\u5b9a\uff08\u4ed6\u4e0d\u80fd\u6539\uff09').listeners.click();
+  const writeB = calls[2];
+  writeB.respond({message: 'Locked B'});
+  await settle();
+  writeA.respond({message: 'Locked A'});
+  await settle();
+  assert.equal(calls.length, 5);
+  calls[4].respond(models(true));
+  await settle();
+  calls[3].respond(models(false));
+  await settle();
+  assert.equal(view.querySelectorAll('.reader-title')[0].textContent, 'B');
+  button(view, '\u89e3\u9501').listeners.click();
+  assert.deepEqual(JSON.parse(calls[5].options.body), {id: 'B', locked: false});
+});

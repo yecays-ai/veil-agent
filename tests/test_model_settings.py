@@ -1164,6 +1164,30 @@ model = "sonnet"
             self.assertEqual(get.call_args.args[0], 'https://other.invalid/v1/models')
             self.assertEqual(get.call_args.kwargs['headers']['Authorization'], 'Bearer fixture-new-key')
 
+    def test_protocol_options_use_rollback_safe_storage_and_recover_failed_save(self):
+        models = self.add_relay()[0].models
+        view = models.public()
+        custom = {**models.data['models'][0], 'requires_user_wake': True}
+        models.save({
+            'endpoints': [{k: v for k, v in x.items() if k in ('id', 'name', 'base_url')}
+                          for x in view['endpoints']],
+            'models': [custom],
+            'builtin_overrides': {'other': {'story_thinking': 'disabled', 'requires_user_wake': False}},
+        })
+        self.assertNotIn('requires_user_wake', models.path.read_text(encoding='utf-8'))
+        self.assertNotIn('story_thinking', models.path.read_text(encoding='utf-8'))
+        prior = models.protocol_path.read_bytes()
+        with patch.object(models, '_write', side_effect=OSError('fixture write failed')):
+            with self.assertRaises(OSError):
+                models.save({'builtin_overrides': {}})
+        self.assertEqual(models.protocol_path.read_bytes(), prior)
+        models = load_character(self.root, 'test').models
+        self.assertIs(models._provider(models.data, 'builtin:other')['requires_user_wake'], False)
+        self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
+        self.assertIs(models._provider(models.data, custom['id'])['requires_user_wake'], True)
+        models.save({'builtin_overrides': {}})
+        self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
+
     def test_separate_autonomy_model_uses_its_own_output_limit(self):
         cfg = load_character(self.root, 'test')
         cfg.models.save({

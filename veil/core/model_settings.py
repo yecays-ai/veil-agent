@@ -165,6 +165,7 @@ class ModelSettings:
         self.root = Path(root)
         self.env_path = env_file(self.root)
         self.path = self.root / 'data' / character_id / 'models.json'
+        self.protocol_path = self.path.with_name('model-protocol.json')
         self.journal = self.root / f'.env.models-{character_id}.pending'
         self.env_stage = self.root / f'.env.models-{character_id}.stage'
         self.builtins = dict(builtins)
@@ -176,21 +177,23 @@ class ModelSettings:
         self._source_bytes = None
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             self._recover()
-            self.data = self._clean(self._upgrade_retired_choices(self._read()))
+            self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
             self._source_bytes = self._current_bytes()
 
     def _current_bytes(self):
-        try:
-            return self.path.read_bytes()
-        except FileNotFoundError:
-            return None
+        def read(path):
+            try:
+                return path.read_bytes()
+            except FileNotFoundError:
+                return None
+        return read(self.path), read(self.protocol_path)
 
     def reload(self):
         """Re-read models.json so an instance that lost a race can edit again after a refresh."""
         with _ENV_LOCK, self.lock, exclusive_file_lock(self.path.with_name('models.json.lock')):
             if self.blocked or self.journal.exists():
                 self._recover()
-            self.data = self._clean(self._upgrade_retired_choices(self._read()))
+            self.data = self._clean(self._read_protocol(self._upgrade_retired_choices(self._read())))
             self._source_bytes = self._current_bytes()
             self.revision += 1
         return self.public()
@@ -211,7 +214,10 @@ class ModelSettings:
         try:
             record = json.loads(self.journal.read_text(encoding='utf-8'))
             if record['state'] == 'prepared':
-                for path, key in ((self.env_path, 'env'), (self.path, 'models')):
+                files = ((self.env_path, 'env'), (self.path, 'models'), (self.protocol_path, 'protocol'))
+                for path, key in files:
+                    if key not in record:  # Recovery journal written by the old two-file transaction.
+                        continue
                     original = record[key]
                     if original is None:
                         path.unlink(missing_ok=True)
@@ -275,6 +281,49 @@ class ModelSettings:
         if not isinstance(value, dict):
             raise SettingsError('模型配置 models.json 顶层必须是对象；原文件已保留。')
         return value
+
+    def _read_protocol(self, value):
+        try:
+            raw = json.loads(self.protocol_path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return value
+        except (OSError, ValueError, UnicodeError):
+            raise SettingsError('模型协议配置无法读取；原文件已保留。') from None
+        if not isinstance(raw, dict) or any(not isinstance(item, dict) for item in raw.values()):
+            raise SettingsError('模型协议配置格式错误；原文件已保留。')
+        # A builtin can have only protocol options, so its old-compatible row can be absent.
+        value.setdefault('builtin_overrides', {})
+        if isinstance(value.get('builtin_overrides'), dict):
+            for name in self.builtins:
+                opts = self._protocol_overrides(raw.get('builtin:' + name, {}))
+                if opts:
+                    row = value['builtin_overrides'].setdefault(name, {})
+                    if isinstance(row, dict):
+                        row.update(opts)
+        for row in value.get('models', []) if isinstance(value.get('models'), list) else ():
+            if isinstance(row, dict):
+                row.update(self._protocol_overrides(raw.get(self._protocol_model_key(row), {})))
+        return value
+
+    @staticmethod
+    def _protocol_model_key(row):
+        # Do not attach options to a different model reusing an ID in an older version.
+        return json.dumps([row.get(key) for key in ('id', 'endpoint', 'model')], ensure_ascii=False)
+
+    def _split_protocol(self, data):
+        old = {**data, 'models': [dict(row) for row in data['models']],
+               'builtin_overrides': {name: dict(row) for name, row in data['builtin_overrides'].items()}}
+        protocol = {}
+        for key, row in [
+            *((self._protocol_model_key(row), row) for row in old['models']),
+            *(('builtin:' + name, row) for name, row in old['builtin_overrides'].items()),
+        ]:
+            options = self._protocol_overrides(row)
+            if options:
+                protocol[key] = options
+                for field in options:
+                    row.pop(field)
+        return old, protocol
 
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
@@ -884,7 +933,11 @@ class ModelSettings:
                 if self._choice_ok(data, role, model_id):
                     data['use'][role] = model_id
             removed = [item['key_env'] for item in self.data['endpoints'] if item['id'] not in endpoint_ids]
-            if not new_keys and not removed:
+            _, protocol = self._split_protocol(data)
+            current_protocol = self._current_bytes()[1]
+            protocol_bytes = self._json_bytes(protocol, stable=True) if protocol or current_protocol is not None else None
+            protocol_changed = protocol_bytes != current_protocol
+            if not new_keys and not removed and not protocol_changed:
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -892,10 +945,13 @@ class ModelSettings:
                 return self.public()
             record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
                       'models': snapshot_base64(self.path),
+                      'protocol': snapshot_base64(self.protocol_path),
                       'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
             atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
             try:
                 self._write_env(new_keys, removed)
+                if protocol_changed:
+                    atomic_write_bytes(self.protocol_path, protocol_bytes)
                 self._write(data)
                 atomic_write_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
             except Exception:
@@ -909,7 +965,7 @@ class ModelSettings:
                 self.journal.unlink()
                 sync_directory(self.journal.parent)
             except OSError:
-                # Both files and the committed marker are durable. A leftover marker is
+                # The files and the committed marker are durable. A leftover marker is
                 # cleaned on restart; cleanup must not turn a committed save into failure.
                 pass
             return self.public()
@@ -947,8 +1003,13 @@ class ModelSettings:
             self.revision += 1
             return self.chosen(role)
 
+    @staticmethod
+    def _json_bytes(data, *, stable=False):
+        return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=stable) + '\n').encode('utf-8')
+
     def _write(self, data):
-        atomic_write_bytes(self.path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        old, _ = self._split_protocol(data)
+        atomic_write_bytes(self.path, self._json_bytes(old))
 
     def _write_env(self, new_keys, removed):
         if not new_keys and not removed:

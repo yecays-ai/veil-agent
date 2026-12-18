@@ -1036,15 +1036,16 @@ window.createVeilMemoryEditors = function ({
       prevBtn.disabled = listState.offset <= 0;
       nextBtn.disabled = listState.offset + listState.limit >= listState.filtered;
 
-      const updateReader = detailAtStart === detail.state.detailSeq && !detail.state.explicit
+      const updateReader = detailAtStart === detail.state.detailSeq && !detail.state.explicit;
+      const canChangeSelection = updateReader
         && (!focusId || focusId === detail.state.selectedId);
       listPane.replaceChildren();
       if (!listState.items.length) {
-        if (updateReader) detail.clear('无匹配记忆', '旧记忆的操作已收起。');
+        if (canChangeSelection) detail.clear('无匹配记忆', '旧记忆的操作已收起。');
         listPane.append(renderEmptyState('无匹配记忆', '请放宽搜索词或筛选状态。'));
         return;
       }
-      if (updateReader && !listState.items.some(it => it.memory_id === detail.state.selectedId)) {
+      if (canChangeSelection && !listState.items.some(it => it.memory_id === detail.state.selectedId)) {
         detail.state.selectedId = listState.items[0].memory_id;
       }
       for (const item of listState.items) {
