@@ -270,40 +270,6 @@ max_result_bytes = 500
                           'PRIVATE_SEARCH', '991122', 'PRIVATE_RESULT_TITLE', 'PRIVATE_URL_PATH'):
             self.assertNotIn(forbidden, json.dumps(payload))
 
-    def test_memory_results_carry_stage_count_and_edit_scope_into_the_next_turn(self):
-        from veil.brain.memory_native import MemoryToolResult, NativeMemoryTools
-
-        events = SimpleNamespace(sidecar=object(), dream_pass=Mock(),
-                                 timeline=lambda *_args, **_kwargs: ('PRIVATE_STORY', 1, 2))
-        native = NativeMemoryTools(SimpleNamespace(
-            store=self.store, cfg=self.cfg, budget=self.budget, event_memory=lambda _model: events))
-        event_id, memory_id = 'e-20260101-example', '0123456789ab'
-        timeline, state, _ = native.invoke('memory_timeline', {'event_id': event_id, 'limit': 1})
-        self.assertEqual(state, '成功')
-        receipts = (
-            ('memory_timeline', timeline, '成功'),
-            ('trace', MemoryToolResult('PRIVATE_BODY', memory_id, edited=True), '成功'),
-            ('trace', MemoryToolResult('FAILED_BODY', 'blocked', edited=True), '出错'),
-        )
-        for index, (name, result, state) in enumerate(receipts):
-            self.store.append('test/tools.jsonl', {
-                'request_id': 'original', 'call_id': f'original:{index}', 'tool': name,
-                'path': name, 'state': state, 'time': f'2026-12-02T10:00:0{index}+08:00',
-                'detail': str(result), **tool_activity_metadata(name, name, {}, result, state),
-            })
-        model = Mock(return_value=(self.message(content='ok'), 50, 10, 0))
-        chat = Chat(self.cfg, self.store, self.budget, model, output=lambda _: None)
-        chat.send('那然后呢？')
-        messages = model.call_args.args[0]
-        facts = next(str(m['content']) for m in messages
-                     if m.get('role') == 'system' and f'event_id={event_id}' in str(m.get('content')))
-        self.assertIn('2 timeline stages at the time of the read', facts)
-        self.assertIn('memory body edited; previous version kept; no timeline stages merged', facts)
-        self.assertIn(f'memory_id={memory_id}', facts)
-        self.assertNotIn('PRIVATE_STORY', facts)
-        self.assertNotIn('PRIVATE_BODY', facts)
-        self.assertNotIn('memory_id=blocked', facts)
-
     def test_tool_facts_projection_covers_confirmed_unconfirmed_failed_partial_and_autonomy(self):
         # Sanitized MCP metadata never preserves secrets/bodies.
         meta = tool_activity_metadata(
@@ -721,16 +687,25 @@ max_result_bytes = 500
         # 1) Peter actively calls the autonomy_history tool in chat
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 3, 'max_output_tokens': 200})
         seen_tool_results = []
+        seen_calls = []
 
-        def model(messages, **_kwargs):
+        def model(messages, **kwargs):
+            seen_calls.append((messages, kwargs.get('tools', [])))
             results = [m for m in messages if m.get('role') == 'tool']
             if not results:
-                return self.message([self.tool_call('autonomy_history', '{"count":3}', 'ah-1')]), 80, 20, 0
+                return self.message([
+                    self.tool_call('autonomy_history', '{"count":0}', 'ah-0'),
+                    self.tool_call('autonomy_history', '{"count":3}', 'ah-1'),
+                ]), 80, 20, 0
             seen_tool_results.extend(results)
             return self.message(content='Checked history.'), 80, 20, 0
 
         chat = Chat(cfg, self.store, self.budget, model, tools=Mock(tools=[], capability_event=None), output=lambda _: None)
         self.assertEqual(chat.send('Check what you did earlier.'), 'Checked history.')
+        first_prompt, offered = seen_calls[0]
+        self.assertIn('autonomy_history', {item['function']['name'] for item in offered})
+        self.assertFalse(any('Last autonomous activity' in str(item.get('content')) for item in first_prompt))
+        self.assertIn('count must be an integer', seen_tool_results[0]['content'])
         history_output = seen_tool_results[-1]['content']
         rows = [json.loads(line) for line in history_output.splitlines() if line.startswith('{')]
         self.assertEqual(len(rows), 3)

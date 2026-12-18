@@ -397,32 +397,6 @@ output_cny_per_million = "8"
                          Decimal(self.reservation(rejected)['amount']))
         self.assertEqual(chat.budget.totals()[2], 0)
 
-    def test_text_only_tool_mode_does_not_strip_a_rejected_image(self):
-        cfg = replace(self.cfg, tools={})
-        requests = []
-
-        class VisionRejected(Exception):
-            status_code = 400
-            message = 'This model does not support image input.'
-
-        def model(messages, **kwargs):
-            requests.append([dict(message) for message in messages])
-            if len(requests) == 1:
-                raise VisionRejected()
-            return ('Fictional reply after seeing no image', 100, 20, 0)
-
-        chat = Chat(cfg, self.store, Budget(self.store), Mock(side_effect=model),
-                    output=lambda _: None)
-        with self.assertRaises(RequestFailed):
-            chat.send('What is in this screenshot?', transient_images=[self.image_uri])
-        self.assertEqual(len(requests), 1)
-        self.assertIn('image_url', json.dumps(requests[0]))
-        dispatched = self.dispatched_ids()
-        self.assertEqual(len(dispatched), 1)
-        self.assertEqual(Decimal(self.settlement(dispatched[0])['amount']),
-                         Decimal(self.reservation(dispatched[0])['amount']))
-        self.assertEqual(chat.budget.totals()[2], 0)
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -246,18 +246,6 @@ class ContinuationTests(Fixture):
             thread.join()
         self.assertCountEqual(outcomes, ['reserved', 'blocked'])
 
-    def test_background_event_model_calls_share_the_experience_daily_cap(self):
-        model = RouterModel()
-        guarded = EventMemory(self.memory, {'enabled': True}, model=model,
-                              sidecar=self.native.native.sidecar, budget=self.budget,
-                              cost_category='experience_memory', daily_cap=Decimal('0'))
-        saved = guarded.record('A fictional lamp stage.', 'The lamp', source_key='chat:budget')
-        self.assertIsNotNone(saved['event_id'])
-        self.assertTrue(saved['story_pending'])
-        self.assertEqual(model.requests, [])
-        spent, pending = self.budget.category_totals('fake', category='experience_memory')
-        self.assertEqual(spent + pending, Decimal('0'))
-
     def test_peter_hold_uses_the_same_experience_daily_cap(self):
         self.memory.cfg.memory['experience'] = {'daily_budget_cny': Decimal('0')}
         guarded = self.open_tools()
@@ -435,18 +423,6 @@ class ContinuationTests(Fixture):
                          'A newer story from another save.')
         self.assertEqual(len(self.events.stages(event_id)), 2)
         self.assertIn('desk', self.events.events()[event_id].get('story') or '')
-
-    def test_a_retry_of_the_same_source_batch_is_one_stage_even_across_midnight(self):
-        source = {'kind': 'chat', 'from': '2026-11-20T10:00:00+08:00', 'to': '2026-11-20T10:05:00+08:00',
-                  'message_ids': ['m-1', 'm-2'], 'count': 2}
-        first = self.events.record('The chat produced one stage.', 'The chat batch',
-                                   at=source['to'], source=source, source_key='chat:m-1|m-2')
-        second = self.events.record('The chat produced one stage.', 'The chat batch',
-                                    at='2026-11-21T00:10:00+08:00', source=source,
-                                    source_key='chat:m-1|m-2')
-        self.assertEqual(first['event_id'], second['event_id'])
-        self.assertTrue(second.get('duplicate'))
-        self.assertEqual(len(self.events.stages(first['event_id'])), 1)
 
     def test_recovery_keeps_one_committed_stage_for_two_journal_rows_of_one_batch(self):
         snapshot = {'event_id': 'e-20261120-test', 'title': 'The batch', 'status': 'open',

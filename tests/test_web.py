@@ -2195,30 +2195,6 @@ output_cny_per_million = "8"
             self.assertFalse(self.hub.screen_pop_requests)
             self.assertEqual(len([e for e in self.hub.events if 'A private fixture' in e.get('text', '')]), 2)
 
-    def test_startup_recovers_uncommitted_incoming_submissions(self):
-        self.store.append('test/incoming-submissions.jsonl', {
-            'role': 'user', 'content': 'saved before crash',
-            'request_id': 'crash-id', 'message_id': 'crash-id',
-            'state': 'received', 'time': '2026-10-28T12:00:00Z'
-        })
-        chat = Chat(self.cfg, self.store, Budget(self.store), self.model)
-        hub = Hub('Test', ActivityState(self.store.root / 'test' / 'res-state.json'),
-                  media_root=self.store.root / 'test' / 'media')
-        hub.chat = chat
-
-        # Simulate the startup recovery block
-        from veil.server.web_agent import serve_chat
-        with patch('veil.server.web_agent.run_chat'):
-            serve_chat(chat, hub)
-
-        self.assertFalse(hub.inbox.empty())
-        item = hub.inbox.get_nowait()
-        self.assertEqual(item[0], 'saved before crash')
-        self.assertEqual(item[3], 'crash-id')
-        self.assertIn('crash-id', hub.submissions)
-        self.assertTrue(any(e.get('text') == 'saved before crash' for e in hub.events))
-
-
     def _phone_gateway(self, folder, token):
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
@@ -2342,6 +2318,8 @@ output_cny_per_million = "8"
         hub = Hub('Test', self.hub.activity, media_root=self.hub.media.root)
         with patch('veil.server.web_agent.run_chat'):
             serve_chat(reopened, hub, acceptance=True)
+        self.assertIn('phone-restart', hub.submissions)
+        self.assertTrue(any(e.get('text') == 'still queued' for e in hub.events))
         batch = hub._chat_batch(hub.inbox.get_nowait())
         reopened.send(str(batch), user_events=batch.user_events)
         sent = str(self.model.call_args.args[0])

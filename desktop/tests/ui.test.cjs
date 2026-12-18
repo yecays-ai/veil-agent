@@ -295,3 +295,11 @@ test('hidden main windows keep the event cursor alive without polling pending ap
   assert.equal(count.cursor, 2);
   assert.match(fetched[1], /^\/api\/events\?after=1/);
 });
+
+test('the activity list distinguishes refusals, failed tools and successful calls', async () => {
+  const ctx = {};
+  require('node:vm').runInNewContext(await read('chat-tool-activity.js'), ctx);
+  assert.equal(ctx.activityStatus('被拒绝', '未授权').text, '被拒绝');
+  assert.equal(ctx.activityStatus('失败', '工具内部故障：读取失败').text, '工具内部故障');
+  assert.equal(ctx.activityStatus('成功').className, 'success');
+});

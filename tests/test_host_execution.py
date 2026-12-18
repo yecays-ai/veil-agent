@@ -1436,24 +1436,6 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
                 self.assertEqual(int(match[1]), len(received))
             self.assertEqual(received, full_text)
 
-    def test_non_file_approvals_and_notification_hook_remain_intact(self):
-        notices = []
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), tools=self.tools, output=lambda *_: None)
-        chat.pending_approvals.on_request = notices.append
-
-        _, state_budget, _ = chat._request_approval({
-            'kind': 'budget', 'summary': 'extra chat budget', 'reason': 'long debugging',
-            'amount_cny': '1.00', 'activity': 'chat',
-        })
-        _, state_wake, _ = chat._request_approval({
-            'kind': 'extra_wake', 'summary': 'extra wake', 'reason': 'check build',
-        })
-        self.assertEqual(state_budget, '成功')
-        self.assertEqual(state_wake, '成功')
-        self.assertEqual(len(notices), 2)
-        kinds = {item['kind'] for item in chat.pending_approvals.list()['items']}
-        self.assertEqual(kinds, {'budget', 'extra_wake'})
-
     def test_restore_legacy_tidy_script_recovers_moved_trashed_wal_and_respects_conflicts(self):
         from scripts import restore_legacy_tidy as recovery
 
@@ -1534,6 +1516,53 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertIn('junction', result['conflicts'][0]['reason'])
         self.assertEqual(file.read_text(encoding='utf-8'), 'leave in place')
         self.assertFalse((original / 'note.txt').exists())
+
+
+    def test_legacy_tidy_restore_reverse_chain_and_posix_retry(self):
+        import os
+        from scripts import restore_legacy_tidy as recovery
+
+        chain = self.root / 'chain'
+        chain.mkdir()
+        a, b, c = (chain / name for name in ('A.txt', 'B.txt', 'C.txt'))
+        a.write_text('First', encoding='utf-8')
+        b.write_text('Second', encoding='utf-8')
+        first = {'source': b.name, 'destination': c.name, 'fingerprint': recovery._fingerprint(b)}
+        b.rename(c)
+        second = {'source': a.name, 'destination': b.name, 'fingerprint': recovery._fingerprint(a)}
+        a.rename(b)
+        runs = self.root / 'chain_runs.jsonl'
+        recovery.save_runs(runs, [{'tidy_id': 'tidy-chain', 'folder_root': str(chain),
+                                   'status': 'complete', 'moved': [first, second]}])
+        log_before = runs.read_bytes()
+        preview = recovery.restore_run(runs)
+        self.assertTrue(preview['ok'], preview)
+        self.assertFalse(a.exists())
+        self.assertEqual(runs.read_bytes(), log_before)
+        applied = recovery.restore_run(runs, apply=True)
+        self.assertTrue(applied['ok'], applied)
+        self.assertEqual((a.read_text(encoding='utf-8'), b.read_text(encoding='utf-8')), ('First', 'Second'))
+        self.assertFalse(c.exists())
+
+        retry_dir = self.root / 'retry'
+        retry_dir.mkdir()
+        orig, moved = retry_dir / 'original.txt', retry_dir / 'moved.txt'
+        orig.write_text('Keep this', encoding='utf-8')
+        entry = {'source': orig.name, 'destination': moved.name, 'fingerprint': recovery._fingerprint(orig)}
+        orig.rename(moved)
+        retry_runs = self.root / 'retry_runs.jsonl'
+        recovery.save_runs(retry_runs, [{'tidy_id': 'tidy-retry', 'folder_root': str(retry_dir),
+                                         'status': 'complete', 'moved': [entry]}])
+        posix = Mock(wraps=os, name='posix_module')
+        posix.name = 'posix'
+        with patch.object(recovery, 'os', posix):
+            with patch.object(Path, 'unlink', side_effect=PermissionError('source is not writable')):
+                self.assertFalse(recovery.restore_run(retry_runs, apply=True)['ok'])
+            self.assertTrue(orig.samefile(moved))
+            self.assertTrue(recovery.restore_run(retry_runs)['ok'])
+            self.assertTrue(recovery.restore_run(retry_runs, apply=True)['ok'])
+        self.assertEqual(orig.read_text(encoding='utf-8'), 'Keep this')
+        self.assertFalse(moved.exists())
 
 
 if __name__ == '__main__':

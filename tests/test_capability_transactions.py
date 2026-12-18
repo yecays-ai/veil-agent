@@ -104,5 +104,23 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.assertFalse(self.manager.enabled)
 
 
+    def test_utc_entry_reads_as_local_time(self):
+        import time
+        from veil.core.capability_state import local_stamp
+        if not hasattr(time, 'tzset'):
+            self.skipTest('time zone switching needs tzset')
+        old = os.environ.get('TZ')
+        os.environ['TZ'] = 'Asia/Shanghai'
+        time.tzset()
+        try:
+            self.assertEqual(local_stamp('2026-10-25T22:20:59.123+00:00'), '2026-10-26 06:20 local time')
+        finally:
+            if old is None:
+                os.environ.pop('TZ', None)
+            else:
+                os.environ['TZ'] = old
+            time.tzset()
+
+
 if __name__ == '__main__':
     unittest.main()

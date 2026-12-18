@@ -299,22 +299,6 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertEqual('proportional', budget['reason'])
         self.assertGreaterEqual(budget['history_allowance'], 0)
 
-    def test_optional_auxiliary_cannot_erase_the_recent_exchange(self):
-        """Ticket 419 review P1: a huge optional background block must not make history_allowance 0."""
-        self.seed_history()
-        chat, model, memory = self.build(6000)
-        chat.send('那怎么办？', message_id='aux',
-                  extra_context='OPTIONAL_BACKGROUND ' + ('noise ' * 3000))
-        sent = model.call_args.args[0]
-        said = [(message.get('role'), message.get('content')) for message in sent
-                if isinstance(message.get('content'), str)]
-        self.assertTrue(any(role == 'user' and 'brass lamp' in content for role, content in said))
-        self.assertTrue(any(role == 'assistant' and '是灯的事情让你累了' in content
-                            for role, content in said))
-        # The optional block may be trimmed; the recent exchange may not.
-        joined = '\n'.join(content for _, content in said)
-        self.assertNotIn('noise noise noise noise noise noise', joined)
-
     def test_history_copy_does_not_hide_recall_from_the_current_model_request(self):
         self.rows = {'video': {'content': 'A brass lamp film. The ending is a fictional blue key.',
                                'title': 'Video night'}}
@@ -342,6 +326,8 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertTrue(any(row['role'] == 'assistant' and '是灯的事情' in str(row.get('content'))
                             for row in sent))
         budget = memory.last_memory_budget
+        self.assertNotIn('noise noise noise noise noise noise',
+                         '\n'.join(str(row.get('content')) for row in sent if isinstance(row.get('content'), str)))
         self.assertGreaterEqual(budget['history_allowance'], budget['protected'])
         self.assertLessEqual(budget['memory_used'], budget['memory_allowance'])
 

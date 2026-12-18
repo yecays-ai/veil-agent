@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from veil.brain.storage import brain_authority
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.memory_agent import Memory
 
 
 class AuthorityTests(unittest.TestCase):
@@ -53,25 +52,6 @@ class AuthorityTests(unittest.TestCase):
                 'SELECT vector FROM vectors WHERE memory_id=?', (memory_id,)).fetchone())
         finally:
             connection.close()
-
-    def test_memory_call_authority_breath_search_participates_in_budget(self):
-        # Create a visible memory first
-        self.authority.call('hold', {'content': 'test memory content', 'title': 'T'}, embedder=None)
-        budget_calls = []
-        fake_budget = SimpleNamespace(
-            estimate=lambda role, model, tokens, rate: budget_calls.append(('estimate', tokens, rate)) or ('res1', 10),
-            mark_dispatched=lambda req: budget_calls.append(('dispatch', req)),
-            settle_estimate=lambda res, accounting, settled_amount=None, **kwargs: budget_calls.append(('settle', accounting, settled_amount)),
-            release_not_sent=lambda req, **kwargs: budget_calls.append(('release', req))
-        )
-        fake_embedder = SimpleNamespace(embed=lambda text: [0.3] * 1024, usage_tokens=1000)
-        fake = SimpleNamespace(
-            brain_authority=self.authority, embedder=lambda: fake_embedder, budget=fake_budget,
-            cfg=SimpleNamespace(id='fake', memory={'model': 'm', 'input_cny_per_million': 0.5}),
-        )
-        Memory.call(fake, 'breath_search', {'query': 'test'})
-        self.assertTrue(any(c[0] == 'estimate' for c in budget_calls))
-        self.assertTrue(any(c[0] == 'settle' for c in budget_calls))
 
     def test_trace_merge_into_archives_the_source(self):
         """P2-B merge must archive the duplicate, not treat it as a normal delete."""

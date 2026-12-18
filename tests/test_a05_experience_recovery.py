@@ -138,19 +138,6 @@ class A05RecoveryTests(Fixture):
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual(self.feature.recovery_summary()['archived'], 15)
 
-    def test_a_secret_draft_is_still_rejected_and_queued(self):
-        secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
-        self.long_english(NARRATIVE)
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.reply([{'title': 'secret', 'text': secret_draft}])
-        self.fixes(('d0', secret_draft))
-        self.fixes(('d0', secret_draft))
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
-        summary = self.feature.recovery_summary()
-        self.assertEqual(summary['needs-review'], 1)
-        self.assertEqual(summary['items'][0]['kind'], 'entry')
-        self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
-
     def test_rejected_entry_survives_checkpoint_without_bypassing_quality_gate(self):
         secret_draft = 'She sent api_key: sk-testsecret1234567890 in chat.'
         self.long_english(NARRATIVE)
@@ -162,6 +149,7 @@ class A05RecoveryTests(Fixture):
         checkpoint = [r for r in self.store.read('fake/experience-memory.jsonl')
                       if r.get('kind') == 'checkpoint'][-1]
         self.assertEqual(len(checkpoint['unfixed']), 1)
+        self.assertIn('secret-like', self.feature.recovery_items()[0]['problem'])
         # A restarted process reads the same durable ledger but must not persist the rejected text.
         restarted = self.make()
         self.assertEqual(restarted.run_if_due(force=True), 'not_due')

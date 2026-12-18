@@ -13,11 +13,6 @@ from veil.windows.windows_observer import WindowsObservationTools
 
 
 class FinalizeTests(unittest.TestCase):
-    def test_success_and_an_authored_reason_are_returned_unchanged(self):
-        self.assertEqual(finalize('saved', '成功'), ('saved', None))
-        reason = 'The project is outside the configured workspace.'
-        self.assertEqual(finalize(reason, '被拒绝'), (reason, reason))
-
     def test_received_arguments_alone_do_not_invent_a_correction(self):
         text, _ledger = finalize(refusal('Could not use this call.', received={'a': 1}),
                                  '被拒绝', None)

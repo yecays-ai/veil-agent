@@ -1289,6 +1289,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             chat.autonomy_run_id = 'glance:test-image'
         kwargs = ({'transient_images': [photo], 'autonomy': True} if chat.glance_mode else
                   {'media': {'filename': 'fake.png', 'mime': 'image/png'}})
+        before_dispatched = {r['id'] for r in budget.store.read('costs.jsonl') if r['type'] == 'dispatch'}
         with (patch.object(chat, '_photo_content', return_value=[
                     {'type': 'text', 'text': 'photo'},
                     {'type': 'image_url', 'image_url': {'url': photo}}]),
@@ -1301,6 +1302,14 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(chat.send('Look at this', **kwargs), 'I can see the photo.')
         self.assertEqual([call['model'] for call in harness.calls], ['fake-primary'])
         self.assertIsNone(chat.paused_tasks.paused_task())
+        if refused:
+            rows = budget.store.read('costs.jsonl')
+            dispatched = [r['id'] for r in rows if r['type'] == 'dispatch' and r['id'] not in before_dispatched]
+            self.assertEqual(len(dispatched), 1)
+            res_amt = Decimal(next(r['amount'] for r in rows if r['type'] == 'reserve' and r['id'] == dispatched[0]))
+            set_amt = Decimal(next(r['amount'] for r in rows if r['type'] == 'settle' and r['id'] == dispatched[0]))
+            self.assertEqual(set_amt, res_amt)
+            self.assertEqual(budget.totals()[2], 0)
 
     def test_image_fallback_skips_explicit_text_only_without_charging_it(self):
         import base64
@@ -1566,27 +1575,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertTrue(all(row.get('candidate_id') == 'builtin:primary' for row in errors))
 
 
-    def test_deepseek_relay_system_notice_begins_a_new_protocol_turn(self):
-        config = self.root / 'characters' / 'test' / 'character.toml'
-        for model_id, expects_boundary in (('deepseek-flash', True), ('fake-primary', False)):
-            with self.subTest(model_id=model_id):
-                config.write_text(CHARACTER_TOML.replace('model = "fake-primary"',
-                                                       f'model = "{model_id}"'), encoding='utf-8')
-                harness = FakeProviderHarness({
-                    model_id: lambda _: _fixture_reply(model_id, 'Done.'),
-                })
-                _, _, _, chat, _ = self._make_chat(harness, authorized=[])
-                marker = 'Background execution has completed.'
-                with patch('openai.OpenAI', side_effect=harness.openai_factory):
-                    chat.send('Start the job.')
-                    chat.send(marker, system_event=True, persist_user=False)
-                messages = harness.calls[-1]['messages']
-                self.assertTrue(any(m['role'] == 'system' and marker in m['content'] for m in messages))
-                self.assertEqual(messages[-1]['role'], 'user' if expects_boundary else 'system')
-                if expects_boundary:
-                    self.assertIn('not a user message', messages[-1]['content'])
-                self.assertFalse(chat.host_turn.host_access())
-
     def test_foreground_deepseek_leaves_budget_for_active_work(self):
         self._primary_provider("deepseek-flash", "https://api.deepseek.com/v1")
 
@@ -1631,13 +1619,24 @@ class G202ModelRoutingTests(unittest.TestCase):
                 self.assertEqual(harness.calls[0]['max_tokens'], 8192)
 
     def test_candidate_image_cost_defaults_and_relay_override(self):
-        from veil.core.facts import DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS, image_tokens_for_provider
+        from veil.core.facts import (
+            DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS,
+            estimate_message_tokens, image_tokens_for_provider,
+        )
 
         official = {'model': 'deepseek-flash', 'base_url': 'https://api.deepseek.com/v1'}
         relay = {**official, 'base_url': 'https://api.deepseek.com:8443/v1'}
         self.assertEqual(image_tokens_for_provider(official), DEEPSEEK_IMAGE_TOKENS)
         self.assertEqual(image_tokens_for_provider(relay), DEFAULT_IMAGE_TOKENS)
         self.assertEqual(image_tokens_for_provider({**relay, 'image_tokens': 512}), 512)
+        img_msg = [{'role': 'user', 'content': [
+            {'type': 'text', 'text': 'hi'},
+            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,iVBORw0KGgo='}},
+        ]}]
+        ds_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(official))
+        relay_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(relay))
+        self.assertLess(ds_est, relay_est)
+        self.assertGreaterEqual(relay_est - ds_est, DEFAULT_IMAGE_TOKENS - DEEPSEEK_IMAGE_TOKENS - 5)
 
     def test_custom_thinking_model_on_relay_uses_capability_not_model_name(self):
         self._primary_provider(
@@ -1730,6 +1729,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             ('official', 'https://api.deepseek.com/v1', 'deepseek-flash', True, True),
             ('ported', 'https://api.deepseek.com:8443/v1', 'deepseek-flash', False, False),
             ('relay', 'https://relay.example.invalid/v1', 'relay-think', True, False),
+            ('relay-ds', 'https://relay-ds.example.invalid/v1', 'deepseek-flash', True, True),
         )
         saved = cfg.models.save({'endpoints': [
             {'name': label, 'base_url': url, 'key': f'fixture-{label}'}

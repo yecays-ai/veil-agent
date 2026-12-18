@@ -369,7 +369,10 @@ persistent_append_file = "growth-journal.md"
         # The workspace belongs to Peter whether or not the lab folder is enabled.
         self.cfg.tools['lab'] = False
         still = self.open_tools()
+        self.assertIsNone(still.lab)
         self.assertIn('move_lab_file', {tool.name for tool in still.tools})
+        self.assertNotIn('preview_lab_page', {t['function']['name'] for t in permitted_tools(still.tools)})
+        self.assertEqual(self.call('write_file', 'lab/new.md', 'new', tools=still)[1], '成功')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows junction behavior')
     def test_windows_junction_root_disables_lab(self):
@@ -407,16 +410,6 @@ persistent_append_file = "growth-journal.md"
         (self.lab / 'source.md').write_bytes(b'original')
         self.assertEqual(self.move('lab/source.md', 'lab/escape/archive/source.md')[1], '被拒绝')
         self.assertEqual((self.lab / 'source.md').read_bytes(), b'original')
-
-    def test_disabled_lab_removes_lab_only_tool_and_free_permissions(self):
-        self.cfg.tools['lab'] = False
-        reopened = self.open_tools()
-        self.assertIsNone(reopened.lab)
-        disabled_names = {t['function']['name'] for t in permitted_tools(reopened.tools)}
-        self.assertNotIn('preview_lab_page', disabled_names)
-        # Ticket 247: turning the lab folder off no longer takes Peter's workspace permissions away.
-        result = self.call('write_file', 'lab/new.md', 'new', tools=reopened)
-        self.assertEqual(result[1], '成功')
 
     def test_configuration_defaults_custom_name_and_invalid_values(self):
         self.assertEqual(self.cfg.tools['lab'], 'lab')

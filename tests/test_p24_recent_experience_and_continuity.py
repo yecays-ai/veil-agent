@@ -16,12 +16,6 @@ from veil.brain.recent_experiences import (
     record_screen_message,
 )
 from veil.core.agent_types import RequestFailed
-from veil.core.facts import (
-    DEEPSEEK_IMAGE_TOKENS,
-    DEFAULT_IMAGE_TOKENS,
-    estimate_message_tokens,
-    image_tokens_for_provider,
-)
 from veil.core.veil_agent import ActivityState, Chat, Store
 from veil.life.life_state import local_time_label, time_separator
 from veil.server.web_agent import Hub
@@ -132,23 +126,6 @@ class P24PhotoHistoryAndBudgetTests(unittest.TestCase):
             'role': 'user', 'content': caption, 'message_id': msg_id, 'request_id': msg_id,
             'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'},
         })
-
-    def test_model_aware_image_token_reserve(self):
-        ds = {'model': 'deepseek-chat', 'base_url': 'https://api.deepseek.com/v1'}
-        other = {'model': 'gpt-4o', 'base_url': 'https://api.openai.com/v1'}
-        custom = {'model': 'custom-vl', 'image_tokens': 2048}
-        self.assertEqual(image_tokens_for_provider(ds), DEEPSEEK_IMAGE_TOKENS)
-        self.assertEqual(image_tokens_for_provider(other), DEFAULT_IMAGE_TOKENS)
-        self.assertEqual(image_tokens_for_provider(custom), 2048)
-
-        img_msg = [{'role': 'user', 'content': [
-            {'type': 'text', 'text': 'hi'},
-            {'type': 'image_url', 'image_url': {'url': TINY_DATA_URI}},
-        ]}]
-        ds_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(ds))
-        other_est = estimate_message_tokens(img_msg, 0.4, image_tokens=image_tokens_for_provider(other))
-        self.assertLess(ds_est, other_est)
-        self.assertGreaterEqual(other_est - ds_est, DEFAULT_IMAGE_TOKENS - DEEPSEEK_IMAGE_TOKENS - 5)
 
     def test_multiple_photo_batches_survive_many_turns_and_restart_with_order(self):
         # Batch A: 2 photos with distinct captions

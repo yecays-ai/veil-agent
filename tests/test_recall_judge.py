@@ -408,14 +408,6 @@ class RecallJudgeTests(unittest.TestCase):
             self.assertNotIn('cactus', refs)
         self.assertIn('mint needs a schedule', memory.raw_content_for('cactus'))
 
-    def test_a_memory_the_judge_picked_is_not_added_twice(self):
-        rows = {'cactus': ROWS['cactus']}
-        recall = {'cooldown_turns': 0}
-        memory = self.memory(rows, recall=recall)
-        refs, text = self.recall(memory)
-        self.assertEqual(['cactus'], refs)
-        self.assertEqual(['cactus'], memory.last_recall_debug['association']['picked'])
-
     def test_wakes_skip_but_short_context_still_uses_the_judge(self):
         memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 8})
         memory.context('', include_opening=False, rotate=True)

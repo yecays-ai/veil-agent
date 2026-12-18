@@ -238,6 +238,8 @@ class LearnedContextTests(unittest.TestCase):
         self.assertIn('Lan likes blue.', self.ctx.context())
         self.assertFalse(self.ctx.status()['available'])
         self.assertTrue((self.root / 'test' / 'peter-page-errors.jsonl').exists())
+        with self.assertRaises(Exception):
+            self.ctx.read()
 
     def test_empty_ongoing_text_is_rejected(self):
         _, state, _ = self.ctx.invoke('ongoing_update', {'action': 'add', 'text': '  '})

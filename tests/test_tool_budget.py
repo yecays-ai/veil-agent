@@ -67,6 +67,18 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(grouped), len(set(grouped)))
         self.assertEqual(ALWAYS_ON & set(grouped), set())
 
+    def test_access_metadata_separates_readonly_and_side_effects(self):
+        from veil.autonomy import long_tasks
+        from veil.tools.subagents import SUBAGENT_READONLY_NAMES
+        from veil.tools.tool_access import READ_ONLY_TOOLS, tools_with
+        self.assertIn('read_text_file', READ_ONLY_TOOLS)
+        self.assertFalse(long_tasks.LongTaskStore.is_side_effect('read_text_file'))
+        self.assertTrue(long_tasks.LongTaskStore.is_side_effect('write_file'))
+        self.assertTrue(SUBAGENT_READONLY_NAMES.isdisjoint(tools_with('w')))
+        self.assertEqual(tools_with('r') & tools_with('w'), frozenset())
+        self.assertEqual(tools_with('d') & tools_with('w'), frozenset())
+        self.assertNotIn('run_command', SUBAGENT_READONLY_NAMES)
+
 
 class BudgetTests(unittest.TestCase):
     def test_repository_tools_stay_under_the_per_tool_limit(self):

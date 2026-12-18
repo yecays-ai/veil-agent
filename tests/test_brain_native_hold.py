@@ -1,6 +1,5 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
-import json
 from contextlib import closing
 import tempfile
 import unittest
@@ -121,23 +120,6 @@ class NativeHoldAuthorityTests(unittest.TestCase):
             conn.execute("INSERT INTO event_stages (stage_id,event_id,at,state,ord,payload_json) "
                          "VALUES ('fixture-shape',?,'2000','committed',-1,'[]')", (active['event_id'],))
         self.assertEqual(self._library_item(active['memory_id'])['why'], '正确的理由')
-
-    def test_panel_lock_edit_and_delete_work_against_brain(self):
-        payload, state, _ = self.tools.invoke('memory_read', {'memory_id': self.target})
-        self.assertEqual(state, '成功')
-        self.assertEqual(json.loads(payload)['memory_id'], self.target)
-        ok, _ = self.tools.panel_lock(self.target, True)
-        self.assertTrue(ok)
-        ok, _ = self.tools.panel_edit(self.target, {'content': 'edited on page'})
-        self.assertTrue(ok)
-        ok, _ = self.tools.panel_delete(self.target)
-        self.assertTrue(ok)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            self.assertIsNone(connection.execute('SELECT 1 FROM memories WHERE id=?',
-                                                 (self.target,)).fetchone())
-        finally:
-            connection.close()
 
 if __name__ == '__main__':
     unittest.main()

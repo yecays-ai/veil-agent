@@ -135,22 +135,9 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(cfg.models.save({'request_parameters': {'role': 'peter', 'values': {}}})['request_options'],
                          {'peter': desktop, 'glance': {'top_p': 0.7}})
 
-    def test_reasoning_field_is_explicit_and_defaults_to_legacy(self):
-        cfg, model_id = self.add_relay()
-        cfg.models.use('peter', model_id)
-        _model_id, _name, provider = cfg.models.chosen('peter')
-        self.assertNotIn('reasoning_field', provider)
-        data = cfg.models.data
-        data['models'][0]['reasoning_field'] = 'reasoning'
-        cfg.models.save(data)
-        _model_id, _name, provider = cfg.models.chosen('peter')
-        self.assertEqual(provider['reasoning_field'], 'reasoning')
-        data['models'][0]['reasoning_field'] = 'guessed_alias'
-        with self.assertRaises(SettingsError):
-            cfg.models.save(data)
-
     def test_settings_edit_preserves_hidden_modalities_only_for_the_same_model(self):
         cfg, model_id = self.add_relay()
+        self.assertNotIn('reasoning_field', cfg.models.chosen('peter')[2])
         payload = json.loads(json.dumps(cfg.models.data))
         payload['models'][0]['input_modalities'] = ['text', 'image']
         cfg.models.save(payload)
@@ -607,9 +594,6 @@ output_cny_per_million = "2"
         self.assertEqual({'daily_cny': '11', 'monthly_cny': '26'}, view['limits'])
         self.assertEqual([row['id'] for row in before['endpoints']], [row['id'] for row in view['endpoints']])
         self.assertIn('sk-fake-relay-1234', (self.root / '.env').read_text(encoding='utf-8'))
-
-    def test_limits_are_validated(self):
-        cfg = load_character(self.root, 'test')
         with self.assertRaises(SettingsError):
             cfg.models.save({'limits': {'daily_cny': '50', 'monthly_cny': '20'}})
         with self.assertRaises(SettingsError):

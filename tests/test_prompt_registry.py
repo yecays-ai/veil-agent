@@ -281,6 +281,10 @@ class ToolRowTests(unittest.TestCase):
                     self.assertEqual(refreshed['text'], 'Edited tool text.')
                     self.assertTrue(refreshed['overridden'])
                     self.assertEqual(tool_row(call())['text'], 'Edited tool text.')
+                    self.assertEqual(prompts.tool_overrides().get('windows_list'), 'Edited tool text.')
+                    from veil.prompts import instructions
+                    with self.assertRaises(Exception):
+                        instructions.save('tool.', 'x')
                 finally:
                     server.shutdown()
                     server.server_close()
@@ -309,20 +313,6 @@ class ToolRowTests(unittest.TestCase):
                     rows = [row for row in instructions._tool_rows(chat) if row['id'] == 'tool.lookup']
                     self.assertEqual(rows[0]['text'], 'Edited by Lan.')
                     self.assertTrue(rows[0]['overridden'])
-            finally:
-                prompts._tools = old
-
-    def test_save_tool_does_not_touch_registered_text(self):
-        from veil.prompts import instructions
-        from veil.prompts.tools import ToolText
-        with tempfile.TemporaryDirectory() as tmp:
-            old = prompts._tools
-            try:
-                prompts._tools = ToolText(tmp)
-                self.assertIsNone(instructions.save('tool.windows_list', 'Changed.'))
-                self.assertEqual(prompts.tool_overrides().get('windows_list'), 'Changed.')
-                with self.assertRaises(Exception):
-                    instructions.save('tool.', 'x')
             finally:
                 prompts._tools = old
 

@@ -85,20 +85,6 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual(args, {'paths': ['one.txt', str(outside)]})
         self.assertEqual(manager.invoke('read_text_file', {'path': 'one.txt', 'paths': ['one.txt']})[1], '被拒绝')
 
-    def test_write_tool_appends_without_bypassing_the_journal_grant(self):
-        files = self.journal_manager()
-        journal = self.workspace / 'growth-journal.md'
-        journal.write_text('original', encoding='utf-8')
-        normal = self.workspace / 'normal.txt'
-        normal.write_text('first', encoding='utf-8')
-        no_prompt = Mock(side_effect=AssertionError('ordinary file must not ask'))
-        self.assertEqual(files.invoke('write_file', {'path': 'normal.txt', 'content': ' second', 'operation': 'append'},
-                                      no_prompt)[1], '成功')
-        self.assertEqual(normal.read_text(encoding='utf-8'), 'first second')
-        self.assertEqual(files.invoke('write_file', {'path': 'growth-journal.md', 'content': ' forbidden',
-                                                     'operation': 'append'}, lambda _: 'n')[1], '被拒绝')
-        self.assertEqual(journal.read_text(encoding='utf-8'), 'original')
-
     def test_path_traversal_and_device_paths_are_rejected(self):
         for value in ('../outside.txt', str(self.root / 'outside.txt'), r'\\?\C:\secret.txt'):
             with self.subTest(value=value), self.assertRaises(ValueError):

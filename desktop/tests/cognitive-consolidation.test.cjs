@@ -274,3 +274,56 @@ test('Brain Health can run the first scan when no report exists yet', async () =
   assert.match(texts(host).join('\n'), /运行期召回/);
   assert.ok(findButton('保存巡检设置'), 'scan response must not discard live scheduling settings');
 });
+
+async function renderHealthPeriod(report) {
+  const {window, host} = brainView();
+  const request = async (url) => ({
+    ok: true, status: 200, json: async () => String(url).includes('/api/brain/health')
+      ? { report, settings: { enabled: true, schedule: 'daily_night', idle_only: true } }
+      : {},
+  });
+  await window.veilBrain.renderPage('brain-health', host, request);
+  return texts(host).join('\n');
+}
+
+test('incomplete period card is inserted and does not show unchecked zeros', async () => {
+  const text = await renderHealthPeriod({
+    summary: { status: 'incomplete', status_label: '本轮未完成', total_checks: 1, good_count: 0, warn_count: 1, error_count: 0 },
+    checks: [], from_date: '2026-11-01', to_date: '2026-11-20', scope: { label: '全库当前 + 指定期间' },
+    period: {
+      requested: true, status: 'incomplete',
+      growth: { memories_created: 0, events_created: 0, event_stages: 0, versions: 0, learned_context_changes: 0 },
+      duplicates: { count: 0, evidences: [] }, fragments: { count: 0, evidences: [] },
+      dangling: { count: 0, evidences: [] }, index_anomalies: { count: 0, evidences: [] },
+      historical_state: { available: false, reason: 'no_snapshot_in_range' },
+    },
+  });
+  assert.match(text, /指定期间变化与异常/);
+  assert.match(text, /未完成/);
+  assert.match(text, /未统计/);
+  assert.doesNotMatch(text, /期间新增：记忆 0/);
+  assert.doesNotMatch(text, /没有巡检历史快照/);
+});
+
+test('one complete snapshot is unknown, not a verified zero change', async () => {
+  const text = await renderHealthPeriod({
+    summary: { status: 'good', status_label: '状态正常', total_checks: 1, good_count: 1, warn_count: 0, error_count: 0 },
+    checks: [], from_date: '2026-11-01', to_date: '2026-11-20', scope: { label: '全库当前 + 指定期间' },
+    period: {
+      requested: true, status: 'available',
+      growth: { memories_created: 2, events_created: 1, event_stages: 0, versions: 0, learned_context_changes: 0 },
+      duplicates: { count: 0, evidences: [] }, fragments: { count: 0, evidences: [] },
+      dangling: { count: 0, evidences: [] }, index_anomalies: { count: 0, evidences: [] },
+      historical_state: {
+        available: true, delta_known: false, observations: 1, reason: 'single_complete_snapshot',
+        delta: { active_memories: null, events_total: null },
+        limit: '只有一条完整快照，没有第二个观测值，变化未知，不能写成 0。',
+      },
+    },
+  });
+  assert.match(text, /指定期间变化与异常/);
+  assert.match(text, /期间新增：记忆 2/);
+  assert.match(text, /变化未知/);
+  assert.doesNotMatch(text, /活跃记忆变化 0/);
+  assert.doesNotMatch(text, /没有巡检历史快照/);
+});

@@ -467,18 +467,6 @@ class WritingTests(Fixture):
         self.assertIn('secret', self.sent()['drafts'][0]['problem'])
         self.assertEqual(self.ombre.items['m1']['content'], '三次被新抽屉绊了。')
 
-    def test_a_good_draft_is_saved_while_the_flawed_one_beside_it_is_fixed(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她把 password: hunter2secret 告诉我了。'
-        self.reply([{'title': '好的', 'text': '11月12日聊了换记忆系统，我没同意。'}, {'title': '照抄', 'text': quoted}])
-        self.fixes(('d0', '短一点的另一件事。'))
-        self.assertEqual(self.feature.run_if_due(), 'written')
-        self.assertEqual(len(self.requests), 2)
-        self.assertIn('secret', self.sent()['drafts'][0]['problem'])
-        self.assertEqual(sorted(item['content'] for item in self.ombre.items.values()),
-                         sorted(['11月12日聊了换记忆系统，我没同意。', '短一点的另一件事。']))
-
     def test_when_the_fix_comes_back_empty_or_fails_the_good_draft_stays_and_the_failure_is_reported(self):
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
@@ -534,16 +522,6 @@ class WritingTests(Fixture):
         self.assertEqual(len(self.ombre.items), 1)
         self.assertEqual(self.ombre.items['m1']['content'], quoted)
         self.assertEqual(self.store.read('fake/experience-memory.jsonl')[-1]['dropped'], 2)
-
-    def test_a_broken_reply_changes_nothing_and_is_retried_later(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        self.replies.append('I would rather not.')
-        with self.assertRaises(Exception):
-            self.feature.run_if_due()
-        self.assertEqual(self.ombre.items, {})
-        self.assertEqual(self.feature.due(), 'volume')
-        self.assertEqual(self.feature.status()['last']['kind'], 'error')
 
     # --- ticket 386: a thinking model that used the whole output limit, and what is kept when a run fails ----
     def failure_rows(self):

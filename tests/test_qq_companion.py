@@ -70,6 +70,31 @@ class QQBridgeTest(QQFixture):
         )
         reread, _, _ = self.chat.mcp_services.invoke('mcp__qq__browse', {'view': 'unread'}, None, host_task=False)
         self.assertEqual(json.loads(reread), [])
+        # Owner and friend friend-requests both land in unread without leaking into owner chat.
+        for peer, flag, text in ((1200, 'owner-request', 'I would like to add you.'),
+                                 (2002, 'friend-request', 'A friend request.')):
+            self.endpoint.events.put({
+                'post_type': 'request', 'request_type': 'friend', 'self_id': 1001,
+                'user_id': peer, 'flag': flag, 'comment': text, 'time': 122,
+            })
+        eventually(lambda: sum(row['kind'] == 'friend_request'
+                               for row in self.qq.history.browse(owner='1200')) == 2)
+        req_out, state, _ = self.chat.mcp_services.invoke('mcp__qq__browse', {'view': 'unread'}, None, host_task=False)
+        self.assertEqual(state, '成功', req_out)
+        by_peer = {row['peer']: row for row in json.loads(req_out)}
+        self.assertCountEqual(list(by_peer), ['1200', '2002'])
+        from veil.chat.mcp_turn import invoke_mcp
+        for peer, flag, _ in ((1200, 'owner-request', ''), (2002, 'friend-request', '')):
+            res, st, _ = invoke_mcp(self.chat, 'mcp__qq__friend',
+                                    {'action': 'accept', 'ref': by_peer[str(peer)]['ref']}, 'wake', flag, True)
+            self.assertEqual(st, '成功', res)
+            self.assertIn(('set_friend_add_request', {'flag': flag, 'approve': True}), self.endpoint.calls)
+        sig_res, sig_st, _ = invoke_mcp(self.chat, 'mcp__qq__friend',
+                                        {'action': 'signature', 'value': 'Fictional signature.'},
+                                        'wake', 'signature', True)
+        self.assertEqual(sig_st, '成功', sig_res)
+        self.assertIn(('set_self_longnick', {'longNick': 'Fictional signature.'}), self.endpoint.calls)
+        self.assertNotIn('I would like to add you.', str(self.requests[0][0]))
 
     def test_chat_discovers_qq_and_contacts_friend_without_mirroring_owner(self):
         observations = []

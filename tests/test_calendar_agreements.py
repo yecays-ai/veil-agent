@@ -65,6 +65,18 @@ class CalendarAgreementsTest(unittest.TestCase):
         reopened = LifeRecords(Store(self.root), 'peter')
         self.assertEqual(reopened.undo_auto('c' * 24), other)
         self.assertEqual(reopened.read(), [other])
+        # Same-timestamp manual edit must still reject undo_auto via revision, and before=None deletes cleanly once.
+        with patch('veil.life.life_records.now', return_value='2026-11-25T20:00:00+08:00'):
+            fresh = self.records.write({'kind': 'event', 'title': 'Walk', 'date': self.target}, 'Peter', auto=True, undo_id='d' * 24)
+            self.assertIsNone(self.records.undo_auto('d' * 24))
+            with self.assertRaises(ValueError):
+                self.records.undo_auto('d' * 24)
+            base = self.records.write({'kind': 'event', 'title': 'Walk', 'date': self.target, 'time': '20:00'}, 'Peter')
+            auto_row = self.records.write({'id': base['id'], 'title': 'Long walk'}, 'Peter', auto=True, undo_id='e' * 24)
+            manual = self.records.write({'id': auto_row['id'], 'remind': True, 'remind_before': 15}, 'Lan')
+            self.assertEqual(manual['updated_at'], auto_row['updated_at'])
+            with self.assertRaisesRegex(ValueError, 'record changed'):
+                self.records.undo_auto('e' * 24)
 
     def test_cancelled_agreement_is_revived_by_a_new_agreement(self):
         event = self.records.write({'kind': 'event', 'title': 'Package', 'date': self.target,
@@ -146,7 +158,8 @@ class CalendarAgreementsTest(unittest.TestCase):
             self.records.write({'id': event['id'], 'time': '16:00'}, 'user')
             return json.dumps({'action': 'update', 'id': event['id'], 'title': 'New movie'}), 12, 25, 0
 
-        self.agent(model)._process('明天电影改个名字', '好', [])
+        with patch('veil.life.life_records.now', return_value=event['updated_at']):
+            self.agent(model)._process('明天电影改个名字', '好', [])
         current, = self.records.read()
         self.assertEqual((current['time'], current['title']), ('16:00', 'Movie'))
 

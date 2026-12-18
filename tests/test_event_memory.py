@@ -247,6 +247,9 @@ class EventMemoryTests(unittest.TestCase):
         self.assertIn(f'event_id={event_id} | result: 2 timeline stages at the time of the read', recent)
         self.assertIn(f'memory_id={memory_id} | result: memory body edited; previous version kept; '
                       'no timeline stages merged', recent)
+        receipts = recent.split('Recent tool calls from tools.jsonl', 1)[1].split('Memories recalled', 1)[0]
+        self.assertNotIn('The charcoal note got a drawing.', receipts)
+        self.assertNotIn('Shorten the story', receipts)
 
     def test_trace_with_stale_cache_does_not_claim_it_edited_unchanged_body(self):
         from veil.brain.memory_native import MemoryToolResult

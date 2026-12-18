@@ -534,6 +534,11 @@ class MemoryToolGuardTests(unittest.TestCase):
                                                'delete_reason': 'duplicate'})
         self.assertEqual(state, '成功')
         self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'pending')
+        # Pending delete flag must not prevent Lan from seeing and deciding the request.
+        self.assertFalse(self.memory.refresh_visibility('mem001'))
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.memory.brain_authority.db_path) as reader:
+            self.assertTrue(all('hidden' not in entry for entry in reader.panel_entries(limit=100)))
         self.tools.set_autonomy(False)
         with patch.object(self.memory, 'raw_content_for', side_effect=AssertionError('denied, no snapshot')):
             notes = self.tools.native.process_pending_deletions(lambda _: 'n')

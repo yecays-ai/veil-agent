@@ -107,6 +107,17 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertEqual(latest['snapshot_id'], second['snapshot_id'])
         self.assertEqual([item['snapshot_id'] for item in restarted.list_snapshots()],
                          [second['snapshot_id'], snap['snapshot_id']])
+        from veil.windows.desktop_icons import DesktopIconsError
+        empty_mgr = DesktopIconsManager(store=Store(self.temp_dir.name + '/empty'),
+                                        character_id='peter', backend=FakeDesktopIconsBackend(icons=[self.test_icons[0]], metrics=self.metrics))
+        with self.assertRaises(DesktopIconsError):
+            empty_mgr.take_snapshot(icons=[])
+        self.assertEqual(empty_mgr.list_snapshots(), [])
+        before_pos = (self.test_icons[0].x, self.test_icons[0].y)
+        arranged = empty_mgr.arrange_icons([{'icon_id': self.test_icons[0].icon_id, 'x': 300, 'y': 300}])
+        saved, = empty_mgr.list_snapshots(limit=1)
+        self.assertEqual(saved['snapshot_id'], arranged['snapshot_id'])
+        self.assertEqual((saved['icons'][0]['x'], saved['icons'][0]['y']), before_pos)
 
     def test_arrange_icons_interrupted_by_user_input(self):
         moves = [

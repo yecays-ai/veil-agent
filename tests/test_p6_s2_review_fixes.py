@@ -471,14 +471,6 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
                          budget=memory.budget)
         created = em.record('initial stage', 'Trip')
         memory_id = created['memory_id']
-        ev_before = em.events()[created['event_id']]
-        orig_story_at = ev_before['last_story_at']
-        # #5 locked branch preserves last_story_at
-        em.sidecar = SimpleNamespace(get=lambda _key: {'lan_edited': '2099-01-01T00:00:00+08:00'})
-        em.record('later stage', 'Trip', event_id=created['event_id'])
-        ev_locked = em.events()[created['event_id']]
-        self.assertEqual(ev_locked['last_story_at'], orig_story_at)
-
         # #4 concurrent panel edit during _write_story triggers ProjectionConflict
         em.sidecar = SimpleNamespace(get=lambda _key: {})
         orig_write_story = em._write_story

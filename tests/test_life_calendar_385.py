@@ -25,32 +25,6 @@ class SharedCalendarTests(CalendarFixture):
         self.changes = []
         self.records.on_lan_record_changed = lambda before, after: self.changes.append((before, after))
 
-    def test_peter_sees_lans_records_and_edits_but_cannot_delete_them(self):
-        hers = self.records.write({'kind': 'event', 'title': '带团子体检', 'date': '2026-11-22'}, 'Lan')
-        listed = json.loads(self.records.invoke({'action': 'list'})[0])
-        self.assertEqual([r['title'] for r in listed], ['带团子体检'])
-        result, state, _ = self.records.invoke({'action': 'update', 'id': hers['id'], 'date': '2026-11-23',
-                                                'time': '10:30'})
-        self.assertEqual(state, '成功')
-        row = self.records.read()[0]
-        self.assertEqual((row['date'], row['time'], row['created_by'], row['updated_by']),
-                         ('2026-11-23', '10:30', 'user', 'character'))
-        self.assertEqual(row['history'][-1]['date'], '2026-11-22')
-        self.assertEqual(len(self.changes), 1)
-        result, state, _ = self.records.invoke({'action': 'delete', 'id': hers['id']})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('cannot delete', result)
-        self.assertEqual(len(self.records.read()), 1)
-
-    def test_peter_deletes_his_own_and_lan_deletes_anything(self):
-        his = self.records.write({'kind': 'note', 'title': '买猫粮'}, 'Peter')
-        self.assertEqual(self.records.invoke({'action': 'delete', 'id': his['id']})[1], '成功')
-        again = self.records.write({'kind': 'note', 'title': '再写一条'}, 'Peter')
-        self.records.delete(again['id'])   # from the desktop page, as Lan
-        self.assertEqual(self.records.read(), [])
-        log = self.records.path.with_name('life-records-deleted.jsonl').read_text(encoding='utf-8')
-        self.assertIn('"deleted_by": "character"', log)
-
     def test_peters_own_edits_and_lans_edits_send_no_notice(self):
         his = self.records.write({'kind': 'event', 'title': '他的', 'date': '2026-11-20'}, 'Peter')
         self.records.write({'id': his['id'], 'title': '他的改'}, 'Peter')

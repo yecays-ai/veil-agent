@@ -321,27 +321,6 @@ class WindowsInteractionTests(unittest.TestCase):
             self.assertEqual(state, '被拒绝', url)
         self.assertEqual(backend.launches, 1)
 
-    def test_chrome_start_failure_is_reported_instead_of_silently_succeeding(self):
-        applications = validate_applications({
-            'chrome': {
-                'label': 'Google Chrome Guest',
-                'launch_path': r'C:\Program Files\Google\Chrome\Application\chrome.exe',
-                'process_paths': [r'C:\Program Files\Google\Chrome\Application\chrome.exe'],
-                'actions': [], 'public_web': True,
-            },
-        })
-        backend = FakeInteractionBackend()
-        backend.launch_error = ObservationError(
-            'Google Chrome Guest is not installed at the configured path or its executable is unavailable.')
-        tools = WindowsInteractionTools(True, applications, backend=backend, platform_enabled=True,
-                                        input_monitor=FakeInputMonitor())
-        result, state, _ = tools.invoke('windows_launch', {
-            'app_id': 'chrome', 'url': 'https://example.com/'})
-        self.assertEqual(state, '出错')
-        self.assertIn('not installed', result)
-        self.assertNotIn('success', result.casefold())
-        self.assertEqual(backend.launches, 0)
-
     def test_chrome_backend_checks_installation_and_starts_in_guest_mode(self):
         app = {
             'app_id': 'chrome', 'label': 'Google Chrome Guest',

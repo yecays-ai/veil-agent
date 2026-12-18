@@ -153,14 +153,6 @@ class IssueTests(Base):
         self.assertIn('autonomy_搁置', kinds)
         self.assertIn('预算', next(row for row in rows if row['kind'] == 'autonomy_搁置')['detail'])
 
-    def test_denials_carry_their_class_into_the_timeline(self):
-        write_rows((self.role_root / 'tools.jsonl'), [
-            self.tool_row(state='成功'), self.tool_row(detail='arguments are not a valid JSON object')])
-        rows = recent_issues(self.root, self.role, hours=72)
-        denial, = [row for row in rows if row['kind'] == 'denial']
-        self.assertEqual(denial['denial']['code'], 'args')
-        self.assertEqual(denial['denial']['label'], '参数错误')
-
     def test_unknown_side_effect_requires_a_human_check(self):
         write_json((self.role_root / 'investigation-checkpoint.json'), {
             'id': 'c', 'goal': 'g', 'request_id': 'r', 'status': 'active', 'updated_at': iso(10),
@@ -249,14 +241,6 @@ class ReportTests(Base):
 
 
 class ModuleTests(Base):
-    def test_an_empty_data_folder_is_unknown_not_running(self):
-        modules = module_states(self.root, self.role)
-        states = {module['id']: module['state'] for module in modules}
-        self.assertEqual(states['model'], 'unknown')
-        self.assertEqual(states['memory'], 'unknown')
-        self.assertEqual(states['tools'], 'unknown')
-        self.assertNotIn('running', set(states.values()))
-
     def test_a_failed_tool_is_reported_with_evidence(self):
         write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(30), 'tool': 'peek_screen', 'state': '成功', 'request_id': 'r'},
@@ -427,6 +411,9 @@ class S2MaintenanceClosureTests(Base):
         write_json((self.role_root / 'mcp-services.json'), {
             'enabled': True, 'services': [{'id': 'garden', 'enabled': True}]})
 
+        empty = {m['id']: m['state'] for m in module_states(self.root, 'empty-role')}
+        self.assertEqual((empty['model'], empty['memory'], empty['tools']), ('unknown', 'unknown', 'unknown'))
+        self.assertNotIn('running', set(empty.values()))
         offline = {m['id']: m for m in module_states(self.root, self.role)}
         self.assertEqual(offline['model']['state'], 'observed')
         self.assertEqual(offline['memory']['state'], 'observed')

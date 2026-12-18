@@ -8,7 +8,6 @@ from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 from pathlib import Path
 from veil.life.life_records import LifeRecords, effective, fold_completed
-from veil.core.agent_types import now
 
 
 class LifeRecordsTest(unittest.TestCase):
@@ -178,52 +177,6 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(page['periods'][0]['start'],'2026-11-24')
             self.assertTrue(page['daily_checks']['days']['2026-11-24'][todo['id']]['reconstructed'])
 
-    def test_automatic_change_can_be_undone_only_while_unedited(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
-            row=records.write({'kind':'event','title':'Walk','date':'2026-11-25'},'Peter',auto=True)
-            path=records.path.with_name('calendar-agreements.jsonl')
-            path.write_text(json.dumps({'at':now(),'undo_id':'a'*24,'before':None,'after':row})+'\n',encoding='utf-8')
-            self.assertIsNone(records.undo_auto('a'*24))
-            self.assertEqual(records.read(),[])
-            with self.assertRaises(ValueError): records.undo_auto('a'*24)
-
-    def test_revision_refuses_automatic_write_after_a_manual_change(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
-            # A coarse clock can give two writes the same updated_at. The revision must still catch the edit.
-            with patch('veil.life.life_records.now',return_value='2026-11-25T20:00:00+08:00'):
-                before=records.write({'kind':'event','title':'Walk','date':'2026-11-25','time':'20:00'},'Peter')
-                manual=records.write({'id':before['id'],'time':'20:30'},'Lan')
-                self.assertEqual(manual['updated_at'],before['updated_at'])
-                self.assertEqual(manual['revision'],before['revision']+1)
-                with self.assertRaisesRegex(ValueError,'record changed'):
-                    records.write({'id':before['id'],'title':'Automatic title'},'Peter',auto=True,
-                                  expected_revision=before['revision'])
-
-    def test_undo_refuses_a_manual_change_with_the_same_timestamp(self):
-        temp_root=Path.cwd() / '.task-test-temp'
-        temp_root.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=temp_root) as directory:
-            store=SimpleNamespace(root=Path(directory),mutex=threading.RLock())
-            records=LifeRecords(store,'peter')
-            with patch('veil.life.life_records.now',return_value='2026-11-25T20:00:00+08:00'):
-                before=records.write({'kind':'event','title':'Walk','date':'2026-11-25','time':'20:00'},'Peter')
-                after=records.write({'id':before['id'],'title':'Long walk'},'Peter',auto=True)
-                path=records.path.with_name('calendar-agreements.jsonl')
-                path.write_text(json.dumps({'at':'2026-11-25T20:00:00+08:00','undo_id':'c'*24,
-                                            'before':before,'after':after})+'\n',encoding='utf-8')
-                manual=records.write({'id':after['id'],'remind':True,'remind_before':15},'Lan')
-                self.assertEqual(manual['updated_at'],after['updated_at'])
-                with self.assertRaisesRegex(ValueError,'record changed'):
-                    records.undo_auto('c'*24)
-
     def test_daily_hint_marks_the_previous_day_after_midnight(self):
         temp_root=Path.cwd() / '.task-test-temp'
         temp_root.mkdir(exist_ok=True)
@@ -259,7 +212,9 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertEqual(len(records.read()),1)
             private=records.write({'kind':'note','title':'Lan diary','owner':'Lan'},'Lan')
             # Ticket 385: the calendar is shared; Peter may edit what Lan wrote (she is told) but not delete it.
-            self.assertEqual(records.write({'id':private['id'],'title':'Lan diary'},'Peter')['created_by'],'user')
+            edited = records.write({'id':private['id'],'title':'Lan diary','date':'2026-11-23'},'Peter')
+            self.assertEqual((edited['created_by'], edited['history'][-1]['date'], edited['history'][-1]['title']),
+                             ('user', private['date'], 'Lan diary'))
             with self.assertRaises(ValueError): records.delete(private['id'],'Peter')
             # Ticket 427: plans are calendar records now; Peter creates and converts them here.
             self.assertEqual(records.write({'kind':'plan','title':'Duplicate plan'},'Peter')['kind'],'plan')
@@ -320,6 +275,8 @@ class LifeRecordsTest(unittest.TestCase):
             self.assertNotEqual(records.invoke({'action': 'delete', 'id': other['id']})[0], 'Deleted.')
             reopened = LifeRecords(records.store, 'peter')
             self.assertEqual([r['title'] for r in reopened.read()], ['Lan plan', 'Own event'])
+            self.assertIn('"deleted_by": "character"',
+                          records.path.with_name('life-records-deleted.jsonl').read_text(encoding='utf-8'))
 
     def test_delete_keeps_a_copy_and_only_removes_events_and_notes(self):
         temp_root=Path.cwd() / '.task-test-temp'

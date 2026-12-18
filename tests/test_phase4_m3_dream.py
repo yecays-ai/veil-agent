@@ -939,5 +939,60 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn(old_id, [m['id'] for m in batch['anchor_memories']])
 
 
+    def test_growth_fact_from_quote_and_tight_rewrite_collapses_blank_lines(self):
+        from tests.test_learned_context import add_note
+        with tempfile.TemporaryDirectory() as tmp:
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
+            self.addCleanup(memory.__exit__, None, None, None)
+            from veil.brain.storage import brain_writer
+            with closing(sqlite3.connect(memory.brain_authority.db_path)) as conn:
+                brain_writer.apply_create_memory(conn, {
+                    'id': 'mem-fact', 'body': 'Lan said she keeps Sundays free from work calls.',
+                    'title': 'Sunday boundary', 'type': 'story', 'importance': 7, 'domain': [], 'tags': ['growth-test'],
+                })
+                conn.execute('INSERT INTO quotes(memory_id, ord, speaker, text) VALUES(?,?,?,?)',
+                             ('mem-fact', 0, 'user', 'I keep Sundays free from work calls.'))
+                conn.commit()
+                brain_writer.refresh_digest(conn)
+            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory, profile=profile,
+                                         now_fn=lambda: '2026-12-04T23:45:00+08:00')
+            cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 0.50})
+            fact_text = 'Lan 周日不接工作电话。'
+            cons.model = lambda *a, **k: (json.dumps({'cognition_updates': [{
+                'kind': 'rewrite', 'section': 'facts', 'text': fact_text,
+                'replace_old_text': '', 'reason': 'Lan explicitly stated the boundary',
+                'evidence_refs': ['memory:mem-fact'], 'claim_status': 'evidence_backed',
+            }]}, ensure_ascii=False), 100, 80, 0, 'stop')
+            r1 = cons.run_once(trigger='manual', force=True)
+            self.assertTrue(r1.get('ok'), r1)
+            self.assertIn(fact_text, profile.build_prompt()['stable'])
+            self.assertEqual(r1['results']['cognition_updates'][0]['effective_status'], 'effective_learned')
+            with closing(sqlite3.connect(memory.brain_authority.db_path)) as conn:
+                brain_writer.apply_create_memory(conn, {
+                    'id': 'mem-tight', 'body': 'growth 满了要先精简合并再写新的。',
+                    'title': '成长区精简整理', 'type': 'story', 'importance': 7, 'domain': [], 'tags': ['growth-test'],
+                })
+                conn.execute('INSERT INTO quotes(memory_id, ord, speaker, text) VALUES(?,?,?,?)',
+                             ('mem-tight', 0, 'user', 'growth 满了要先精简合并再写新的'))
+                conn.commit()
+                brain_writer.refresh_digest(conn)
+            filler_old = 'Old repeated note: ' + ('word ' * 560) + 'end.'
+            filler_tail = 'Keep tail: ' + ('item ' * 20) + 'ok.'
+            add_note(profile, 'growth', filler_old)
+            add_note(profile, 'growth', filler_tail)
+            new_note = 'New lesson: ' + ('step ' * 25) + 'done.'
+            compact_old = 'Condensed old note: run checks before shipping.'
+            cons.model = lambda *a, **k: (json.dumps({'cognition_updates': [{
+                'kind': 'rewrite', 'section': 'growth',
+                'text': '\n\n\n'.join((compact_old, filler_tail, new_note)),
+                'reason': 'compress the old paragraph', 'evidence_refs': ['memory:mem-tight'],
+                'claim_status': 'evidence_backed',
+            }]}, ensure_ascii=False), 100, 80, 0, 'stop')
+            r2 = cons.run_once(trigger='manual', force=True)
+            self.assertTrue(r2.get('ok'), r2)
+            self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'],
+                             '\n\n'.join((compact_old, filler_tail, new_note)))
+
+
 if __name__ == '__main__':
     unittest.main()

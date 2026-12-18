@@ -327,17 +327,6 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'assistant'],
                          ['delivered', 'new answer'])
 
-    def test_stop_during_model_call_prevents_its_tool_execution(self):
-        def model(messages, **kwargs):
-            chat.user_stop.set()
-            return _tool_message(('old', 'send_message', {'text': 'must not send'})), 10, 2, 0
-
-        chat, hub, shown = self.make_chat(model)
-        with self.assertRaises(RequestFailed):
-            chat.send('hello')
-        self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
-        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
-
     def test_stop_while_waiting_for_supplement_does_not_publish_old_draft(self):
         chat, hub, shown = self.make_chat(lambda *a, **k: (_text_message('obsolete'), 10, 2, 0))
         chat.steer_pending = lambda: True

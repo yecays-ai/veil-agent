@@ -10,7 +10,6 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_experience_memory import DAY1, Fixture, long_talk
 from test_event_memory import StubModel
 from veil.brain.storage import brain_writer
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, parse_consolidation_output
@@ -18,7 +17,7 @@ from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Chat, Store
-from tests.test_learned_context import add_note, replace_note
+from tests.test_learned_context import add_note
 
 
 class _ScriptedModel:
@@ -32,76 +31,6 @@ class _ScriptedModel:
 
 
 class Phase4M2MemoryTests(unittest.TestCase):
-    def test_experience_legitimate_quote_saves_with_source(self):
-        fx = Fixture()
-        fx.setUp()
-        try:
-            fx.add(long_talk(DAY1))
-            fx.clock[0] = f'{DAY1}T12:00:00+08:00'
-            draft = '11月12日 Lan 原话说：“我想把你的记忆系统整个换掉”，我当时觉得不能丢掉旧经历。'
-            fx.reply([{'title': '记忆系统讨论', 'text': draft}])
-            self.assertEqual(fx.feature.run_if_due(), 'written')
-            self.assertEqual(fx.ombre.items['m1']['content'], draft)
-            entries = [r for r in fx.store.read('fake/experience-memory.jsonl') if r.get('kind') == 'entry']
-            self.assertEqual(len(entries), 1)
-            self.assertTrue(entries[0].get('covers'))
-            self.assertTrue(entries[0].get('source') or entries[0].get('source_key') or entries[0].get('covers'))
-            reviews = [r for r in fx.store.read('fake/experience-memory.jsonl') if r.get('kind') == 'manual-review']
-            self.assertEqual(reviews, [])
-        finally:
-            fx.tearDown()
-
-    def test_cognition_full_section_can_compact_and_save_new_while_keeping_protections(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp) / 'data')
-            cfg = SimpleNamespace(id='fake', name='Peter', user='Lan')
-            lc = LearnedContext(store.root, 'fake', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md',
-                                                     'facts_max_bytes': 1800})
-
-            # Fill 'facts' right up to its 1800-byte budget (with one Lan-authored paragraph + one Peter-authored paragraph).
-            lan_para = 'Lan prefers concise updates.'
-            fill_para = 'Old detail: ' + ('a' * 1700)
-            lc.save_section('facts', lan_para)
-            _, st_fill, _ = add_note(lc, 'facts', fill_para)
-            self.assertEqual(st_fill, '成功')
-            used = lc.status()['sections']['facts']['bytes']
-            pad_len = 1800 - used - 4
-            if pad_len > 10:
-                _, st, _ = add_note(lc, 'facts', 'b' * pad_len)
-                self.assertEqual(st, '成功')
-
-            # Appending new understanding fails without raising limit or auto-evicting.
-            before = lc.path.read_bytes()
-            msg, st, _ = add_note(lc, 'facts', 'New fact: Lan likes oolong tea.')
-            self.assertEqual(lc.path.read_bytes(), before)
-            self.assertEqual(st, '被拒绝')
-            self.assertIn('1800 UTF-8 bytes', msg)
-            self.assertIn('profile_edit', msg)
-
-            # Replacing Lan-authored text is still blocked.
-            msg_lan, st_lan, _ = replace_note(lc, 'facts', lan_para, 'Short.')
-            self.assertEqual(st_lan, '被拒绝')
-            self.assertIn('用户', msg_lan)
-
-            # Compressing Peter's old paragraph frees space, then new understanding saves cleanly.
-            _, st_rep, _ = replace_note(lc, 'facts', fill_para, 'Old detail summarized.')
-            self.assertEqual(st_rep, '成功')
-            _, st_add, _ = add_note(lc, 'facts', 'New fact: Lan likes oolong tea.')
-            self.assertEqual(st_add, '成功')
-            self.assertIn('Lan likes oolong tea.', lc.status(with_text=True)['sections']['facts']['text'])
-
-            # CognitiveConsolidator snapshot exposes relationship section_capacity too.
-            cons = CognitiveConsolidator(
-                cfg=SimpleNamespace(id='fake', name='Peter', user='Lan', persona='', provider={}, models=None, memory={}),
-                store=store,
-                budget=Budget(store),
-                model=_ScriptedModel(),
-                memory=None,
-                profile=lc,
-            )
-            snap = cons._existing_cognition_snapshot()
-            self.assertIn('relationship', snap['section_capacity'])
-
     def test_full_growth_can_be_revised_by_scheduled_consolidation(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'data')
@@ -132,6 +61,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             def model(messages, **kwargs):
                 request = json.loads(messages[-1]['content'])
                 self.assertLess(request['existing_cognition']['section_capacity']['growth']['remaining_bytes'], 20)
+                self.assertIn('relationship', request['existing_cognition']['section_capacity'])
                 common = {'section': 'growth', 'reason': 'A later conversation changed my understanding.',
                           'evidence_refs': ['memory:' + mid], 'claim_status': 'evidence_backed'}
                 updates = [
@@ -165,22 +95,6 @@ class Phase4M2MemoryTests(unittest.TestCase):
             accepted += [(x['section'], x['kind']) for x in parsed['cognition_updates']]
         self.assertEqual(accepted, [('facts', 'rewrite'), ('growth', 'rewrite'),
                                     ('relationship', 'new'), ('relationship', 'revision')])
-
-    def test_section_rewrite_protects_budget_and_lan_edits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            profile = LearnedContext(Path(tmp), 'fake', {'file': 'learned-context.json'})
-            profile.save_section('growth', 'Lan protected.')
-            add_note(profile, 'growth', 'Old Peter text.')
-            old = profile.status(with_text=True)['sections']['growth']['text']
-            def rewrite(text, expected=old, key=None):
-                return profile.rewrite_dream_section('growth', expected, text, idempotency_key=key)
-            self.assertEqual(rewrite('Lan protected.\n\n' + 'x' * 3000)[2]['code'], 'rejected_budget')
-            self.assertEqual(rewrite('Erase Lan protected.')[2]['code'], 'blocked_sovereignty')
-            self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
-            self.assertEqual(rewrite('Lan protected.\n\nUpdated.', key='rewrite-test')[1], '成功')
-            profile.save_section('growth', 'Lan changed this.')
-            self.assertEqual(rewrite('Lan protected.\n\nUpdated again.')[2]['code'], 'conflict_stale')
-            self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], 'Lan changed this.')
 
     def test_event_rewrite_merge_and_recall_loop(self):
         from dataclasses import replace

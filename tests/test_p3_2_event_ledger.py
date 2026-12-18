@@ -48,28 +48,6 @@ class EventLedgerTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM event_ledger').fetchone()[0], 0)
 
-    def test_migration_moves_all_ledgers_into_brain_and_archives_files(self):
-        result = migrate_role(self.store, 'fake')
-        self.assertEqual(result['migrated_files'], 4)
-        for name in ('stage-evidence.jsonl', 'event-versions.jsonl', 'event-ops.jsonl',
-                     'event-dream.json'):
-            self.assertFalse((self.role_dir / name).exists())
-        archive = Path(result['archive'])
-        self.assertTrue((archive / 'stage-evidence.jsonl').is_file())
-        self.assertTrue((archive / 'manifest.json').is_file())
-        self.assertEqual((archive / 'stage-evidence.jsonl').stat().st_mode & 0o444, 0o444)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            self.assertEqual(len(brain_events.read_ledger(connection, 'stage-evidence')), 1)
-            self.assertEqual(len(brain_events.read_ledger(connection, 'event-version')), 1)
-            self.assertEqual(len(brain_events.read_ledger(connection, 'event-op')), 1)
-            self.assertEqual(brain_events.read_state(connection, 'event-dream')['last_outcome'],
-                             'succeeded')
-        finally:
-            connection.close()
-        # Idempotent: a second start has nothing left to move.
-        self.assertEqual(migrate_role(self.store, 'fake')['migrated_files'], 0)
-
 
 
 
@@ -141,8 +119,26 @@ class LosslessMigrationTests(unittest.TestCase):
             connection.close()
 
     def test_all_ledgers_keep_order_duplicates_and_state(self):
+        (self.role_dir / 'events.jsonl').write_text(json.dumps({
+            'event_id': 'V01', 'memory_id': 'M1', 'title': 'A day',
+            'story': 'The whole story.', 'status': 'closed', 'first_at': 't1', 'last_at': 't2',
+            'sources': [{'memory_id': 'M1'}], 'a_field_from_the_future': {'kept': True},
+        }, ensure_ascii=False) + '\n', encoding='utf-8')
+        (self.role_dir / 'event-stages.jsonl').write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in (
+            {'stage_id': 'S1', 'event_id': 'V01', 'at': 't1', 'state': 'open', 'text': 'first stage', 'event_row': {'kept': True}},
+            {'stage_id': 'S2', 'event_id': 'V01', 'at': 't2', 'state': 'closed', 'text': 'second stage'},
+        )) + '\n', encoding='utf-8')
         result = migrate_role(self.store, 'fake')
-        self.assertEqual(result['migrated_files'], 8)
+        self.assertEqual(result['migrated_files'], 10)
+        archive = Path(result['archive'])
+        self.assertTrue((archive / 'manifest.json').is_file())
+        self.assertEqual((archive / 'stage-evidence.jsonl').stat().st_mode & 0o444, 0o444)
+        from contextlib import closing
+        with closing(sqlite3.connect(str(self.db))) as conn:
+            item = brain_events.read_event(conn, 'V01')
+            self.assertEqual(brain_events.read_rows(conn, 'event-stages')[0]['event_row'], {'kept': True})
+            self.assertEqual(item['payload']['a_field_from_the_future'], {'kept': True})
+            self.assertEqual([stage['stage_id'] for stage in item['stages']], ['S1', 'S2'])
         for name, kind in brain_events.EVENT_LEDGER_FILES.items():
             rows = self._rows(kind)
             self.assertEqual(rows, [json.loads(json.dumps(row)) for row in self.expected[name]],

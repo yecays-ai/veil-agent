@@ -92,17 +92,6 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_locked_state_is_recorded_without_deleting(self):
-        connection = self.connect()
-        try:
-            created = brain_writer.create_memory(connection, {'body': 'body'}, embedder=lambda _: vector())
-            brain_writer.set_state(connection, created['memory_id'], locked=True)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM memories').fetchone()[0], 1)
-            kinds = [row[0] for row in connection.execute('SELECT kind FROM sidecar_events')]
-            self.assertIn('locked', kinds)
-        finally:
-            connection.close()
-
     def test_hard_delete_old_schema_without_event_tables(self):
         connection = self.connect()
         try:

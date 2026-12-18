@@ -100,6 +100,20 @@ class QQWithdrawalTest(QQFixture):
         with self.assertRaisesRegex(RecallRejected, 'does not belong'):
             self.chat.recall_message(row['message_id'], role='assistant')
         self.assertFalse(self.withdrawals())
+        # Expired or missing recall keeps the row; ledger errors are never masked as RecallRejected.
+        from veil.core.agent_types import UserError
+        self.store.append(self.chat.path, {'role': 'assistant', 'content': 'fictional', 'message_id': 'a_old',
+                                           'request_id': 'r1', 'time': '2026-10-31T10:00:00+08:00'})
+        self.chat.history, self.chat.rounds = self.chat.recent()
+        with self.assertRaisesRegex(RecallRejected, '两分钟'):
+            self.chat.recall_message('a_old', role='assistant')
+        with self.assertRaises(RecallRejected):
+            self.chat.recall_message('missing', role='assistant')
+        self.assertFalse(self.store.read(self.chat.path)[-1].get('recalled'))
+        with patch.object(self.chat, '_chat_rows', side_effect=UserError('本机账本损坏')):
+            with self.assertRaisesRegex(UserError, '账本损坏') as caught:
+                self.chat.check_recallable('a_old', 'assistant')
+        self.assertNotIsInstance(caught.exception, RecallRejected)
 
     def test_confirmed_remote_withdrawal_is_not_repeated_if_timeline_update_fails(self):
         row = self.new_reply()

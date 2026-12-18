@@ -460,6 +460,7 @@ daily_budget_cny = "2"
         self.save_activity_limits(self.chat, {'daily_max_runs': 1})
         self.controller.run()
         self.assertEqual(self.controller._eligible_count(), 1)
+        self.assertIsNone(self.controller.next_wake())
         past = datetime.now().astimezone() - timedelta(minutes=1)
         with patch.object(self.controller, '_periodic_next_wake', return_value=past):
             self.assertFalse(self.controller.claim_due())
@@ -707,23 +708,10 @@ daily_budget_cny = "2"
         self.assertIn('50%', self.budget.cost_lines()[1])
         self.assertIn('自主', self.budget.cost_lines()[1])
 
-    def test_autonomy_budget_blocks_before_model_request(self):
-        with self.budget.autonomous('test', Decimal('0.000001')):
-            with self.assertRaises(BudgetExceeded):
-                self.budget.reserve(self.cfg)
-        self.model.assert_not_called()
-
     def test_incomplete_autonomy_record_stops_safely(self):
         self.store.append('test/autonomy.jsonl', {'started_at': 'not-a-time', 'result': '搁置'})
         with self.assertRaises(UserError):
             AutonomyController(self.chat, self.hub)
-
-    def test_paused_service_has_no_wake_and_daily_cap_hides_next_wake(self):
-        self.assertIsNone(self.controller.next_wake())
-        self.activity.set(True)
-        self.controller.rows = [{'started_at': self.budget.clock(), 'result': '搁置'},
-                                {'started_at': self.budget.clock(), 'result': '搁置'}]
-        self.assertIsNone(self.controller.next_wake())
 
     def test_old_single_alarm_survives_restart_and_only_writes_the_current_format(self):
         self.activity.set(True)

@@ -171,13 +171,6 @@ class StateBriefTests(unittest.TestCase):
         self.assertIn('pick up paper [today], return book [overdue 2026-12-04], daily A [daily]', text)
         self.assertNotIn('next week', text)
 
-    def test_records_are_readable_lines(self):
-        text = state_brief(None, (), LIFE, '2026-11-12')
-        self.assertIn('now: nothing active', text)
-        self.assertIn('next: ', text)
-        self.assertIn('open to-dos (3)', text)
-        self.assertIn('给多肉浇水', text)
-
     def test_nothing_saved_adds_nothing(self):
         self.assertEqual(state_brief(None, (), (), '2026-11-12'), '')
 

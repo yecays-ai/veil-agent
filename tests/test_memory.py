@@ -88,8 +88,8 @@ class MemoryTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_delete_needs_confirmation_then_removes_the_memory_from_list_and_recall(self):
-        key = self.save()
+    def test_delete_needs_confirmation_then_erases_from_list_and_recall(self):
+        key, other = self.save('secret body'), self.save('kept body')
         asked = self.memory.command(f'/delete {key}')
         self.assertIn(f'/delete {key} 确认', asked)
         self.assertIn('不能恢复', asked)
@@ -97,20 +97,14 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self._brain_row(self.memory, key)[1], 0)
         done = self.memory.command(f'/delete {key} 确认')
         self.assertIn('已删除', done)
+        self.assertIn('抹掉', done)
         self.assertIn('不能恢复', done)
-        self.assertIsNone(self._brain_row(self.memory, key))
-        self.assertNotIn(key, self.memory.command('/memory'))
-        self.assertEqual(self.memory.visible([(key, 'x')]), [])
-        self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {key} 确认'))
-
-    def test_confirmed_delete_erases_the_file_and_local_copies(self):
-        key, other = self.save('secret body'), self.save('kept body')
-        self.memory.command(f'/delete {key}')
-        self.assertIn('抹掉', self.memory.command(f'/delete {key} 确认'))
         self.assertIsNone(self._brain_row(self.memory, key))
         self.assertIsNotNone(self._brain_row(self.memory, other))
         self.assertTrue(self.memory.deleted_for(key))
+        self.assertNotIn(key, self.memory.command('/memory'))
         self.assertEqual(self.memory.visible([(key, 'x')]), [])
+        self.assertIn('没有这个记忆编号', self.memory.command(f'/delete {key} 确认'))
         self.assertFalse((self.store.root / 'fake/memory/_agent/state.jsonl').exists())
 
     def test_unconfirmed_delete_erases_nothing_until_retried(self):

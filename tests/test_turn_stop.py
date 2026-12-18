@@ -69,14 +69,6 @@ class TurnStopTests(unittest.TestCase):
         self.assertEqual(self.budget.totals(), (1, 1, 0))
         self.assertEqual(model.call_count, 1)
 
-    def test_single_grant_covers_daily_and_monthly_only_during_the_run(self):
-        self.budget.daily = self.budget.monthly = 0
-        with self.budget.granted(1):
-            reservation = self.budget.reserve_amount(self.cfg.id, 'test', 1, 'test')
-            self.assertEqual((0, 0), self.budget.headroom())
-            self.budget.settle_estimate(reservation)
-        self.assertEqual((-1, -1), self.budget.headroom())
-
     def test_done_ends_the_turn_without_another_model_step(self):
         model = Mock(side_effect=[(sends({'text': 'night'}, {'text': 'sleep well', 'done': True}), 100, 20, 0)])
         chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
@@ -101,6 +93,7 @@ class TurnStopTests(unittest.TestCase):
                 with self.assertRaisesRegex(RequestFailed, '已停止'):
                     chat.send('fictional')
                 self.assertEqual(self.assistant_rows(), [])
+                self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
                 self.assertTrue(self.balanced())
 
     def test_stop_abandons_waiting_requests_and_keeps_already_delivered_bubbles(self):

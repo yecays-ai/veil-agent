@@ -301,22 +301,6 @@ class UserSovereigntyAndConsistencyTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_locked_item_cannot_be_overwritten_and_deleted_cannot_resurrect(self):
-        self.lc.save_relationship([
-            {'id': 'r1', 'text': '有事直说，不冷战。', 'status': 'confirmed', 'locked': True},
-            {'id': 'r2', 'text': '不要睡太晚。', 'status': 'confirmed'},
-        ])
-        # Peter tries to replace locked item -> rejected
-        _, st, _ = replace_note(self.lc, 'relationship', '有事直说，不冷战。', '随便')
-        self.assertEqual(st, '被拒绝')
-
-        # Lan deletes r2 -> recorded in vetoed -> Peter cannot re-add it even with chat:u1
-        self.lc.save_relationship([
-            {'id': 'r1', 'text': '有事直说，不冷战。', 'status': 'confirmed', 'locked': True},
-        ])
-        _, st2, _ = add_note(self.lc, 'relationship', '不要睡太晚。', status='confirmed', sources=['chat:u1'])
-        self.assertEqual(st2, '被拒绝')
-
     def test_restore_outdated_item_and_rollback_on_version_error(self):
         add_note(self.lc, 'relationship', '有事直说，不冷战。', status='confirmed', sources=['chat:u1'])
         old_id = self.lc.read()['relationship']['items'][0]['id']

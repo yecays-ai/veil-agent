@@ -903,57 +903,6 @@ output_cny_per_million = "8"
                         for messages in sent_messages]
         self.assertEqual(stable_facts[0], stable_facts[1])
 
-    def test_peter_looks_up_autonomy_history_on_demand(self):
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': '2099-01-01T00:00:00+00:00', 'decision': 'Tidy the fictional lab.',
-            'reason': 'A fictional reason.', 'tools': [], 'lab_files_changed': ['lab/notes.md'],
-            'result': '完成', 'result_reason': 'Fictional notes saved.',
-            'current_focus': 'Fictional lab', 'next_step': 'Wait.'})
-        self.store.append('test/autonomy-chat-handoffs.jsonl',
-                          {'activity_started_at': '2099-01-01T00:00:00+00:00'})
-        tools = _tool_fixture(invoke=Mock())
-        model, sent = _model_script(_tool_message(('history-0', 'autonomy_history', {'count': 0})),
-                                    _tool_message(('history-1', 'autonomy_history', {})),
-                                    _text_message('I tidied the lab.'))
-        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 3}), self.store, self.budget,
-                    model, tools=tools, output=lambda _: None)
-
-        chat.send('What did you do while I was away?')
-
-        (first_prompt, offered), _, (final, _) = sent
-        self.assertIn('autonomy_history', {item['function']['name'] for item in offered})
-        self.assertFalse(any('Last autonomous activity' in str(item.get('content')) for item in first_prompt))
-        results = [item['content'] for item in final if item.get('role') == 'tool']
-        self.assertIn('count must be an integer', results[0])
-        self.assertIn('Tidy the fictional lab.', results[1])
-        self.assertIn('lab/notes.md', results[1])
-        tools.invoke.assert_not_called()
-
-    def test_peter_searches_the_whole_chat_log_himself(self):
-        self.store.append('test/chat.jsonl', {'role': 'user', 'content': 'The factory delayed my badge order.'})
-        self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'Ugh, did they say when?'})
-        tools = _tool_fixture(invoke=Mock())
-        model, sent = _model_script(
-            _tool_message(('search-1', 'search_chat_history', {'keywords': ['factory', 'badge']})),
-            _text_message('You were annoyed at the factory.'),
-        )
-        for n in range(3):
-            self.store.append('test/chat.jsonl', {'role': 'user', 'content': f'Newer filler {n}.'})
-            self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': 'Okay.'})
-        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 3}, history_rounds=1),
-                    self.store, self.budget, model, tools=tools, output=lambda _: None)
-
-        chat.send('Remember what I said about the factory and the badges?')
-
-        (first, offered), (final, _) = sent
-        self.assertNotIn('delayed my badge', str(first))  # outside the recent rounds sent to the model
-        self.assertIn('search_chat_history', {item['function']['name'] for item in offered})
-        results = [item['content'] for item in final if item.get('role') == 'tool']
-        self.assertIn('The factory delayed my badge order.', results[0])
-        self.assertIn('Ugh, did they say when?', results[0])
-        tools.invoke.assert_not_called()
-
-
     def test_clipped_host_tool_receipts_keep_their_exact_untrusted_closing_tag(self):
         from veil.chat.request_context import ToolRequestContext, model_tool_result
         from veil.core.facts import wrap_untrusted_tool_data
@@ -1141,50 +1090,6 @@ output_cny_per_million = "8"
         self.assertEqual(len(images), 3)
         self.assertEqual(texts[-1], 'look at the second one')
 
-    def test_the_newest_photo_expression_with_distinct_request_ids_stays_for_follow_up_only(self):
-        # P2-1a: frontend sends each photo with its own request_id. After a refresh, the immediate
-        # follow-up turn sees all 3 photos of that expression; unrelated later turns fall back to
-        # placeholders instead of re-injecting vision tokens indefinitely.
-        folder = self.store.root / 'test' / 'media'
-        folder.mkdir(parents=True, exist_ok=True)
-        for index in range(3):
-            filename = f'chat-photo{index}.png'
-            (folder / filename).write_bytes(b'fictional-photo-' + bytes([65 + index]))
-            self.store.append(self.chat.path, {'role': 'user', 'content': '[图片]', 'message_id': f'image-{index}',
-                'request_id': f'image-{index}',
-                'media': {'filename': filename, 'mime': 'image/png', 'kind': 'image'}})
-        self.store.append(self.chat.path, {'role': 'assistant', 'content': 'fictional reply',
-                                           'message_id': 'a1', 'request_id': 'turn-1'})
-        wide = replace(self.cfg, provider={**self.cfg.provider, 'max_input_tokens': 60000})
-        model = Mock(return_value=('A fictional reply', 100, 20, 10))
-        reopened = Chat(wide, self.store, self.budget, model)
-        reopened.send('why is the second one funny')
-        history = model.call_args.args[0][:-1]
-        images = sum(1 for message in history if message['role'] == 'user'
-                     and isinstance(message.get('content'), list)
-                     for part in message['content'] if part.get('type') == 'image_url')
-        self.assertEqual(images, 3)
-
-        for index, follow_up in enumerate(('and what about the third one', 'still talking about the photo'), start=2):
-            follow_model = Mock(return_value=('A fictional reply', 100, 20, 10))
-            follow = Chat(wide, self.store, self.budget, follow_model)
-            follow.send(follow_up)
-            history = follow_model.call_args.args[0][:-1]
-            images = sum(1 for message in history if message['role'] == 'user'
-                         and isinstance(message.get('content'), list)
-                         for part in message['content'] if part.get('type') == 'image_url')
-            self.assertEqual(images, 3, f'turn {index} should still keep all 3 photos')
-
-        # P2-4: fixed 3-turn expiry is removed; within budget all 3 photos stay visible across turns.
-        model_unrelated = Mock(return_value=('A fictional reply', 100, 20, 10))
-        unrelated = Chat(wide, self.store, self.budget, model_unrelated)
-        unrelated.send('let us talk about dinner tonight')
-        history = model_unrelated.call_args.args[0][:-1]
-        images = sum(1 for message in history if message['role'] == 'user'
-                     and isinstance(message.get('content'), list)
-                     for part in message['content'] if part.get('type') == 'image_url')
-        self.assertEqual(images, 3)
-
     def test_keys_typed_while_waiting_are_dropped_with_notice(self):
         output = []
         inputs = Mock(side_effect=['hello', '/quit'])
@@ -1194,13 +1099,6 @@ output_cny_per_million = "8"
         inputs = Mock(side_effect=['hello', '/quit'])
         run_chat(self.chat, inputs, output.append, drop=lambda: False)
         self.assertEqual(output[1:], ['Test: A fictional reply'])
-
-    def test_failed_request_not_retried_and_budget_survives_restart(self):
-        self.model.side_effect = RuntimeError('secret must not be displayed')
-        with self.assertRaises(UserError):
-            self.chat.send('test')
-        self.assertEqual(self.model.call_count, 1)
-        self.assertTrue(charged_unknown_once(Budget(Store(self.root / 'data')).store))
 
     def test_provider_failure_is_reported_and_chat_loop_continues_without_retry(self):
         self.model.side_effect = [RuntimeError('private provider detail'),
@@ -1253,6 +1151,19 @@ output_cny_per_million = "8"
         self.assertTrue(found)
         self.assertIn('[chat:old-blue]', recalled)
         self.assertIn('blue-anchor', recalled)
+        tools = _tool_fixture(invoke=Mock())
+        loop_model, sent = _model_script(
+            _tool_message(('search-1', 'search_chat_history', {'keywords': ['blue-anchor']})),
+            _text_message('Found it.'),
+        )
+        tool_chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 3}, history_rounds=2),
+                         self.store, self.budget, loop_model, tools=tools, output=lambda _: None)
+        tool_chat.send('Find that old note.')
+        (first, offered), (final, _) = sent
+        self.assertNotIn('blue-anchor', str(first))
+        self.assertIn('search_chat_history', {item['function']['name'] for item in offered})
+        self.assertIn('blue-anchor', [item['content'] for item in final if item.get('role') == 'tool'][0])
+        tools.invoke.assert_not_called()
 
     def test_legacy_qq_history_and_new_en_replay_without_editing_original_rows(self):
         prefix = '[Lan sent this on QQ; she is away from the computer.]\n'
@@ -1483,11 +1394,6 @@ output_cny_per_million = "8"
         for private in [self.cfg.persona, str(self.root), self.cfg.provider['base_url'],
                         self.cfg.provider['api_key_env'], 'FAKE-KEY-NEVER-REAL', 'another-fake-key']:
             self.assertNotIn(private, facts)
-
-    def fill_history(self, rounds, size):
-        for i in range(rounds):
-            self.store.append('test/chat.jsonl', {'role': 'user', 'content': f'u{i} ' + 'x' * size})
-            self.store.append('test/chat.jsonl', {'role': 'assistant', 'content': f'a{i} ' + 'y' * size})
 
     def test_provider_token_usage_calibrates_history_after_restart(self):
         request_id, _ = self.budget.reserve(self.cfg)

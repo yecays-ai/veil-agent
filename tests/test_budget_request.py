@@ -302,6 +302,8 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         self.assertIsNone(self.chat.pending_approvals.take_budget_grant(item['id']))
 
     def test_request_approval_tool_records_budget_and_action_requests(self):
+        notices = []
+        self.chat.pending_approvals.on_request = notices.append
         budget_state = self.chat._request_approval({
             'kind': 'budget', 'amount_cny': 1.5, 'summary': '做一次网页研究',
             'reason': '需要一次额外检索', 'activity': 'autonomy'})
@@ -313,8 +315,12 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         action_state = self.chat._request_approval({
             'kind': 'action', 'summary': '保存一份桌面文件', 'reason': '这是最终产物'})
         self.assertEqual(action_state[1], '成功')
-        self.assertTrue(any(row.get('kind') == 'action'
-                            for row in self.chat.pending_approvals.list()['items']))
+        wake_state = self.chat._request_approval({
+            'kind': 'extra_wake', 'summary': 'extra wake', 'reason': 'check build'})
+        self.assertEqual(wake_state[1], '成功')
+        self.assertEqual(len(notices), 3)
+        self.assertEqual({row.get('kind') for row in self.chat.pending_approvals.list()['items']},
+                         {'budget', 'action', 'extra_wake'})
         invalid = self.chat._request_approval({'kind': 'other', 'summary': 'x', 'reason': 'y'})
         self.assertEqual(invalid[1], '被拒绝')
 

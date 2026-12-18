@@ -88,7 +88,9 @@ class PeterPageTests(unittest.TestCase):
                     encoding='utf8').strip(), 'Edited on phone')
                 status, _, raw = request(desktop, path, key=phone_test.LOCAL_KEY)
                 self.assertEqual(status, 200)
-                self.assertEqual(json.loads(raw)['persona']['text'], 'Edited on phone')
+                page = json.loads(raw)
+                self.assertEqual(page['persona']['text'], 'Edited on phone')
+                self.assertIn('budget', page['learned'])
                 versions = json.loads(raw)['persona']['versions']
                 version = next(row['name'] for row in versions
                                if (self.root / 'persona' / 'versions' / row['name']).read_text(
