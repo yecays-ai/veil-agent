@@ -15,6 +15,7 @@ from veil.core.agent_types import identity_text, user_name, UserError, format_cn
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
 from veil.system import diagnostics
+from veil.system.diagnostic_report import links as maintenance_links
 
 logger = logging.getLogger(__name__)
 
@@ -951,7 +952,7 @@ class ApiRoutes:
         if chat is None:
             self._send(503, {'error': '服务还没准备好。'})
             return
-        self._send(200, {'items': diagnostics.links()})
+        self._send(200, {'items': maintenance_links()})
 
     def _post_brain(self, url, body):
         path = url.path

@@ -13,7 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
-from veil.system.diagnostics import (classify_denial, config_findings, links, module_states, overview,
+from veil.system.diagnostic_report import links
+from veil.system.diagnostics import (classify_denial, config_findings, module_states, overview,
                          recent_issues, report_text)
 
 

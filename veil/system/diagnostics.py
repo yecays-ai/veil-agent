@@ -27,7 +27,7 @@ from veil.system.diagnostic_report import (
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, RUNTIME_STATUS, TAIL_ROWS, TOOLS_LOG,
     _approvals, _guard, _json, _now, _parse_time,
     _dir_size as _dir_size, _git_info as _git_info, _memory_bytes as _memory_bytes,
-    _role_dir, _rows, _text, _time_text, format_report, links, provider_path as provider_path,
+    _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
     recovery_and_actions, service_error_path, service_info, snapshots as snapshots,
     trace as trace, valid_id as valid_id,
 )
