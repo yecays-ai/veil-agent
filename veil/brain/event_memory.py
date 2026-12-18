@@ -298,26 +298,8 @@ class EventMemory(EventStory):
                 'memory_id': event.get('memory_id'), 'updated': True, 'changed': True,
                 'locked': False, 'confidence': event.get('confidence'), 'duplicate': True}
 
-    @_serialized
-    def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
-               interpretation='', event_id=None, source=None, source_key=''):
-        authority = self.memory.brain_authority
-        saved_at = datetime.now().astimezone()
-        # When the caller knows when it happened (the tidy batch), use that. Peter's own save during a
-        # conversation happened around the latest message, not at whatever time the tidy job runs.
-        occurred = record_time(at) or self._infer_at(saved_at)
-        order_at = occurred or saved_at
-        text = ' '.join((text or '').split())
-        if not text:
-            raise ValueError('empty stage')
-        key = source_key or order_at.strftime('%Y-%m-%d')
-        stage_id = 's-' + hashlib.sha1(
-            f'{title or ""}|{text}|{key}'.encode('utf-8')).hexdigest()[:16]
-        existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
-        if existing is not None and existing['state'] == 'committed':
-            return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
-        if pending_reuse is not None:
-            stage_id = str(pending_reuse.get('stage_id') or stage_id)
+    def _record_target(self, event_id, pending_reuse, *, title, text, source, stage_id, occurred, saved_at):
+        """Resolve grouping or reuse the journaled target before doing any writes."""
         if pending_reuse is not None or event_id:
             if pending_reuse is not None:
                 reused_event_id = str(pending_reuse.get('event_id') or '')
@@ -347,6 +329,38 @@ class EventMemory(EventStory):
             seen_event = event if updated else None
             if updated:
                 event = _reopened(event, last_at=probe['at'])
+        return event, seen_event, updated, confidence
+
+    def _draft_record_story(self, event, stage):
+        """Gather evidence and generate the candidate outside the write transaction."""
+        collected, explicit_quotes, evidence = self._story_evidence_for_stage(stage)
+        draft = self._write_story(
+            self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
+        return collected, explicit_quotes, draft
+
+    @_serialized
+    def record(self, text, title, *, why='', at=None, importance=None, pinned=None,
+               interpretation='', event_id=None, source=None, source_key=''):
+        authority = self.memory.brain_authority
+        saved_at = datetime.now().astimezone()
+        # When the caller knows when it happened (the tidy batch), use that. Peter's own save during a
+        # conversation happened around the latest message, not at whatever time the tidy job runs.
+        occurred = record_time(at) or self._infer_at(saved_at)
+        order_at = occurred or saved_at
+        text = ' '.join((text or '').split())
+        if not text:
+            raise ValueError('empty stage')
+        key = source_key or order_at.strftime('%Y-%m-%d')
+        stage_id = 's-' + hashlib.sha1(
+            f'{title or ""}|{text}|{key}'.encode('utf-8')).hexdigest()[:16]
+        existing, pending_reuse = self._find_recorded_stage(stage_id, source_key)
+        if existing is not None and existing['state'] == 'committed':
+            return self._duplicate_stage_receipt(existing, event_id, title, interpretation)
+        if pending_reuse is not None:
+            stage_id = str(pending_reuse.get('stage_id') or stage_id)
+        event, seen_event, updated, confidence = self._record_target(
+            event_id, pending_reuse, title=title, text=text, source=source,
+            stage_id=stage_id, occurred=occurred, saved_at=saved_at)
         limit = self.settings.get('stage_chars') or 0
         stage = {
             'stage_id': stage_id, 'at': occurred.isoformat() if occurred else None,
@@ -367,12 +381,10 @@ class EventMemory(EventStory):
             db, stage, event, supersede=bool(pending_reuse is not None and source_key)))
         old_story = event.get('story')
         memory_id = event.get('memory_id')
-        # P6-S2 review: capture the committed projection baseline before calling the story model so
-        # any panel edit committed while the model runs is detected inside the write transaction.
+        # Capture the committed projection before generating; the bundle rechecks it under lock.
         old_projection = self.memory.content_for(memory_id, refresh=True) if memory_id else None
-        collected, explicit_quotes, evidence = self._story_evidence_for_stage(stage)
-        story, story_source, through, story_pending = self._write_story(
-            self.stages(event['event_id']) + [dict(stage, _evidence=evidence)], stage['text'], event)
+        collected, explicit_quotes, draft = self._draft_record_story(event, stage)
+        story, story_source, through, story_pending = draft
         projection = self._projection(story)
         story_unchanged = not story_pending and story == old_story and projection == old_projection
         current, committed_now = self._record_snapshot(event['event_id'])

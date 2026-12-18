@@ -2,7 +2,7 @@
 
 ## P7 · 双审计复核（#647 之后）
 
-**#649 复核补正。** 候选的系统唤醒边界与事件故事推理覆盖从模型设置保存、重载并进入离线拦截的实际 HTTP 请求；没有调用真实服务。旧冷备的显隐修复只随既有 Brain 升级路径运行；隔离还原测试保留原文、永久删除与可信摘要。全量回归按当前提交的 CI 结果记录，不能把测试发现数量当成通过数量。
+**#649 复核补正。** 候选的系统唤醒边界与事件故事推理覆盖从模型设置保存、重载并进入离线拦截的实际 HTTP 请求；没有调用真实服务。旧冷备的显隐修复只随既有 Brain 升级路径运行；隔离还原测试保留原文、永久删除与可信摘要。全量回归按当前提交的 CI 结果记录，不能把测试发现数量当成通过数量。 02 在本轮用相同两角色、普通聊天和获批工作的本地替身重放完整首轮和扩展定义；与归档逐个 schema 完全相等，Peter 22→27、Ghost 21→26（首轮→展开，常驻干活均 10），本地 stdio 实际调用通过。03 将事件的归组选择和证据故事草稿与投递事务分开，健康检查的只读采集从报告编排抽出，不改变锁、版本比较和缺库文案。
 
 #647 不在原工单，但已随主线部署。以下记录的是新工作树候选；自动检查、正式进程运行、Lan 真机签收是三件事。下方 #644 历史复测表不改写为本轮结果。
 
@@ -107,7 +107,7 @@
 |02|已删平铺迁移 CLI `scripts/dev/migrate_layout.py` 及 `tests/test_migrate_layout.py`（全部分支与正式目录已为 `veil/` 布局，仓外无调用；`module_map.json` 仍供 `test_repo_layout.py` 保留）。保留 `start-*.bat` 根目录手工转发；计划任务现役消费者为 `VEIL.exe`、`start-desktop.vbs`、`web_launcher --no-browser` 与 `mobile_gateway`。|磁盘其他未知位置的私有脚本、正式未决动作。|
 |03|移除独立启动修复入口，旧显隐只由现有 Brain 升级入口承接；隔离旧备份验证恢复前不可召回、升级后可见且原文、摘要和永久删除保持（正式 `brain.db` 中 `is_hidden=1 OR dont_surface=1` 为 0，`schema=2/schema_version=5/p7_sidecar_state_v1=1`）。保留 `migrate_role`（正式目录仍有旧 jsonl 与冷备恢复需求）及 `event-revision`/`event-projection` 最小读取与崩溃恢复（`event_ledger` 含历史记录 43/7 条，未结 begin=0）。|正式副本冷恢复实操、仓外未知 CLI 消费者。|
 |04|已删 `/new-en` 别名（保留 `/new`）。保留旧 QQ 前缀与无 ID 聊天读兼容（正式 `chat.jsonl` 含无 ID 959 条、QQ 前缀 42 条）、单闹钟只读兼容（正式 `autonomy-alarm.json` 仍含顶层 `time` 与 10 条 `alarms`）及旧人设 Markdown（正式目录仍存 `about-lan.md` 与 `persona/lan.md`）。|仓外未知位置的日志统计脚本（已查桌面/开始菜单/启动项/项目目录/计划任务未见，但不视为无人用）。|
-|05|已删旧活动窗键 `activityDetached`/`activityBounds` 迁移（正式 `desktop.json` 已迁为 `detachedViews`）及 `desktop/backend.cjs` `/api/health` 404 回退 `/api/events?after=0`（正式后端与启动器已全面走 `/api/health`）。保留 `--no-browser`（计划任务 `VEIL Peter at sign-in` 现役调用）、桌面图标快照恢复（正式存有 6 条快照）与 `maintenance_url` 的 `not_ready` 契约；Bark 生产代码与数据已退（无 `bark.jsonl`）。|iPhone 系统锁屏推送真机实测。|
+|05|已删旧活动窗键 `activityDetached`/`activityBounds` 迁移（正式 `desktop.json` 已迁为 `detachedViews`）及桌面壳和 Python 启动器的旧事件回退；两条入口现在只探测 `/api/health`，健康路由返回 404 不再把旧服务当作当前服务。保留 `--no-browser`（计划任务 `VEIL Peter at sign-in` 现役调用）、桌面图标快照恢复（正式存有 6 条快照）与 `maintenance_url` 的 `not_ready` 契约；Bark 生产代码与数据已退（无 `bark.jsonl`）。|iPhone 系统锁屏推送真机实测。|
 
 严格区分：源代码和隔离复验已核的结果，不等于正式升级、真实付费、物理麦克风/打印或 P6 F。
 
