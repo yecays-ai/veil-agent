@@ -235,17 +235,36 @@ def _attach_glance_causality(items, now_stamp=None):
 
 
 def latest_heart_note(store, cfg, replies):
+    """An explicit release shadows earlier notes, even after a restart."""
     with store.mutex:
         notes = [row for row in _current_items(store, cfg, tolerant=True) if row.get('kind') == 'heart']
-    notes.extend(row for row in replies if 'heart_note' in row)
-    notes.extend(row['heart_followup'] for row in replies if row.get('heart_followup') is not None)
-    dated = [(stamp, row) for row in notes
-             if (stamp := aware_record_time(row.get('heart_note_time') or row.get('time'))) is not None]
-    if dated:
-        stamp, latest = max(dated, key=lambda pair: pair[0])
-        if latest['heart_note']:
-            return {'time': stamp.isoformat(), 'text': latest['heart_note']}
-    return None
+    for row in replies:
+        if 'heart_note' in row:
+            notes.append(row)
+        if isinstance(row.get('heart_followup'), dict) and 'heart_note' in row['heart_followup']:
+            notes.append(row['heart_followup'])
+    # In a single timestamp prefer the later bubble/follow-up over its first draft.
+    dated = ((stamp, row) for row in reversed(notes)
+             if (stamp := aware_record_time(row.get('heart_note_time') or row.get('time'))) is not None)
+    stamp, latest = max(dated, key=lambda pair: pair[0], default=(None, {}))
+    text = latest.get('heart_note')
+    if isinstance(text, str) and text.strip():
+        return {'time': stamp.isoformat(), 'text': text}
+
+
+def heart_context(store, cfg, replies, cutoff, *, now_stamp, autonomous):
+    """Project a dated experience within the existing history and wake windows."""
+    note = latest_heart_note(store, cfg, replies)
+    if not note:
+        return None
+    source = aware_record_time(note['time'])
+    window_start = aware_record_time(cutoff) if cutoff else None
+    if window_start and source < window_start:
+        return None
+    age = aware_record_time(now_stamp) - source
+    if autonomous and age > timedelta(hours=RECENT_AUTONOMY_HOURS):
+        return None
+    return note
 
 
 def recent_experience_context(store, cfg, *, now_stamp=None, for_autonomy=False):

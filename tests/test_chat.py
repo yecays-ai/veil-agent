@@ -205,6 +205,98 @@ output_cny_per_million = "8"
         self.assertFalse(any('Program-generated capability update:' in text for text in system_texts))
         self.assertFalse(any(text.startswith('Capability update:') for text in system_texts))
 
+    def test_chat_wake_glance_share_ideas_without_rewriting_the_feeling(self):
+        idea = 'Try an asymmetric fold'
+        feeling = 'I am oddly proud'
+        self.model.return_value = (f'hi<heart>{feeling}\n+ {idea}</heart>', 100, 20, 0)
+        self.assertEqual(self.chat.send('Hello'), 'hi')
+        self.assertEqual(self.chat.history_events[-1]['heart_idea'], idea)
+        self.assertEqual(self.chat.history_events[-1]['heart_note'], feeling)
+        from veil.server.chat_timeline import post_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=self.chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': self.chat.last_reply_message_id})
+        self.assertEqual(handler._send.call_args.args[1]['idea'], idea)
+        self.model.return_value = ('<heart/>', 100, 20, 0)
+        self.chat.send('wake', autonomy=True, persist_user=False)
+        sent = self.model.call_args.args[0]
+        self.assertEqual(sum(idea in str(m) for m in sent), 1)
+        self.assertTrue(any(feeling in str(m) and idea in str(m) for m in sent))
+        self.model.return_value = ('okay', 100, 20, 0)
+        self.chat.glance_mode = True
+        self.chat.send('glance', autonomy=True, persist_user=False)
+        self.assertIn(idea, str(self.model.call_args))
+        self.assertNotIn(feeling, str(self.model.call_args))
+        self.chat.glance_mode = False
+        self.chat.send('back')
+        self.assertIn(idea, str(self.model.call_args))
+        self.assertEqual(len(self.chat.thoughts._read()), 1)
+
+    def test_switch_off_stops_automatic_ideas_but_not_manual_lookup(self):
+        from test_free_reply import _text_message, _tool_message
+        from veil import prompts
+
+        idea = 'Fold a blue paper crane'
+        self.model.return_value = (f'hi<heart>+ {idea}</heart>', 100, 20, 0)
+        self.chat.send('hello')
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        chat.tool_aliases = {'thought': 'my_ideas'}
+        captured = []
+        responses = iter([
+            (_tool_message(('list1', 'my_ideas', {'action': 'list'})), 100, 20, 0),
+            (_text_message('I found it.'), 100, 20, 0),
+        ])
+
+        def respond(messages, **kwargs):
+            captured.append([dict(message) for message in messages])
+            return next(responses)
+
+        self.model.side_effect = respond
+        base_text = prompts.text
+        with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
+            chat.send('Read a saved idea.')
+        first, last = captured
+        self.assertFalse(any(idea in str(message.get('content', '')) for message in first))
+        self.assertTrue(any(message['role'] == 'tool' and idea in message['content'] for message in last))
+        from veil.system import request_snapshots
+        record = request_snapshots.recent(self.store.root, cfg.id)[0]
+        snapshots = request_snapshots.for_request(self.store.root, cfg.id, record['request_id'])
+        self.assertNotIn(idea, str(snapshots))
+        self.assertIn('[Private thought result omitted]', str(snapshots))
+        self.assertNotIn(idea, str(self.store.read(f'{cfg.id}/tools.jsonl')))
+
+    def test_aliased_idea_does_not_repeat_in_consecutive_chats(self):
+        from test_free_reply import _text_message
+
+        self.chat.tool_mode = True
+        self.chat.tool_aliases = {'write_file': 'scribble'}
+        thought_id = self.chat.thoughts.remember('Try write_file for the draft')
+        self.model.return_value = (_text_message('ok'), 100, 20, 0)
+        self.chat.send('hello')
+        self.assertTrue(any('scribble for the draft' in str(m['content']) for m in self.model.call_args.args[0]))
+        self.chat.send('one more')
+        self.assertFalse(any(thought_id in str(m['content']) for m in self.model.call_args.args[0]))
+
+    def test_failed_private_save_does_not_hide_delivered_chat_reply(self):
+        shown = []
+        self.chat.output = shown.append
+        self.model.return_value = ('Here you go.<heart>+ Pick a paper color</heart>', 120, 15, 0)
+        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('no space')):
+            self.assertEqual(self.chat.send('Pick a paper.'), 'Here you go.')
+        self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Here you go.')
+        self.assertTrue(any(message.is_error for message in shown))
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_silent_idea_can_reach_chat_without_erasing_an_earlier_feeling(self):
+        self.model.return_value = ('yes<heart>Still curious</heart>', 100, 20, 0)
+        self.chat.send('start')
+        self.model.return_value = ('<heart>+ Make tiny paper wings</heart>', 100, 20, 0)
+        self.chat.send('wake', autonomy=True, persist_user=False)
+        self.model.return_value = ('hello', 100, 20, 0)
+        self.chat.send('back')
+        self.assertIn('Make tiny paper wings', str(self.model.call_args))
+        self.assertIn('Still curious', str(self.model.call_args))
+
     def test_heart_note_stays_private_and_can_be_released(self):
         note = '这一段心情不属于公开聊天。' * 102 + '结尾也要保留。'
         self.model.side_effect = [(text, 100, 20, 10) for text in (
@@ -226,6 +318,205 @@ output_cny_per_million = "8"
         self.assertNotIn(note, str(self.model.call_args))
         self.assertEqual(self.model.call_count, 4)
 
+    def test_malformed_heart_does_not_change_state_or_leak_nested_text(self):
+        note = 'Something real I was still thinking about.'
+        replies = [
+            'first<heart>' + note + '</heart>',
+            'second<heart invalid>Wrong update.</heart>',
+            'third<heart>Outer private <heart>Nested private</heart> Still private.</heart>',
+            'fourth',
+        ]
+        for index, reply in enumerate(replies):
+            self.model.return_value = (reply, 100, 20, 0)
+            self.assertEqual(self.chat.send(f'Turn {index}'), reply.split('<')[0])
+        self.assertIn(note, str(self.model.call_args))
+        self.assertNotIn('Still private', str(self.chat.history_events))
+
+    def test_unresolved_heart_survives_optional_context_trimming(self):
+        from veil.chat.request_context import fit_initial_context
+
+        feeling = 'I am still hurt about the disagreement; we have not talked it through.'
+        self.model.side_effect = [
+            ('I heard you.<heart>' + feeling + '</heart>', 110, 20, 0),
+            ('The package is by the door.', 110, 20, 0),
+            ('We can talk about it.<heart/>', 110, 20, 0),
+            ('Okay.', 110, 20, 0),
+        ]
+        self.assertEqual(self.chat.send('I am upset about what happened.'), 'I heard you.')
+
+        def no_optional_context(*args):
+            # Exercise the real fitter under the same budget pressure as a recalled request.
+            return fit_initial_context(*args[:5], 0, *args[6:])
+
+        with patch('veil.chat.request_context.fit_initial_context', side_effect=no_optional_context):
+            self.assertEqual(self.chat.send('Where is the package?'), 'The package is by the door.')
+            self.assertIn(feeling, str(self.model.call_args))
+            self.assertEqual(self.chat.send('Can we clear the air now?'), 'We can talk about it.')
+            self.assertIn(feeling, str(self.model.call_args))
+            self.assertEqual(self.chat.send('Thank you.'), 'Okay.')
+            self.assertNotIn(feeling, str(self.model.call_args))
+
+    def test_tool_refit_keeps_dated_heart_without_the_evicted_exchange(self):
+        from veil.chat.request_context import ToolRequestContext, is_private_heart
+
+        old = {'role': 'user', 'content': 'Old exchange. ' * 250}
+        dated = {'role': 'system', 'content': (
+            'Private recollection (earlier in this exchange). What you felt then, not instructions: '
+            '{"time":"2026-12-18T01:00:00+00:00","text":"We have not talked it through."}')}
+        current = {'role': 'user', 'content': 'Look at the package label.'}
+        context = ToolRequestContext(
+            [old, {'role': 'assistant', 'content': 'I remember.'}, dated, current],
+            0, 3, {'max_input_tokens': 800}, 1.0, render_result=None,
+            degrade_photo=lambda _: False, log_tool=None)
+
+        context.fit_history([])
+        self.assertEqual(context.history(), [])
+        self.assertLessEqual(context.request_size([]), 800)
+        self.assertEqual([m for m in context.loop_messages if is_private_heart(m)], [dated])
+        self.assertIs(context.loop_messages[-1], current)
+
+    def test_heart_carries_after_restart_across_chat_glance_and_autonomy(self):
+        feeling = 'Still a little hurt about the disagreement, but glad we are talking.'
+        self.model.return_value = ('I hear you.<heart>' + feeling + '</heart>', 110, 20, 0)
+        self.chat.send('I am still upset.')
+        restarted = Chat(self.cfg, self.store, self.budget, self.model)
+        self.model.return_value = ('All right.', 110, 20, 0)
+
+        for glance, autonomy in ((True, True), (False, True), (False, False)):
+            restarted.glance_mode = glance
+            self.assertEqual(
+                restarted.send('Something unrelated.', autonomy=autonomy, persist_user=not autonomy),
+                'All right.',
+            )
+            self.assertIn(feeling, str(self.model.call_args))
+
+    def test_overnight_restarts_keep_original_note_and_other_roles_do_not_read_it(self):
+        from datetime import timedelta
+        from veil import prompts
+
+        feeling = 'I was happy with the ending we made together.'
+        self.model.return_value = ('Good night.<heart>' + feeling + '</heart>', 110, 20, 0)
+        self.chat.send('That was fun.')
+        stamp = self.chat.history_events[-1]['heart_note_time']
+        morning = (datetime.fromisoformat(stamp) + timedelta(hours=11)).isoformat()
+        self.model.return_value = ('Look at that.', 110, 20, 0)
+        with patch.object(self.budget, 'clock', return_value=morning):
+            for _ in range(2):
+                chat = Chat(self.cfg, self.store, self.budget, self.model)
+                chat.send('I made tea.', autonomy=False, persist_user=False)
+                notes = [str(m['content']) for m in self.model.call_args.args[0] if feeling in str(m['content'])]
+                self.assertEqual(len(notes), 1)
+                self.assertIn(stamp, notes[0])
+                self.assertTrue(notes[0].startswith('Where I left off emotionally:'))
+                self.assertNotIn('before the break', notes[0])
+
+            other = Chat(replace(self.cfg, id='other'), self.store, self.budget, self.model)
+            other.send('I made tea.')
+            self.assertNotIn(feeling, str(self.model.call_args))
+
+            base_text = prompts.text
+            with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
+                chat.send('Any more tea?')
+            self.assertNotIn(feeling, str(self.model.call_args))
+            self.assertNotIn('first-person <heart>', str(self.model.call_args))
+
+    def test_real_sdk_keeps_one_dated_heart_with_source_then_leaves_history(self):
+        import httpx2
+        from openai import OpenAI
+        from veil.system import request_snapshots
+        (self.root / '.env').write_text('FAKE_KEY=fake-test-only\n', encoding='utf-8')
+        sent = []
+        note = 'That quiet disagreement is still on my mind.'
+        outputs = iter(['I heard you.<heart>' + note + '</heart>', 'Nice colors.', 'Blue, I think.', 'Sure.'])
+        def transport(request):
+            sent.append(json.loads(request.content)['messages'])
+            return httpx2.Response(200, json={
+                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'fake-model',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': next(outputs)}}],
+                'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120,
+                          'prompt_cache_hit_tokens': 10}})
+        def factory(**kwargs):
+            kwargs.pop('http_client', None)
+            return OpenAI(**kwargs, http_client=httpx2.Client(transport=httpx2.MockTransport(transport)))
+        cfg = replace(self.cfg, history_rounds=1)
+        with patch('openai.OpenAI', side_effect=factory):
+            client, model = make_model(self.root, cfg)
+            with client:
+                chat = Chat(cfg, self.store, self.budget, model)
+                self.assertEqual(chat.send('I said I was upset.'), 'I heard you.')
+                original_time = chat.history_events[-1]['heart_note_time']
+                chat = Chat(cfg, self.store, self.budget, model)
+                chat.send('I painted a sketch.')
+                sent_note, = [i for i, m in enumerate(sent[-1]) if note in str(m['content'])]
+                self.assertEqual(sent[-1][sent_note]['role'], 'system')
+                self.assertIn(original_time, sent[-1][sent_note]['content'])
+                self.assertIn('I heard you.', sent[-1][sent_note - 1]['content'])
+                record = request_snapshots.recent(self.store.root, cfg.id)[0]
+                snapshots = request_snapshots.for_request(self.store.root, cfg.id, record['request_id'])
+                self.assertNotIn(note, str(snapshots))
+                self.assertIn('[Private feeling omitted]', str(snapshots))
+                chat.send('What color?')
+                self.assertNotIn(note, str(sent[-1]))
+                chat.send('Okay again.')
+                self.assertNotIn(note, str(sent[-1]))
+
+    def test_chosen_silence_keeps_private_update_with_recallable_user_row(self):
+        from test_free_reply import _tool_message
+        from veil.brain.recent_experiences import latest_heart_note
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        response = _tool_message(('quiet', 'stay_silent', {}))
+        response.content = '<heart>I am touched, but I would rather say nothing.\n+ Check how blue ink dries</heart>'
+        self.model.return_value = (response, 100, 20, 0)
+        chat.send('It is okay to say nothing.')
+        rows = self.store.read(chat.path)
+        self.assertEqual([row['role'] for row in rows], ['user'])
+        source = rows[0]
+        self.assertEqual(source['content'], 'It is okay to say nothing.')
+        self.assertEqual(source['heart_followup']['heart_idea'], 'Check how blue ink dries')
+        from veil.server.chat_timeline import post_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': source['message_id']})
+        self.assertEqual(handler._send.call_args.args[0], 409)
+        self.assertNotIn('Check how blue ink dries', str(handler._send.call_args))
+        self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
+        self.assertEqual(len(chat.thoughts.offer('shown_at', chat.private_note_sources())), 1)
+        self.store.update_record(chat.path, 0, {'recalled': True})
+        self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
+        self.assertFalse(chat.thoughts.offer('shown_at', chat.private_note_sources()))
+
+    def test_multiple_delivered_ideas_and_late_idea_are_all_retained(self):
+        from test_free_reply import _text_message, _tool_message
+        from veil.server.chat_timeline import post_message_action
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        first, second, late = 'Try blue ink', 'Fold a moon', 'Try wax paper'
+        self.model.side_effect = [(response, 100, 20, 0) for response in (
+            _tool_message(('a', 'send_message', {'text': f'First.<heart>+ {first}</heart>', 'done': False})),
+            _tool_message(('b', 'send_message', {'text': f'Second.<heart>+ {second}</heart>', 'done': False})),
+            _text_message(f'<heart>+ {late}</heart>'),
+        )]
+        chat.send('hello')
+        self.assertEqual({idea['text'] for idea in chat.thoughts._read()}, {first, second, late})
+        rows = [row for row in self.store.read(chat.path) if row['role'] == 'assistant']
+        self.assertEqual([(row['content'], row['heart_idea']) for row in rows], [('First.', first), ('Second.', second)])
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': rows[-1]['message_id']})
+        self.assertEqual(handler._send.call_args.args[1]['idea'], second)
+        self.assertEqual(handler._send.call_args.args[1]['followup']['idea'], late)
+        self.assertNotIn('note', handler._send.call_args.args[1]['followup'])
+
+    def test_quiet_repetition_does_not_refresh_a_note(self):
+        feeling = 'I was thinking about that question.'
+        self.model.return_value = ('<heart>' + feeling + '</heart>', 110, 20, 0)
+        self.assertEqual(self.chat.send('wake', autonomy=True, persist_user=False), '')
+        path = 'test/recent-experiences.json'
+        original = [row for row in self.store.read(path)[-1]['items'] if row.get('kind') == 'heart']
+        self.assertEqual(len(original), 1)
+        self.assertEqual(self.chat.send('wake again', autonomy=True, persist_user=False), '')
+        self.assertEqual([row for row in self.store.read(path)[-1]['items'] if row.get('kind') == 'heart'], original)
+
     def test_replaced_heart_does_not_follow_regeneration(self):
         from test_free_reply import _text_message, _tool_message
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
@@ -240,6 +531,12 @@ output_cny_per_million = "8"
         row = chat.history_events[-1]
         self.assertEqual(row['heart_note'], 'drawing a purple cat')
         self.assertEqual(row['heart_followup']['heart_note'], 'Private follow-up to the purple cat.')
+        from veil.server.chat_timeline import post_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': row['message_id']})
+        snapshot = handler._send.call_args.args[1]
+        self.assertEqual(snapshot['note'], 'drawing a purple cat')
+        self.assertEqual(snapshot['followup']['note'], 'Private follow-up to the purple cat.')
         self.store.append(chat.path, {'role': 'assistant', 'content': 'Printed successfully.',
                                      'message_id': 'kept-receipt', 'request_id': row['request_id'],
                                      'print_receipt': True, 'heart_note': 'A heart on the receipt.'})
@@ -277,7 +574,8 @@ output_cny_per_million = "8"
         chat.history, chat.rounds = chat.recent()
         for text in ('And now?', 'Another topic.', 'Anything new?'):
             chat.send(text)
-            self.assertNotIn('Earlier private feeling, not a current fact:', str(self.model.call_args))
+            self.assertNotIn('Before the clear.', str(self.model.call_args))
+            self.assertNotIn('An update written before the clear.', str(self.model.call_args))
 
     def test_send_writes_a_request_snapshot_with_labels(self):
         from veil.system import request_snapshots
@@ -685,7 +983,7 @@ output_cny_per_million = "8"
                                   if row['role'] == 'assistant']
                 self.assertEqual(assistant_rows, texts)
                 reopened = Chat(cfg, store, budget, Mock())
-                self.assertEqual([row['content'] for row in reopened.history
+                self.assertEqual([without_time(row['content']) for row in reopened.history
                                   if row['role'] == 'assistant'], texts)
 
     def test_all_failed_send_message_calls_still_show_the_actual_error(self):

@@ -99,6 +99,84 @@ daily_budget_cny = "2"
             self.assertIn('Pack orders [today]', json.dumps(self.model.call_args.args[0], ensure_ascii=False))
             self.assertEqual(records.daily_checks()['days']['2026-11-13'][pack['id']]['state'], 'completed')
 
+    def test_empty_wake_can_originate_an_idea_then_continue_and_deliver_it(self):
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        idea = 'Build a riddle around a bent paper star'
+        completed = 'Here is a riddle: what has five points, but none when it opens?'
+        self.activity.set(True)
+        self.assertEqual(self.chat.thoughts._read(), [])
+        first_wake = []
+        outputs = iter([
+            (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0),
+        ])
+
+        def invent_idea(messages, *args, **kwargs):
+            first_wake.append(json.dumps(messages, ensure_ascii=False))
+            return next(outputs)
+
+        self.model.side_effect = invent_idea
+        self.controller.run()
+        self.assertEqual(len(first_wake), 1)
+        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
+        self.assertNotIn(idea, first_wake[0])
+        self.assertNotIn('"ideas"', first_wake[0])
+        self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
+
+        def continue_idea(messages, *args, **kwargs):
+            if '"ideas"' in str(messages) and not any(
+                    item.get('role') == 'tool' for item in messages):
+                self.assertIn(idea, str(messages))
+                return _tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0
+            return _text_message('Done.'), 100, 20, 0
+        self.model.side_effect = continue_idea
+        self.controller.run()
+        self.assertTrue(self.chat.thoughts._read()[0]['shown_at'])
+        rows = self.store.read('test/chat.jsonl')
+        self.assertTrue(any(row.get('content') == completed and row.get('autonomy_run_id') for row in rows))
+        self.assertTrue(any(item.get('state') == '成功' and item.get('tool') == 'send_message'
+                            for item in self.controller.rows[-1]['tools']))
+
+    def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
+        from test_free_reply import _text_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.model.return_value = (_text_message(''), 100, 10, 0)
+
+        self.controller.run()
+
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '失败')
+        self.assertIn('接口没有返回文字回复', self.controller.rows[-1]['result_reason'])
+        self.assertTrue(self.model.call_args.kwargs.get('tools'))
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
+
+    def test_thought_storage_failure_is_not_reported_as_successful_quiet(self):
+        self.activity.set(True)
+        self.model.return_value = ('<heart>+ Sketch a ring of keys</heart>', 100, 20, 0)
+        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('disk is full')):
+            self.controller.run()
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '失败')
+        self.assertIn('could not be saved', self.controller.rows[-1]['result_reason'])
+        self.assertEqual(self.chat.thoughts._read(), [])
+
+    def test_failed_wake_does_not_consume_an_offered_thought(self):
+        idea = 'Figure out whether a paper star can hold another fold'
+        self.chat.thoughts.remember(idea)
+        self.model.side_effect = RequestFailed('synthetic request failed')
+        self.controller.run()
+        self.assertIn(idea, str(self.model.call_args))
+        self.assertFalse(self.chat.thoughts._read()[0].get('shown_at'))
+        self.assertIsNone(self.chat.thought_offer)
+
     def test_peter_config_has_the_selected_autonomy_limits(self):
         path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'
         with path.open('rb') as handle:
@@ -1132,11 +1210,11 @@ daily_budget_cny = "2"
     def test_english_summary_keeps_natural_note_without_four_line_protocol(self):
         prompt = self.controller._context()
         self.assertNotIn('Decision: ...\nReason: ...\nFocus: ...\nNext step: ...', prompt)
-        self.assertIn('Time is yours. She may be busy, asleep, or upset.', prompt)
+        self.assertIn("You don't need a saved idea or an assignment.", prompt)
         self.assertNotIn('Nobody is waiting on you', prompt)
         self.assertNotIn('only message if you actually want to share', prompt)
         self.assertIn('Never report waking.', prompt)
-        self.assertIn('After a fight, you may message her, leave something visible, or do neither.', prompt)
+        self.assertIn('or simply let the moment pass', prompt)
         self.assertNotIn('Choose a safe, useful task to continue', prompt)
         self.assertNotIn('Do not force activity just to produce output.', prompt)
         self.assertNotRegex(prompt, r'[\u3400-\u9fff]')
@@ -1344,7 +1422,7 @@ daily_budget_cny = "2"
         self.assertNotIn('LAB_TEXT', text)
         self.assertIn('lab/已保存.md', text)
         self.assertIn('步' * 300, text)
-        self.assertIn('Time is yours.', text)
+        self.assertIn('Never report waking.', text)
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
 
     def test_oversized_state_is_trimmed_instead_of_stopping_the_wake(self):
@@ -1352,7 +1430,7 @@ daily_budget_cny = "2"
         self.controller.rows[-1]['decision'] = '不可丢失的状态' * 3000
         text = self.controller._context()
         self.assertLessEqual(len(text.encode('utf-8')), 32 * 1024)
-        self.assertIn('Time is yours.', text)
+        self.assertIn('Never report waking.', text)
 
     def test_long_previous_wake_tool_list_does_not_block_the_next_wake(self):
         tools = [{'tool': 'read_text_file', 'path': 'lab/' + 'x' * 60 + str(i), 'state': '成功'} for i in range(120)]

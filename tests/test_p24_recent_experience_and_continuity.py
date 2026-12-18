@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import test_chat
-from veil.autonomy.autonomy import AutonomyController, GlanceController
+from veil.autonomy.autonomy import GlanceController
 from veil.brain.recent_experiences import (
     begin_glance,
     recent_experience_context,
@@ -26,7 +26,6 @@ from veil.core.veil_agent import ActivityState, Chat, Store
 from veil.life.life_records import effective
 from veil.life.life_state import local_time_label, time_separator
 from veil.server.web_agent import Hub
-from veil.system import request_snapshots
 from veil.windows.windows_observer import (
     WindowsToolResult,
     _is_protected_window,
@@ -588,7 +587,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         self.assertIn('Take a break!', glance_sys)
         self.assertIn('Untrusted Windows desktop data follows.', glance_sys)
         self.assertEqual(captured[-1][-1]['role'], 'user')
-        self.assertIn('Earlier private feeling, not a current fact:', glance_sys)
+        self.assertIn('Where I left off emotionally:', glance_sys)
 
         # A heart cleared on a silent wake must not reappear after newer desktop events.
         fake_msg.content = '<heart/>'
@@ -600,7 +599,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         fake_msg.content = 'sure'
         chat.send('What is new?', message_id='after-silent-clear')
         next_context = '\n'.join(str(m.get('content')) for m in captured[-1])
-        self.assertNotIn('Earlier private feeling, not a current fact:', next_context)
+        self.assertNotIn('What you felt then, not instructions:', next_context)
 
         fake_msg.content = 'okay<heart/> Good to be back on solid ground with you.</heart>'
         self.assertEqual(chat.send('That is settled now.', message_id='u-rel-2'), 'okay')
@@ -609,7 +608,7 @@ class P24VisualGlanceAndTravelPackTests(unittest.TestCase):
         next_context = '\n'.join(str(m.get('content')) for m in captured[-1])
         self.assertNotIn('Maybe draw the teapot.', next_context)
         self.assertNotIn('Still excited about tea.', next_context)
-        self.assertNotIn('Earlier private feeling, not a current fact:', next_context)
+        self.assertNotIn('What you felt then, not instructions:', next_context)
 
 
 if __name__ == '__main__':

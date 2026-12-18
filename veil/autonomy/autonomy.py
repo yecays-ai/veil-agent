@@ -14,7 +14,7 @@ from veil.chat.chat_search import lab_files_changed
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
 from veil.tools import approvals
-from veil.core.agent_types import identity_text, BudgetExceeded, RequestFailed, TooLong, UserError, now, not_asked
+from veil.core.agent_types import identity_text, BudgetExceeded, EmptyReplyError, RequestFailed, TooLong, UserError, now, not_asked
 from veil.paths import atomic_write_bytes
 from veil.core.facts import (
     UNCONFIRMED_STATES, activity_view, autonomy_tool_refs,
@@ -760,7 +760,7 @@ class AutonomyController:
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300] or (
-                '本次安静结束。' if getattr(self.chat, 'heart_note', None) is not None else '本次没有留下想法。')
+                '本次安静结束。' if getattr(self.chat, 'has_private_update', False) else '本次没有留下想法。')
             record['reason'] = ''
             if self.chat.autonomy_interrupted:
                 record['result'] = '被打断'
@@ -791,7 +791,7 @@ class AutonomyController:
             budget_exhausted = True
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
                 self._request_budget_approval()
-        except (RequestFailed, TooLong) as exc:
+        except (EmptyReplyError, RequestFailed, TooLong) as exc:
             record['result'] = '失败'
             record['result_reason'] = str(exc)
             record['decision'] = '本次自主请求未完成。'
@@ -1078,7 +1078,7 @@ class GlanceController:
             row['result'] = '完成'  # The finally block records the confirmed tool results.
         except BudgetExceeded as exc:
             row['result_reason'] = str(exc)
-        except (RequestFailed, TooLong, UserError) as exc:
+        except (EmptyReplyError, RequestFailed, TooLong, UserError) as exc:
             row.update(result='失败', result_reason=str(exc)[:500])
             if getattr(self.chat, 'last_transient_image_rejected', False):
                 row['visual_status'] = 'rejected_by_model'

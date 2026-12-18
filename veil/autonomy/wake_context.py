@@ -304,8 +304,6 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     lab_context = controller._lab_context()
     threads_text = controller._threads_text()
     reads_text = controller._reads_text()
-    thoughts = getattr(controller.chat, 'thoughts', None)
-    thought_text = thoughts.wake_text() if thoughts is not None else ''
     life_text = ''
     try:
         from veil.life.life_state import state_brief
@@ -335,7 +333,6 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
                   + prompts.text('autonomy.wake.header') + '\n' + task_text),
         'life': life_text,
         'lab': lab_context + '\n',
-        'thoughts': thought_text + '\n' if thought_text else '',
         'previous': previous_text + '\n',
         'earlier': earlier_text,
         'threads': threads_text,
@@ -350,7 +347,7 @@ def build_wake_context(controller, *, stamp=None, wake_reason=None, max_context_
     replacements = {
         'reads': '', 'earlier': '', 'life': '',
         'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
-        'travel': '', 'thoughts': '', 'threads': '',
+        'travel': '', 'threads': '',
         'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
                      'Use autonomy_history to read it.\n'),
     }
