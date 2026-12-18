@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -88,9 +89,13 @@ class QQSpaceTest(QQFixture):
         self.assertEqual(calls.count('get_qzone_feed_detail'), 1)
         self.assertNotIn('get_qzone_msg_list', calls)
 
-    def test_published_post_can_be_deleted_directly_by_reference(self):
+    def test_slow_publish_accepts_one_receipt_and_can_be_deleted_by_reference(self):
+        def slow_publish(_):
+            time.sleep(11)
+            return {'tid': POST, 'time': 123}
+
         self.endpoint.responses.update({
-            'send_qzone_msg': lambda _: {'tid': POST, 'time': 123},
+            'send_qzone_msg': slow_publish,
             'delete_qzone_msg': lambda _: None,
         })
         published = json.loads(self.call_space('space', {'action': 'publish', 'text': 'A test post.'}))
@@ -104,6 +109,15 @@ class QQSpaceTest(QQFixture):
         calls = [(op, args) for op, args in self.endpoint.calls if op != 'get_login_info']
         self.assertEqual(calls, [('send_qzone_msg', {'content': 'A test post.', 'ugc_right': 4}),
                                  ('delete_qzone_msg', {'tid': POST})])
+
+    def test_unconfirmed_comment_is_not_sent_twice(self):
+        post, = json.loads(self.call_space('space', {'action': 'feeds'}))['posts']
+        self.endpoint.responses['comment_qzone'] = lambda _: web.json_response({'status': 'async', 'retcode': 1})
+        args = {'action': 'comment', 'ref': post['ref'], 'text': 'One comment.'}
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__space', args, 'fixture-space', 'no-final-receipt', True)
+        self.assertEqual(state, '结果未知', value)
+        self.assertIn('no confirmed result', value)
+        self.assertEqual(sum(op == 'comment_qzone' for op, _ in self.endpoint.calls), 1)
 
     def test_friend_ref_cannot_delete_a_post_from_peters_account(self):
         friend, = json.loads(self.call_space('space', {'action': 'feeds'}))['posts']

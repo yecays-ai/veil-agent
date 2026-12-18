@@ -69,6 +69,7 @@ class QQBrainTest(QQFixture):
         expand = ('expand_capability', {'groups': ['mcp_qq']}, None)
         self.endpoint.emit(2002, 81, original, nickname=contact)
         eventually(lambda: self.qq.history.browse(owner='1200'))
+        self.assertFalse(self.requests)
         wake([
             expand,
             ('mcp__qq__browse', {'view': 'unread'}, None),
