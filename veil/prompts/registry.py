@@ -117,8 +117,6 @@ ENTRIES = (
     _text('autonomy.incoming_chat', 'runtime', '自主活动中收到聊天消息',
           '自主活动接收已发送的普通消息时，说明可以回、稍后回或静默后继续',
           editable=False, max_bytes=600, placeholders=('user_name',)),
-    _text('autonomy.empty_decision_retry', 'system', '自主活动空响应重试',
-          '自主回合第一步无有效决定时使用，保留原有工具与静默选择', editable=False, max_bytes=600),
     _text('chat.recall_message', 'tools', '撤回消息工具的说明',
           '工具定义里；每轮都带', max_bytes=2000),
     _text('chat.loop.output_recovery', 'system', '输出截断后重新开始',

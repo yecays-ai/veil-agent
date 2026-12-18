@@ -1,1 +1,0 @@
-The previous request returned no decision. Continue the same autonomous turn. Use an available tool if you choose to act. If you choose quiet, a brief private note is enough; no outgoing message is needed.

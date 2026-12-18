@@ -120,6 +120,9 @@ daily_budget_cny = "2"
 
         self.model.side_effect = invent_idea
         self.controller.run()
+        self.assertEqual(len(first_wake), 1)
+        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+        self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
         self.assertNotIn(idea, first_wake[0])
         self.assertNotIn('"ideas"', first_wake[0])
         self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
@@ -138,26 +141,21 @@ daily_budget_cny = "2"
         self.assertTrue(any(item.get('state') == '成功' and item.get('tool') == 'send_message'
                             for item in self.controller.rows[-1]['tools']))
 
-    def test_empty_provider_wake_retries_once_with_tools_but_chosen_silence_does_not(self):
+    def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
         from test_free_reply import _text_message
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5, 'max_output_tokens': 50})
         self.chat = Chat(cfg, self.store, self.budget, self.model)
         self.controller = AutonomyController(self.chat, self.hub)
         self.activity.set(True)
-        captured = []
-        quiet = _text_message('Felt quiet tonight, just rested.')
+        self.model.return_value = (_text_message(''), 100, 10, 0)
 
-        def output(messages, **kwargs):
-            captured.append((json.dumps(messages, ensure_ascii=False), kwargs.get('tools')))
-            return (_text_message('') if len(captured) == 1 else quiet, 100, 10, 0)
-
-        self.model.side_effect = output
         self.controller.run()
-        self.assertEqual(len(captured), 2)
-        self.assertIn('The previous request returned no decision', captured[1][0])
-        self.assertTrue(captured[1][1], 'the retry still permits genuine silence or action')
-        self.assertEqual(self.controller.rows[-1]['result'], '搁置')
+
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '失败')
+        self.assertIn('接口没有返回文字回复', self.controller.rows[-1]['result_reason'])
+        self.assertTrue(self.model.call_args.kwargs.get('tools'))
         self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
 
     def test_failed_wake_does_not_consume_an_offered_thought(self):

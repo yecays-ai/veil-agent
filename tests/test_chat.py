@@ -239,7 +239,7 @@ output_cny_per_million = "8"
         self.model.return_value = (f'hi<heart>+ {idea}</heart>', 100, 20, 0)
         self.chat.send('hello')
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
-        chat = Chat(cfg, self.store, self.budget, self.model)
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
         captured = []
         responses = iter([
             (_tool_message(('list1', 'thought', {'action': 'list'})), 100, 20, 0),
