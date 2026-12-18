@@ -1553,6 +1553,42 @@ daily_budget_cny = "2"
         self.assertEqual([], record['tools'])
         self.assertEqual([], record['lab_files_changed'])
 
+    def test_peters_sticker_delete_is_offered_to_the_wake_and_persists(self):
+        from veil.chat.stickers import StickerLibrary
+
+        self.activity.set(True)
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 6, 'max_output_tokens': 50},
+                      provider={**self.cfg.provider, 'max_input_tokens': 60000})
+        call = SimpleNamespace(id='sticker-delete', function=SimpleNamespace(
+            name='stickers', arguments=json.dumps({'pack': 'own', 'delete': 'draft'})))
+        first = SimpleNamespace(tool_calls=[call], content=None,
+                                model_dump=lambda **_: {'role': 'assistant', 'tool_calls': []})
+        final = SimpleNamespace(tool_calls=[], content='Cleaned up an old draft.')
+        offered = []
+
+        def model(*args, **kwargs):
+            offered.append(kwargs.get('tools'))
+            return (first, 100, 30, 0) if len(offered) == 1 else (final, 100, 20, 0)
+
+        tools = SimpleNamespace(tools=[], description='', startup_notice=None, capability_event=None,
+                                capability_event_model=None, capability_record=None)
+        chat = Chat(cfg, self.store, self.budget, model, tools=tools)
+        root = self.root / 'stickers'
+        chat.sticker_library = StickerLibrary(root)
+        original = chat.sticker_library.add_bytes('own', 'draft', b'\x89PNG\r\n\x1a\n' + b'0' * 20,
+                                                   by=cfg.id, create_pack=True)
+        controller = AutonomyController(chat, self.hub)
+        controller.run()
+
+        self.assertTrue(offered, controller.rows)
+        schema = next(s for s in offered[0] if s['function']['name'] == 'stickers')
+        self.assertIn('delete', schema['function']['parameters']['properties'])
+        library = StickerLibrary(root)
+        self.assertEqual(library.names('own'), ('own', []))
+        self.assertIsNotNone(library.read_file(original['file']))
+        self.assertTrue(any(row.get('side_effect') for row in self.store.read('test/tools.jsonl')
+                            if row['tool'] == 'stickers'))
+
     def test_autonomy_delivers_the_original_bubbles_and_sticker_once_after_composing(self):
         from veil.chat.attachment_utils import inspect_attachment
         from veil.chat.stickers import StickerLibrary
