@@ -94,8 +94,7 @@ class BrainAuthority:
             self._retry_pending(embed)
         return result
 
-    def _retry_pending(self, embed=None, *, memory=None):
-        # A retry is optional after commit. Skip a busy role instead of queuing another batch.
+    def _retry_pending(self, embed):
         try:
             with write_lock(self.store, self.cfg.id, timeout=0), closing(self._connect()) as db:
                 now = time.monotonic()
@@ -104,20 +103,10 @@ class BrainAuthority:
                 if not db.execute("SELECT 1 FROM memories WHERE vector_state='pending' "
                                   "AND is_deleted=0 AND is_tombstone=0 LIMIT 1").fetchone():
                     return
-                reservation = meter = rate = budget = None
-                if memory is not None:
-                    budget = memory.budget
-                    reservation, meter, rate, embed = plan_vector_billing(
-                        memory, 'retry_vectors', {}, budget=budget, cfg=self.cfg, writes_memory=True)
-                if embed is None:
-                    return
                 self._last_pending_retry = now
-                try:
-                    brain_writer.retry_pending_vectors(db, self._embed_callable(embed), model=self.embedding_model())
-                finally:
-                    settle_vector_billing(budget, reservation, meter, rate)
+                brain_writer.retry_pending_vectors(db, embed, model=self.embedding_model())
         except Exception:
-            # The save already committed. Pending rows remain eligible on the next pass.
+            # The save already committed. Pending rows remain eligible on the next save.
             return
 
     def _hold(self, connection, args, embedder, operation_id):
@@ -547,7 +536,7 @@ def plan_vector_billing(memory, name, args, *, budget, cfg, writes_memory):
     when no embedder is available or no embedding request leaves this machine.
     """
     reservation = meter = rate = None
-    wants_vector = (name in {'hold', 'breath_search', 'retry_vectors'}
+    wants_vector = (name in {'hold', 'breath_search'}
                     or (name == 'trace' and (args.get('content') not in (None, '')
                         or any(args.get(key) for key in
                                ('old_str', 'new_str', 'meaning_append', 'meaning_replace')))))

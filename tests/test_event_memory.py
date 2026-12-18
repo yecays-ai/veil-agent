@@ -932,7 +932,7 @@ class EventMemoryTests(unittest.TestCase):
         hits = self.memory.search_candidates('lantern walk', 8)
         self.assertNotIn(old_key, [row['id'] for row in hits])
 
-    def test_continuation_reports_pending_and_tidy_indexes_without_another_save(self):
+    def test_continuation_reports_pending_without_idle_dream_embedding(self):
         self.save('The rooftop telescope broke.', 'Telescope')
         text, state, _ = self.native.invoke('breath_search', {'query': 'telescope'})
         key = next(iter(self.native.search_results))
@@ -941,10 +941,18 @@ class EventMemoryTests(unittest.TestCase):
             'title': 'Telescope', 'content': 'We repaired the lens.', 'link_to': key})
         self.assertEqual(state, '成功', text)
         self.assertIn('search index is pending', text)
-        self.memory.embedder = lambda: lambda _: [0.3] * 1024
-        self.native.events.dream_pass('tidy')
-        self.assertEqual(self.memory._brain_read(lambda reader: reader.connection.execute(
-            'SELECT vector_state FROM memories WHERE id=?', (key,)).fetchone()[0]), 'ready')
+        embed = Mock(return_value=[0.3] * 1024)
+        self.memory.embedder = lambda: (lambda text: embed(text))
+        for reason in ('startup', 'tidy'):
+            self.native.events.dream_pass(reason)
+        def vector_state():
+            return self.memory._brain_read(lambda reader: reader.connection.execute(
+                'SELECT vector_state FROM memories WHERE id=?', (key,)).fetchone()[0])
+
+        embed.assert_not_called()
+        self.assertEqual(vector_state(), 'pending')
+        self.save('The train left just as it started snowing.', 'Train ride')
+        self.assertEqual(vector_state(), 'ready')
 
     def test_record_succeeds_locally_when_embedder_fails_and_cache_error_does_not_mask_commit(self):
         self.memory.embedder = Mock(side_effect=RuntimeError('embedding service down'))

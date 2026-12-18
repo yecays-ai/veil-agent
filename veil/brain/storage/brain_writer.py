@@ -793,7 +793,7 @@ def retry_pending_vectors(connection, embedder, *, model=''):
             values = None
         if not values:
             continue
-        # P6-S2 review: the embedding call runs outside the role write lock, so the body may have
+        # P6-S2 review: the embedding call runs outside the SQLite write transaction, so the body may have
         # been rewritten (or already indexed) while we waited. Only write the vector and mark the
         # row ready when it still holds the body we embedded and is still pending; a newer body
         # must never be replaced by this stale vector.

@@ -1112,7 +1112,6 @@ class EventMemory(EventStory):
     def dream_pass(self, why='tick'):
         """agent-memory style claim/lease/watermark around recovery, so two ticks never run together."""
         from veil.brain.storage.brain_events import has_pending_recovery
-        self.memory.brain_authority._retry_pending(memory=self.memory)
         check_dupes = why == 'startup'
         if not has_pending_recovery(self.pending_stages(), self.events(), lambda: self._read_ledger('event-revision'), check_duplicates=check_dupes):
             return 0
