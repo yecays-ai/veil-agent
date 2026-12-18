@@ -277,6 +277,13 @@ output_cny_per_million = "8"
         self.chat.send('one more')
         self.assertFalse(any(thought_id in str(m['content']) for m in self.model.call_args.args[0]))
 
+    def test_failed_private_save_does_not_hide_delivered_chat_reply(self):
+        self.model.return_value = ('Here you go.<heart>+ Pick a paper color</heart>', 120, 15, 0)
+        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('no space')):
+            self.assertEqual(self.chat.send('Pick a paper.'), 'Here you go.')
+        self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Here you go.')
+        self.assertEqual(self.model.call_count, 1)
+
     def test_silent_idea_can_reach_chat_without_erasing_an_earlier_feeling(self):
         self.model.return_value = ('yes<heart>Still curious</heart>', 100, 20, 0)
         self.chat.send('start')

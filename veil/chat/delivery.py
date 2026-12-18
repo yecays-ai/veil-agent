@@ -459,7 +459,10 @@ class MessageDelivery:
                     self.thoughts.remember(idea, source=None if autonomy else request_id,
                                            sources=self.thought_sources)
         except (OSError, UserError) as exc:
-            raise RequestFailed('Private note or thought could not be saved.') from exc
+            message = 'Private note or thought could not be saved.'
+            if autonomy or not self.reply_row_saved:
+                raise RequestFailed(message) from exc
+            self.output(ChatOutput('这次心笺或念头未能保存，聊天回复已保留。', is_error=True))
 
     def _save_followup_heart(self, request_id, autonomy, message_ids, note):
         if autonomy:
