@@ -162,6 +162,21 @@ persistent_append_file = "growth-journal.md"
         self.assertEqual(self.move('lab/notes.md', 'growth-journal.md')[1], '被拒绝')
         self.assertEqual(journal.read_bytes(), b'original journal\nsecond')
 
+    def test_delete_large_lab_file_keeps_its_complete_recoverable_bytes(self):
+        target = self.lab / 'large.bin'
+        original = bytes(range(256)) * 8192
+        target.write_bytes(original)
+
+        result = self.tools.invoke('write_file', {'operation': 'delete', 'path': 'lab/large.bin'},
+                                   self.no_approval)
+        self.assertEqual(result[1], '成功', result)
+        self.assertFalse(target.exists())
+        self.no_approval.assert_not_called()
+        versions = self.root / 'data/test/own-work-versions/lab'
+        backup, = versions.glob('*-large.bin')
+        backup.replace(target)
+        self.assertEqual(target.read_bytes(), original)
+
     def test_peter_can_edit_overwrite_and_delete_his_own_files_and_every_old_version_is_kept(self):
         versions = self.root / 'data/test/own-work-versions'
         self.assertEqual(self.call('write_file', 'projects/page.html', '<p>one</p>')[1], '成功')

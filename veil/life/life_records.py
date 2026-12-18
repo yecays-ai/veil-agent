@@ -11,10 +11,10 @@ from veil.core.agent_types import identity_fields, identity_text, preserve_ident
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
     'List by kind: deadline shows days left; event supports date range. Mood: empty clears. '
-    'List sticky; reply with id/content. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
+    'List sticky; reply with id/content, or delete_reply with id/reply_id to withdraw your own reply. Period is read-only, null end unrecorded. Delete only events, notes, plans, and deadlines you wrote.'), inputSchema={
         'type':'object','additionalProperties':False,
-        'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply']},
-            'id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},
+        'properties':{'action':{'type':'string','enum':['list','create','update','delete','mood','reply','delete_reply']},
+            'id':{'type':'string'},'reply_id':{'type':'string'},'kind':{'type':'string','enum':['event','note','plan','sticky','period','deadline']},
             'repeat':{'type':'string','enum':['none','daily','weekly']},
             'title':{'type':'string'},'content':{'type':'string'},'time':{'type':'string'},
             'date':{'type':'string'},'date_from':{'type':'string'},'date_to':{'type':'string'},
@@ -46,6 +46,8 @@ def weekly_due(start, day):
 
 def effective(row, today=None):
     """Repeating to-dos show as unchecked once their completion day has passed."""
+    if isinstance(row, dict) and row.get('kind') == 'sticky':
+        return {**row, 'replies': LifeRecords.visible_sticky_replies(row)}
     today=today or now()[:10]
     if (isinstance(row,dict) and row.get('repeat') in ('daily','weekly') and row.get('state')=='completed'
             and _local_day(row.get('completed_at'))!=today):
@@ -568,6 +570,35 @@ class LifeRecords:
             os.replace(temp,self.moods_path)
             return days.get(day,{})
 
+    @staticmethod
+    def _sticky_replies(row):
+        # Old replies never had an ID. Removal retains the original slot, so these IDs stay stable.
+        return [{**reply, 'id': reply.get('id') or f'legacy-{index}'}
+                for index, reply in enumerate(row.get('replies', []))]
+
+    @classmethod
+    def visible_sticky_replies(cls, row):
+        return [reply for reply in cls._sticky_replies(row) if not reply.get('removed_at')]
+
+    def delete_sticky_reply(self, key, reply_id):
+        if not isinstance(reply_id, str) or not reply_id:
+            raise ValueError('Provide the reply ID from list sticky.')
+        # Only the role tool writes sticky replies; the owner writes the sticky itself.
+        with self.store.mutex:
+            rows = self.read()
+            for row in rows:
+                if row.get('id') != key or row.get('kind') != 'sticky':
+                    continue
+                replies = self._sticky_replies(row)
+                for reply in replies:
+                    if reply['id'] == reply_id and not reply.get('removed_at'):
+                        reply['removed_at'] = now()
+                        row['replies'] = replies
+                        self._save(rows)
+                        return
+                break
+        raise ValueError('Sticky note reply not found.')
+
     def reply_to_sticky(self, key, content):
         if not isinstance(content, str) or not content.strip() or len(content) > 12000:
             raise ValueError('Provide the reply text in content.')
@@ -575,7 +606,7 @@ class LifeRecords:
             rows = self.read()
             for row in rows:
                 if row.get('id') == key and row.get('kind') == 'sticky':
-                    reply = {'content': content.strip(), 'at': now()}
+                    reply = {'id': secrets.token_hex(12), 'content': content.strip(), 'at': now()}
                     row['replies'] = [*row.get('replies', []), reply]
                     self._save(rows)
                     return reply
@@ -590,7 +621,7 @@ class LifeRecords:
                 if kind == 'period':
                     return json.dumps(self.periods()), '成功', 'period records'
                 if kind == 'sticky':
-                    notes = [{key: r[key] for key in ('id', 'date', 'content')} | {'replies': r.get('replies', [])}
+                    notes = [{key: r[key] for key in ('id', 'date', 'content')} | {'replies': self.visible_sticky_replies(r)}
                              for r in self.read() if r.get('kind') == 'sticky']
                     return json.dumps(notes, ensure_ascii=False), '成功', 'sticky notes'
                 rows=[effective(r) for r in self.read() if r.get('kind') not in ('diary', 'sticky')]
@@ -620,6 +651,9 @@ class LifeRecords:
             if action == 'reply':
                 result = self.reply_to_sticky(args.get('id'), args.get('content'))
                 return json.dumps(result, ensure_ascii=False), '成功', 'sticky note reply'
+            if action == 'delete_reply':
+                self.delete_sticky_reply(args.get('id'), args.get('reply_id'))
+                return 'Withdrawn.', '成功', 'sticky note reply'
             if action=='mood':
                 day=args.get('date') or now()[:10]
                 emoji=args.get('emoji','')
@@ -771,7 +805,7 @@ def edit_desktop_record(chat, body):
             return (400, {'error':str(exc)})
     try:
         row=chat.life_records.write(body,'user')
-        return (200, {'ok':True,'record':row})
+        return (200, {'ok':True,'record':effective(row) if row.get('kind') == 'sticky' else row})
     except (OSError,UnicodeError):
         return (500, {'error':'生活记录未能安全保存。'})
     except ValueError as exc:

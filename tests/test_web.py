@@ -452,6 +452,41 @@ output_cny_per_million = "8"
                          (200, {'periods': []}))
         self.assertEqual(self.call('/api/life')[1]['records'][0]['replies'], sticky['replies'])
 
+        reply_id = sticky['replies'][0]['id']
+        archived = {'content': 'Old reply without an ID.', 'at': '2025-12-31T12:00:00+00:00'}
+        rows = chat.life_records.read()
+        rows[0]['replies'].insert(0, archived)
+        chat.life_records._save(rows)
+
+        def withdraw(messages, **kwargs):
+            responses = [str(m.get('content', '')) for m in messages if m.get('role') == 'tool']
+            actions = next(t['function']['parameters']['properties']['action']['enum']
+                           for t in kwargs['tools'] if t['function']['name'] == 'life_record')
+            self.assertIn('delete_reply', actions)
+            if not responses:
+                calls = [call({'action': 'list', 'kind': 'sticky'}, 'read-wall')]
+            elif len(responses) == 1:
+                note, = json.loads(responses[0])
+                self.assertEqual([r['id'] for r in note['replies']], ['legacy-0', reply_id])
+                calls = [call({'action': 'delete_reply', 'id': note['id'], 'reply_id': reply_id}, 'withdraw')]
+            else:
+                self.assertEqual(responses[-1], 'Withdrawn.')
+                calls = []
+            return fixture.message(calls, None if calls else 'Done.'), 100, 20, 0
+
+        self.model.side_effect = withdraw
+        chat.send('Withdraw only the newer reply.')
+        visible, = self.call('/api/life')[1]['records']
+        self.assertEqual(visible['content'], 'A message on the fridge')
+        self.assertEqual(visible['replies'], [{**archived, 'id': 'legacy-0'}])
+        kept = chat.life_records.read()[0]['replies']
+        self.assertEqual(kept[1]['content'], 'I found your note.')
+        self.assertTrue(kept[1]['removed_at'])
+        # The old reply is addressable too, while the parent remains owner-controlled.
+        self.assertEqual(chat.life_records.invoke({'action': 'delete_reply', 'id': sticky['id'],
+                                                   'reply_id': 'legacy-0'})[0], 'Withdrawn.')
+        self.assertEqual(self.call('/api/life')[1]['records'][0]['replies'], [])
+
     def test_health_does_not_wait_for_chat_snapshot_and_requires_token(self):
         self.hub.ready = True
         with patch.object(self.hub, 'snapshot', side_effect=AssertionError('snapshot should not run')):
