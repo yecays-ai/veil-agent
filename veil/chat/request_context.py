@@ -858,10 +858,12 @@ class InitialRequest:
         history_with_search = (project_search_history(
             self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
             wrap_untrusted_tool_data) if self.history else {})
-        project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)
         project_open_interaction_states(chat, self.history, model_events, reaction_notice=reaction_notice)
+        # Print proofs insert synthetic image messages, with no matching row in model_events.
+        # Apply row-aligned projections first so they never attach to a neighboring message.
+        project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
         history_allowance = None

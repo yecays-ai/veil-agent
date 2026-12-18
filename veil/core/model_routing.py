@@ -8,7 +8,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from veil.core.facts import requires_user_wake_after_system, thinking_enabled
+from veil.core.facts import is_deepseek_official, requires_user_wake_after_system, thinking_enabled
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
@@ -139,6 +139,8 @@ def classify_provider_error(exc):
     detail = str(getattr(exc, 'message', None) or exc)
     lowered = (str(getattr(exc, 'code', '') or '') + ' ' + detail).casefold()
     retry_after = _retry_after_seconds(exc)
+    if status == 422 and 'failed to deserialize the json body into the target type' in lowered:
+        return 'invalid_payload', False, None
     if any(marker in lowered for marker in CONTEXT_LIMIT_MARKERS):
         return 'context_limit', True, None
     if _is_tool_schema_rejection(status, lowered):
@@ -160,6 +162,8 @@ def request_failed(chat, exc, provider):
             else '超时' if 'Timeout' in type(exc).__name__
             else '连不上接口' if 'Connection' in type(exc).__name__ else type(exc).__name__)
     reason = classify_provider_error(exc)[0]
+    if reason == 'invalid_payload' and is_deepseek_official(provider):
+        return RequestFailed('模型接口拒绝了消息格式（HTTP 422）。本次生成未计费，请不要反复重试。')
     if reason == 'context_limit':
         kind = '模型输入上下文上限'
     elif reason == 'tool_schema_rejected':
@@ -810,11 +814,15 @@ class ModelRouter:
             except Exception as exc:
                 run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
                 source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
-                classified = (('image_unsupported', True, None) if has_images and chat._is_image_input_rejection(exc)
-                              else classify_provider_error(exc))
+                classified = classify_provider_error(exc)
+                if classified[0] != 'invalid_payload' and has_images and chat._is_image_input_rejection(exc):
+                    classified = ('image_unsupported', True, None)
                 kind, allow_failover, _ = classified
-                reason = 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
-                chat.budget.settle_upper_bound(attempt_res, accounting=reason)
+                if kind == 'invalid_payload' and is_deepseek_official(cand_cfg.provider):
+                    chat.budget.settle_rejected_payload(attempt_res)
+                else:
+                    reason = 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
+                    chat.budget.settle_upper_bound(attempt_res, accounting=reason)
                 self.record_provider_error(cand_cfg, cand_id, exc, request_id, source=source,
                                            run_id=run_id, classified=classified)
                 last_exc, last_cand_cfg = exc, cand_cfg
@@ -867,6 +875,7 @@ class ModelRouter:
         if total_attempts == MAX_TOTAL_ATTEMPTS:
             err.chat_message = '\u5df2\u8bd5\u8fc7\u4e09\u6761\u6a21\u578b\u7ebf\u8def\uff0c\u672c\u8f6e\u5df2\u505c\u6b62\u3002' + str(err)
         err.all_candidates_unavailable = not short_receipt and total_attempts < MAX_TOTAL_ATTEMPTS and not (
-            failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported') for r in failed_reasons)
+            failed_reasons and all(r.get('reason') in ('provider_error', 'image_unsupported', 'invalid_payload')
+                                    for r in failed_reasons)
         )
         raise err

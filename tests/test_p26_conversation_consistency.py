@@ -569,6 +569,50 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual([r['message_id'] for r in self.store.read(chat.path) if r['role'] == 'user'],
                          ['one', 'two', 'three'])
 
+    def test_regeneration_keeps_photo_blocks_after_a_print_proof_and_read_receipt(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        from veil.core.agent_types import now
+
+        self.cfg.provider.update(input_modalities=['text', 'image'], max_input_tokens=24000)
+        prompts = []
+
+        def model(messages, **_kwargs):
+            prompts.append(copy.deepcopy(messages))
+            for msg in messages:
+                if isinstance(msg.get('content'), list):
+                    self.assertTrue(all(isinstance(block, dict) and 'type' in block for block in msg['content']))
+            return _text_message('Fictional assistant reply'), 10, 2, 0
+
+        chat, _, shown = self.make_chat(model)
+        lab = Path(self.store.root) / 'fixture-lab'
+        chat.tools = SimpleNamespace(lab=lab, tools=[], description='', capability_event=None)
+        chat.mcp_services = Mock(config={'services': [
+            {'id': 'printer', 'args': ['veil_printer_mcp.py', str(lab / 'prints')]}]})
+        chat.mcp_services.schemas.return_value = []
+        chat.attachment_reader = Mock(return_value={'mime': 'text/plain', 'data': b'Fictional print text'})
+        media_dir = self.store.root / 'test/media'
+        media_dir.mkdir(parents=True, exist_ok=True)
+        (media_dir / 'fixture.png').write_bytes(b'fictional image')
+        self.store.append('test/chat.jsonl', {'role': 'assistant', 'origin': 'tool_receipt',
+                          'content': 'Fictional print receipt', 'print_receipt': True,
+                          'print_proof_id': 'a' * 32, 'message_id': 'receipt', 'time': now()})
+        chat.send('Fictional historical photo',
+                  media={'id': 'fixture', 'filename': 'fixture.png', 'mime': 'image/png'})
+        self.store.append('test/message-processing.jsonl',
+                          {'viewed_message_ids': [chat.last_reply_message_id], 'time': now()})
+        chat.send('Fictional turn to regenerate')
+        parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
+        inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+        run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        sent = prompts[-1]
+        self.assertIn('Private print original', str(sent))
+        image = next(m for m in sent if isinstance(m.get('content'), list)
+                     and any(b.get('type') == 'image_url' for b in m['content']))
+        self.assertEqual(image['role'], 'user')
+        self.assertNotIn('Read by', str(image))
+        self.assertTrue(any(m['role'] == 'assistant' and 'Read by' in str(m.get('content')) for m in sent))
+
     def test_regeneration_checks_durable_unknown_operations_without_a_matching_checkpoint(self):
         from veil.autonomy.investigation_checkpoint import tool_arguments_hash
         for state in ('进行中', '结果未知', '结果不确定', '结果未确认'):

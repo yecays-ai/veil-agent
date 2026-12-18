@@ -1769,6 +1769,29 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual(harness.calls[-1]['messages'][-1]['role'], 'user')
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
+    def test_official_deepseek_json_rejection_settles_zero_without_failover(self):
+        config = self.root / 'characters' / 'test' / 'character.toml'
+        config.write_text(CHARACTER_TOML.replace('https://primary.example.invalid/v1', 'https://api.deepseek.com/v1'),
+                          encoding='utf-8')
+        bad = {'error': {'message': 'Failed to deserialize the JSON body into the target type: fixture block',
+                         'type': 'invalid_request_error', 'code': 'invalid_request_error'}}
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _request: httpx.Response(422, json=bad),
+            'fake-backup': lambda _request: httpx.Response(200, json=_completion_json('fake-backup', 'Not used')),
+        })
+        _, store, budget, chat, _ = self._make_chat(harness)
+        with patch('openai.OpenAI', side_effect=harness.openai_factory):
+            with self.assertRaises(RequestFailed):
+                chat.send('Fictional malformed request')
+        self.assertEqual(len(harness.calls), 1)
+        settlements = [row for row in store.read('costs.jsonl')
+                       if row.get('accounting') == 'provider-rejected-payload']
+        self.assertEqual(len(settlements), 1)
+        self.assertEqual(Decimal(settlements[0]['amount']), Decimal(0))
+        self.assertEqual(settlements[0]['released_amount'], settlements[0]['reserved_amount'])
+        self.assertTrue(any(row['type'] == 'dispatch' and row['id'] == settlements[0]['id']
+                            for row in store.read('costs.jsonl')))
+
     def test_notice_wake_boundary_is_chosen_for_actual_route(self):
         from veil.core.model_routing import ModelRouter
 
