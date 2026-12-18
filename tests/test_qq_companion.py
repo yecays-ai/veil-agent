@@ -132,7 +132,9 @@ class QQBridgeTest(QQFixture):
     def test_protocol_uncertainty_and_disable_are_not_success(self):
         self.endpoint.delivery = 'unknown'
         self.endpoint.emit(1200, 12, 'Did you receive this?')
-        eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
+        # This assertion is about delivery semantics, not how quickly the shared
+        # Windows runner schedules WebSocket intake and the chat/HTTP workers.
+        eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls), seconds=20)
         self.endpoint.emit(1200, 12, 'Did you receive this?')
         eventually(lambda: any('QQ 回执' in str(r.get('text', '')) for r in self.hub.events))
         self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
