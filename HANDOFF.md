@@ -17,7 +17,7 @@ P6 工具收口待复验：看实际请求而非注册总数；普通聊天和�
 
 ## 当前接手
 
-- QQ 候选以使用者获准使用的协议服务为边界。隔离跑测不使用正式 Peter、QQ 客户端注入或真实账号，不代表小号已接入。腾讯官方机器人使用另行注册的 AppID/AppSecret，不能替代 Peter 的个人小号。见 [官方接入说明](https://bot.q.qq.com/wiki/develop/api-v2/) 与 [验收边界](docs/ACCEPTANCE.md)。
+- QQ 候选以使用者获准使用的协议服务为边界。隔离跑测不使用正式 Peter、QQ 客户端注入或真实账号，不代表小号已接入。腾讯官方机器人使用另行注册的 AppID/AppSecret，不能替代 Peter 的个人小号。见 [官方接入说明](https://bot.q.qq.com/wiki/develop/api-v2/) 与 [验收边界](docs/ACCEPTANCE.md)。 如果要回到不认识 QQ 内置项的旧版，先备份新版配置、用升级前留下的 MCP 配置；不要在旧版打开的空设置页保存覆盖原文件。
 
 - **从哪起步**：先看 [STATUS.md](STATUS.md) 的正式运行基线，再看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 的待验行为。主线、正式服务和真机体验分别记录。更新版本时，核对正式源码提交、服务重新启动和健康结果；只更新代码或 CI 通过，不记为正式已运行。
 - **P6 平台 v7 · A → B → C1 → C2 → D 交接**：通用宿主命令与进程树原语在 [host_execution.py](veil/tools/host_execution.py)，真实路径文件与 `read_image` 视觉读图在 [host_files.py](veil/tools/host_files.py)，后台任务与完成通知在 [host_jobs.py](veil/tools/host_jobs.py)，并行子 Agent 在 [subagents.py](veil/tools/subagents.py)。旧工作台/Lab/maintenance（C1）、旧 `windows_files`/固定清单审批链（C2）和旧只读 `delegate`（D）均已清退；E 所需工具注册与热加载基础保持完整。
