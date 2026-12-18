@@ -240,3 +240,25 @@ test('virtual card receipts and actionable cards keep different controls in the 
   assert.equal(receipt.children.at(-1).textContent, '仅改这张虚拟卡片');
   assert.ok(!receipt.children.some(child => child.className === 'virtual-card-actions'));
 });
+
+test('a removed sticker still displays its original file in a past chat bubble', async () => {
+  const urls = [];
+  const element = () => ({
+    children: [], appendChild(item) { this.children.push(item); }, classList: { add() {} },
+  });
+  const browser = {
+    canLoadChatMedia: true,
+    STICKER_MARK: /^\[\u8868\u60c5\u5305\uff1a([^/]+)\/([^\]]+)\](.*)$/,
+    stickerLib: { packs: [], history: { '[\u8868\u60c5\u5305\uff1aold/dot]': 'original.svg' } },
+    stickerLoading: null,
+    document: { createElement: element },
+    window: { veilDesktop: { async stickerUrl(file) { urls.push(file); return file; } } },
+  };
+  vm.runInNewContext(functionSource('const missingStickers=', 'function bindVeilStickers(')
+    + '\nthis.renderSticker=stickerBubble;', browser);
+  const bubble = element();
+  assert.equal(browser.renderSticker(bubble, '[\u8868\u60c5\u5305\uff1aold/dot]'), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(urls, ['original.svg']);
+  assert.equal(bubble.children[0].children[1].src, 'original.svg');
+});

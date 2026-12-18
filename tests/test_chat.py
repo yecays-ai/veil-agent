@@ -520,6 +520,32 @@ output_cny_per_million = "8"
         self.assertIn('sticker', [s for s in enabled.tool_schemas()
                                   if s['function']['name'] == 'send_message'][0]['function']['parameters']['properties'])
 
+    def test_sticker_edit_round_trip_uses_the_offered_tool_in_chat_and_autonomy(self):
+        from veil.chat.stickers import StickerLibrary
+        chat = Chat(replace(self.cfg, tools={'enabled': True, 'max_steps': 2}), self.store, self.budget,
+                    self.model, tools=SimpleNamespace(tools=[], description='Tools. ', startup_notice=None,
+                    capability_event=None, capability_event_model=None, capability_record=None,
+                    consume_capability_event=Mock()))
+        root = self.root / 'sticker-edit'
+        chat.sticker_library = StickerLibrary(root)
+        options = {'pack': 'work', 'add': 'draft', 'svg': '<svg><circle r="2"/></svg>'}
+        for i, (autonomy, args, receipt) in enumerate((
+            (False, options, 'Saved'),
+            (False, {'pack': 'work', 'rename': 'draft', 'name': 'done'}, 'Renamed'),
+            (True, {'pack': 'work', 'delete': 'done'}, 'Removed'),
+        )):
+            chat.autonomy_mode = autonomy
+            offered = chat.tool_schemas()
+            schema = next(schema for schema in offered if schema['function']['name'] == 'stickers')
+            self.assertIn('delete', schema['function']['parameters']['properties'])
+            call = SimpleNamespace(function=SimpleNamespace(
+                name=schema['function']['name'], arguments=json.dumps(args)))
+            result = chat._execute_tool_call(call, f'request-{i}', f'call-{i}', autonomy, offered=offered)
+            self.assertIn(receipt, result.result)
+        library = StickerLibrary(root)
+        self.assertEqual(library.names('work'), ('work', []))
+        self.assertEqual(len(library.snapshot()['history']), 2)
+
     def test_send_message_file_is_available_only_with_lab_attachment_hooks(self):
         self.assertNotIn('file', send_message_schema()['function']['parameters']['properties'])
         self.assertIn('file', send_message_schema(files=True)['function']['parameters']['properties'])

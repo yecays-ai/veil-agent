@@ -176,6 +176,28 @@ class InvestigationCheckpointTests(unittest.TestCase):
         )
         self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
 
+    def test_sticker_edits_with_unknown_results_are_not_replayed(self):
+        from veil.core.facts import tool_arguments_hash
+
+        tool = 'stickers'
+        args = {'pack': 'own', 'delete': 'dot'}
+        stamp = '2026-12-09T19:30:00+08:00'
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': stamp, 'finished_at': '2026-12-09T19:39:00+08:00',
+            'result': '未完成',
+        })
+        self.store.append('test/tools.jsonl', {
+            'request_id': 'old', 'call_id': 'old-c1', 'tool': tool, 'canonical_name': tool,
+            'side_effect': True, 'autonomy_run_id': stamp,
+            'arguments_hash': tool_arguments_hash(args), 'state': '结果未确认',
+        })
+        guard = InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=[],
+            regeneration_parent_message_id=None, retry_of_request_id=None,
+        )
+        self.assertIn('do not replay', guard(tool, args, tool, True))
+        self.assertIsNone(guard(tool, {'pack': 'own'}, tool, False))
+
     def test_garden_can_poll_next_wake_after_a_confirmed_poll_not_an_unknown_one(self):
         from veil.core.facts import tool_arguments_hash
 
