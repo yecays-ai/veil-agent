@@ -451,6 +451,52 @@ output_cny_per_million = "8"
                 chat.send('Okay again.')
                 self.assertNotIn(note, str(sent[-1]))
 
+    def test_chosen_silence_keeps_private_update_with_recallable_user_row(self):
+        from test_free_reply import _tool_message
+        from veil.brain.recent_experiences import latest_heart_note
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        response = _tool_message(('quiet', 'stay_silent', {}))
+        response.content = '<heart>I am touched, but I would rather say nothing.\n+ Check how blue ink dries</heart>'
+        self.model.return_value = (response, 100, 20, 0)
+        chat.send('It is okay to say nothing.')
+        rows = self.store.read(chat.path)
+        self.assertEqual([row['role'] for row in rows], ['user'])
+        source = rows[0]
+        self.assertEqual(source['content'], 'It is okay to say nothing.')
+        self.assertEqual(source['heart_followup']['heart_idea'], 'Check how blue ink dries')
+        from veil.server.chat_timeline import post_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': source['message_id']})
+        self.assertEqual(handler._send.call_args.args[0], 409)
+        self.assertNotIn('Check how blue ink dries', str(handler._send.call_args))
+        self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
+        self.assertEqual(len(chat.thoughts.offer('shown_at', chat.private_note_sources())), 1)
+        self.store.update_record(chat.path, 0, {'recalled': True})
+        self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
+        self.assertFalse(chat.thoughts.offer('shown_at', chat.private_note_sources()))
+
+    def test_multiple_delivered_ideas_and_late_idea_are_all_retained(self):
+        from test_free_reply import _text_message, _tool_message
+        from veil.server.chat_timeline import post_message_action
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        first, second, late = 'Try blue ink', 'Fold a moon', 'Try wax paper'
+        self.model.side_effect = [(response, 100, 20, 0) for response in (
+            _tool_message(('a', 'send_message', {'text': f'First.<heart>+ {first}</heart>', 'done': False})),
+            _tool_message(('b', 'send_message', {'text': f'Second.<heart>+ {second}</heart>', 'done': False})),
+            _text_message(f'<heart>+ {late}</heart>'),
+        )]
+        chat.send('hello')
+        self.assertEqual({idea['text'] for idea in chat.thoughts._read()}, {first, second, late})
+        rows = [row for row in self.store.read(chat.path) if row['role'] == 'assistant']
+        self.assertEqual([(row['content'], row['heart_idea']) for row in rows], [('First.', first), ('Second.', second)])
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': rows[-1]['message_id']})
+        self.assertEqual(handler._send.call_args.args[1]['idea'], second)
+        self.assertEqual(handler._send.call_args.args[1]['followup']['idea'], late)
+        self.assertNotIn('note', handler._send.call_args.args[1]['followup'])
+
     def test_quiet_repetition_does_not_refresh_a_note(self):
         feeling = 'I was thinking about that question.'
         self.model.return_value = ('<heart>' + feeling + '</heart>', 110, 20, 0)

@@ -158,6 +158,16 @@ daily_budget_cny = "2"
         self.assertTrue(self.model.call_args.kwargs.get('tools'))
         self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
 
+    def test_thought_storage_failure_is_not_reported_as_successful_quiet(self):
+        self.activity.set(True)
+        self.model.return_value = ('<heart>+ Sketch a ring of keys</heart>', 100, 20, 0)
+        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('disk is full')):
+            self.controller.run()
+        self.model.assert_called_once()
+        self.assertEqual(self.controller.rows[-1]['result'], '失败')
+        self.assertIn('could not be saved', self.controller.rows[-1]['result_reason'])
+        self.assertEqual(self.chat.thoughts._read(), [])
+
     def test_failed_wake_does_not_consume_an_offered_thought(self):
         idea = 'Figure out whether a paper star can hold another fold'
         self.chat.thoughts.remember(idea)

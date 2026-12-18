@@ -916,6 +916,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                     *, reaction_notice=None):
         self.heart_note = self.heart_note_time = self.delivered_heart = self.heart_idea = None
+        self.heart_ideas = []
+        self.delivered_heart_idea = None
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted, self.last_actual_model = False, None

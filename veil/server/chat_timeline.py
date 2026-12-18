@@ -108,11 +108,13 @@ def post_message_action(handler, body):
             result = {'ok': True, 'note': row.get('heart_note'),
                       'time': row.get('heart_note_time') or row.get('time')}
             followup = row.get('heart_followup')
-            if isinstance(followup, dict) and isinstance(followup.get('heart_note'), str):
-                result['followup'] = {'note': followup['heart_note'], 'time': followup.get('time')}
-            idea = followup.get('heart_idea') if isinstance(followup, dict) else None
-            if idea or row.get('heart_idea'):
-                result['idea'] = idea or row['heart_idea']
+            if row.get('heart_idea'):
+                result['idea'] = row['heart_idea']
+            if isinstance(followup, dict):
+                later = {key: followup[source] for key, source in (
+                    ('note', 'heart_note'), ('idea', 'heart_idea')) if isinstance(followup.get(source), str)}
+                if later:
+                    result['followup'] = {**later, 'time': followup.get('time')}
             handler._send(200, result)
         return
     if action == 'memory':

@@ -141,6 +141,8 @@ class MessageDelivery:
             feeling, idea = split_note(updates[0])
             if idea:
                 self.heart_idea = idea
+                if idea not in self.heart_ideas:
+                    self.heart_ideas.append(idea)
                 if not feeling:
                     return public
             if feeling and feeling == self.projected_heart and self.heart_note is None:
@@ -298,6 +300,7 @@ class MessageDelivery:
                 raise
             if track:
                 self.delivered_heart = event.get('heart_note')
+                self.delivered_heart_idea = event.get('heart_idea')
                 self.sent_messages.append(event['content'])
                 self.sent_message_ids.append(event['message_id'])
             if 'autonomy_run_id' in event or 'virtual_card' in event:
@@ -436,35 +439,34 @@ class MessageDelivery:
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
             if self.has_private_update and not self.autonomy_interrupted and not self.user_stop.is_set():
-                self._commit_private_note(request_id, autonomy)
+                self._commit_private_note(request_id, autonomy, message_ids)
         return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
-    def _commit_private_note(self, request_id, autonomy):
+    def _commit_private_note(self, request_id, autonomy, message_ids):
         changed = self.heart_note is not None and self.heart_note != self.delivered_heart
-        if (autonomy and changed) or (not autonomy and self.reply_displayed and (changed or self.heart_idea)):
-            self._save_followup_heart(request_id, autonomy)
-        if self.heart_idea and (autonomy or self.reply_row_saved or self.regeneration_has_reply()):
-            try:
-                self.thoughts.remember(self.heart_idea, source=None if autonomy else request_id,
-                                       sources=self.thought_sources)
-            except (OSError, UserError):
-                self.output(ChatOutput('这次念头未能保存到索引。', is_error=True))
+        late_idea = self.heart_idea if self.heart_idea != self.delivered_heart_idea else None
+        has_source = self.reply_row_saved or (not autonomy and self.sent_messages and self.regeneration_has_reply())
+        try:
+            if (autonomy and changed) or (not autonomy and self.reply_displayed and (changed or late_idea)):
+                note = {'time': self.heart_note_time if changed else now()}
+                if changed:
+                    note['heart_note'] = self.heart_note
+                if late_idea:
+                    note['heart_idea'] = late_idea
+                has_source = self._save_followup_heart(request_id, autonomy, message_ids, note) or has_source
+            if autonomy or has_source:
+                for idea in self.heart_ideas:
+                    self.thoughts.remember(idea, source=None if autonomy else request_id,
+                                           sources=self.thought_sources)
+        except (OSError, UserError) as exc:
+            raise RequestFailed('Private note or thought could not be saved.') from exc
 
-    def _save_followup_heart(self, request_id, autonomy):
-        note = {**self._heart_fields(), 'time': self.heart_note_time or now()}
+    def _save_followup_heart(self, request_id, autonomy, message_ids, note):
         if autonomy:
             from veil.brain.recent_experiences import record_experience
             record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
             return
-        # A late private note belongs to its reply, not to an autonomous wake
-        # or a permanent side-effect receipt. The original bubble snapshot stays as it was.
-        with self.store.mutex:
-            rows = self.store.read_incremental(self.path)
-            for index in range(len(rows) - 1, -1, -1):
-                row = rows[index]
-                if row.get('request_id') == request_id and self.replaceable_reply(row):
-                    self.store.update_record(self.path, index, {'heart_followup': note})
-                    break
+        return self._attach_private_note(request_id, message_ids, note)
 
     def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
         if opening_turn:
@@ -861,6 +863,7 @@ class MessageDelivery:
                 if pending is None:
                     pending = self._held_autonomy_messages = {}
                 self.delivered_heart = event.get('heart_note')
+                self.delivered_heart_idea = event.get('heart_idea')
                 pending[key] = event, output
                 return queued
             self._save_prepared_message(event, output)
