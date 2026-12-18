@@ -491,6 +491,16 @@ class MessageInteractions:
         encoded = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, encoded).hex
 
+    def private_note_replies(self):
+        return [row for row in self.store.read_incremental(self.path)
+                if self.replaceable_reply(row) and not self.is_replaced_reply(row)]
+
+    def private_note_sources(self, replies=None):
+        if replies is None:
+            replies = self.private_note_replies()
+        return {row['request_id'] for row in replies if row.get('request_id')
+                and (row.get('heart_idea') or row.get('heart_followup'))}
+
     def _chat_rows(self):
         rows = self.store.read(self.path)
         return [{**row, 'message_id': self._message_id(row)} for row in rows]

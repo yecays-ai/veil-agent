@@ -110,6 +110,9 @@ def post_message_action(handler, body):
             followup = row.get('heart_followup')
             if isinstance(followup, dict) and isinstance(followup.get('heart_note'), str):
                 result['followup'] = {'note': followup['heart_note'], 'time': followup.get('time')}
+            idea = followup.get('heart_idea') if isinstance(followup, dict) else None
+            if idea or row.get('heart_idea'):
+                result['idea'] = idea or row['heart_idea']
             handler._send(200, result)
         return
     if action == 'memory':

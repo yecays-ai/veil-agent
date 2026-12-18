@@ -90,9 +90,21 @@ def read_reply_later(chat):
 
 
 class MessageDelivery:
+    def manage_thought(self, arguments):
+        if self.thought_sources is None:
+            self.thought_sources = self.private_note_sources()
+        return self.thoughts.invoke(arguments, sources=self.thought_sources)
+
+    @property
+    def has_private_update(self):
+        return self.heart_note is not None or self.heart_repeated or self.heart_idea is not None
+
     def _heart_fields(self):
         note = getattr(self, 'heart_note', None)
-        return {} if note is None else {'heart_note': note, 'heart_note_time': self.heart_note_time}
+        fields = {} if note is None else {'heart_note': note, 'heart_note_time': self.heart_note_time}
+        if getattr(self, 'heart_idea', None):
+            fields['heart_idea'] = self.heart_idea
+        return fields
 
     def separate_heart(self, text):
         """Strip private output before splitting, speech or delivery, even on truncation."""
@@ -124,10 +136,16 @@ class MessageDelivery:
             return pattern.sub('', text[:nested_at]).strip()
         if (getattr(self, 'heart_enabled', False) and len(updates) == 1
                 and updates[0] is not None and updates[0] != getattr(self, 'heart_note', None)):
-            if updates[0] and updates[0] == self.projected_heart and self.heart_note is None:
+            from veil.autonomy.thoughts import split_note
+            feeling, idea = split_note(updates[0])
+            if idea:
+                self.heart_idea = idea
+                if not feeling:
+                    return public
+            if feeling and feeling == self.projected_heart and self.heart_note is None:
                 self.heart_repeated = True
                 return public
-            self.heart_note = updates[0]
+            self.heart_note = feeling
             self.heart_note_time = now()
         return public
 
@@ -387,7 +405,7 @@ class MessageDelivery:
             if not isinstance(reply, str):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             reply = self.separate_heart(reply)
-            quiet_heart = autonomy and (self.heart_note is not None or self.heart_repeated)
+            quiet_heart = autonomy and self.has_private_update
             if not reply.strip() and not quiet_heart and not (autonomy and self.tool_mode and (
                     tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
                 if (autonomy or not self.tool_mode or self.force_reply
@@ -416,14 +434,23 @@ class MessageDelivery:
                     self.last_reply_bubbles.append((part, msg_id))
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
-            if (self.heart_note is not None and self.heart_note != self.delivered_heart
-                    and (autonomy or self.reply_displayed)
-                    and not self.autonomy_interrupted and not self.user_stop.is_set()):
-                self._save_followup_heart(request_id, autonomy)
+            if self.has_private_update and not self.autonomy_interrupted and not self.user_stop.is_set():
+                self._commit_private_note(request_id, autonomy)
         return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
+    def _commit_private_note(self, request_id, autonomy):
+        changed = self.heart_note is not None and self.heart_note != self.delivered_heart
+        if (autonomy and changed) or (not autonomy and self.reply_displayed and (changed or self.heart_idea)):
+            self._save_followup_heart(request_id, autonomy)
+        if self.heart_idea and (autonomy or self.reply_row_saved or self.regeneration_has_reply()):
+            try:
+                self.thoughts.remember(self.heart_idea, source=None if autonomy else request_id,
+                                       sources=self.thought_sources)
+            except (OSError, UserError):
+                self.output(ChatOutput('这次念头未能保存到索引。', is_error=True))
+
     def _save_followup_heart(self, request_id, autonomy):
-        note = {'heart_note': self.heart_note, 'time': self.heart_note_time}
+        note = {**self._heart_fields(), 'time': self.heart_note_time or now()}
         if autonomy:
             from veil.brain.recent_experiences import record_experience
             record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})

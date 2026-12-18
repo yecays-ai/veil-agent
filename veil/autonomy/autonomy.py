@@ -680,7 +680,7 @@ class AutonomyController:
     def _request_budget_approval(self):
         return approvals.request_autonomy_budget_shortfall(self)
 
-    def _context(self, wake_reason=None, *, offered=None):
+    def _context(self, wake_reason=None):
         stamp = datetime.now().astimezone()
         rows = self.chat.store.read(self.chat.path)
         from veil.life.life_state import gap_text
@@ -734,8 +734,6 @@ class AutonomyController:
         lab_context = self._lab_context()
         threads_text = self._threads_text()
         reads_text = self._reads_text()
-        thoughts = getattr(self.chat, 'thoughts', None)
-        thought_text = thoughts.wake_text(offered=offered) if thoughts is not None else ''
         life_text = ''
         try:
             # same compact life-record lines as ordinary chat.
@@ -765,7 +763,6 @@ class AutonomyController:
                       + prompts.text('autonomy.wake.header') + '\n' + task_text),
             'life': life_text,
             'lab': lab_context + '\n',
-            'thoughts': thought_text + '\n' if thought_text else '',
             'previous': previous_text + '\n',
             'earlier': earlier_text,
             'threads': threads_text,
@@ -780,7 +777,7 @@ class AutonomyController:
         replacements = {
             'reads': '', 'earlier': '', 'life': '',
             'lab': 'Recent lab output: use the available read-only tools to inspect it as needed while preserving task and prior activity context.\n',
-            'travel': '', 'thoughts': '', 'threads': '',
+            'travel': '', 'threads': '',
             'previous': (f'Last autonomous activity: {len(unconfirmed)} unconfirmed actions. '
                          'Use autonomy_history to read it.\n'),
         }
@@ -849,8 +846,8 @@ class AutonomyController:
             self.chat.autonomy_run_budget = self.activity.wake_budget(
                 self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
             record['allocated_cny'] = str(self.chat.autonomy_run_budget)
-            with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at), wake_context.thought_offer(self.chat) as offered:
-                answer = self.chat.send(self._context(wake_reason, offered=offered), autonomy=True, memory_query=self._recall_query())
+            with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
+                answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
                 self._mark_missed_reported()
             snaps = getattr(self.chat, '_autonomy_snapshots', None)
             run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
@@ -863,7 +860,7 @@ class AutonomyController:
             note = answer.strip()[:1000]
             record['note'] = note
             record['decision'] = note[:300] or (
-                '本次安静结束。' if getattr(self.chat, 'heart_note', None) is not None else '本次没有留下想法。')
+                '本次安静结束。' if getattr(self.chat, 'has_private_update', False) else '本次没有留下想法。')
             record['reason'] = ''
             if self.chat.autonomy_interrupted:
                 record['result'] = '被打断'

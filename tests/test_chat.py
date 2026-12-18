@@ -205,6 +205,81 @@ output_cny_per_million = "8"
         self.assertFalse(any('Program-generated capability update:' in text for text in system_texts))
         self.assertFalse(any(text.startswith('Capability update:') for text in system_texts))
 
+    def test_chat_wake_glance_share_ideas_without_rewriting_the_feeling(self):
+        idea = 'Try an asymmetric fold'
+        feeling = 'I am oddly proud'
+        self.model.return_value = (f'hi<heart>{feeling}\n+ {idea}</heart>', 100, 20, 0)
+        self.assertEqual(self.chat.send('Hello'), 'hi')
+        self.assertEqual(self.chat.history_events[-1]['heart_idea'], idea)
+        self.assertEqual(self.chat.history_events[-1]['heart_note'], feeling)
+        from veil.server.chat_timeline import post_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=self.chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': self.chat.last_reply_message_id})
+        self.assertEqual(handler._send.call_args.args[1]['idea'], idea)
+        self.model.return_value = ('<heart/>', 100, 20, 0)
+        self.chat.send('wake', autonomy=True, persist_user=False)
+        sent = self.model.call_args.args[0]
+        self.assertEqual(sum(idea in str(m) for m in sent), 1)
+        self.assertTrue(any(feeling in str(m) and idea in str(m) for m in sent))
+        self.model.return_value = ('okay', 100, 20, 0)
+        self.chat.glance_mode = True
+        self.chat.send('glance', autonomy=True, persist_user=False)
+        self.assertIn(idea, str(self.model.call_args))
+        self.assertNotIn(feeling, str(self.model.call_args))
+        self.chat.glance_mode = False
+        self.chat.send('back')
+        self.assertIn(idea, str(self.model.call_args))
+        self.assertEqual(len(self.chat.thoughts._read()), 1)
+
+    def test_switch_off_stops_automatic_ideas_but_not_manual_lookup(self):
+        from test_free_reply import _text_message, _tool_message
+        from veil import prompts
+
+        idea = 'Fold a blue paper crane'
+        self.model.return_value = (f'hi<heart>+ {idea}</heart>', 100, 20, 0)
+        self.chat.send('hello')
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        chat = Chat(cfg, self.store, self.budget, self.model)
+        captured = []
+        responses = iter([
+            (_tool_message(('list1', 'thought', {'action': 'list'})), 100, 20, 0),
+            (_text_message('I found it.'), 100, 20, 0),
+        ])
+
+        def respond(messages, **kwargs):
+            captured.append([dict(message) for message in messages])
+            return next(responses)
+
+        self.model.side_effect = respond
+        base_text = prompts.text
+        with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
+            chat.send('Read a saved idea.')
+        first, last = captured
+        self.assertFalse(any(idea in str(message.get('content', '')) for message in first))
+        self.assertTrue(any(message['role'] == 'tool' and idea in message['content'] for message in last))
+
+    def test_aliased_idea_does_not_repeat_in_consecutive_chats(self):
+        from test_free_reply import _text_message
+
+        self.chat.tool_mode = True
+        self.chat.tool_aliases = {'write_file': 'scribble'}
+        thought_id = self.chat.thoughts.remember('Try write_file for the draft')
+        self.model.return_value = (_text_message('ok'), 100, 20, 0)
+        self.chat.send('hello')
+        self.assertTrue(any('scribble for the draft' in str(m['content']) for m in self.model.call_args.args[0]))
+        self.chat.send('one more')
+        self.assertFalse(any(thought_id in str(m['content']) for m in self.model.call_args.args[0]))
+
+    def test_silent_idea_can_reach_chat_without_erasing_an_earlier_feeling(self):
+        self.model.return_value = ('yes<heart>Still curious</heart>', 100, 20, 0)
+        self.chat.send('start')
+        self.model.return_value = ('<heart>+ Make tiny paper wings</heart>', 100, 20, 0)
+        self.chat.send('wake', autonomy=True, persist_user=False)
+        self.model.return_value = ('hello', 100, 20, 0)
+        self.chat.send('back')
+        self.assertIn('Make tiny paper wings', str(self.model.call_args))
+        self.assertIn('Still curious', str(self.model.call_args))
+
     def test_heart_note_stays_private_and_can_be_released(self):
         note = '这一段心情不属于公开聊天。' * 102 + '结尾也要保留。'
         self.model.side_effect = [(text, 100, 20, 10) for text in (

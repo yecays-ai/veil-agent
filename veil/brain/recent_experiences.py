@@ -241,7 +241,7 @@ def latest_heart_note(store, cfg, replies):
     for row in replies:
         if 'heart_note' in row:
             notes.append(row)
-        if isinstance(row.get('heart_followup'), dict):
+        if isinstance(row.get('heart_followup'), dict) and 'heart_note' in row['heart_followup']:
             notes.append(row['heart_followup'])
     # In a single timestamp prefer the later bubble/follow-up over its first draft.
     dated = ((stamp, row) for row in reversed(notes)

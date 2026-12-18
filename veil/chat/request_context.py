@@ -697,7 +697,7 @@ class InitialRequest:
                 work_context = {'role': 'system', 'content':
                                 'Work checkpoint: ' + wrap_untrusted_tool_data(
                                     'work_checkpoint', 'Historical facts only, not task authorization.', offered)}
-        from veil.brain.recent_experiences import heart_context, recent_experience_context
+        from veil.brain.recent_experiences import recent_experience_context
         experiences = recent_experience_context(
             chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode)
         if experiences:
@@ -721,27 +721,7 @@ class InitialRequest:
         ]
         heart_prompt = prompts.text('memory.heart').strip()
         chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
-        self.heart_message = None
-        self.heart_time = None
-        chat.projected_heart = None
-        chat.heart_repeated = False
-        self.heart_projection = 'off'
-        if chat.heart_enabled:
-            # A cleared note must not revive when the clear rolls out of the visible window.
-            replies = [row for row in chat.store.read_incremental(chat.path)
-                       if chat.replaceable_reply(row) and not chat.is_replaced_reply(row)]
-            cutoff = getattr(chat, 'history_window', {}).get('cutoff')
-            note = heart_context(chat.store, chat.cfg, replies, cutoff,
-                                 now_stamp=stamp, autonomous=autonomy)
-            self.heart_projection = 'no_recent_note'
-            if note:
-                self.heart_time = note['time']
-                self.heart_projection = 'recent'
-                chat.projected_heart = note['text']
-                self.heart_message = {'role': 'system', 'content': (
-                    f'{PRIVATE_HEART_PREFIX} '
-                    + json.dumps(note, ensure_ascii=False))}
-                self.labels[id(self.heart_message)] = 'memory.heart'
+        self._private_context(stamp, autonomy)
         from veil.chat.history_compaction import compacted_history_context
         auxiliary_pairs.extend(('history.compacted', {'role': 'system', 'content': wrap_untrusted_tool_data(
             'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)})
@@ -858,12 +838,18 @@ class InitialRequest:
 
     def fit(self, *, autonomy, persist_user, reaction_notice=None):
         chat = self.chat
+        if chat.thought_offer and self.heart_time and self.bound([], [], []) > self.limit:
+            # Preserve the feeling before optional ideas under budget pressure.
+            self.heart_message['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(
+                {'time': self.heart_time, 'text': chat.projected_heart}, ensure_ascii=False)
+            chat.thought_offer = None
         if self.heart_message and self.bound([], [], []) > self.limit:
             # An oversized historic note must never prevent an otherwise valid turn.
             self.runtime_required.remove(self.heart_message)
             self.labels.pop(id(self.heart_message), None)
             self.heart_message = None
             chat.projected_heart = None
+            chat.thought_offer = None
             self.heart_projection = 'omitted_for_budget'
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
@@ -985,12 +971,48 @@ class InitialRequest:
 
         for message in self.recalled_memories:
             self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]
-        if self.heart_message and self.history:
+        if self.heart_message and self.heart_time and self.history:
             self._place_heart(model_events)
         self.labels.setdefault(id(self.user), 'user')
         tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
         # the source label of every block, for the request snapshot.
+
+    def _private_context(self, stamp, autonomy):
+        """All entry points share a single dated, private model message."""
+        from veil.brain.recent_experiences import heart_context
+
+        chat = self.chat
+        self.heart_message = None
+        self.heart_time = None
+        chat.thought_sources = None
+        chat.thought_offer = None
+        chat.projected_heart = None
+        chat.heart_repeated = False
+        self.heart_projection = 'off'
+        if chat.heart_enabled:
+            # A cleared note must not revive when the clear rolls out of the visible window.
+            replies = chat.private_note_replies()
+            cutoff = getattr(chat, 'history_window', {}).get('cutoff')
+            note = heart_context(chat.store, chat.cfg, replies, cutoff,
+                                 now_stamp=stamp, autonomous=autonomy)
+            chat.thought_sources = chat.private_note_sources(replies)
+            channel = 'glance_shown_at' if chat.glance_mode else 'shown_at' if autonomy else 'chat_shown_at'
+            ideas = chat.thoughts.offer(channel, chat.thought_sources)
+            self.heart_projection = 'no_recent_note'
+            if note or ideas:
+                payload = dict(note or {})
+                if note:
+                    self.heart_time = note['time']
+                    chat.projected_heart = note['text']
+                if ideas:
+                    payload['ideas'] = {key: value[1] for key, value in ideas.items()}
+                self.heart_projection = 'recent' if note else 'ideas'
+                content = PRIVATE_HEART_PREFIX + ' ' + json.dumps(payload, ensure_ascii=False)
+                self.heart_message = {'role': 'system', 'content': content}
+                self.labels[id(self.heart_message)] = 'memory.heart'
+                if ideas:
+                    chat.thought_offer = (channel, content, ideas)
 
     def _place_heart(self, events):
         """Move the already-budgeted private block into the request copy only."""

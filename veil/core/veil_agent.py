@@ -247,6 +247,7 @@ class Chat(MessageInteractions, MessageDelivery):
         # Peter's own index of thoughts that might carry on (one line each).
         from veil.autonomy.thoughts import ThoughtIndex
         self.thoughts = ThoughtIndex(store, cfg.id)
+        self.thought_sources = None
         self.autonomy_controller = None
         self.task_tools_enabled = bool(cfg.tools and cfg.tools.get('max_steps', 1) != 1)
         self.tool_mode = bool((cfg.tools and cfg.tools.get('enabled', True)) or (tools and tools.tools)
@@ -1281,7 +1282,7 @@ class Chat(MessageInteractions, MessageDelivery):
 
     def _begin_send(self, autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                     *, reaction_notice=None):
-        self.heart_note = self.heart_note_time = self.delivered_heart = None
+        self.heart_note = self.heart_note_time = self.delivered_heart = self.heart_idea = None
         # Per-call durability fact used by UI adapters when failures can occur
         # both before and after the user row is appended.
         self.last_send_persisted, self.last_actual_model = False, None
@@ -1524,7 +1525,7 @@ class Chat(MessageInteractions, MessageDelivery):
                 args = json_arguments()
                 result, state, summary = self._request_approval(args)
             elif call.function.name == 'thought':
-                result, state, summary = self.thoughts.invoke(json_arguments())
+                result, state, summary = self.manage_thought(json_arguments())
             elif call.function.name == 'set_wake_rhythm':
                 args = json_arguments()
                 if self.autonomy_controller is None:

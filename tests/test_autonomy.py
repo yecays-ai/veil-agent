@@ -111,8 +111,7 @@ daily_budget_cny = "2"
         self.assertEqual(self.chat.thoughts._read(), [])
         first_wake = []
         outputs = iter([
-            (_tool_message(('new-thought', 'thought', {'action': 'note', 'text': idea})), 100, 20, 0),
-            (_text_message('I want to try that later.'), 100, 20, 0),
+            (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0),
         ])
 
         def invent_idea(messages, *args, **kwargs):
@@ -122,11 +121,11 @@ daily_budget_cny = "2"
         self.model.side_effect = invent_idea
         self.controller.run()
         self.assertNotIn(idea, first_wake[0])
-        self.assertNotIn('Something from your thought index', first_wake[0])
+        self.assertNotIn('"ideas"', first_wake[0])
         self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
 
         def continue_idea(messages, *args, **kwargs):
-            if 'Something from your thought index' in str(messages) and not any(
+            if '"ideas"' in str(messages) and not any(
                     item.get('role') == 'tool' for item in messages):
                 self.assertIn(idea, str(messages))
                 return _tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0
@@ -163,12 +162,12 @@ daily_budget_cny = "2"
 
     def test_failed_wake_does_not_consume_an_offered_thought(self):
         idea = 'Figure out whether a paper star can hold another fold'
-        self.chat.thoughts.invoke({'action': 'note', 'text': idea})
+        self.chat.thoughts.remember(idea)
         self.model.side_effect = RequestFailed('synthetic request failed')
         self.controller.run()
         self.assertIn(idea, str(self.model.call_args))
         self.assertFalse(self.chat.thoughts._read()[0].get('shown_at'))
-        self.assertIsNone(self.chat.wake_thoughts)
+        self.assertIsNone(self.chat.thought_offer)
 
     def test_peter_config_has_the_selected_autonomy_limits(self):
         path = Path(__file__).resolve().parents[1] / 'characters' / 'peter' / 'character.toml'

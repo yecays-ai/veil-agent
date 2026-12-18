@@ -40,7 +40,9 @@ class ToolTurn:
         self.chat = chat
         self.request_id = request_id
         self.autonomy = autonomy
-        self.wake_input = messages[-1] if autonomy and not chat.glance_mode else None
+        self.thought_offer = getattr(chat, 'thought_offer', None)
+        chat.thought_offer = None
+        self.shown_thoughts = None
         self.tools_enabled = chat.tool_mode
         self.checkpoint_goal = checkpoint_goal
         self.checkpoint_resuming = checkpoint_resuming or (
@@ -218,12 +220,11 @@ class ToolTurn:
         chat = self.chat
         model_messages = (alias_system_messages(messages, chat.tool_aliases, tuple(chat.tool_groups or ()))
                           if self.tools_enabled else messages)
-        if self.wake_input is not None:
-            # A mention in old chat or a tool result is not exposure in this wake.
-            offered = getattr(chat, 'wake_thoughts', None) or {}
-            text = self.wake_input.get('content')
-            lines = set(text.splitlines()) if isinstance(text, str) and self.wake_input in model_messages else set()
-            self.shown_thoughts = {key: touched for key, (touched, line) in offered.items() if line in lines}
+        if self.thought_offer:
+            channel, content, ideas = self.thought_offer
+            # Aliasing rewrites tool names without dropping the private block.
+            sent = any(msg.get('role') == 'system' and msg.get('content') == content for msg in messages)
+            self.shown_thoughts = (channel, ideas) if sent else None
         self.take_snapshot(model_messages, self.offered)
         return model_messages, request_byte_size(model_messages, self.offered)
 
@@ -396,14 +397,13 @@ class ToolTurn:
                 self.final = self.report_continuation_failure(msg)
                 return None
             raise
-        if self.autonomy and getattr(self, 'shown_thoughts', None):
-            chat.wake_thoughts = None
+        if self.shown_thoughts:
             try:
-                chat.thoughts.confirm_shown(self.shown_thoughts)
+                chat.thoughts.confirm_shown(*self.shown_thoughts)
             except (OSError, UserError):
-                # A failed bookkeeping write cannot invalidate a paid response.
+                # An index write failure cannot invalidate a paid response.
                 pass
-            self.shown_thoughts = {}
+            self.thought_offer = self.shown_thoughts = None
         if self.active_candidate_id is not None and cand_id != self.active_candidate_id:
             self.model_switched = True
         self.active_candidate_id = cand_id
@@ -458,7 +458,7 @@ class ToolTurn:
             return disposition
         if not self.tools_enabled:
             self.final = chat.separate_heart(message)
-            quiet_heart = self.autonomy and (chat.heart_note is not None or chat.heart_repeated)
+            quiet_heart = self.autonomy and chat.has_private_update
             if not isinstance(self.final, str) or (not self.final.strip() and not quiet_heart):
                 raise EmptyReplyError('接口没有返回文字回复。')
             return False
@@ -563,7 +563,7 @@ class ToolTurn:
             chat.tool_stop_reason = ''
         content = chat.separate_heart(content)
         if (self.autonomy and step == 0 and not content.strip() and self.offered
-                and not chat.silent_chosen and chat.heart_note is None and not chat.heart_repeated):
+                and not chat.silent_chosen and not chat.has_private_update):
             # The provider returned no decision. Retry once with the same tools, before any action.
             try:
                 self.next_reservation = self.reserve_next_step(step) if step + 1 < self.max_steps else None

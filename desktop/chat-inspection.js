@@ -390,6 +390,7 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
           note.style.whiteSpace='pre-wrap';
           content.append(later,note);
         }
+        if(data.idea)content.append(veilElement('p','','当时惦记的事'),veilElement('p','',data.idea));
         return;
       }
       if(!Array.isArray(data.items)||!data.items.length){status.textContent='没有自动带入记忆';return}
