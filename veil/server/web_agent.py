@@ -663,7 +663,7 @@ class Hub(ScreenPopMixin):
             if media_id is not None and not media:
                 return 'media'
             persisted = False
-            if self.chat is not None and not text.lstrip().startswith('/'):
+            if self.chat is not None and (source == 'qq' or not text.lstrip().startswith('/')):
                 try:
                     self.chat.persist_incoming(text, request_id, media, source, **({'received':received} if received else {}))
                     persisted = True
@@ -968,7 +968,9 @@ def serve_chat(chat, hub, acceptance=False):
             hub.finish_media_submission(committed, r_text, r_media, r_id, source, stamp)
         if not media:
             hub.push('user', text, request_id=req_id, message_id=mid, source=row.get('source'), time=row.get('time'))
-        digest_input = text.encode('utf-8') + b'\0' + (media['id'].encode() if isinstance(media, dict) and isinstance(media.get('id'), str) else b'')
+        media_ids = [item['id'] for item in [media, *((media or {}).get('album') or [])]
+                     if isinstance(item, dict) and isinstance(item.get('id'), str)]
+        digest_input = text.encode('utf-8') + b'\0' + ','.join(media_ids).encode()
         hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
         hub.inbox.put((text, media, complete, req_id, True, row.get('source')))
         hub.busy = True

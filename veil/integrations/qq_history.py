@@ -69,7 +69,7 @@ class QQHistory:
 
     def pending(self):
         with self.store.mutex:
-            return [r for r in self._index().values() if r['state'] == 'pending'][:20]
+            return [r for r in self._index().values() if r['state'] in ('pending', 'submitting')][:20]
 
     def browse(self, *, peer=None, unread=False, before=None, limit=30, owner):
         with self.store.mutex:

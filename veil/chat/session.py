@@ -109,22 +109,31 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 autonomy.glance.run()
                 continue
             text = raw_text.strip()
-            if text == '/quit':
-                break
             command_output = output
-            if (text.startswith('/') and getattr(raw_text, 'source', None) == 'qq'
-                    and getattr(chat, 'qq', None) is not None):
+            is_qq_command = text.startswith('/') and getattr(raw_text, 'source', None) == 'qq'
+            if is_qq_command:
+                # The existing intake ledger reconciles a crash before execution or marks a started
+                # command uncertain. Never re-execute an operation whose outcome is unknown.
+                chat.mark_incoming_processing([message_id])
                 command_output = chat.qq.command_output(message_id, output)
+            if text == '/quit':
+                if is_qq_command:
+                    chat.commit_incoming([message_id])
+                break
             if text == '/new-en':
                 command_output(ChatOutput('旧命令 /new-en 已退役，请使用 /new。', request_id=message_id, is_error=True))
                 callback = getattr(raw_text, 'complete', None)
                 if callable(callback):
                     callback(False)
+                if is_qq_command:
+                    chat.commit_incoming([message_id])
                 continue
             if text == '/new':
                 chat.start_new_conversation()
                 notice = '新对话已开始；旧聊天保留在本机，长期记忆与实验室未改动。'
                 command_output(ChatOutput(notice, reset=True))
+                if is_qq_command:
+                    chat.commit_incoming([message_id])
                 continue
             if text == '/pause':
                 chat.set_activity_enabled(activity, False)
@@ -212,6 +221,8 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                 chat.emit_reply_bubbles(output, reply)
                 calendar_agreements.consider(text,str(reply))
                 notify_dropped()
+            if is_qq_command:
+                chat.commit_incoming([message_id])
     except (KeyboardInterrupt, EOFError):
         output('\n已退出，已保存的记录仍在；未完成请求的预留额可用 /cost 查看。')
     finally:

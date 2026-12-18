@@ -708,8 +708,9 @@ class MediaFiles:
             pending = self.pending_media.get(media_id)
             if not pending:
                 return None
-            row = {**pending, 'request_id': request_id,
-                   'submission_digest': submission_digest.hex()}
+            row = {**pending, 'request_id': request_id}
+            if submission_digest is not None:
+                row['submission_digest'] = submission_digest.hex()
             if row.get('kind') == 'voice':
                 row['delivery_pending'] = True
             source = self.upload_root / row['filename']

@@ -473,6 +473,13 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
+    def source_for_request(self, request_id):
+        if request_id:
+            return next((row.get('source') for row in reversed(self.store.read_incremental(self.path))
+                         if row.get('role') == 'user' and request_id in (row.get('request_id'),row.get('message_id'))
+                         and not row.get('recalled')), None)
+        return None
+
     def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
                  'message_id': message_id or uuid.uuid4().hex,
@@ -825,7 +832,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
               allow_auto_resume=True, reply_source=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
-        self.reply_source = None if autonomy else ((user_events or [{}])[-1].get('source') or reply_source)
+        self.reply_source = None if autonomy else ((user_events or [{}])[-1].get('source') or reply_source
+                                                   or self.source_for_request(retry_of_request_id))
         if regeneration_parent_message_id:
             # Regeneration edits the local timeline; it does not duplicate an accepted external message.
             self.reply_source = None

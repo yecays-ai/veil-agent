@@ -261,14 +261,16 @@ class MessageDelivery:
             if bridge is None:
                 raise RequestFailed('QQ 回复未发送：QQ 未连接。')
             bridge.deliver_reply(event)
-        else:
-            self.store.append(self.path, event)
+            return True  # remote acceptance already projected this bubble
+        self.store.append(self.path, event)
+        return False
 
     def _save_prepared_message(self, event, output, *, track=True):
         with saving():
+            projected = False
             try:
                 if track:
-                    self.append_reply(event)
+                    projected = self.append_reply(event)
                 else:
                     self.store.append(self.path, event)
             except BaseException:
@@ -282,6 +284,8 @@ class MessageDelivery:
                 self.sent_message_ids.append(event['message_id'])
             if 'autonomy_run_id' in event or 'virtual_card' in event:
                 self.history, self.rounds = self.recent()
+            if projected:
+                return
             output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
                               event['message_id'], event['request_id'], event.get('memory_refs'),
                               event.get('attachments'), reply_to=event.get('reply_to'), source=event.get('source'),
@@ -478,7 +482,7 @@ class MessageDelivery:
 
     def emit_reply_bubbles(self, output, reply):
         """Emit each saved natural bubble for an ordinary assistant reply."""
-        if self.reply_displayed:
+        if self.reply_displayed or getattr(self, 'reply_source', None) == 'qq':
             return
         bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
         for part, msg_id in bubbles:
@@ -945,19 +949,22 @@ class MessageDelivery:
         return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
     def pending_reply_later_context(self, cancel=False):
+        return self.pending_reply_later_choice(cancel)[0]
+
+    def pending_reply_later_choice(self, cancel=False):
         try:
             saved = read_reply_later(self)
         except UserError:
-            return None  # The scheduler surfaces the read failure; ordinary chat can continue.
+            return None, None  # The scheduler surfaces the read failure; ordinary chat can continue.
         pending = [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']
         if not pending:
-            return None
+            return None, None
         if cancel:
             for row in pending:
                 row['state'] = 'cancelled_by_request_reply'
             self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
         lines = [f"- due {row.get('due')}: {row.get('note')}" for row in pending]
-        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines)
+        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines), pending[-1].get('reply_source')
 
 
 PROCESSING_LOG = 'message-processing.jsonl'
@@ -1130,7 +1137,7 @@ def request_reply(chat, queued, output):
     if 'last_reply' in queued and latest_reply_message_id(chat) != queued['last_reply']:
         return
     try:
-        pending_later = chat.pending_reply_later_context(cancel=True)
+        pending_later, pending_source = chat.pending_reply_later_choice(cancel=True)
         current_request = latest_user_request(chat)
         failed_batch = failed_chat_batch(chat, current_request)
         checkpoint = chat.investigation.read()
@@ -1139,6 +1146,7 @@ def request_reply(chat, queued, output):
         reply = chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True, allow_auto_resume=False,
+            reply_source=pending_source or chat.source_for_request(current_request),
             retry_of_request_id=failed_batch.get('request_id') if failed_batch else current_request if resume else None,
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))

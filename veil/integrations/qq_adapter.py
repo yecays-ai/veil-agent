@@ -68,13 +68,36 @@ class QQAdapter(Social):
                 continue
             if row['kind'] != 'message' or row['peer'] != self.protocol.owner:
                 continue
+            recovered = {}
+            if row['state'] == 'submitting':
+                chat = self.hub.chat
+                if any(
+                    r.get('message_id') == row['key']
+                    for r in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl')
+                ):
+                    self.history.state(row['key'], 'admitted')
+                    continue
+                with self.hub.media.lock:
+                    recovered = {
+                        str(r.get('name', '')).split('.')[0]: r
+                        for r in self.hub.media.index.values()
+                        if r.get('request_id') == row['key'] and (self.hub.media.root / r['filename']).is_file()
+                    }
+            else:
+                self.history.state(row['key'], 'submitting')
             text, pictures = compact_parts(row['parts'])
             media = []
             for index, url in enumerate(pictures):
+                if saved := recovered.get(f'qq-{index + 1}'):
+                    media.append(saved['id'])
+                    continue
                 try:
                     raw, mime = external_image(url)
                     name = f'qq-{index + 1}.{mime.split("/")[-1]}'
                     saved = self.hub.media.save_media(mime, raw, name, upload_id=row['key'])
+                    if saved:
+                        # Each downloaded picture is durable even if the remaining album never arrives.
+                        saved = self.hub.media.commit_media(saved['id'], row['key'], None)
                 except (ValueError, OSError):
                     saved = None
                 if saved:
@@ -84,7 +107,6 @@ class QQAdapter(Social):
             with self.lock:
                 if not self.active():
                     return
-                self.history.state(row['key'], 'submitting')
                 result = self.hub.submit(
                     text,
                     row['key'],
@@ -92,8 +114,7 @@ class QQAdapter(Social):
                     source='qq',
                     received=datetime.fromtimestamp(row['stamp']).astimezone().isoformat(),
                 )
-                if result == 'busy':
-                    self.history.state(row['key'], 'pending')
+                if result in ('busy', 'stopped'):
                     return
                 self.history.state(
                     row['key'], 'admitted' if result in ('accepted', 'duplicate') else f'failed:{result}'
@@ -226,37 +247,31 @@ class QQAdapter(Social):
                 if not data:
                     raise ProtocolError('The attached picture no longer exists.')
                 pictures.append((data[1], info['mime'], info['name']))
-            main = {
-                k: event[k]
-                for k in (
-                    'message_id',
-                    'request_id',
-                    'content',
-                    'attachments',
-                    'time',
-                    'reply_to',
-                    'origin',
-                    'media',
-                    'virtual_card',
-                    'memory_refs',
-                )
-                if k in event
-            }
+            chat = self.hub.chat
+            ref = event_key(self.protocol.account, self.protocol.owner, 'send_private_msg', call_identity.get())
+            relative = f'{chat.cfg.id}/qq-pending/{ref}.json'
+            staged = chat.store.root / relative
             with self.lock:
-                result = self.send_dm(
-                    self.protocol.owner,
-                    text,
-                    [] if found else [{'type': 'text', 'data': {'text': text}}],
-                    pictures,
-                    project=False,
-                    main=main,
-                )
-                event.update(
-                    source='qq',
-                    qq_message_id=str((result.get('data') or {}).get('message_id') or result.get('message_id')),
-                )
-                self.hub.chat.store.append(self.hub.chat.path, event)
-                self.history.state(result['reference'], 'projected')
+                # The public receipt archive holds only a pointer. The complete, role-private chat
+                # event lives in an atomic temporary file until the existing timeline takes it.
+                if not staged.exists():
+                    chat.store.replace(relative, event)
+                try:
+                    result = self.send_dm(
+                        self.protocol.owner,
+                        text,
+                        [] if found else [{'type': 'text', 'data': {'text': text}}],
+                        pictures,
+                        project=False,
+                        main={'message_id': event['message_id']},
+                    )
+                    row = self.history.by_key(result['reference'])
+                    event.update(source='qq', qq_message_id=row['remote'])
+                    self.project(row)
+                finally:
+                    row = self.history.by_key(ref)
+                    if not row or row.get('state') != 'pending':
+                        staged.unlink(missing_ok=True)
         except (OSError, KeyError, TypeError, ValueError) as exc:
             raise RequestFailed(f'QQ 回执：{exc}') from exc
         finally:
@@ -270,20 +285,28 @@ class QQAdapter(Social):
             if not any(m.get('message_id') == key for m in chat.store.read_incremental(chat.path)):
                 text = ''.join(p['data'].get('text', '') for p in row['parts'] if p.get('type') == 'text')
                 attachments = [p['data'] for p in row['parts'] if p.get('type') == 'attachment']
-                event = {
-                    'role': 'assistant',
-                    'origin': 'reply',
-                    'source': 'qq',
-                    'content': text,
-                    'message_id': key,
-                    'request_id': key,
-                    'qq_message_id': row['remote'],
-                    **main,
-                }
-                if attachments:
-                    event['attachments'] = attachments
+                if main:
+                    staged = chat.store.root / chat.cfg.id / 'qq-pending' / (row['key'] + '.json')
+                    event = json.loads(staged.read_text(encoding='utf-8'))
+                    if event.get('message_id') != key:
+                        raise ProtocolError('The locally staged QQ reply does not match its receipt.')
+                    event.update(source='qq', qq_message_id=row['remote'])
+                else:
+                    event = {
+                        'role': 'assistant',
+                        'origin': 'reply',
+                        'source': 'qq',
+                        'content': text,
+                        'message_id': key,
+                        'request_id': key,
+                        'qq_message_id': row['remote'],
+                    }
+                    if attachments:
+                        event['attachments'] = attachments
                 chat._save_prepared_message(event, self.hub.output, track=False)
             self.history.state(row['key'], 'projected')
+            if main:
+                (chat.store.root / chat.cfg.id / 'qq-pending' / (row['key'] + '.json')).unlink(missing_ok=True)
 
     def invoke(self, name, args, approval, *, should_stop=None):
         try:

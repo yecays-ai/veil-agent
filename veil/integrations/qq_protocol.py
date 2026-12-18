@@ -133,6 +133,8 @@ class EventReceiver:
             while not self.stop_event.is_set():
                 try:
                     await asyncio.to_thread(self.protocol.verify)
+                    if self.stop_event.is_set():
+                        return
                     async with session.ws_connect(
                         self.protocol.ws_url, headers=self.protocol.ws_auth, max_msg_size=8 * 1024 * 1024
                     ) as ws:

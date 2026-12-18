@@ -66,7 +66,7 @@ TOOLS = [
     tool(
         'space',
         'Read QQ Space feeds, an account timeline, or a post with comments; interact using references returned here. '
-        'Publish uses the locally selected audience. Images use your shareable Lab picture.',
+        'Optional audience comes from local settings; otherwise the service chooses. Images use your shareable Lab picture.',
         ('action',),
         action='feeds|timeline|detail|like|unlike|comment|publish',
         peer='string',
@@ -298,9 +298,9 @@ class Social:
                 else None,
             }
         if action == 'publish':
-            if self.audience is None:
-                raise ProtocolError('No QQ Space audience is configured; nothing posted.')
-            params = {'content': args.get('text') or '', 'ugc_right': self.audience}
+            params = {'content': args.get('text') or ''}
+            if self.audience is not None:
+                params['ugc_right'] = self.audience
             if args.get('picture'):
                 params['images'] = [encode_image(self.lab_picture(args['picture'])[0])]
             if not params['content'] and not params.get('images'):
