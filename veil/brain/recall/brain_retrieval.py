@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 
 RESULT_IDS_MARKER = '=== brain:result-ids ==='
+# Extra search hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.
+SEARCH_SPARE_HITS = 5
 
 DEFAULTS = {
     'backend': 'brain',

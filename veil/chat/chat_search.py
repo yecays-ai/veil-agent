@@ -8,9 +8,11 @@ from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
-from veil.core.agent_types import UserError, timeline_time
-from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs
+from veil.chat.interactions import record_character_chat_review
+from veil.core.agent_types import UserError, now as clock, timeline_time, user_name
+from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash
 from veil.brain.content_safety import safe_tool_activity_detail
+from veil.life.life_state import local_time_label
 
 # Only deterministic read-only tools are compacted when a repeat returns the exact same result.
 # Every call still executes, so a changed file/window/page is never hidden behind a stale cache.
@@ -310,9 +312,6 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
 
 
 def execute_chat_search(chat, args, wrap_untrusted_tool_data):
-    from veil.chat.interactions import record_character_chat_review
-    from veil.core.agent_types import user_name
-
     if not isinstance(args, dict) or not set(args) <= {'keywords', 'since', 'until', 'tool', 'message_id'}:
         return 'Give a chat message ID, keywords or a tool name, optionally since and until.', '被拒绝'
     keywords, since, until = args.get('keywords'), args.get('since'), args.get('until')
@@ -421,7 +420,6 @@ def side_effect_receipts(rows):
 def autonomous_receipt_metadata(tasks, name, target, autonomy):
     if not autonomy or target == name:
         return {}
-    from veil.core.facts import stable_hash
     return {'target_hash': stable_hash(tasks._normalized_target(target))}
 
 
@@ -466,8 +464,6 @@ def unresolved_foreground_actions(store, character):
 
 def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,
                              active_run=None, allow_foreground=False):
-    from veil.core.agent_types import UserError, now as clock
-
     states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
     evidence = safe_tool_activity_detail(evidence, limit=400).strip() if isinstance(evidence, str) else ''
     if outcome not in states or not evidence:
@@ -739,7 +735,6 @@ def recent_tool_facts_context(store, character, *, limit=12, max_chars=1800):
         confirmed_tag, status = _classify_tool_fact_row(row, orphaned=orphaned)
         if status == 'succeeded' and (action == 'send_message' or row.get('path') == 'send_message'):
             continue
-        from veil.life.life_state import local_time_label
         stamp = local_time_label(row.get('time'), include_seconds=True)
         clean = _without_link_credentials if action.startswith('mcp__') else str
         target = clean(str(row.get('tool_target') or row.get('path') or action)).strip()

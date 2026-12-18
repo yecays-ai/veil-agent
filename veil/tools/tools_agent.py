@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 from veil.core.agent_types import character_name, identity_text, UserError
+from veil.paths import lab_name_problem
 from veil.tools import approvals
 from veil.core.capability_state import capability_transaction, save_capabilities
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
@@ -104,18 +105,6 @@ def tool_policy(name):
     if name not in ALLOW | AUTONOMY_DIRECT:
         return 'deny'
     return 'allow'
-
-
-def lab_name_problem(name):
-    """Use Windows filename rules on every platform, including config names."""
-    if not isinstance(name, str) or not name or name in ('.', '..'):
-        return 'Names must be a single file or folder name.'
-    if any(ord(c) < 32 or c in '<>:"|?*/\\' for c in name) or name.endswith((' ', '.')):
-        return 'Names cannot contain Windows-invalid characters or end with a space or period.'
-    stem = name.split('.')[0].upper()
-    if stem in {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'} or re.fullmatch(r'(COM|LPT)[1-9¹²³]', stem):
-        return 'This is a reserved Windows name.'
-    return None
 
 
 def _redirected(path):
@@ -319,7 +308,7 @@ class FilesystemTools:
         self._open_lab(settings)
         self.windows_scope = WindowsFileScope(
             Path(store.root) / cfg.id, reads=os.name == 'nt' and settings.get('desktop_file_read') is True,
-            writes=os.name == 'nt' and self.host_execution_enabled, valid_name=lambda name: not lab_name_problem(name),
+            writes=os.name == 'nt' and self.host_execution_enabled,
             read_lab=self._read_gift_source, max_write_bytes=self.lab_max_write_bytes,
         )
         self.tools.extend(file_tool_for_role(tool, gifts=self.windows_scope.writes, folder_reads=self.windows_scope.reads)

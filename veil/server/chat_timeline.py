@@ -233,7 +233,7 @@ def _offer_reaction_reply(hub, payload):
                      if row['kind'] in ('user', 'assistant') and row.get('message_id')), None)
         if (last and last['kind'] == 'assistant' and last['message_id'] == payload['message_id']
                 and 0 <= timeline_time(payload['time']) - timeline_time(last['time']) <= REACTION_REPLY_WINDOW_SECONDS):
-            from veil.chat.request_context import wrap_untrusted_tool_data
+            from veil.core.facts import wrap_untrusted_tool_data
             notice = wrap_untrusted_tool_data(
                 'chat_reaction', 'Chat reaction:', f"{payload['text']} [chat:{last['message_id']}]")
             reaction = (last['message_id'], payload['time'], payload['emoji'])

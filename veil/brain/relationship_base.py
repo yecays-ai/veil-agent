@@ -5,7 +5,7 @@ Only complete claims are rendered: an omitted condition or exception may change 
 import re
 
 from veil import prompts
-from veil.core.character_config import semantic_role
+from veil.core.agent_types import semantic_role
 
 # The relationship section stores at most 1500 UTF-8 bytes (see learned_context.SECTION_BUDGETS),
 # and a rendered line never has more characters than its UTF-8 bytes. 1500 chars therefore already

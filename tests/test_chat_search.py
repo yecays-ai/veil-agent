@@ -116,7 +116,7 @@ class ChatSearchTests(unittest.TestCase):
 
 class SavedWebEvidenceTests(unittest.TestCase):
     def test_tight_budget_prioritizes_real_evidence_and_preserves_wrapper(self):
-        from veil.chat.request_context import wrap_untrusted_tool_data
+        from veil.core.facts import wrap_untrusted_tool_data
 
         rows = [row('assistant', 'No clue in this chat message.', None, request_id='r1')]
         result = 'Result heading\n1. ' + '无关' * 100 + '\n2. ' + '背景' * 100 + '证据狐'

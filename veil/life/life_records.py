@@ -6,8 +6,7 @@ import secrets
 from datetime import date as calendar_date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from veil.core.agent_types import identity_text, UserError, now
-from veil.core.character_config import identity_fields, semantic_role, preserve_identity_rows
+from veil.core.agent_types import identity_fields, identity_text, preserve_identity_rows, semantic_role, UserError, now
 
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '

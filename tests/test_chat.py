@@ -1406,7 +1406,8 @@ output_cny_per_million = "8"
                 self.assertEqual(model_tool_result(name, body, '成功'), body)
 
     def test_clipped_host_tool_receipts_keep_their_exact_untrusted_closing_tag(self):
-        from veil.chat.request_context import ToolRequestContext, model_tool_result, wrap_untrusted_tool_data
+        from veil.chat.request_context import ToolRequestContext, model_tool_result
+        from veil.core.facts import wrap_untrusted_tool_data
 
         cases = [('run_command', 'host_output', ''), ('long_task_status', 'host_output', '_1'),
                  ('search_chat_history', 'tool_history', '')]

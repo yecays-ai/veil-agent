@@ -15,7 +15,7 @@ from veil import prompts
 from veil.brain.memory_lookup import MemoryCandidateMixin
 from veil.brain.recall.recall_delivery import RecallDelivery
 from veil.core.agent_types import UserError
-from veil.brain.recall.brain_retrieval import format_hit, load_settings as retrieval_settings
+from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, format_hit, load_settings as retrieval_settings
 from veil.brain.recall.recall_judge import JudgeFailed
 from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
                                                 settle_vector_billing)
@@ -47,8 +47,6 @@ class MemoryToolError(RuntimeError):
         super().__init__(messages[code])
 
 
-# Extra search hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.
-SEARCH_SPARE_HITS = 5
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'
 
 

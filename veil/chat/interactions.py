@@ -9,6 +9,7 @@ from veil.core.facts import decode_tool_arguments
 from veil import prompts
 from veil.prompts import fill
 from veil.core.agent_types import UserError, identity_text, now, user_name
+from veil.life.life_state import local_time_label
 
 PROCESSING_LOG = 'message-processing.jsonl'
 MESSAGE_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,100}$')
@@ -203,7 +204,6 @@ def _bucket_key(stamp):
 
 
 def _describe_user_event(event, reader, character, row=None, *, include_partial=False):
-    from veil.life.life_state import local_time_label
     kind = event['kind']
     if kind == 'typing_cancelled':
         return f'{reader} 输入后清空了草稿，未发送'
@@ -279,7 +279,6 @@ def recent_interaction_activity(chat, *, after='', exclude=None, include_partial
 
 
 def private_interaction_notices(chat, *, after='', exclude=None):
-    from veil.life.life_state import local_time_label
     buckets = OrderedDict()
     for item in recent_interaction_activity(chat, after=after, exclude=exclude, include_partial=True):
         buckets.setdefault(_bucket_key(item['time']), []).append(item)
