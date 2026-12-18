@@ -638,9 +638,10 @@ function stickerBubble(d,text){
   // marker inherited that transparent styling and lost its bubble. The text now gets its own bubble
   // (.msg-sticker-caption); old messages re-render this way too, nothing to migrate.
   const caption=m[3]&&m[3].trim();if(caption){const c=document.createElement('div');c.className='msg-sticker-caption';c.innerHTML=render(caption);d.appendChild(c)}
+  const file=lib=>lib.history?.[`[表情包：${m[1]}/${m[2]}]`]||findSticker(lib,m[1],m[2])?.file;
   const show=lib=>{
-    const s=findSticker(lib,m[1],m[2]);if(!s)return;
-    window.veilDesktop.stickerUrl(s.file).then(url=>{
+    const stickerFile=file(lib);if(!stickerFile)return;
+    window.veilDesktop.stickerUrl(stickerFile).then(url=>{
       const img=document.createElement('img');
       img.className='msg-sticker';
       img.alt=`${m[1]}/${m[2]}`;
@@ -654,7 +655,7 @@ function stickerBubble(d,text){
     });
   };
   loadStickers().then(lib=>{
-    if(findSticker(lib,m[1],m[2])||missingStickers.has(m[0]))return show(lib);
+    if(file(lib)||missingStickers.has(m[0]))return show(lib);
     missingStickers.add(m[0]);
     return loadStickers(true).then(show);
   }).catch(()=>{});
@@ -667,7 +668,7 @@ function bindVeilStickers() {
   async function stickerPost(body){
     const r=await api('/api/stickers',body,120000);const d=await r.json();
     if(!r.ok)throw new Error(d.error||'没成功');
-    stickerLib={packs:d.packs};return d;
+    stickerLib=d;return d;
   }
   function stickerCurrentPack(){const packs=stickerLib?.packs||[];return packs.find(p=>p.id===stickerPackId)||packs[0]||null}
   function renderStickers(){
@@ -826,7 +827,7 @@ function bindVeilStickers() {
         if(file.size>2*1024*1024)throw new Error('超过 2MB');
         const dataUrl=await fileAsDataUrl(file);
         const r=await api('/api/stickers/upload',{pack:pack.id,name:file.name.replace(/\.[^.]+$/,'').slice(0,10)||'表情',data:dataUrl.slice(dataUrl.indexOf(',')+1)},60000);
-        const d=await r.json();if(!r.ok)throw new Error(d.error||'没成功');stickerLib={packs:d.packs};ok++;
+        const d=await r.json();if(!r.ok)throw new Error(d.error||'没成功');stickerLib=d;ok++;
       }catch(err){bad.push(`${file.name}（${err.message}）`)}
     }
     stickerSay((ok?`上传了 ${ok} 张`:'')+(bad.length?` 没成功：${bad.join('、')}`:''));renderStickers();

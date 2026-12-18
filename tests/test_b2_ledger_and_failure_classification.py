@@ -70,7 +70,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.budget = Budget(self.store)
         self.activity = ActivityState(self.store.root / 'fake' / 'resident-state.json')
         self.activity.set(True)
-        self.monitor = RuntimeMonitor(self.store, 'fake', self.activity)
+        self.monitor = RuntimeMonitor(self.store, 'fake', self.activity.enabled)
         self.memory = Memory(self.cfg, self.store, self.budget, Mock(),
                              runtime_monitor=self.monitor)
         self.addCleanup(self.memory.__exit__, None, None, None)
@@ -97,7 +97,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         text = self.memory.call('hold', {'content': 'after thaw', 'title': 'Thawed'})
         self.assertTrue(text.startswith('新建→'))
 
-    def test_unknown_remote_failure_keeps_no_replay_and_pauses(self):
+    def test_unknown_remote_failure_keeps_no_replay_without_pausing(self):
         args = {'content': 'lost reply body', 'title': 'Lost'}
         operation, _ = self.memory.begin_write(args)
         original = self.memory.brain_authority.call
@@ -105,7 +105,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.addCleanup(setattr, self.memory.brain_authority, 'call', original)
         with self.assertRaises(RuntimeError):
             self.memory.call('hold', args, write_operation=operation)
-        self.assertFalse(self.activity.enabled())
+        self.assertTrue(self.activity.enabled())
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
         self.assertEqual([row['operation_id'] for row in self.memory.pending_writes],
                          [operation])
@@ -155,7 +155,7 @@ class MemoryFailureClassificationTests(unittest.TestCase):
     def test_verified_event_clears_only_the_unknown_write_state(self):
         self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
                                      'error_code': 'unknown', 'operation_id': 'original'})
-        self.assertFalse(self.activity.enabled())
+        self.assertTrue(self.activity.enabled())
         self.monitor.observe_memory({'code': 'retry_succeeded', 'stage': 'mcp_verified',
                                      'tool': 'hold'})
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')

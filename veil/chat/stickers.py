@@ -312,14 +312,42 @@ class StickerLibrary:
                 return pack
         return None
 
+    @staticmethod
+    def _archive(data, pack, stickers):
+        # Older bubbles address the picture by its printed names; keep that exact reference.
+        history = data.setdefault('history', {})
+        for sticker in stickers:
+            history.setdefault(marker(pack['name'], sticker['name']), sticker['file'])
+
+    @staticmethod
+    def _history_names(data, pack_name, *, current_file=None):
+        for label, file_name in data.get('history', {}).items():
+            match = MARKER_RE.fullmatch(label)
+            if match and match[1].casefold() == pack_name.casefold() and file_name != current_file:
+                yield match[2].casefold()
+
+    @staticmethod
+    def _check_owner(pack, by, sticker=None):
+        if by is None:
+            return
+        if sticker is not None and sticker.get('by') == by:
+            return
+        if sticker is None and pack.get('by') == by and all(s.get('by') == by for s in pack['stickers']):
+            return
+        raise StickerError('You may only manage stickers you made, or packs you made containing only your stickers.')
+
     def snapshot(self):
         with self.lock:
-            return {'packs': [{'id': p['id'], 'name': p['name'], 'stickers': [
+            data = self._load()
+            result = {'packs': [{'id': p['id'], 'name': p['name'], 'stickers': [
                 {'id': s['id'], 'name': s['name'], 'file': s['file'], 'mime': MIME_BY_SUFFIX[s['file'].rsplit('.', 1)[1]],
-                 'by': s.get('by', 'user')} for s in p['stickers']]} for p in self._load()['packs']]}
+                 'by': s.get('by', 'user')} for s in p['stickers']]} for p in data['packs']]}
+            if data.get('history'):
+                result['history'] = data['history']
+            return result
 
     # packs
-    def add_pack(self, name):
+    def add_pack(self, name, *, by='user'):
         name = clean_name(name, PACK_NAME_MAX)
         if not name:
             raise StickerError('Give the pack a name.')
@@ -330,12 +358,12 @@ class StickerLibrary:
                 return existing
             if len(data['packs']) >= MAX_PACKS:
                 raise StickerError(f'At most {MAX_PACKS} packs.')
-            pack = {'id': secrets.token_hex(8), 'name': name, 'stickers': []}
+            pack = {'id': secrets.token_hex(8), 'name': name, 'stickers': [], 'by': by}
             data['packs'].append(pack)
             self._save(data)
             return pack
 
-    def rename_pack(self, pack_id, name):
+    def rename_pack(self, pack_id, name, *, by=None):
         name = clean_name(name, PACK_NAME_MAX)
         if not name:
             raise StickerError('Give the pack a name.')
@@ -345,19 +373,33 @@ class StickerLibrary:
             other = self._pack(data, name)
             if not pack or (other and other is not pack):
                 raise StickerError('That pack name is missing or already used.')
+            self._check_owner(pack, by)
+            if pack['name'].casefold() != name.casefold():
+                if any(s['name'].casefold() in self._history_names(data, name, current_file=s['file'])
+                       for s in pack['stickers']):
+                    raise StickerError('That name would replace a picture from an older chat bubble.')
+            if by is not None and pack['name'] != name:
+                self._archive(data, pack, pack['stickers'])
             pack['name'] = name
             self._save(data)
 
-    def delete_pack(self, pack_id):
+    def delete_pack(self, pack_id, *, by=None):
         with self.lock:
             data = self._load()
             pack = self._pack(data, pack_id)
             if not pack:
+                if by is not None:
+                    raise StickerError('That pack does not exist.')
                 return
+            self._check_owner(pack, by)
+            if by is not None:
+                self._archive(data, pack, pack['stickers'])
             data['packs'].remove(pack)
             self._save(data)
+            historical_files = set(data.get('history', {}).values())
             for sticker in pack['stickers']:
-                self._remove_file(sticker.get('file'))
+                if sticker.get('file') not in historical_files:
+                    self._remove_file(sticker.get('file'))
 
     def _remove_file(self, file_name):
         # index.json is only trusted for names this module could have written.
@@ -365,8 +407,9 @@ class StickerLibrary:
             (self.files / file_name).unlink(missing_ok=True)
 
     # stickers
-    def _unique_name(self, pack, name):
-        taken = {s['name'].casefold() for s in pack['stickers']}
+    def _unique_name(self, data, pack, name, *, current=None):
+        taken = {s['name'].casefold() for s in pack['stickers'] if s is not current}
+        taken.update(self._history_names(data, pack['name'], current_file=current['file'] if current else None))
         candidate, number = name, 2
         while candidate.casefold() in taken:
             suffix = f' {number}'
@@ -393,7 +436,7 @@ class StickerLibrary:
             if pack is None:
                 if not create_pack:
                     raise StickerError('That pack does not exist.')
-                pack = self.add_pack(pack_ref)
+                pack = self.add_pack(pack_ref, by=by)
                 data = self._load()
                 pack = self._pack(data, pack_ref)
             if len(pack['stickers']) >= MAX_PER_PACK:
@@ -401,7 +444,7 @@ class StickerLibrary:
             file_name = secrets.token_hex(16) + '.' + suffix
             self.files.mkdir(parents=True, exist_ok=True)
             (self.files / file_name).write_bytes(raw)
-            sticker = {'id': secrets.token_hex(8), 'name': self._unique_name(pack, name), 'file': file_name,
+            sticker = {'id': secrets.token_hex(8), 'name': self._unique_name(data, pack, name), 'file': file_name,
                        'by': by}
             pack['stickers'].append(sticker)
             try:
@@ -440,7 +483,7 @@ class StickerLibrary:
                     failed.append({'name': row.get('name'), 'url': row.get('url'), 'reason': str(exc)})
         return added, failed
 
-    def rename_sticker(self, sticker_id, name):
+    def rename_sticker(self, sticker_id, name, *, by=None):
         name = clean_name(name)
         if not name:
             raise StickerError('Give the sticker a name.')
@@ -449,22 +492,31 @@ class StickerLibrary:
             for pack in data['packs']:
                 for sticker in pack['stickers']:
                     if sticker['id'] == sticker_id:
-                        sticker['name'] = self._unique_name(
-                            {'stickers': [s for s in pack['stickers'] if s is not sticker]}, name)
+                        self._check_owner(pack, by, sticker)
+                        name = self._unique_name(data, pack, name, current=sticker)
+                        if by is not None and sticker['name'] != name:
+                            self._archive(data, pack, [sticker])
+                        sticker['name'] = name
                         self._save(data)
                         return sticker['name']
         raise StickerError('That sticker does not exist.')
 
-    def delete_sticker(self, sticker_id):
+    def delete_sticker(self, sticker_id, *, by=None):
         with self.lock:
             data = self._load()
             for pack in data['packs']:
                 for sticker in pack['stickers']:
                     if sticker['id'] == sticker_id:
+                        self._check_owner(pack, by, sticker)
+                        if by is not None:
+                            self._archive(data, pack, [sticker])
                         pack['stickers'].remove(sticker)
                         self._save(data)
-                        self._remove_file(sticker.get('file'))
+                        if sticker.get('file') not in data.get('history', {}).values():
+                            self._remove_file(sticker.get('file'))
                         return
+        if by is not None:
+            raise StickerError('That sticker does not exist.')
 
     # reading
     def find(self, pack_name, name):
@@ -557,11 +609,18 @@ def tool_schema(library):
             'don\'t need the picture; add look: name only when you really want to see it or the user '
             'asks what it shows. To save a sticker you made, give pack and add: a short name (up to '
             '10 characters) saying what it shows, plus either svg (the full SVG code) or file (a '
-            'picture in your Lab); a new pack name creates the pack.'),
+            'picture in your Lab); a new pack name creates the pack. Use rename with name, or delete, '
+            'for a sticker you made in that pack. Use rename_pack or delete_pack only for packs you '
+            'created that contain only your stickers. Removing a sticker keeps past chat pictures.'),
         'parameters': {'type': 'object', 'properties': {
             'pack': {'type': 'string', 'maxLength': PACK_NAME_MAX},
             'look': {'type': 'string', 'maxLength': NAME_MAX},
             'offset': {'type': 'integer', 'minimum': 0, 'description': 'Start listing at this offset.'},
+            'rename': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Current name of a sticker you made.'},
+            'delete': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'Name of a sticker you made to remove.'},
+            'name': {'type': 'string', 'maxLength': NAME_MAX, 'description': 'New sticker name when using rename.'},
+            'rename_pack': {'type': 'string', 'maxLength': PACK_NAME_MAX, 'description': 'New name for your own pack.'},
+            'delete_pack': {'type': 'boolean', 'enum': [True], 'description': 'Remove your own pack.'},
             'add': {'type': 'string', 'maxLength': NAME_MAX},
             'svg': {'type': 'string', 'maxLength': MAX_SVG_BYTES},
             'file': {'type': 'string', 'maxLength': 240},
@@ -578,20 +637,53 @@ class StickerImageResult(str):
         return value
 
 
+_MANAGE = ('rename', 'delete', 'rename_pack', 'delete_pack')
+
+
 def sticker_write_requested(args):
-    return isinstance(args, dict) and args.get('add') is not None
+    return isinstance(args, dict) and (args.get('add') is not None or any(key in args for key in _MANAGE))
+
+
+def _manage(library, pack_ref, args, action, author):
+    allowed = {'pack', action, 'name'} if action == 'rename' else {'pack', action}
+    if set(args) - allowed:
+        raise StickerError('Choose one sticker action without other options.')
+    if not isinstance(author, str) or not author or author == 'user':
+        raise StickerError('Sticker ownership could not be verified.')
+    with library.lock:
+        if action == 'rename_pack':
+            library.rename_pack(pack_ref, args[action], by=author)
+            return f'Renamed pack to "{clean_name(args[action], PACK_NAME_MAX)}".'
+        if action == 'delete_pack':
+            if args[action] is not True:
+                raise StickerError('Use delete_pack: true to remove a pack.')
+            library.delete_pack(pack_ref, by=author)
+            return 'Removed the pack from your library. Past chat pictures are unchanged.'
+        sticker = library.find(pack_ref, args[action]) if isinstance(args[action], str) else None
+        if not sticker:
+            raise StickerError('That sticker does not exist.')
+        if action == 'rename':
+            name = library.rename_sticker(sticker['id'], args.get('name'), by=author)
+            return f'Renamed to "{sticker["pack"]}/{name}".'
+        library.delete_sticker(sticker['id'], by=author)
+        return 'Removed the sticker from your library. Past chat pictures are unchanged.'
 
 
 def run_tool(library, args, lab_reader=None, *, send_tool='send_message', author='character'):
     """Returns (result_text_or_StickerImageResult, state). Never raises for bad input."""
     if library is None:
         return 'The sticker library is not available.', '被拒绝'
-    if not isinstance(args, dict) or not set(args) <= {'pack', 'look', 'add', 'svg', 'file', 'offset'}:
-        return 'Give pack, and optionally look or add.', '被拒绝'
+    if not isinstance(args, dict) or not set(args) <= {'pack', 'look', 'add', 'svg', 'file', 'offset', 'name', *_MANAGE}:
+        return 'Give a pack and one sticker action.', '被拒绝'
     pack_ref = args.get('pack')
     if not isinstance(pack_ref, str) or not pack_ref.strip():
         return 'Give the pack name.', '被拒绝'
     try:
+        action = next((key for key in _MANAGE if key in args), None)
+        if action:
+            return _manage(library, pack_ref, args, action, author), '成功'
+        if 'name' in args:
+            return 'Use name together with rename.', '被拒绝'
         if sticker_write_requested(args):
             if args.get('look') is not None:
                 return 'Use either add or look, not both.', '被拒绝'

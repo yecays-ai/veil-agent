@@ -27,7 +27,7 @@ from veil.core.agent_types import (identity_text,
 from veil.core.model_routing import messages_have_images
 from veil.persona.background import append_context_log
 from veil.tools.tool_access import current_execution_task, execution_task
-from veil.tools.tool_access import replay_has_side_effect
+from veil.tools.tool_access import WINDOWS_WRITES, replay_has_side_effect
 from veil.tools.tool_aliases import alias_system_messages
 
 
@@ -133,7 +133,7 @@ class ToolTurn:
             if call_id and not self.replay_task_id and (self.autonomy or metadata.get('foreground_unknown')):
                 prefix = 'receipt' if self.autonomy else 'foreground'
                 receipt = f'{prefix}:{self.request_id}:{call_id}'
-            chat.runtime_monitor.observe_tool(canonical, state, autonomy=self.autonomy, receipt=receipt, **metadata)
+            chat.runtime_monitor.observe_tool(canonical, state, receipt=receipt, **metadata)
 
     def sync_trim_note(self):
         chat = self.chat
@@ -307,7 +307,7 @@ class ToolTurn:
             chat.autonomy_step_limited = True
         if self.tools_enabled and self.run_cap is not None and chat.autonomy_cost_limited:
             autonomy_limit_reached = True
-        if self.tools_enabled and self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+        if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
             chat.autonomy_interrupted = True
             self.final = 'Autonomous activity stopped before this tool step.'
             pending_reservation = self.request_id if step == 0 else self.next_reservation
@@ -450,7 +450,7 @@ class ToolTurn:
             if chat.user_stop.is_set():
                 self.final = self.end_turn_here()
                 return False
-        if self.tools_enabled and self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+        if self.autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
             chat.autonomy_interrupted = True
             self.final = 'Autonomous activity yielded after the model request to let chat or a control action proceed.'
             return False
@@ -799,8 +799,13 @@ class ToolTurn:
                 summary = call.function.name
             if not isinstance(summary, str):
                 summary = call.function.name
+            individual_receipt = checkpoint_name in {'stickers', 'life_record', 'thought', 'set_next_wake', 'set_wake_rhythm'}
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)
+            elif checkpoint_name in ('life_record', 'thought'):
+                classified_side_effect = isinstance(args, dict) and args.get('action') != 'list'
+            elif checkpoint_name in ('set_next_wake', 'set_wake_rhythm'):
+                classified_side_effect = True
             private_print = checkpoint_name in PRIVATE_PRINT_TOOLS
             private_thought = checkpoint_name == 'thought'
             background_job = ((checkpoint_name == 'long_task_status' and isinstance(args, dict)
@@ -811,9 +816,9 @@ class ToolTurn:
             record_investigation = not (self.autonomy or private_print or private_thought or background_job)
             side_effect = bool(classified_side_effect if classified_side_effect is not None else chat.long_tasks.is_side_effect(checkpoint_name))
             replay_side_effect = replay_has_side_effect(checkpoint_name, classified_side_effect)
-            # Sticker saves match by exact arguments, not a shared tool summary.
+            # These calls may target different records despite having the same generic summary.
             target = chat.long_tasks.checkpoint_target(
-                checkpoint_name, args, checkpoint_name if checkpoint_name == 'stickers' else summary)
+                checkpoint_name, args, checkpoint_name if individual_receipt else summary)
             replay_block = overflow if refused else self.replay_guard(
                 call.function.name, args, checkpoint_name, replay_side_effect, target)
             if replay_block:
@@ -843,6 +848,11 @@ class ToolTurn:
                                                   '结果未知', summary, note,
                                                   self.checkpoint_resuming, replay_side_effect, checkpoint_name, call_id=call_id)
                     raise
+            # Non-Windows writes that return a generic failure have not proved no mutation.
+            # Preserve only this call in the existing receipt/replay guard, not the scheduler switch.
+            if (self.autonomy and side_effect and execution.state == '出错'
+                    and checkpoint_name not in WINDOWS_WRITES | {'hold', 'trace'}):
+                execution = replace(execution, state='结果未确认')
             if record_investigation and (not replay_block or refused):
                 chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name, args,
                                           execution.state, execution.summary, execution.result,
