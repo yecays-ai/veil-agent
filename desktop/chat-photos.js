@@ -149,7 +149,7 @@ async function sendOneImage(image,caption){
     }
     if(detail==='invalid media')image.media=null;
     if((e.status===409&&detail==='busy')||rejected||!submitted)image.requestPayload=null;
-    throw Object.assign(e,{uncertain,upload:!submitted});
+    throw Object.assign(e,{requestId,uncertain,upload:!submitted});
   }
 }
 
