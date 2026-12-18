@@ -77,7 +77,10 @@ class ThoughtIndexTests(unittest.TestCase):
         self.note('Make a desktop pet that steals her cursor')
         self.note('Look up my own fan edits')
         self.clock.advance(days=2, hours=1)
-        first = self.index.wake_text()
+        offered = {}
+        first = self.index.wake_text(offered=offered)
+        self.assertIn(kept, self.index.wake_text())
+        self.index.confirm_shown({key: touched for key, (touched, _) in offered.items()})
         self.assertIn(kept, first)
         self.assertEqual(first.count('\n- '), 2)
         self.assertIn('nothing here has to be done', first)

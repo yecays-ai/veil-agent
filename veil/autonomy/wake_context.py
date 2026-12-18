@@ -1,4 +1,5 @@
 """Wake facts kept out of the autonomy timer core (B1 2.2)."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
@@ -18,6 +19,16 @@ READ_LIMIT = 4
 
 RESULT_WORDS = {'完成': 'complete', '部分完成': 'partially complete', '失败': 'failed',
                 '被打断': 'interrupted', '搁置': 'paused'}
+
+
+@contextmanager
+def thought_offer(chat):
+    """Keep exposure candidates only for the pending autonomous request."""
+    chat.wake_thoughts = {}
+    try:
+        yield chat.wake_thoughts
+    finally:
+        chat.wake_thoughts = None
 
 
 def _wake_time(value):

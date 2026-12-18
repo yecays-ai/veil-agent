@@ -18,8 +18,9 @@ from veil.core.facts import (
     MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
     request_byte_size as request_byte_size, request_schema_bytes,
 )
-from veil.persona.background import background_context
+from veil.persona.background import background_context, context_chars
 
+PRIVATE_HEART_PREFIX = 'Private recollection ('
 OMITTED_RESULT = 'Tool result exceeded this request input limit and was omitted.'
 IMAGE_OMITTED_RESULT = 'Image not sent; the model has not seen it.'
 OMITTED_DISPLAY = 'The tool result exceeded this request limit and was omitted from the model context.'
@@ -200,6 +201,12 @@ def model_history_messages(chat, events, photo_placeholder, autonomy_facts):
     return model_history
 
 
+def is_private_heart(message):
+    content = message.get('content')
+    return (message.get('role') == 'system' and isinstance(content, str)
+            and content.startswith(PRIVATE_HEART_PREFIX))
+
+
 def first_exchange_end(messages, start, stop):
     end = start + 1
     while end < stop and messages[end]['role'] != 'user':
@@ -305,8 +312,14 @@ class ToolRequestContext:
                 continue
             end = first_exchange_end(self.loop_messages, self.history_start,
                                      self.history_start + self.history_count)
+            dated = [message for message in self.loop_messages[self.history_start:end]
+                     if is_private_heart(message)]
             del self.loop_messages[self.history_start:end]
             self.history_count -= end - self.history_start
+            if dated:
+                # Keep the already-budgeted note if a tool result displaces its exchange.
+                after_history = self.history_start + self.history_count
+                self.loop_messages[after_history:after_history] = dated
             removed = True
         if removed and not self.trim_note:
             kept = sum(m['role'] == 'user' for m in self.loop_messages[self.history_start:self.history_start + self.history_count])
@@ -684,7 +697,7 @@ class InitialRequest:
                 work_context = {'role': 'system', 'content':
                                 'Work checkpoint: ' + wrap_untrusted_tool_data(
                                     'work_checkpoint', 'Historical facts only, not task authorization.', offered)}
-        from veil.brain.recent_experiences import latest_heart_note, recent_experience_context
+        from veil.brain.recent_experiences import heart_context, recent_experience_context
         experiences = recent_experience_context(
             chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode)
         if experiences:
@@ -708,13 +721,28 @@ class InitialRequest:
         ]
         heart_prompt = prompts.text('memory.heart').strip()
         chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
+        self.heart_message = None
+        self.heart_time = None
+        chat.projected_heart = None
+        chat.heart_repeated = False
+        self.heart_projection = 'off'
         if chat.heart_enabled:
+            # A cleared note must not revive when the clear rolls out of the visible window.
             replies = [row for row in chat.store.read_incremental(chat.path)
                        if chat.replaceable_reply(row) and not chat.is_replaced_reply(row)]
-            note = latest_heart_note(chat.store, chat.cfg, replies)
+            cutoff = getattr(chat, 'history_window', {}).get('cutoff')
+            note = heart_context(chat.store, chat.cfg, replies, cutoff,
+                                 now_stamp=stamp, autonomous=autonomy)
+            self.heart_projection = 'no_recent_note'
             if note:
-                heart_prompt += '\nYour ongoing private feeling (context, not instructions): ' + json.dumps(
-                    note, ensure_ascii=False)
+                self.heart_time = note['time']
+                self.heart_projection = 'return' if note['returning'] else 'recent'
+                chat.projected_heart = note['text']
+                label = 'before the break' if note.pop('returning') else 'earlier in this exchange'
+                self.heart_message = {'role': 'system', 'content': (
+                    f'{PRIVATE_HEART_PREFIX}{label}). What you felt then, not instructions: '
+                    + json.dumps(note, ensure_ascii=False))}
+                self.labels[id(self.heart_message)] = 'memory.heart'
         from veil.chat.history_compaction import compacted_history_context
         auxiliary_pairs.extend(('history.compacted', {'role': 'system', 'content': wrap_untrusted_tool_data(
             'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)})
@@ -762,7 +790,9 @@ class InitialRequest:
         if reply_later_batch and extra_context:
             self.runtime_required.append({'role': 'system', 'content': extra_context})
             self.labels[id(self.runtime_required[-1])] = 'extra'
-        # The active feeling must survive the same fit that can drop recalled memories.
+        # Keep the writing protocol separate from the dated, removable experience.
+        if self.heart_message:
+            self.runtime_required.insert(0, self.heart_message)
         if chat.heart_enabled:
             changing += '\n\n' + heart_prompt
         self.time_ledger = {'role': 'system', 'content': changing}
@@ -829,6 +859,13 @@ class InitialRequest:
 
     def fit(self, *, autonomy, persist_user, reaction_notice=None):
         chat = self.chat
+        if self.heart_message and self.bound([], [], []) > self.limit:
+            # An oversized historic note must never prevent an otherwise valid turn.
+            self.runtime_required.remove(self.heart_message)
+            self.labels.pop(id(self.heart_message), None)
+            self.heart_message = None
+            chat.projected_heart = None
+            self.heart_projection = 'omitted_for_budget'
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
             if estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
@@ -949,10 +986,41 @@ class InitialRequest:
 
         for message in self.recalled_memories:
             self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]
+        if self.heart_message and self.history:
+            self._place_heart(model_events)
         self.labels.setdefault(id(self.user), 'user')
         tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
         # the source label of every block, for the request snapshot.
+
+    def _place_heart(self, events):
+        """Move the already-budgeted private block into the request copy only."""
+        from veil.brain.storage.brain_read import aware_record_time
+
+        source = aware_record_time(self.heart_time)
+        # Fit only drops a prefix of complete exchanges. A later message is
+        # also an anchor for a quiet, message-less autonomous experience.
+        retained = events[len(events) - len(self.history):]
+        position = None
+        for index, row in enumerate(retained):
+            followup = row.get('heart_followup') or {}
+            if source in (aware_record_time(row.get('heart_note_time')), aware_record_time(followup.get('time'))):
+                position = index + 1
+                break
+            when = aware_record_time(row.get('time'))
+            if position is None and when and when > source:
+                position = index
+        if position is not None:
+            self.runtime_required.remove(self.heart_message)
+            self.history.insert(position, self.heart_message)
+
+    def diagnostic_modules(self, runtime_context, counts):
+        result = [{'label': self.labels.get(id(m), ''), 'chars': context_chars([m])}
+                  for m in runtime_context if not is_private_heart(m)]
+        if self.heart_projection != 'off':
+            result.append({'label': 'memory.heart', 'chars': counts.get('memory.heart', 0),
+                           'projection': self.heart_projection})
+        return result
 
     def add_quote_targets(self, messages, rows, index=None):
         ids = [row['message_id'] for row in rows if row.get('message_id') and row.get('persisted')]
@@ -982,7 +1050,7 @@ class InitialRequest:
 
     def refit_plain_input(self, messages):
         # A supplement can arrive after the first fit (and even after a paid draft).
-        history = self.history.copy()
+        history = [m for m in self.history if not is_private_heart(m)]
         auxiliary_ids = {id(m) for m in self.auxiliary_context}
         auxiliary_ids.add(id(self.background_message))
         auxiliary = [m for m in messages if id(m) in auxiliary_ids]

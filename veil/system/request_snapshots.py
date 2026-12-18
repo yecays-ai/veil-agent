@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens
+from veil.chat.request_context import estimate_message_tokens, estimate_request_tokens, is_private_heart
 from veil.core.agent_types import identity_text, UserError, now
 from veil.system.diagnostics import redact_text
 
@@ -187,13 +187,16 @@ def build(messages, labels, *, request_id, step=1, kind, model, message_ids=(), 
     for index, message in enumerate(messages):
         text = _text(message.get('content'))
         label = labels[index] if index < len(labels) else ''
+        private_heart = is_private_heart(message)
+        if private_heart:
+            label = 'memory.heart'
         if label == 'private_print_history':
             text = '[Private print original omitted]'
         original_chars, original_bytes = len(text), len(text.encode('utf-8'))
         fingerprint = hashlib.sha256(json.dumps(message, ensure_ascii=False, sort_keys=True,
                                                default=str).encode('utf-8')).hexdigest()
         module_chars[label or 'unlabelled'] = module_chars.get(label or 'unlabelled', 0) + len(text)
-        text, hidden = _redact(text)
+        text, hidden = ('[Private feeling omitted]', 0) if private_heart else _redact(text)
         redacted += hidden
         was_cut = False
         if len(text) > BLOCK_CHARS:

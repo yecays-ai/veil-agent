@@ -382,7 +382,14 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
       if(heart){
         if(data.time)explanation.textContent=new Date(data.time).toLocaleString();
         status.style.whiteSpace='pre-wrap';
-        status.textContent=data.note||'当时没有留下心情。';
+        const caption=note=>note===''?'放下了之前的心事。':(note||'当时没有留下新的心情。');
+        status.textContent=caption(data.note);
+        if(data.followup){
+          const later=veilElement('p','','随后留下的心情');
+          const note=veilElement('p','',caption(data.followup.note));
+          note.style.whiteSpace='pre-wrap';
+          content.append(later,note);
+        }
         return;
       }
       if(!Array.isArray(data.items)||!data.items.length){status.textContent='没有自动带入记忆';return}

@@ -98,19 +98,38 @@ class MessageDelivery:
         """Strip private output before splitting, speech or delivery, even on truncation."""
         if not isinstance(text, str) or ('<heart' not in text.lower() and '</heart' not in text.lower()):
             return text
+        updates = []
+        nested_at = None
+
         def extract(match):
-            if getattr(self, 'heart_enabled', False):
-                if match['clear']:
-                    self.heart_note = ''
-                elif match['end'] and match['body'].strip():
-                    self.heart_note = match['body'].strip()
-                else:
-                    return ''
-                self.heart_note_time = now()
+            nonlocal nested_at
+            body = (match['body'] or '').strip()
+            if '<heart' in body.lower():
+                nested_at = match.start()
+            if match['clear']:
+                updates.append('')
+            elif match['opening'] and match['end'] and body:
+                updates.append(body)
+            else:
+                updates.append(None)
             return ''
-        # Some responses mix the clear token with a closing tag. Keep that private too.
-        return re.sub(r'<heart\b(?:(?P<clear>\s*/>(?:[^<]*?</heart\s*>)?)|[^>]*>(?P<body>.*?)(?:(?P<end></heart\s*>)|\Z)|[^>]*\Z)|</heart\s*>',
-                      extract, text, flags=re.I | re.S).strip()
+
+        pattern = re.compile(
+            r'<heart\b(?:(?P<clear>\s*/>(?:[^<]*?</heart\s*>)?)|(?:(?P<opening>\s*>)|[^>]*>)'
+            r'(?P<body>.*?)(?:(?P<end></heart\s*>)|\Z)|[^>]*\Z)|</heart\s*>',
+            re.I | re.S)
+        public = pattern.sub(extract, text).strip()
+        if nested_at is not None:
+            # A nested tag makes it unclear where the private suffix ends.
+            return pattern.sub('', text[:nested_at]).strip()
+        if (getattr(self, 'heart_enabled', False) and len(updates) == 1
+                and updates[0] is not None and updates[0] != getattr(self, 'heart_note', None)):
+            if updates[0] and updates[0] == self.projected_heart and self.heart_note is None:
+                self.heart_repeated = True
+                return public
+            self.heart_note = updates[0]
+            self.heart_note_time = now()
+        return public
 
     @contextmanager
     def background_turn(self, run_id, *, hub=None, should_yield=None,
@@ -368,7 +387,7 @@ class MessageDelivery:
             if not isinstance(reply, str):
                 raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
             reply = self.separate_heart(reply)
-            quiet_heart = autonomy and self.heart_note is not None
+            quiet_heart = autonomy and (self.heart_note is not None or self.heart_repeated)
             if not reply.strip() and not quiet_heart and not (autonomy and self.tool_mode and (
                     tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
                 if (autonomy or not self.tool_mode or self.force_reply

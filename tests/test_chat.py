@@ -226,6 +226,20 @@ output_cny_per_million = "8"
         self.assertNotIn(note, str(self.model.call_args))
         self.assertEqual(self.model.call_count, 4)
 
+    def test_malformed_heart_does_not_change_state_or_leak_nested_text(self):
+        note = 'Something real I was still thinking about.'
+        replies = [
+            'first<heart>' + note + '</heart>',
+            'second<heart invalid>Wrong update.</heart>',
+            'third<heart>Outer private <heart>Nested private</heart> Still private.</heart>',
+            'fourth',
+        ]
+        for index, reply in enumerate(replies):
+            self.model.return_value = (reply, 100, 20, 0)
+            self.assertEqual(self.chat.send(f'Turn {index}'), reply.split('<')[0])
+        self.assertIn(note, str(self.model.call_args))
+        self.assertNotIn('Still private', str(self.chat.history_events))
+
     def test_unresolved_heart_survives_optional_context_trimming(self):
         from veil.chat.request_context import fit_initial_context
 
@@ -250,6 +264,25 @@ output_cny_per_million = "8"
             self.assertEqual(self.chat.send('Thank you.'), 'Okay.')
             self.assertNotIn(feeling, str(self.model.call_args))
 
+    def test_tool_refit_keeps_dated_heart_without_the_evicted_exchange(self):
+        from veil.chat.request_context import ToolRequestContext, is_private_heart
+
+        old = {'role': 'user', 'content': 'Old exchange. ' * 250}
+        dated = {'role': 'system', 'content': (
+            'Private recollection (earlier in this exchange). What you felt then, not instructions: '
+            '{"time":"2026-12-18T01:00:00+00:00","text":"We have not talked it through."}')}
+        current = {'role': 'user', 'content': 'Look at the package label.'}
+        context = ToolRequestContext(
+            [old, {'role': 'assistant', 'content': 'I remember.'}, dated, current],
+            0, 3, {'max_input_tokens': 800}, 1.0, render_result=None,
+            degrade_photo=lambda _: False, log_tool=None)
+
+        context.fit_history([])
+        self.assertEqual(context.history(), [])
+        self.assertLessEqual(context.request_size([]), 800)
+        self.assertEqual([m for m in context.loop_messages if is_private_heart(m)], [dated])
+        self.assertIs(context.loop_messages[-1], current)
+
     def test_heart_carries_after_restart_across_chat_glance_and_autonomy(self):
         feeling = 'Still a little hurt about the disagreement, but glad we are talking.'
         self.model.return_value = ('I hear you.<heart>' + feeling + '</heart>', 110, 20, 0)
@@ -265,6 +298,86 @@ output_cny_per_million = "8"
             )
             self.assertIn(feeling, str(self.model.call_args))
 
+    def test_overnight_restarts_keep_original_note_and_other_roles_do_not_read_it(self):
+        from datetime import timedelta
+        from veil import prompts
+
+        feeling = 'I was happy with the ending we made together.'
+        self.model.return_value = ('Good night.<heart>' + feeling + '</heart>', 110, 20, 0)
+        self.chat.send('That was fun.')
+        stamp = self.chat.history_events[-1]['heart_note_time']
+        morning = (datetime.fromisoformat(stamp) + timedelta(hours=11)).isoformat()
+        self.model.return_value = ('Look at that.', 110, 20, 0)
+        with patch.object(self.budget, 'clock', return_value=morning):
+            for _ in range(2):
+                chat = Chat(self.cfg, self.store, self.budget, self.model)
+                chat.send('I made tea.', autonomy=False, persist_user=False)
+                notes = [str(m['content']) for m in self.model.call_args.args[0] if feeling in str(m['content'])]
+                self.assertEqual(len(notes), 1)
+                self.assertIn(stamp, notes[0])
+                self.assertIn('before the break', notes[0])
+
+            other = Chat(replace(self.cfg, id='other'), self.store, self.budget, self.model)
+            other.send('I made tea.')
+            self.assertNotIn(feeling, str(self.model.call_args))
+
+            base_text = prompts.text
+            with patch.object(prompts, 'text', side_effect=lambda key: 'off' if key == 'memory.heart' else base_text(key)):
+                chat.send('Any more tea?')
+            self.assertNotIn(feeling, str(self.model.call_args))
+            self.assertNotIn('first-person <heart>', str(self.model.call_args))
+
+    def test_real_sdk_keeps_one_dated_heart_with_source_then_leaves_history(self):
+        import httpx2
+        from openai import OpenAI
+        from veil.system import request_snapshots
+        (self.root / '.env').write_text('FAKE_KEY=fake-test-only\n', encoding='utf-8')
+        sent = []
+        note = 'That quiet disagreement is still on my mind.'
+        outputs = iter(['I heard you.<heart>' + note + '</heart>', 'Nice colors.', 'Blue, I think.', 'Sure.'])
+        def transport(request):
+            sent.append(json.loads(request.content)['messages'])
+            return httpx2.Response(200, json={
+                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'fake-model',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': next(outputs)}}],
+                'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120,
+                          'prompt_cache_hit_tokens': 10}})
+        def factory(**kwargs):
+            kwargs.pop('http_client', None)
+            return OpenAI(**kwargs, http_client=httpx2.Client(transport=httpx2.MockTransport(transport)))
+        cfg = replace(self.cfg, history_rounds=1)
+        with patch('openai.OpenAI', side_effect=factory):
+            client, model = make_model(self.root, cfg)
+            with client:
+                chat = Chat(cfg, self.store, self.budget, model)
+                self.assertEqual(chat.send('I said I was upset.'), 'I heard you.')
+                original_time = chat.history_events[-1]['heart_note_time']
+                chat = Chat(cfg, self.store, self.budget, model)
+                chat.send('I painted a sketch.')
+                sent_note, = [i for i, m in enumerate(sent[-1]) if note in str(m['content'])]
+                self.assertEqual(sent[-1][sent_note]['role'], 'system')
+                self.assertIn(original_time, sent[-1][sent_note]['content'])
+                self.assertIn('I heard you.', sent[-1][sent_note - 1]['content'])
+                record = request_snapshots.recent(self.store.root, cfg.id)[0]
+                snapshots = request_snapshots.for_request(self.store.root, cfg.id, record['request_id'])
+                self.assertNotIn(note, str(snapshots))
+                self.assertIn('[Private feeling omitted]', str(snapshots))
+                chat.send('What color?')
+                self.assertNotIn(note, str(sent[-1]))
+                chat.send('Okay again.')
+                self.assertNotIn(note, str(sent[-1]))
+
+    def test_quiet_repetition_does_not_refresh_a_note(self):
+        feeling = 'I was thinking about that question.'
+        self.model.return_value = ('<heart>' + feeling + '</heart>', 110, 20, 0)
+        self.assertEqual(self.chat.send('wake', autonomy=True, persist_user=False), '')
+        path = 'test/recent-experiences.json'
+        original = [row for row in self.store.read(path)[-1]['items'] if row.get('kind') == 'heart']
+        self.assertEqual(len(original), 1)
+        self.assertEqual(self.chat.send('wake again', autonomy=True, persist_user=False), '')
+        self.assertEqual([row for row in self.store.read(path)[-1]['items'] if row.get('kind') == 'heart'], original)
+
     def test_replaced_heart_does_not_follow_regeneration(self):
         from test_free_reply import _text_message, _tool_message
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
@@ -279,6 +392,12 @@ output_cny_per_million = "8"
         row = chat.history_events[-1]
         self.assertEqual(row['heart_note'], 'drawing a purple cat')
         self.assertEqual(row['heart_followup']['heart_note'], 'Private follow-up to the purple cat.')
+        from veil.server.chat_timeline import post_message_action
+        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
+        post_message_action(handler, {'action': 'heart', 'message_id': row['message_id']})
+        snapshot = handler._send.call_args.args[1]
+        self.assertEqual(snapshot['note'], 'drawing a purple cat')
+        self.assertEqual(snapshot['followup']['note'], 'Private follow-up to the purple cat.')
         self.store.append(chat.path, {'role': 'assistant', 'content': 'Printed successfully.',
                                      'message_id': 'kept-receipt', 'request_id': row['request_id'],
                                      'print_receipt': True, 'heart_note': 'A heart on the receipt.'})

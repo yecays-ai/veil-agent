@@ -973,8 +973,7 @@ class Chat(MessageInteractions, MessageDelivery):
             'memory_chars': context_chars(context.recalled_memories), 'background': context.background_details,
             'experience_chars': counts.get('memory.experience', 0),
             'runtime_chars': context_chars(runtime_context),
-            'context_modules': [{'label': context.labels.get(id(m), ''), 'chars': context_chars([m])}
-                                for m in runtime_context],
+            'context_modules': context.diagnostic_modules(runtime_context, counts),
             'tool_schema_bytes': len(json.dumps(tool_schema or [], ensure_ascii=False).encode('utf-8')),
             'tool_schema_top': schema_top(tool_schema),
             'user_chars': context_chars([context.user]), 'estimated_input_tokens': context.bound(),

@@ -182,7 +182,7 @@ class ThoughtIndex:
         return 'Your thoughts:\n' + '\n'.join(lines)
 
     # ---- wake entry -----------------------------------------------------
-    def wake_text(self):
+    def wake_text(self, *, offered=None):
         """At most two lines, only when something fits, never the same one twice in a day."""
         with self.lock:
             stamp = self.clock()
@@ -204,15 +204,27 @@ class ThoughtIndex:
             if passing:
                 picks.append(self.rng.choice(passing))
             if not picks:
-                self._save(thoughts)
                 return ''
-            for item in picks:
-                item['shown_at'] = stamp.isoformat()
-            self._save(thoughts)
         lines = []
         for item in picks:
             days = (stamp - _parse(item['last_touched'])).days
             label = 'kept, untouched for ' + f'{days} day(s)' if item['state'] == 'kept' else 'passing'
             lines.append(f'- {item["id"]} ({label}): {item["text"]}')
+            if offered is not None:
+                offered[item['id']] = (item['last_touched'], lines[-1])
         return ('Something from your thought index, in case it still interests you '
                 '(nothing here has to be done):\n' + '\n'.join(lines))
+
+    def confirm_shown(self, offered):
+        """Only a successful model dispatch can consume a resurfacing opportunity."""
+        with self.lock:
+            stamp = self.clock()
+            thoughts = self._settle(self._read(), stamp)
+            changed = False
+            for item in thoughts:
+                if (item['state'] in ('kept', 'passing')
+                        and offered.get(item['id']) == item['last_touched']):
+                    item['shown_at'] = stamp.isoformat()
+                    changed = True
+            if changed:
+                self._save(thoughts)
