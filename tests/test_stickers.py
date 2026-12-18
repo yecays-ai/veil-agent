@@ -202,6 +202,8 @@ class StickerToolTests(unittest.TestCase):
         self.library.add_bytes('own', 'taken', PNG, by='peter')
         self.assertIn('own/taken 2', invoke(pack='own', rename='dot', name='taken')[0])
         self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
+        self.assertIn('Renamed', invoke(pack='work', rename_pack='own')[0])
+        self.assertIn('Renamed', invoke(pack='own', rename_pack='work')[0])
         self.assertIn('Removed', invoke(pack='work', delete='taken 2')[0])
         self.assertIn('Removed', invoke(pack='work', delete_pack=True)[0])
         self.assertEqual(self.library.names('work'), (None, []))

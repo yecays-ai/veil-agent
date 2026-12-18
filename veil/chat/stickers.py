@@ -375,8 +375,8 @@ class StickerLibrary:
                 raise StickerError('That pack name is missing or already used.')
             self._check_owner(pack, by)
             if pack['name'].casefold() != name.casefold():
-                reserved = set(self._history_names(data, name))
-                if reserved.intersection(s['name'].casefold() for s in pack['stickers']):
+                if any(s['name'].casefold() in self._history_names(data, name, current_file=s['file'])
+                       for s in pack['stickers']):
                     raise StickerError('That name would replace a picture from an older chat bubble.')
             if by is not None and pack['name'] != name:
                 self._archive(data, pack, pack['stickers'])
