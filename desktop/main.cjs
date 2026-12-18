@@ -1069,21 +1069,30 @@ if (!process.env.VEIL_DESKTOP_TEST && !app.requestSingleInstanceLock()) app.quit
 else {
   app.on('second-instance', () => { if (pet) pet.showInactive(); });
   app.whenReady().then(async () => {
+    let needsSave = false;
     try { Object.assign(settings, JSON.parse(await fs.readFile(settingsPath(), 'utf8'))); }
     catch {
       if (app.isPackaged) {
         try {
           const legacy = path.join(path.dirname(process.execPath), 'data', 'desktop.json');
           Object.assign(settings, JSON.parse(await fs.readFile(legacy, 'utf8')));
-          await save().catch(() => {});
+          needsSave = true;
         } catch {}
       }
     }
-    if (settings.activityDetached === true) {
-      settings.detachedViews = [...new Set([...(Array.isArray(settings.detachedViews) ? settings.detachedViews : []), 'activity'])];
-      settings.detachedBounds ||= {};
-      if (settings.activityBounds && !settings.detachedBounds.activity) settings.detachedBounds.activity = settings.activityBounds;
+    if ('activityDetached' in settings || 'activityBounds' in settings) {
+      if (settings.activityDetached === true && !Array.isArray(settings.detachedViews)) {
+        settings.detachedViews = ['activity'];
+      }
+      if (settings.activityBounds) {
+        settings.detachedBounds ||= {};
+        settings.detachedBounds.activity ||= settings.activityBounds;
+      }
+      delete settings.activityDetached;
+      delete settings.activityBounds;
+      needsSave = true;
     }
+    if (needsSave) await save().catch(() => {});
     if (!backgroundFile()) settings.backgroundExt = null;
     const { session } = require('electron');
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) =>

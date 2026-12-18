@@ -181,6 +181,19 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual('m1', exact['items'][0]['memory_id'])
         self.assertTrue(exact['items'][0]['archived'])
         self.assertEqual('experience', exact['items'][0]['source_channel'])
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE memories SET type='note' WHERE id='decoy-0'")
+        queries.clear()
+        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
+            status, ordinary = request('status=all&kind=all&limit=1')
+        self.assertEqual(200, status)
+        selected = ordinary['items'][0]
+        relevant = [sql for sql in queries if 'SELECT id, body, body_sha256 FROM memories' in sql]
+        self.assertEqual(1, len(relevant))
+        self.assertIn("IN ('" + selected['memory_id'] + "')", relevant[0])
+        self.assertFalse(any('m.body,' in sql for sql in queries))
+        self.assertEqual('note', request('id=decoy-0')[1]['items'][0]['kind'])
+        self.assertEqual('原文来源', request('id=decoy-0')[1]['items'][0]['title'])
         self.assertEqual(1, request('status=all&source=experience')[1]['filtered'])
         self.assertEqual(404, request('id=missing')[0])
 

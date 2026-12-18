@@ -470,3 +470,148 @@ function updateSelectionBar(){
   bar.hidden=!multiSelect;$('selection-count').textContent=`已选 ${selectedMessageIds.size} 条`;
   $('selection-delete').disabled=selectedMessageIds.size===0;
 }
+
+function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function render(text){
+  const match=text.match(/^> ([^\n]{1,100})：\n((?:>[^\n]*(?:\n|$))+)(?:\n)?([\s\S]*)$/);
+  if(match){const preview=match[2].split('\n').filter(line=>line.startsWith('>')).map(line=>line.slice(1).replace(/^ /,'')).join('\n');
+    return '<span class="chat-quote-preview"><strong>'+esc(match[1])+'</strong><span>'+esc(preview)+'</span></span>'+render(match[3]);}
+  // Escape first, then allow only code blocks, inline code and bold.
+  const parts=esc(text).split(/```/);
+  return parts.map((p,i)=>i%2?'<pre><code>'+p.replace(/^[^\n]*\n/,'').replace(/\n$/,'')+'</code></pre>'
+    :p.replace(i>0?/^\n/:/^$/,'').replace(i<parts.length-1?/\n$/:/^$/,'').replace(/`([^`\n]+)`/g,'<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>')).join('');
+}
+function formatAttachmentSize(size){
+  if(!Number.isFinite(size)||size<0)return '';
+  if(size<1024)return `${size} B`;
+  if(size<1024*1024)return `${(size/1024).toFixed(1)} KB`;
+  return `${(size/(1024*1024)).toFixed(1)} MB`;
+}
+function createAttachmentCard(attachment){
+  if(!attachment||typeof attachment.id!=='string'||!/^[0-9a-f]{32}$/.test(attachment.id))return null;
+  if(attachment.view==='image'&&['image/png','image/jpeg','image/gif','image/webp'].includes(attachment.mime)){
+    const wrap=document.createElement('div');wrap.className='msg-file-image-wrap';
+    const button=document.createElement('button');button.type='button';button.className='msg-image-button';
+    const image=document.createElement('img');image.className='msg-file-image';image.alt=attachment.name||'图片';button.title='点击查看大图';button.setAttribute('aria-label',`查看大图：${image.alt}`);image.loading='lazy';
+    button.onclick=()=>{if(!multiSelect&&image.src)openImageLightbox(image.src,image.alt)};
+    if(canLoadChatMedia)window.veilDesktop.mediaUrl(attachment.filename).then(url=>{image.src=url}).catch(()=>{image.alt='图片附件读不了'});
+    button.appendChild(image);wrap.appendChild(button);
+    return wrap;
+  }
+  const card=document.createElement('section');card.className='msg-file-card';
+  const heading=document.createElement('div');heading.className='msg-file-heading';
+  const name=document.createElement('span');name.className='msg-file-name';name.textContent=attachment.name||'附件';
+  const size=document.createElement('span');size.className='msg-file-size';size.textContent=formatAttachmentSize(attachment.size);
+  heading.append(name,size);card.appendChild(heading);
+  if(attachment.view==='html'&&attachment.mime==='text/html'){
+    const open=document.createElement('button');open.type='button';open.className='msg-file-open';open.textContent='在浏览器中打开';
+    open.onclick=async()=>{open.disabled=true;try{await window.veilDesktop.openAttachment(attachment.id, attachment.filename)}catch(error){notify(error.message||'打不开这个网页附件','error')}finally{open.disabled=false}};
+    card.appendChild(open);
+  }else if(attachment.view==='text'&&attachment.mime==='text/plain'){
+    const details=document.createElement('details');details.className='msg-file-text';
+    const summary=document.createElement('summary');summary.textContent='在聊天里查看';
+    const content=document.createElement('pre');details.append(summary,content);
+    let loaded=false,loading=false;
+    details.addEventListener('toggle',async()=>{
+      if(!details.open||loaded||loading)return;
+      loading=true;content.textContent='正在读取…';
+      try{content.textContent=await window.veilDesktop.attachmentText(attachment.id);loaded=true}
+      catch(error){content.textContent=error.message||'读不了这个文本附件'}
+      finally{loading=false}
+    });
+    card.appendChild(details);
+  }else{
+    const unsupported=document.createElement('span');unsupported.className='msg-file-note';unsupported.textContent='这个文件不能预览';card.appendChild(unsupported);
+  }
+  return card;
+}
+function updateFavoriteBadge(node,favorite){
+  node.dataset.favorite=String(favorite);
+  node.classList.toggle('is-favorite',favorite);
+  let badge=node.querySelector('.msg-favorite');
+  if(favorite&&!badge){badge=document.createElement('span');badge.className='msg-favorite';badge.innerHTML=window.veilIcon('star',13);badge.title='已收藏';badge.setAttribute('aria-label','已收藏');node.appendChild(badge)}
+  else if(!favorite&&badge)badge.remove();
+}
+function cardRelation(card){
+  const name=characterName();
+  if(card.type==='transfer')return semanticRole(card.sender)==='user'?`转给 ${name}`:`${name} 转来`;
+  return semanticRole(card.sender)==='user'?`送给 ${name}`:`${name} 送来`;
+}
+function cardStatusText(card){
+  const transfer={pending:'待接收',received:'已接收',declined:'已拒绝',returned:'已退回'};
+  const gift={pending:'待收下',accepted:'已收下',declined:'已退回'};
+  return (card.type==='transfer'?transfer:gift)[card.status]||'虚拟';
+}
+function virtualCardActions(card){
+  if(semanticRole(card.recipient)!=='user')return [];
+  if(card.type==='transfer'&&card.status==='pending')return [['收下','card_receive'],['拒绝','card_decline']];
+  if(card.type==='gift'&&card.status==='pending')return [['收下','card_accept'],['婉拒','card_decline']];
+  return [];
+}
+async function submitVirtualCardAction(button,action,messageId){
+  const buttons=[...button.parentElement.querySelectorAll('button')];
+  buttons.forEach(item=>item.disabled=true);
+  try{
+    const r=await api('/api/message/action',{action,message_id:messageId});
+    const data=await r.json();
+    if(!r.ok||!data||data.ok===false){
+      buttons.forEach(item=>item.disabled=false);
+      add('error',(data&&data.message)||'虚拟卡片操作失败，请重试。');
+    }
+  }catch(error){
+    buttons.forEach(item=>item.disabled=false);
+    add('error',error.message||'虚拟卡片操作失败，请重试。');
+  }
+}
+function virtualCardHeading(label,detail,giftIcon){
+  const head=document.createElement('header');head.className='virtual-card-head';
+  const icon=document.createElement('span');icon.className='virtual-card-icon';icon.setAttribute('aria-hidden','true');
+  if(giftIcon)icon.textContent=giftIcon;
+  else{icon.dataset.lucide='wallet';icon.dataset.size='20'}
+  const copy=document.createElement('span');copy.className='virtual-card-heading';
+  const caption=document.createElement('small');caption.textContent=detail;
+  const title=document.createElement('strong');title.textContent=label;
+  copy.append(caption,title);head.append(icon,copy);window.veilIconify(head);return head;
+}
+function renderVirtualCard(node,card,result=false){
+  if(!card||!['transfer','gift'].includes(card.type))return;
+  node.classList.add('virtual-card-message');
+  const gift=card.type==='gift';
+  const cardNode=document.createElement('section');
+  cardNode.className='virtual-card'+(result?' virtual-card-event':'');
+  let label=gift?'虚拟礼物':'虚拟转账',detail=cardRelation(card);
+  if(result){
+    label=gift?'礼物结果':'转账结果';
+    const who=card.actor==='user'?'你':characterName();
+    const verb=gift?(card.action==='accept'?'收下了':'退回了'):
+      ({receive:'收下了',decline:'拒绝了',return:'退回了'}[card.action]||'处理了');
+    detail=who+verb;
+  }
+  cardNode.append(virtualCardHeading(label,detail,gift?(card.icon||'🎁'):null));
+  if(!gift){
+    const value=document.createElement('strong');value.className='virtual-card-value';
+    value.textContent='¥'+(card.amount||(result?'':'0'));
+    cardNode.append(value);
+  }
+  const note=document.createElement('p');note.className='virtual-card-note';
+  note.textContent=gift?(card.content||''):(card.note||(result?'':'仅聊天虚拟互动'));
+  if(note.textContent){note.tabIndex=0;cardNode.append(note)}
+  const state=document.createElement('div');state.className='virtual-card-state';
+  state.textContent=result?'仅改这张虚拟卡片':cardStatusText(card);
+  cardNode.append(state);
+  const choices=result?[]:virtualCardActions(card);
+  if(choices.length){
+    const actions=document.createElement('div');actions.className='virtual-card-actions';
+    for(const [label,action] of choices){
+      const button=document.createElement('button');button.type='button';button.textContent=label;
+      button.onclick=()=>submitVirtualCardAction(button,action,node.dataset.messageId);
+      actions.append(button);
+    }
+    cardNode.append(actions);
+  }
+  const favorite=node.dataset.favorite==='true';
+  const avatarHead=node.querySelector(':scope > .msg-assistant-head');
+  node.replaceChildren(cardNode);
+  if(avatarHead)node.prepend(avatarHead);
+  updateFavoriteBadge(node,favorite);
+}

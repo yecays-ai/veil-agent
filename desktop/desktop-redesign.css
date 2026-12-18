@@ -79,16 +79,16 @@ html:not(.mobile) body:not(.detached-window) #log{background:rgb(var(--veil-canv
 
 /* Life uses the same left navigation and a calm two-pane record view. */
 .page[data-page-view="life"]{padding:0!important;background:rgb(var(--veil-canvas-rgb)/var(--view-alpha,var(--window-alpha)))!important}
-.life-shell{position:relative;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);min-height:0;background:transparent;font-family:inherit}
+.life-shell{height:100%;display:grid;gap:0;position:relative;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);min-height:0;background:transparent;font-family:inherit}
 .life-nav{grid-column:1/-1;display:flex;flex-flow:row wrap;align-items:center;gap:14px;margin:0;padding:10px 24px;border:0;border-bottom:1px solid var(--veil-rule);border-radius:0;background:transparent!important;box-shadow:none}
-.life-filter{flex:none}
+.life-filter{display:flex;flex:none}
 .life-section{display:flex;align-items:center;gap:2px}
 .life-section button{white-space:nowrap}
 .life-date{display:flex;align-items:center;gap:8px;margin:0 0 0 auto;padding:0;border:0}
 .life-date input{max-width:150px}
-.life-main{padding:28px 36px;overflow:auto}
-.life-header{align-items:center;padding:4px 0 18px;border:0}.life-header .eyebrow,.life-header p:not(.eyebrow){display:none}
-.life-toolbar{margin:0 0 20px}.life-toolbar>span{font-size:13px;color:var(--veil-soft)}
+.life-main{min-width:0;padding:28px 36px;overflow:auto}
+.life-header{display:flex;justify-content:space-between;gap:20px;align-items:center;padding:4px 0 18px;border:0}.life-header .eyebrow,.life-header p:not(.eyebrow){display:none}
+.life-toolbar{display:flex;align-items:center;margin:0 0 20px}.life-toolbar>span{font-size:13px;color:var(--veil-soft)}
 .life-card{align-items:center;padding:14px 4px;border:0;border-bottom:1px solid var(--veil-rule);border-radius:0;background:transparent!important;box-shadow:none;font-size:15px}
 .life-card:hover,.life-card[aria-current=true]{border-color:var(--veil-rule);background:#eee9df99!important;box-shadow:none;transform:none}
 .life-card strong{font-size:16px;font-weight:600}.life-card>span:not(.life-state){font-size:13px;color:var(--veil-soft)}.life-state{background:transparent;padding:4px;color:var(--veil-soft);font-size:12px}

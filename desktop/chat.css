@@ -434,18 +434,12 @@ body{isolation:isolate}
 #mcp-form input,#mcp-form select,#mcp-form textarea{border:1px solid var(--line);border-radius:8px;background:var(--panel-2);color:var(--text);padding:7px 9px}
 
 .page[data-page-view="life"]{overflow:hidden;color:var(--text)}
-.life-shell{height:100%;display:grid;gap:0;}
-.life-filter{display:flex;}
-.life-filter button[aria-pressed=true]{background:var(--panel-2);color:var(--accent);box-shadow:0 1px 4px #0000000b}
 .life-section button,.life-date button{border-radius:9px;text-align:left;font-size:12px}
 .life-date{border-radius:12px;}
 .life-date button{border:1px solid var(--line);padding:8px;background:var(--panel-2);color:var(--muted)}
-.life-main{min-width:0;}
-.life-header{display:flex;justify-content:space-between;gap:20px;}
 .life-header .eyebrow{margin:0 0 9px;color:#8b9688;font-size:10px;letter-spacing:1.4px}
 .life-header h2{margin:0;}
 .life-header p:not(.eyebrow){margin:9px 0 0;color:var(--muted);font-size:12px}
-.life-toolbar{display:flex;align-items:center}
 .life-records{display:grid;gap:10px}
 .life-card{width:100%;display:flex;gap:13px;text-align:left;color:var(--text)!important;transition:.15s}
 .life-state{flex:none;border-radius:20px;}

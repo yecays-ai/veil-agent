@@ -746,23 +746,6 @@ class Memory(RecallDelivery):
                 'body': row['body'] or ''}
         return metas
 
-    def recently_created(self, since, limit=8):
-        """Ticket 368: ids of the memories created at or after `since` (a datetime), newest first."""
-        from veil.brain.recall.recall_rotation import created_key
-        floor = created_key(since.isoformat())
-        def _read(reader):
-            rows = []
-            for memory_id, created in reader.connection.execute(
-                    'SELECT id,created FROM memories WHERE is_deleted=0 AND is_tombstone=0'):
-                key = created_key(created)
-                if key[0] == 0 and key >= floor:
-                    rows.append((key, memory_id))
-            return [memory_id for _, memory_id in sorted(rows, reverse=True)[:limit]]
-        return self._brain_read(
-            _read, default=[],
-            on_error=lambda exc: self.retrieval_failure('recently_created', exc),
-        )
-
     def experience_candidates(self, keys, *, events):
         from veil.brain.event_memory import is_retired, story_edited_after_save
         from veil.brain.recall.recall_rotation import experience_chain

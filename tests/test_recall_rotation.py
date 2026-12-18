@@ -354,9 +354,12 @@ class RecallRotationTests(unittest.TestCase):
         """Ticket 368: the tidying finds what Peter saved lately even where the sidecar has no note of it."""
         from datetime import datetime, timezone
         memory = self.story(recall={'association_enabled': False})
-        found = memory.recently_created(datetime(2026, 10, 27, tzinfo=timezone.utc))
-        self.assertEqual(found, ['story_c', 'story_b'])           # 10-31 then 10-28; 10-25 is before the cut
-        self.assertEqual(memory.recently_created(datetime(2027, 1, 1, tzinfo=timezone.utc)), [])
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(memory.brain_authority.db_path) as reader:
+            found = reader.recently_created(datetime(2026, 10, 27, tzinfo=timezone.utc))
+            self.assertEqual(found, ['story_c', 'story_b'])
+            self.assertEqual(reader.recently_created(datetime(2027, 1, 1, tzinfo=timezone.utc)), [])
+
 
     def test_archived_or_missing_stages_are_not_listed(self):
         memory = self.story(recall={'association_enabled': False})

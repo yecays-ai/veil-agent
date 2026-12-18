@@ -134,10 +134,12 @@ def library(hub, query_params):
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         live = ' FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.is_tombstone=0 AND m.is_deleted=0'
         target = (exact_id,) if exact_id else ()
+        # Search and fragment filtering need the body. A normal page only needs the selected bodies.
+        read_bodies = bool(exact_id or q or kind == 'fragment')
         rows = conn.execute(
             'SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, '
-            'm.importance, m.pinned, m.why_remembered, m.body, m.body_sha256, '
-            'm.vector_state, m.is_tombstone, m.is_deleted, '
+            'm.importance, m.pinned, m.why_remembered, m.vector_state, '
+            + ('m.body, m.body_sha256, ' if read_bodies else '') +
             's.locked, s.links_json, s.sources_json, s.merged_into, s.lan_edited, s.peter_after_lan'
             + live + (' AND m.id=?' if exact_id else ''), target
         ).fetchall()
@@ -180,8 +182,7 @@ def library(hub, query_params):
             locked = bool(r['locked'])
             vstate = r['vector_state'] or 'ready'
             pinned = bool(r['pinned'])
-            raw_body = r['body'] or ''
-            body = raw_body.strip()
+            body = (r['body'] or '').strip() if read_bodies else ''
             why = (r['why_remembered'] or '').strip() or stage_reasons.get(
                 (event_by_mem.get(mid) or {}).get('event_id'), '')
             sources = _json_load(r['sources_json'], [])
@@ -227,15 +228,17 @@ def library(hub, query_params):
                 if q not in hay:
                     continue
 
-            items.append((r, title, raw_body, body, why, sources, src_kind, vcnt, updated_at,
+            items.append((r, title, why, sources, src_kind, vcnt, updated_at,
                           ev_info, archived, locked, vstate, pinned))
 
         def project(match):
-            r, title, raw_body, body, why, sources, src_kind, vcnt, updated_at, ev_info, archived, locked, vstate, pinned = match
+            r, title, why, sources, src_kind, vcnt, updated_at, ev_info, archived, locked, vstate, pinned = match
             mid = r['id']
+            raw_body, body_sha = (r['body'], r['body_sha256']) if read_bodies else bodies[mid]
+            raw_body = raw_body or ''
             # Hash the stored body exactly as the edit endpoint does; a stripped copy would
             # produce a permanent 409 for memories whose stored body ends with whitespace.
-            sha = r['body_sha256'] or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
+            sha = body_sha or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
             return {
                 'memory_id': mid,
                 'title': title,
@@ -253,7 +256,7 @@ def library(hub, query_params):
                 'lan_edited': r['lan_edited'],
                 'peter_after_lan': r['peter_after_lan'],
                 'why': why,
-                'body': body,
+                'body': raw_body.strip(),
                 'body_exact': raw_body,
                 'sha256': sha,
                 'edit_revision': memory_edit_revision(raw_body, r['title'], r['why_remembered']),
@@ -268,7 +271,7 @@ def library(hub, query_params):
 
 
         def sort_key(match):
-            row, updated = match[0], match[8]
+            row, updated = match[0], match[6]
             if sort == 'importance':
                 return _as_number(row['importance']), updated
             if sort == 'recalled':
@@ -279,6 +282,12 @@ def library(hub, query_params):
 
         items.sort(key=sort_key, reverse=True)
         page = items if exact_id else items[offset:offset + limit]
+        bodies = {}
+        if page and not read_bodies:
+            ids = [match[0]['id'] for match in page]
+            marks = ','.join('?' for _ in ids)
+            bodies = {key: (body, sha) for key, body, sha in conn.execute(
+                f'SELECT id, body, body_sha256 FROM memories WHERE id IN ({marks})', ids)}
         return {
             'items': [project(match) for match in page],
             'total': len(link_rows),

@@ -12,7 +12,6 @@ daily cost cap in the shared Budget ledger, crash recovery, idempotency, and red
 from __future__ import annotations
 
 import hashlib
-import logging
 import json
 
 from veil.brain.storage.brain_read import read_dream_memories
@@ -27,7 +26,8 @@ from openai import APITimeoutError
 
 from veil import prompts
 from veil.brain.event_story import preview
-from veil.core.facts import autonomy_tool_refs
+from veil.core.facts import (autonomy_tool_refs, conservative_token_ratio, estimate_request_tokens,
+                             native_token_limits, request_byte_size)
 from veil.brain.learned_evidence import (
     _EvidenceBudget,
     _norm_text,
@@ -615,14 +615,13 @@ class CognitiveConsolidator:
             'trimmed_auto_count': len(batch['autonomy_items']) - len(sent_auto),
         }
 
-    def _fit_messages(self, system, batch, max_bytes):
-        """Adaptively bound payload size (UTF-8 bytes) and return the exact sent subset."""
-        from veil.core.facts import request_byte_size
+    def _fit_messages(self, system, batch, max_tokens, *, calibration):
+        """Fit the model window in tokens; keep UTF-8 bytes only as a usage measurement."""
 
         new_n = len(batch['new_memories'])
         anc_n = len(batch['anchor_memories'])
         auto_n = len(batch['autonomy_items'])
-        for excerpt_chars in (max_bytes, 800, 260, 180, 120):
+        for excerpt_chars in (float('inf'), 800, 260, 180, 120):
             cur_new, cur_anc, cur_auto = new_n, anc_n, auto_n
             for _ in range(16):
                 payload = self._build_payload(
@@ -630,20 +629,20 @@ class CognitiveConsolidator:
                     new_limit=cur_new, anchor_limit=cur_anc, auto_limit=cur_auto,
                 )
                 if _contains_secret(payload, system):
-                    return None, 0, 'sensitive_payload', None
+                    return None, 0, 0, 'sensitive_payload', None
                 body = json.dumps(payload, ensure_ascii=False, allow_nan=False)
                 messages = [
                     {'role': 'system', 'content': system},
                     {'role': 'user', 'content': body},
                 ]
-                size = request_byte_size(messages)
-                if size <= max_bytes:
+                input_tokens = estimate_request_tokens(messages, calibration=calibration)
+                if input_tokens <= max_tokens:
                     sent_batch = batch
                     if 'mem_by_id' not in batch or (cur_new, cur_anc, cur_auto) != (new_n, anc_n, auto_n):
                         sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
                     for mem in sent_batch['mem_by_id'].values():
                         mem['whole'] = len(mem['event_story'] or mem['body']) <= excerpt_chars
-                    return messages, size, '', sent_batch
+                    return messages, input_tokens, request_byte_size(messages), '', sent_batch
                 if excerpt_chars > 260:
                     break
                 if cur_anc > 2:
@@ -660,7 +659,7 @@ class CognitiveConsolidator:
                     cur_auto = 0
                 else:
                     break
-        return None, 0, 'payload_too_large', None
+        return None, 0, 0, 'payload_too_large', None
 
     @staticmethod
     def _normalize_cache_usage(cached_tok):
@@ -676,6 +675,7 @@ class CognitiveConsolidator:
 
     def _call_model(self, batch, cap, timeout, stopped):
         from veil.core.agent_types import RequestNotSent
+        from veil.core.budget import UsageUnavailable
 
         if self.model is None:
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
@@ -687,25 +687,28 @@ class CognitiveConsolidator:
             return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
         provider = request_cfg.provider
         out_tokens = request_cfg.max_output_tokens
-        max_bytes = provider['max_input_tokens']
+        max_input = provider['max_input_tokens']
+        _, context_window = native_token_limits(provider)
+        if context_window:
+            max_input = min(max_input, context_window - 1)
         in_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0))
         out_rate = Decimal(str(provider.get('output_cny_per_million', 0) or 0))
         if cap > 0 and in_rate > 0:
             out_reserve = Decimal(out_tokens) * out_rate / Decimal(1_000_000)
             avail_in = cap - out_reserve
             if avail_in > 0:
-                affordable_bytes = int((avail_in * Decimal(1_000_000)) / in_rate)
-                if affordable_bytes >= 4_000:
-                    max_bytes = min(max_bytes, affordable_bytes)
-        messages, input_bytes, fit_err, sent_batch = self._fit_messages(system, batch, max_bytes)
+                max_input = min(max_input, int(avail_in * Decimal(1_000_000) / in_rate))
+        messages, input_tokens, input_bytes, fit_err, sent_batch = self._fit_messages(
+            system, batch, max_input, calibration=conservative_token_ratio(self.budget.input_token_ratio(request_cfg)))
         if fit_err or sent_batch is None:
             return {'ok': False, 'status': 'failed', 'reason': fit_err or 'payload_too_large', 'dispatched': False, 'sent_batch': batch}
         if stopped():
             return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
         try:
-            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap)
+            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap,
+                                                     input_tokens=input_tokens)
             reservation = self.budget.reserve(
-                request_cfg, messages=messages, category=COST_CATEGORY,
+                request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
                 accounting=COST_ACCOUNTING, category_daily=cap,
             )
         except BudgetExceeded:
@@ -714,7 +717,7 @@ class CognitiveConsolidator:
             return {'ok': False, 'status': 'failed', 'reason': 'ledger_unavailable', 'dispatched': False, 'sent_batch': sent_batch}
 
         request_id, reserved_amount = reservation
-        marked = False
+        prepared = False
         try:
             if stopped():
                 return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
@@ -730,17 +733,12 @@ class CognitiveConsolidator:
                         'autonomy_ids': [a['id'] for a in sent_batch['autonomy_items']],
                     }
                     self._save_state(fresh)
-            self.budget.mark_dispatched(request_id)
-            marked = True
+            prepared = True
         finally:
-            if not marked:
+            if not prepared:
                 self.budget.release_not_sent(request_id)
 
         def retain_upper(reason):
-            try:
-                self.budget.settle_estimate(reservation, accounting=COST_ACCOUNTING + '-unknown-usage')
-            except Exception as exc:
-                logging.getLogger(__name__).warning('consolidation cost settlement failed (%s)', type(exc).__name__)
             return {
                 'ok': False, 'status': 'failed', 'reason': reason,
                 'dispatched': True, 'sent_batch': sent_batch,
@@ -760,17 +758,20 @@ class CognitiveConsolidator:
 
         start = time.monotonic()
         try:
-            call = getattr(self.model, '__dict__', {}).get('raw') or self.model
-            snapshot = {'_provider': provider, '_purpose': 'background'} if call is not self.model else {}
-            output, prompt_tok, completion_tok, cached_tok, stop_reason = call(
-                messages, json_output=True, max_tokens=request_cfg.max_output_tokens,
-                thinking='disabled', detail=True, request_timeout=timeout, **snapshot)
+            response, settled_ok = self.budget.dispatch_reserved_model(
+                request_id, request_cfg, self.model, messages, role='background',
+                accounting=COST_ACCOUNTING, category=COST_CATEGORY, input_bytes=input_bytes,
+                accept_unknown_usage=False, json_output=True, thinking='disabled', detail=True,
+                request_timeout=timeout,
+            )
+            output, prompt_tok, completion_tok, cached_tok, stop_reason = response
         except RequestNotSent:
-            self.budget.release_not_sent(request_id)
             return {
                 'ok': False, 'status': 'failed', 'reason': 'request_not_sent',
                 'dispatched': False, 'sent_batch': sent_batch, 'cost_cny': 0.0,
             }
+        except UsageUnavailable:
+            return retain_upper('invalid_usage')
         except (TimeoutError, APITimeoutError) as exc:
             return retain_upper(format_upstream_error('timeout', exc))
         except Exception as exc:
@@ -781,17 +782,10 @@ class CognitiveConsolidator:
         receipt = {'dispatched': True, 'sent_batch': sent_batch, 'prompt_tokens': prompt_tok,
                    'completion_tokens': completion_tok, 'cached_tokens': cached_val, 'cache_status': cache_status}
         failure = {'ok': False, 'status': 'failed'}
-        try:
-            settled_ok = self.budget.settle(
-                request_id, request_cfg, prompt_tok, completion_tok, cached_tok,
-                input_bytes=input_bytes, category=COST_CATEGORY, accounting=COST_ACCOUNTING, tolerate_over_bound=True,
-            )
-            if settled_ok is False:
-                return {**receipt, **failure, 'reason': 'settlement_conflict', 'cost_cny': float(reserved_amount)}
-            receipt['cost_cny'] = float(self.budget.usage_amount(
-                request_cfg.provider, prompt_tok, completion_tok, cached_val or 0))
-        except UserError:
-            return retain_upper('invalid_usage')
+        if settled_ok is False:
+            return {**receipt, **failure, 'reason': 'settlement_conflict', 'cost_cny': float(reserved_amount)}
+        receipt['cost_cny'] = float(self.budget.usage_amount(
+            request_cfg.provider, prompt_tok, completion_tok, cached_val or 0))
         if late or stopped():
             return {**receipt, **failure, 'reason': 'timeout' if late else 'stopped'}
         if stop_reason != 'stop':

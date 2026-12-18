@@ -16,7 +16,7 @@ from veil.brain.memory_agent import SEARCH_SPARE_HITS
 from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick
-from veil.brain.storage.brain_read import aware_record_time
+from veil.brain.storage.brain_read import BrainRead, aware_record_time
 
 COST_CATEGORY = 'experience_memory'
 COST_ACCOUNTING = 'experience-memory'
@@ -777,35 +777,11 @@ class ExperienceMemory:
             return None
 
     def _own_saves(self):
-        """Include recent event saves even when they updated an older projection."""
-        try:
-            since = datetime.fromisoformat(self.budget.clock()) - BACKFILL
-        except ValueError:
+        stamp = aware_record_time(self.budget.clock())
+        if stamp is None:
             return []
-        found = []
-        try:
-            rows = []
-            if self.events:
-                for event in self.events.events().values():
-                    stamp = event.get('last_saved_at')
-                    if stamp and event.get('memory_id') and datetime.fromisoformat(stamp) >= since:
-                        rows.append((stamp, event['memory_id']))
-            for memory_id, note in self.sidecar.all().items():
-                if note.get('merged_into'):
-                    continue
-                times = [source['time'] for source in note.get('sources', [])
-                         if source.get('via') in ('hold', 'rewrite') and source.get('time')
-                         and datetime.fromisoformat(source['time']) >= since]
-                if times:
-                    rows.append((max(times), memory_id))
-            found = [memory_id for _, memory_id in sorted(rows, reverse=True)]
-        except Exception:
-            pass
-        recent = getattr(self.memory, 'recently_created', None)
-        for memory_id in (recent(since) if recent else []):
-            if memory_id not in found:
-                found.append(memory_id)
-        return found
+        with BrainRead(self.sidecar.db) as reader:
+            return reader.experience_own_saves(stamp - BACKFILL, events=self.events is not None)
 
     def _search_ids(self, query):
         try:

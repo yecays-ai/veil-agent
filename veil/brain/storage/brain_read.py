@@ -167,6 +167,36 @@ class BrainRead:
                  f"FROM memories m WHERE m.id IN ({marks})")
         return {row['id']: dict(row) for row in self.connection.execute(query, ids)}
 
+    def recently_created(self, since, limit=8):
+        from veil.brain.recall.recall_rotation import created_key
+
+        floor = created_key(since.isoformat())
+        rows = [(created_key(created), key) for key, created in self.connection.execute(
+            'SELECT id,created FROM memories WHERE NOT is_deleted AND NOT is_tombstone')]
+        return [key for _, key in sorted(
+            ((stamp, key) for stamp, key in rows if stamp[0] == 0 and stamp >= floor), reverse=True)[:limit]]
+
+    def experience_own_saves(self, since, *, events):
+        self.connection.execute('BEGIN')
+        times = {}
+        if events:
+            for key, value in self.connection.execute(
+                    "SELECT memory_id, json_extract(payload_json, '$.last_saved_at') FROM events "
+                    "WHERE memory_id IS NOT NULL AND status IS NOT 'merged' AND json_valid(payload_json)"):
+                stamp = aware_record_time(value)
+                if stamp is not None and stamp >= times.get(key, since):
+                    times[key] = stamp
+        for key, encoded in self.connection.execute(
+                "SELECT memory_id,sources_json FROM sidecar_state WHERE COALESCE(merged_into,'')=''"):
+            for source in _json(encoded, []):
+                if not isinstance(source, dict) or source.get('via') not in ('hold', 'rewrite'):
+                    continue
+                stamp = aware_record_time(source.get('time'))
+                if stamp is not None and stamp >= times.get(key, since):
+                    times[key] = stamp
+        ordered = sorted(times, key=lambda key: (times[key], key), reverse=True)
+        return ordered + [key for key in self.recently_created(since) if key not in times]
+
     def experience_candidates(self, keys, *, events):
         values = ','.join('?' for _ in keys)
         event = ("(SELECT payload_json FROM events e WHERE e.memory_id=m.id AND e.status IS NOT 'merged' "

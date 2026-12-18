@@ -632,7 +632,11 @@ class WritingTests(Fixture):
 
     def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
         self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
-        self.ombre.recently_created = lambda since: ['early']
+        from contextlib import closing
+        from veil.brain.storage.brain_writer import connect_write, create_memory
+        with closing(connect_write(self.ombre.db)) as db:
+            create_memory(db, {'id': 'early', 'created': f'{DAY1}T09:00:00+08:00',
+                               'body': self.ombre.items['early']['content']})
         self.add(long_talk(DAY1))
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
         self.reply()

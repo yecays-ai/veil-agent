@@ -764,13 +764,23 @@ class Budget:
                       role='peter', **options):
         input_tokens = self.input_tokens(cfg, messages)
         cfg = self.fit_background(cfg, messages, category, category_daily, input_tokens=input_tokens)
+        request_id, _ = self.reserve(cfg, estimated_input_tokens=input_tokens, category=category,
+                                     accounting=accounting, category_daily=category_daily)
+        response, _ = self.dispatch_reserved_model(request_id, cfg, model, messages,
+                                                   accounting=accounting, role=role, **options)
+        return response
+
+    def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting,
+                                role='peter', category=None, input_bytes=None, accept_unknown_usage=True, **options):
         # Recall may be on a worker while the caller holds the settings lock.
         call = getattr(model, '__dict__', {}).get('raw') or model
         if call is not model:
             options.update(_provider=cfg.provider, _purpose=role)
-        request_id, _ = self.reserve(cfg, estimated_input_tokens=input_tokens, category=category,
-                                     accounting=accounting, category_daily=category_daily)
-        self.mark_dispatched(request_id)
+        try:
+            self.mark_dispatched(request_id)
+        except BaseException:
+            self.release_not_sent(request_id)
+            raise
         try:
             response = call(messages, max_tokens=cfg.max_output_tokens, **options)
         except RequestNotSent:
@@ -779,10 +789,11 @@ class Budget:
         except BaseException:
             self.settle_upper_bound(request_id, accounting=accounting + '-usage-unknown')
             raise
-        self.settle_response(request_id, cfg, response, accounting=accounting, accept_unknown_usage=True)
-        return response
+        settled = self.settle_response(request_id, cfg, response, accounting=accounting, category=category,
+                                       input_bytes=input_bytes, accept_unknown_usage=accept_unknown_usage)
+        return response, settled
 
-    def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None,
+    def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None, category=None,
                         previous_usage=(None, None), accept_unknown_usage=False):
         try:
             _, prompt, completion, cached, *_ = response
@@ -794,7 +805,7 @@ class Budget:
                                    previous_bytes=previous_bytes) if input_bytes else None)
         try:
             return self.settle(request_id, cfg, prompt, completion, cached, input_bytes=input_bytes,
-                               accounting=accounting, tolerate_over_bound=True, usage_status=status)
+                               accounting=accounting, category=category, tolerate_over_bound=True, usage_status=status)
         except UsageUnavailable:
             result = self.settle_upper_bound(request_id, accounting=f"{accounting or 'request'}-usage-unknown")
             if not accept_unknown_usage:
