@@ -165,7 +165,7 @@ class RuntimeMonitor:
             self._save(row)
             return
         paused = self._pause() if side_effect and autonomy else True
-        self._save(self._row(
+        row = self._row(
             'long_task' if side_effect and autonomy else 'file_tools',
             'paused' if side_effect and autonomy and paused else 'attention',
             'unknown' if side_effect else 'safe_to_retry',
@@ -174,18 +174,21 @@ class RuntimeMonitor:
              if side_effect and paused else
              'The outcome is unknown; automatic pause could not be confirmed. Disable autonomy manually, then inspect the saved checkpoint and target.'
              if side_effect else
-             'Retry only when the user asks or the service becomes available.')))
+             'Retry only when the user asks or the service becomes available.'))
+        if side_effect and receipt and receipt.startswith('foreground:'):
+            row['operation_id'] = receipt
+        self._save(row)
 
     def verify_tool_receipt(self, receipt):
         with self.lock:
-            if self.current.get('operation_id') == receipt:
+            if self.current.get('operation_id') in (receipt, receipt.replace('receipt:', 'foreground:', 1)):
                 self._save(self._row('long_task', 'recovered', 'safe_recovery',
                                      'user_verified_tool_receipt', 'The user verified the original tool receipt.'))
 
     def snapshot(self, long_tasks=None, tools=None):
         with self.lock:
             row = {key: value for key, value in self.current.items() if key != 'operation_id'}
-            managed = self.current.get('operation_id', '').startswith('receipt:')
+            managed = self.current.get('operation_id', '').startswith(('receipt:', 'foreground:'))
             if managed:
                 row['receipt_managed'] = True
         task_state = 'not_configured'

@@ -448,8 +448,24 @@ def unresolved_autonomous_actions(store, character, active_run=None, *, recent_l
     yield from recent
 
 
+def _foreground_receipts(store, character):
+    rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
+            if isinstance(row, dict) and row.get('foreground_unknown') is True)
+    for row, orphaned in tool_fact_rows(rows):
+        if (not orphaned and row.get('side_effect') is True and row.get('request_id') and row.get('call_id')
+                and row['state'] in ('出错', '结果未确认', '部分完成')):
+            yield row
+
+
+def unresolved_foreground_actions(store, character):
+    for row in _foreground_receipts(store, character):
+        yield {'request_id': row['request_id'], 'call_id': row['call_id'], 'time': row.get('time'),
+               'tool': row.get('canonical_name') or row['tool'],
+               'target': safe_tool_activity_detail(row.get('tool_target') or '', limit=180)}
+
+
 def verify_autonomous_action(store, character, request_id, call_id, outcome, evidence, *,
-                             active_run=None):
+                             active_run=None, allow_foreground=False):
     from veil.core.agent_types import UserError, now as clock
 
     states = {'executed': '已核实执行', 'not_executed': '已核实未执行'}
@@ -457,6 +473,14 @@ def verify_autonomous_action(store, character, request_id, call_id, outcome, evi
     if outcome not in states or not evidence:
         raise UserError('请填写目标核实依据，并选择已执行或未执行。')
     with store.mutex:
+        if allow_foreground:
+            for row in _foreground_receipts(store, character):
+                if (row['request_id'], row['call_id']) == (request_id, call_id):
+                    store.append(f'{character}/tools.jsonl', {
+                        **row, 'state': states[outcome], 'time': clock(), 'detail': evidence,
+                        'verified_by': 'user',
+                    })
+                    return True
         if request_id.startswith('legacy-long-task:'):
             from veil.autonomy.long_tasks import LongTaskStore
 

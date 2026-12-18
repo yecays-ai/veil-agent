@@ -109,9 +109,12 @@ class ToolTurn:
         observe_runtime = metadata.pop('_observe_runtime', True)
         path = path if isinstance(path, str) else name
         metadata['execution_task_id'] = self.execution_task_id
+        canonical = chat._resolve_tool_name(name, self.offered) or name
+        if not self.autonomy and call_id and metadata.get('side_effect') is True and state in (
+                '出错', '结果未知', '结果不确定', '结果未确认', '部分完成'):
+            metadata['foreground_unknown'] = True
         row = record_tool_activity(
-            chat.store, chat.cfg.id, self.request_id, name, path, state,
-            canonical_name=chat._resolve_tool_name(name, self.offered) or name,
+            chat.store, chat.cfg.id, self.request_id, name, path, state, canonical_name=canonical,
             retry_of_request_id=self.retry_of_request_id if not self.autonomy else None,
             regeneration_parent=chat.regeneration_parent_message_id if not self.autonomy else None,
             autonomy_run_id=chat.autonomy_run_id if self.autonomy else None, autonomous=self.autonomy,
@@ -123,9 +126,11 @@ class ToolTurn:
             for receipt in visible_tool_timeline([row], ''):
                 publish(receipt)
         if observe_runtime and chat.runtime_monitor and state != '进行中':
-            monitor_name = chat._resolve_tool_name(name, self.offered) or name
-            receipt = f'receipt:{self.request_id}:{call_id}' if self.autonomy and call_id and not self.replay_task_id else None
-            chat.runtime_monitor.observe_tool(monitor_name, state, autonomy=self.autonomy, receipt=receipt, **metadata)
+            receipt = None
+            if call_id and not self.replay_task_id and (self.autonomy or metadata.get('foreground_unknown')):
+                prefix = 'receipt' if self.autonomy else 'foreground'
+                receipt = f'{prefix}:{self.request_id}:{call_id}'
+            chat.runtime_monitor.observe_tool(canonical, state, autonomy=self.autonomy, receipt=receipt, **metadata)
 
     def sync_trim_note(self):
         chat = self.chat

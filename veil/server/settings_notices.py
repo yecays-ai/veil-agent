@@ -193,7 +193,7 @@ def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
     from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
-    from veil.chat.chat_search import unresolved_autonomous_actions
+    from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -305,18 +305,19 @@ def publish_maintenance(hub):
         change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
         cached = getattr(hub, '_maintenance_tool_actions', None)
         if not cached or cached[0] != change:
-            cached = change, list(unresolved_autonomous_actions(chat.store, role, active_run))
+            cached = change, [*unresolved_autonomous_actions(chat.store, role, active_run),
+                              *unresolved_foreground_actions(chat.store, role)]
             hub._maintenance_tool_actions = cached
         pending = cached[1]
         emit('unverified_actions', [pending[-1]['call_id'], len(pending)] if pending else '',
-             f'有 {len(pending)} 项自主操作待核实，已保留目标并阻止重发。请在诊断核实。'
+             f'有 {len(pending)} 项工具操作待核实，已保留目标并阻止重发。请在诊断核实。'
              if pending else '诊断已收到自主操作的核实证据。')
         monitor = getattr(chat, 'runtime_monitor', None)
         if isinstance(monitor, RuntimeMonitor):
             state = monitor.snapshot()
             if state.get('classification') == 'unknown' and not state.get('receipt_managed'):
                 emit('runtime', state.get('code'), '操作效果尚未核实，禁止重发。请查看诊断和工具记录。')
-            elif state.get('state') == 'recovered':
+            elif state.get('state') == 'recovered' or state.get('receipt_managed'):
                 emit('runtime', '', '诊断已记录可核实的恢复。')
 
     def autonomy():
@@ -449,9 +450,10 @@ def post_maintenance_action(routes, path, body):
             arguments = [body.get(key) for key in ('request_id', 'call_id', 'outcome')]
             if not all(isinstance(value, str) and value for value in arguments):
                 raise UserError('缺少操作标识或核实结果。')
-            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
-                                            active_run=getattr(chat, 'autonomy_run_id', None))
             monitor = getattr(chat, 'runtime_monitor', None)
+            item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
+                                            active_run=getattr(chat, 'autonomy_run_id', None),
+                                            allow_foreground=not routes.hub.busy)
             if item and monitor is not None:
                 monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
     except UserError as exc:

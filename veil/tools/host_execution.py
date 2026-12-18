@@ -496,6 +496,31 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
 
 
 
+def _rejected_by_powershell_parser(command, result):
+    # stderr alone is not proof: a script can do work and then run a malformed nested script.
+    if (os.name != 'nt' or result.exit_code != 1 or not result.cleanup_confirmed
+            or result.stdout or not result.stderr):
+        return False
+    try:
+        argv = build_shell_command(command, wait_for_job=True)
+        if argv[-2] != '-EncodedCommand':
+            return False
+        probe = build_shell_command(
+            '$source = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); '
+            '$tokens = $null; $errors = $null; '
+            '[void][System.Management.Automation.Language.Parser]::ParseInput('
+            '$source, [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { exit 42 }; exit 0')
+        # Parse the exact wrapper submitted to the same interpreter; never execute it again.
+        if probe[0] != argv[0]:
+            return False
+        probe_result = subprocess.run(
+            probe, input=argv[-1].encode('ascii'), capture_output=True,
+            timeout=3, **hidden_subprocess_kwargs(windows=True))
+        return probe_result.returncode == 42
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
 def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None,
                        jobs=None):
     """Execute the `run_command` tool directly with no approval gate."""
@@ -536,4 +561,6 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     summary = ' '.join(command.split())[:120] or HOST_COMMAND_TOOL_NAME
     result = run_host_command(command, cwd=cwd, timeout=timeout, should_stop=should_stop, detach=detach)
     text, state = format_command_result(result, max_result_bytes=max_result_bytes)
+    if state != '\u6210\u529f' and _rejected_by_powershell_parser(command, result):
+        return text, '\u5df2\u62d2\u7edd', summary
     return text, state if result.started else '被拒绝', summary

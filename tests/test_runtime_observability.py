@@ -399,6 +399,27 @@ class RuntimeMonitorTests(unittest.TestCase):
         settings_notices.publish_maintenance(hub)
         self.assertIn('experience_review', {row['source'] for row in notices.maintenance_items()})
 
+    def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
+        from veil.chat.chat_search import unresolved_foreground_actions, verify_autonomous_action
+
+        for call_id in ('original', 'unrelated'):
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': 'fixture-turn', 'call_id': call_id, 'tool': 'run_command',
+                'state': '\u51fa\u9519', 'time': now(), 'side_effect': True, 'foreground_unknown': True,
+            })
+        self.monitor.observe_tool('run_command', '\u51fa\u9519', side_effect=True, receipt='foreground:fixture-turn:original')
+        self.monitor.observe_tool('run_command', '\u6210\u529f')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        self.assertEqual(len(list(unresolved_foreground_actions(self.store, 'fixture'))), 2)
+        args = (self.store, 'fixture', 'fixture-turn', 'original', 'not_executed', 'Local parser rejected the script.')
+        self.assertFalse(verify_autonomous_action(*args))
+        self.assertTrue(verify_autonomous_action(*args, allow_foreground=True))
+        self.monitor.verify_tool_receipt('receipt:fixture-turn:original')
+        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_recovery')
+        self.assertEqual([row['call_id'] for row in unresolved_foreground_actions(self.store, 'fixture')],
+                         ['unrelated'])
+        self.assertFalse(verify_autonomous_action(*args, allow_foreground=True))
+
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory
 

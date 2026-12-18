@@ -48,6 +48,17 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
 
+    @unittest.skipUnless(os.name == 'nt', 'PowerShell syntax is verified by its own parser')
+    def test_syntax_rejection_never_marks_a_partial_execution_as_not_run(self):
+        malformed = 'Set-Content -LiteralPath not-created -Value unseen\n)\n'
+        _result, state, _summary = invoke_run_command(self.root, {'command': malformed})
+        self.assertEqual(state, '\u5df2\u62d2\u7edd')
+        self.assertFalse((self.root / 'not-created').exists())
+        nested = "Set-Content -LiteralPath created -Value visible\n[ScriptBlock]::Create(')')"
+        _result, state, _summary = invoke_run_command(self.root, {'command': nested})
+        self.assertEqual(state, '\u51fa\u9519')
+        self.assertTrue((self.root / 'created').exists())
+
     def test_long_timeout_is_available_only_in_background(self):
         jobs = Mock()
         result = invoke_run_command(self.root, {'command': 'build', 'timeout': 7200, 'background': True}, jobs=jobs)
