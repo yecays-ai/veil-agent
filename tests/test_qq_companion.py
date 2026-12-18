@@ -241,7 +241,7 @@ class QQBridgeTest(QQFixture):
         due = next(
             r for r in json.loads(pending.read_text(encoding='utf-8'))['pending'] if r['state'] == 'pending'
         )
-        self.assertEqual(due.get('reply_source'), 'qq')
+        self.assertEqual(due.get('reply_route'), ['qq', '1001', '1200'])
         self.script = None
         self.hub.submit('Unrelated desktop subject.', 'desktop-next', source='desktop')
         eventually(lambda: any(r.get('content') == 'An ordinary reply.' for r in self.store.read(self.chat.path)))
@@ -329,9 +329,11 @@ class QQBridgeTest(QQFixture):
         compositor.chat = self.chat
         for seq, sources in enumerate((('qq', 'desktop'), ('desktop', 'qq'))):
             for index, source in enumerate(sources):
-                self.assertEqual(
-                    compositor.submit(f'part {index}', f'mixed-{seq}-{index}', source=source), 'accepted'
-                )
+                message_id = f'mixed-{seq}-{index}'
+                if source == 'qq':
+                    self.hub.qq.receive((message_id, '1200', 'message', '901', 1711000000, '', []))
+                    self.hub.qq.history.state(message_id, 'admitted')
+                self.assertEqual(compositor.submit(f'part {index}', message_id, source=source), 'accepted')
             batch = compositor._chat_batch(compositor.inbox.get_nowait())
             self.chat.send(str(batch), user_events=batch.user_events)
             remote = [p for op, p in self.endpoint.calls if op == 'send_private_msg']

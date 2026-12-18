@@ -257,9 +257,8 @@ class MessageDelivery:
 
     def append_reply(self, event):
         if getattr(self, 'reply_source', None) == 'qq' and not self.autonomy_mode:
-            bridge = getattr(self, 'qq', None)
-            if bridge is None:
-                raise RequestFailed('QQ 回复未发送：QQ 未连接。')
+            bridge = self.qq_reply_bridge()
+            event['reply_origin'] = self.reply_origin
             bridge.deliver_reply(event)
             return True  # remote acceptance already projected this bubble
         self.store.append(self.path, event)
@@ -346,7 +345,7 @@ class MessageDelivery:
     def accept_steer(self, item, request_id, *, commit=True):
         events = self._steer_events(item)
         if events:
-            self.reply_source = events[-1].get('source')
+            self.set_reply_route(self.reply_route_for_user(events[-1]))
         if commit:
             self.commit_steer(item, request_id)
         context = self._user_content(str(item), getattr(item, 'media', None), events)
@@ -763,6 +762,8 @@ class MessageDelivery:
                 if pending and key in pending:
                     return queued
             voice_requested = args.get('voice') is True
+            if voice_requested and not autonomy and getattr(self, 'reply_source', None) == 'qq':
+                return 'QQ voice is unavailable. Nothing was sent; use text or an image.', '被拒绝', 'send_message'
             attachment_snapshot = None
             if 'file' in args:
                 try:
@@ -929,7 +930,8 @@ class MessageDelivery:
             return f'The same message batch may be postponed at most {max_deferrals} times.', '被拒绝', 'reply_later'
         rows.append({'id': uuid.uuid4().hex, 'batch_id': batch, 'due': due.isoformat(),
                      'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending',
-                     'reply_source': getattr(self, 'reply_source', None)})
+                     'reply_route': getattr(self, 'reply_route', [None]),
+                     'reply_origin': getattr(self, 'reply_origin', None)})
         self.store.replace(path, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
         self.reply_later_called = True
         if not self.autonomy_mode:
@@ -964,7 +966,7 @@ class MessageDelivery:
                 row['state'] = 'cancelled_by_request_reply'
             self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
         lines = [f"- due {row.get('due')}: {row.get('note')}" for row in pending]
-        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines), pending[-1].get('reply_source')
+        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines), pending[-1]
 
 
 PROCESSING_LOG = 'message-processing.jsonl'
@@ -1137,7 +1139,7 @@ def request_reply(chat, queued, output):
     if 'last_reply' in queued and latest_reply_message_id(chat) != queued['last_reply']:
         return
     try:
-        pending_later, pending_source = chat.pending_reply_later_choice(cancel=True)
+        pending_later, deferred = chat.pending_reply_later_choice(cancel=True)
         current_request = latest_user_request(chat)
         failed_batch = failed_chat_batch(chat, current_request)
         checkpoint = chat.investigation.read()
@@ -1146,7 +1148,9 @@ def request_reply(chat, queued, output):
         reply = chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True, allow_auto_resume=False,
-            reply_source=pending_source or chat.source_for_request(current_request),
+            reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else
+                        chat.reply_route_for_request(current_request),
+            reply_origin=deferred.get('reply_origin') if deferred else current_request,
             retry_of_request_id=failed_batch.get('request_id') if failed_batch else current_request if resume else None,
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
@@ -1161,7 +1165,8 @@ def reply_later_due(chat, due, output):
     try:
         later = chat.pending_reply_later_context()
         reply = chat.send(
-            'A reply_later reminder became due.', persist_user=False, reply_later_batch=batch_id, reply_source=due.get('reply_source'),
+            'A reply_later reminder became due.', persist_user=False, reply_later_batch=batch_id,
+            reply_route=due.get('reply_route', [due.get('reply_source')]), reply_origin=due.get('reply_origin'),
             extra_context=f"Your reply_later reminder is due now. Your note: {due.get('note')}\n" + (later or ''))
     except (TooLong, RequestFailed, UserError) as exc:
         reply = None

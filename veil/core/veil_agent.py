@@ -473,12 +473,37 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             prefix = '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
-    def source_for_request(self, request_id):
+    def _qq_receipts(self):
+        from veil.integrations.qq_history import QQHistory
+        return QQHistory(self.store, self.cfg.id, None)
+
+    def reply_route_for_user(self, event):
+        source = event.get('source')
+        if source != 'qq':
+            return [source]
+        binding = self._qq_receipts().reply_route(event.get('message_id'))
+        return ['qq', *(binding or ())]
+
+    def reply_route_for_request(self, request_id):
         if request_id:
-            return next((row.get('source') for row in reversed(self.store.read_incremental(self.path))
-                         if row.get('role') == 'user' and request_id in (row.get('request_id'),row.get('message_id'))
-                         and not row.get('recalled')), None)
-        return None
+            for row in reversed(self.store.read_incremental(self.path)):
+                if (row.get('role') == 'user' and not row.get('recalled')
+                        and request_id in (row.get('request_id'), row.get('message_id'))):
+                    return self.reply_route_for_user(row)
+        return [None]
+
+    def set_reply_route(self, route):
+        self.reply_route = route
+        self.reply_source = route[0]
+
+    def qq_reply_bridge(self):
+        bridge = getattr(self, 'qq', None)
+        binding = tuple(self.reply_route[1:])
+        if (bridge is None or binding != (bridge.protocol.account, bridge.protocol.owner)):
+            raise RequestFailed('原 QQ 回复没有发送：原绑定账号已变更或未连接。')
+        if self.reply_origin and self._qq_receipts().reply_uncertain(self.reply_origin, binding):
+            raise RequestFailed('这条 QQ 回复的回执还没确认，没有重发。')
+        return bridge
 
     def persist_incoming(self, text, message_id, media=None, source=None, *, received=None):
         event = {'role': 'user', 'content': text, 'request_id': message_id,
@@ -829,14 +854,21 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
               reply_later_batch=None, user_events=None, memory_query=None,
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
-              allow_auto_resume=True, reply_source=None):
+              allow_auto_resume=True, reply_route=None, reply_origin=None):
         self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
-        self.reply_source = None if autonomy else ((user_events or [{}])[-1].get('source') or reply_source
-                                                   or self.source_for_request(retry_of_request_id))
-        if regeneration_parent_message_id:
-            # Regeneration edits the local timeline; it does not duplicate an accepted external message.
-            self.reply_source = None
+        route = [None]
+        if not autonomy and not regeneration_parent_message_id:
+            if user_events:
+                route = self.reply_route_for_user(user_events[-1])
+            elif reply_route is not None:
+                route = reply_route
+            elif retry_of_request_id:
+                route = self.reply_route_for_request(retry_of_request_id)
+        self.set_reply_route(route)
+        self.reply_origin = reply_origin or retry_of_request_id
+        if not persist_user and self.reply_source == 'qq':
+            self.qq_reply_bridge()
         if paused_task_id and self.paused_tasks.is_paused_task_cancelled(paused_task_id):
             raise RequestNotSent('已取消，未恢复暂停任务。')
         self.model_router.turn.paused_task_id = paused_task_id
@@ -858,6 +890,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         tool_cfg = replace(self.cfg, max_output_tokens=(self.cfg.tools or {}).get(
             'max_output_tokens', self.cfg.max_output_tokens)) if self.tool_mode else self.cfg
         request_id = self.model_router.reserve_for_turn(self, tool_cfg, context, autonomy=autonomy)
+        self.reply_origin = self.reply_origin or request_id
         processing_batch = None
         try:
             processing_batch = self._commit_send_input(request_id, context, incoming_times, stamp, autonomy, persist_user)
