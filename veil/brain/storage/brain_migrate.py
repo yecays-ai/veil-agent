@@ -109,6 +109,23 @@ def _migrate_events(connection, role_dir):
     return {'events': len(events), 'stages': len(stages)}
 
 
+def _repair_legacy_visibility(db):
+    # An old cold backup can still carry flags that the current running role has long removed.
+    rows = db.execute(
+        "SELECT id,bucket,type FROM memories m WHERE NOT is_tombstone AND NOT is_deleted "
+        "AND (is_hidden=1 OR dont_surface=1) AND NOT EXISTS "
+        "(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')"
+    ).fetchall()
+    if not rows:
+        return
+    brain_writer.verify_trusted_digest(db)
+    for memory_id, bucket, kind in rows:
+        normal = bucket in ('dynamic', 'permanent') and kind != 'archived'
+        db.execute('UPDATE memories SET is_hidden=0,dont_surface=0,bucket=?,type=? WHERE id=?',
+                   (bucket if normal else 'dynamic', kind if normal else 'note', memory_id))
+    brain_writer.apply_digest(db)
+
+
 def reconcile_sidecar_state(connection):
     """Repair old unlink and merge rows once before readers stop folding the audit log."""
     key = 'p7_sidecar_state_v1'
@@ -188,6 +205,9 @@ def migrate_role(store, role, archive_root=None):
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
         reconcile_sidecar_state(db)
         compact_cards(db)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            _repair_legacy_visibility(db)
     if not files and not event_files and not state_path.is_file():
         return {'migrated_files': 0, 'rows': 0}
     archive = Path(archive_root) if archive_root else _archive_dir(role_dir)

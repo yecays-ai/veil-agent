@@ -316,9 +316,19 @@ class ModelSettings:
         return {**getattr(self, 'output_defaults', {'chat': 1024, 'tools': 1024}),
                 **self.data['output_limits']}
 
+    @staticmethod
+    def _protocol_overrides(raw):
+        values = {key: raw[key] for key in ('requires_user_wake', 'story_thinking') if key in raw}
+        if 'requires_user_wake' in values and type(values['requires_user_wake']) is not bool:
+            raise SettingsError('系统唤醒边界必须是布尔值。')
+        if 'story_thinking' in values and values['story_thinking'] not in ('enabled', 'disabled'):
+            raise SettingsError('事件故事推理仅可开启或关闭。')
+        return values
+
     def _builtin_overrides(self, raw, *, persisted=False):
         fields = {'model', 'base_url', 'thinking', 'max_input_tokens', 'max_output_tokens', 'input_cny_per_million',
-                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities'}
+                  'cached_input_cny_per_million', 'output_cny_per_million', 'reasoning_field', 'input_modalities',
+                  'requires_user_wake', 'story_thinking'}
         if not isinstance(raw, dict) or set(raw) - set(self.builtins):
             raise SettingsError('内置模型配置无效。')
         result = {}
@@ -327,6 +337,7 @@ class ModelSettings:
                 value = {key: item for key, item in value.items() if key != 'supports_tools'}
             if not isinstance(value, dict) or set(value) - fields:
                 raise SettingsError('内置模型字段无效。')
+            self._protocol_overrides(value)
             base = self.builtins[name]
             merged = {**base, **value}
             if not isinstance(merged['model'], str) or not merged['model'].strip() or len(merged['model']) > 200:
@@ -476,6 +487,7 @@ class ModelSettings:
                     or any(value not in ('text', 'image') for value in modalities)):
                 raise SettingsError('输入能力只能是 text 或 image，且必须包含 text。')
             model['input_modalities'] = modalities
+        model.update(self._protocol_overrides(item))
         return model
 
     @staticmethod
@@ -507,6 +519,7 @@ class ModelSettings:
                     'thinking': 'enabled' if model['thinking'] else 'disabled',
                     'max_input_tokens': model['max_input_tokens'],
                     'label': model['label'] or model['model'], 'endpoint_name': endpoint['name']}
+        provider.update(self._protocol_overrides(model))
         if model.get('provider_output_tokens'):
             provider['provider_output_tokens'] = model['provider_output_tokens']
         if model.get('reasoning_field'):
@@ -680,6 +693,7 @@ class ModelSettings:
                                'max_input_tokens': effective['max_input_tokens'],
                                'max_output_tokens': effective.get('max_output_tokens'),
                                'reasoning_field': effective.get('reasoning_field', ''),
+                               **self._protocol_overrides(effective),
                                'input_modalities': effective.get('input_modalities'),
                                'input_cny_per_million': str(effective['input_cny_per_million']),
                                'cached_input_cny_per_million': str(effective['cached_input_cny_per_million']),

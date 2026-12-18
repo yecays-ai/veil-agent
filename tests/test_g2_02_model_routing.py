@@ -1770,14 +1770,17 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertIn('not a user message', harness.calls[-1]['messages'][-1]['content'])
 
     def test_saved_model_settings_drive_official_ported_and_relay_outbound_requests(self):
+        from types import SimpleNamespace
+
+        from veil.brain.event_memory import EventMemory
         from veil.core.facts import native_token_limits
 
         cfg = load_character(self.root, 'test')
         saved = cfg.models.save({
             'endpoints': [
-                {'name': 'DeepSeek Official', 'base_url': 'https://api.deepseek.com/v1', 'key': 'sk-official'},
-                {'name': 'DeepSeek Ported', 'base_url': 'https://api.deepseek.com:8443/v1', 'key': 'sk-ported'},
-                {'name': 'Custom Relay', 'base_url': 'https://relay.example.invalid/v1', 'key': 'sk-relay'},
+                {'name': 'DeepSeek Official', 'base_url': 'https://api.deepseek.com/v1', 'key': 'fixture-official'},
+                {'name': 'DeepSeek Ported', 'base_url': 'https://api.deepseek.com:8443/v1', 'key': 'fixture-ported'},
+                {'name': 'Custom Relay', 'base_url': 'https://relay.example.invalid/v1', 'key': 'fixture-relay'},
             ],
             'models': [],
             'limits': {'daily_cny': '30', 'monthly_cny': '600'},
@@ -1801,6 +1804,7 @@ class G202ModelRoutingTests(unittest.TestCase):
                  'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
                 {'endpoint': ep_by_name['Custom Relay'], 'model': 'relay-think', 'label': 'Relay Think',
                  'thinking': True, 'billing': 'tokens',
+                 'requires_user_wake': False, 'story_thinking': 'disabled',
                  'input_cny_per_million': '2', 'cached_input_cny_per_million': '0.5', 'output_cny_per_million': '8'},
             ],
             'limits': {'daily_cny': '30', 'monthly_cny': '600'},
@@ -1808,12 +1812,12 @@ class G202ModelRoutingTests(unittest.TestCase):
         model_by_label = {item['label']: item['id'] for item in saved['models'] if not item.get('builtin')}
 
         cases = [
-            ('Official DS', 'https://api.deepseek.com/v1/chat/completions', 'Bearer sk-official',
+            ('Official DS', 'https://api.deepseek.com/v1/chat/completions', 'Bearer fixture-official',
              None, True, (393_216, 1_048_576)),
-            ('Ported DS', 'https://api.deepseek.com:8443/v1/chat/completions', 'Bearer sk-ported',
+            ('Ported DS', 'https://api.deepseek.com:8443/v1/chat/completions', 'Bearer fixture-ported',
              {'type': 'disabled'}, False, (None, None)),
-            ('Relay Think', 'https://relay.example.invalid/v1/chat/completions', 'Bearer sk-relay',
-             None, True, (None, None)),
+            ('Relay Think', 'https://relay.example.invalid/v1/chat/completions', 'Bearer fixture-relay',
+             None, False, (None, None)),
         ]
         for label, expected_url, expected_auth, expected_thinking, expect_wake, expected_limits in cases:
             with self.subTest(label=label):
@@ -1832,8 +1836,20 @@ class G202ModelRoutingTests(unittest.TestCase):
                     chat = Chat(reloaded, store, budget, call)
                     self.assertEqual(chat.send(f'Hello {label}.'), 'OK.')
                     chat.send('Background task finished.', system_event=True, persist_user=False)
-                self.assertEqual(len(harness.calls), 2)
-                first, second = harness.calls
+                    if label == 'Relay Think':
+                        model = next(m for m in reloaded.models.public()['models'] if m['label'] == label)
+                        self.assertIs(model['requires_user_wake'], False)
+                        self.assertEqual(model['story_thinking'], 'disabled')
+                        events = EventMemory(SimpleNamespace(cfg=reloaded, store=store), model=call, budget=budget)
+                        events._event_model([{'role': 'user', 'content': 'Synthesize this event.'}],
+                                            'event-story', 512)
+                first, second, *story = harness.calls
+                if label == 'Relay Think':
+                    self.assertEqual(len(story), 1)
+                    self.assertEqual(story[0]['url'], expected_url)
+                    self.assertEqual(story[0]['thinking'], {'type': 'disabled'})
+                else:
+                    self.assertEqual(story, [])
                 self.assertEqual(first['url'], expected_url)
                 self.assertEqual(first['auth'], expected_auth)
                 self.assertEqual(first['thinking'], expected_thinking)

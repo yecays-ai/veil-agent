@@ -191,12 +191,12 @@ class DesktopComposerContract(unittest.TestCase):
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
         const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const section = (start, end) => {
-          const offset = script.indexOf(start);
+        const section = (start, end, source = script) => {
+          const offset = source.indexOf(start);
           assert.notEqual(offset, -1, start);
-          const finish = script.indexOf(end, offset);
+          const finish = source.indexOf(end, offset);
           assert.ok(finish > offset, end);
-          return script.slice(offset, finish);
+          return source.slice(offset, finish);
         };
         const nodes = new Map();
         const node = id => {
@@ -233,7 +233,8 @@ class DesktopComposerContract(unittest.TestCase):
         vm.runInContext([
           section('const composerMore=', "col.addEventListener('click'"),
           section('imageButton.onclick=', "['dragenter','dragover']"),
-          section('stickerButton.onclick=', "$('sticker-manage').onclick"),
+          section('stickerButton.onclick=', "$('sticker-manage').onclick",
+                  fs.readFileSync('desktop/chat-bubbles.js', 'utf8')),
         ].join('\n'), ctx);
         const tap = id => node(id).onclick({ stopPropagation() {} });
         const tray = node('composer-tray');
@@ -397,12 +398,12 @@ class DesktopComposerContract(unittest.TestCase):
         const assert = require('node:assert/strict');
         const script = fs.readFileSync('desktop/chat.js', 'utf8');
         const voiceScript = fs.readFileSync('desktop/chat-voice.js', 'utf8');
-        const section = (start, end) => {
-          const offset = script.indexOf(start);
+        const section = (start, end, source = script) => {
+          const offset = source.indexOf(start);
           assert.notEqual(offset, -1, start);
-          const finish = script.indexOf(end, offset);
+          const finish = source.indexOf(end, offset);
           assert.ok(finish > offset, end);
-          return script.slice(offset, finish);
+          return source.slice(offset, finish);
         };
 
         const rendered = [], prefetched = [];

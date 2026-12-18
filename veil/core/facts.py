@@ -174,8 +174,8 @@ def disable_thinking_for_story(provider):
     """Whether event-story synthesis should request thinking=disabled for this candidate."""
     if not isinstance(provider, dict) or provider.get('thinking') == 'disabled':
         return False
-    if provider.get('story_thinking') == 'disabled':
-        return True
+    if provider.get('story_thinking') in ('enabled', 'disabled'):
+        return provider['story_thinking'] == 'disabled'
     return provider.get('model') == 'deepseek-flash' and is_deepseek_official(provider)
 
 

@@ -356,7 +356,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(hub.inbox.qsize(), 1)
 
     def test_retry_resumes_checkpoint_without_replaying_confirmed_side_effect(self):
-        from veil.core.veil_agent import _ToolExecution
+        from veil.core.agent_types import _ToolExecution
         prompts = []
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         calls = iter([
@@ -421,7 +421,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(successful, [True, False, False, False, False])
 
     def test_reopened_request_reply_does_not_replay_when_old_checkpoint_is_unrelated(self):
-        from veil.core.veil_agent import _ToolExecution
+        from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '\u6210\u529f', 'file'))
         args = _fact_edit('fictional record')
         initial = iter([_tool_message(('write', 'profile_edit', args)),
@@ -473,7 +473,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(stored['reason'], 'tool_failure')
 
     def test_regeneration_keeps_old_execution_fact_without_repeating_it(self):
-        from veil.core.veil_agent import _ToolExecution
+        from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         calls = iter([
             _tool_message(('write', 'profile_edit', _fact_edit('fictional fact'))),
@@ -494,7 +494,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertIn('new wording', str(reopened.history))
 
     def test_request_reply_after_new_conversation_does_not_resume_or_close_old_failure(self):
-        from veil.core.veil_agent import _ToolExecution
+        from veil.core.agent_types import _ToolExecution
         calls = iter([
             _tool_message(('write', 'profile_edit', _fact_edit('old failed task'))),
             RuntimeError('fictional provider failure'),
@@ -519,7 +519,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         self.assertEqual(chat.investigation.read()['goal'], 'old failed task')
 
     def test_repeated_regeneration_checks_all_versions_even_after_restart(self):
-        from veil.core.veil_agent import _ToolExecution
+        from veil.core.agent_types import _ToolExecution
         execute = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         calls = iter([
             _tool_message(('a', 'profile_edit', _fact_edit('fact A'))), _text_message('version one'),
