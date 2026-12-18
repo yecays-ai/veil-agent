@@ -10,7 +10,7 @@ from veil.chat.attachment_utils import CaptureToolResult, MAX_PHOTO_BYTES, read_
 from veil.chat.stickers import MIME_BY_SUFFIX, download_image, sniff
 from veil.core.agent_types import UserError
 from veil.integrations.qq_history import event_key
-from veil.integrations.qq_protocol import ProtocolError, UnknownDelivery, UnsupportedOperation, identifier
+from veil.integrations.qq_protocol import NullSpaceList, ProtocolError, UnknownDelivery, UnsupportedOperation, identifier
 
 
 space_request = ContextVar('qq_space_request', default=None)
@@ -321,7 +321,16 @@ class Social:
                 if action == 'feeds'
                 else ('get_qzone_msg_list', {'target_uin': int(peer), 'pos': offset, 'num': 10}, 'msglist')
             )
-            response = self.read(operation, params)
+            try:
+                response = self.read(operation, params)
+            except NullSpaceList:
+                if action != 'timeline' or offset != 0:
+                    raise
+                # Check the same account's home page, not another person's timeline or a cached guess.
+                home = self.read('get_qzone_home_feeds', {'target_uin': int(peer)})
+                if not isinstance(home, dict) or home.get('feeds') != [] or home.get('has_more') is not False:
+                    raise
+                response = {'msglist': [], 'total': 0}
             entries = response.get(field) if isinstance(response, dict) else None
             if not isinstance(entries, list):
                 raise ProtocolError('QQ Space returned no recognizable feed list.')
@@ -432,7 +441,10 @@ class Social:
                     raise ProtocolError('QQ did not return recognizable complete post details.')
                 self.remember_space_match(feed, row)
                 urls = compact_parts(self.history.by_key(row['key'])['parts'])[1]
-                if index < len(urls):
+                media = feed.get('cell_media')
+                lists = (feed.get('images'), media.get('media_items') if isinstance(media, dict) else None)
+                sizes = [len(items) for items in lists if isinstance(items, list)]
+                if index < len(urls) or (sizes and index >= max(sizes)):
                     return urls
         page_size, offset = 10, 0
         for _ in range(3):  # Bounded compatibility lookup, not an exhaustive profile scan.

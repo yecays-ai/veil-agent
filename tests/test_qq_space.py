@@ -60,6 +60,34 @@ class QQSpaceTest(QQFixture):
         self.assertEqual(state, '成功', value)
         return value
 
+    def test_snowluma_null_timeline_requires_the_same_accounts_empty_home_page(self):
+        broken = {'status': 'failed', 'retcode': 100, 'data': None,
+                  'wording': '无法获取空间说说列表（响应结构异常）: {"auth_flag":0,"code":0,"msglist":null,"num":10'}
+        self.endpoint.responses['get_qzone_msg_list'] = lambda _: web.json_response(broken)
+        self.endpoint.responses['get_qzone_home_feeds'] = lambda _: {'feeds': [], 'has_more': False}
+        args = {'action': 'timeline'}
+        posts = json.loads(self.call_space('space', args))
+        self.assertEqual(posts, {'posts': [], 'next_cursor': None, 'next_offset': None})
+        self.assertEqual([args for op, args in self.endpoint.calls if op == 'get_qzone_home_feeds'],
+                         [{'target_uin': 1001}])
+        posts = json.loads(self.call_space('space', {'action': 'timeline', 'peer': 'owner'}))
+        self.assertEqual(posts, {'posts': [], 'next_cursor': None, 'next_offset': None})
+        self.assertEqual([args for op, args in self.endpoint.calls if op == 'get_qzone_home_feeds'][-1],
+                         {'target_uin': 1200})
+        self.endpoint.responses['get_qzone_home_feeds'] = lambda _: {'feeds': [{'tid': POST}], 'has_more': False}
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__space', args, 'fixture-space', 'non-empty-home', True)
+        self.assertNotEqual(state, '成功', value)
+
+    def test_complete_detail_with_one_photo_does_not_scan_timelines_for_a_second(self):
+        post, = json.loads(self.call_space('space', {'action': 'feeds'}))['posts']
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__picture', {'ref': post['ref'], 'index': 1},
+                                     'fixture-space', 'missing-photo', True)
+        self.assertNotEqual(state, '成功', value)
+        self.assertIn('does not have that picture', value)
+        calls = [op for op, _ in self.endpoint.calls]
+        self.assertEqual(calls.count('get_qzone_feed_detail'), 1)
+        self.assertNotIn('get_qzone_msg_list', calls)
+
     def test_published_post_can_be_deleted_directly_by_reference(self):
         self.endpoint.responses.update({
             'send_qzone_msg': lambda _: {'tid': POST, 'time': 123},
