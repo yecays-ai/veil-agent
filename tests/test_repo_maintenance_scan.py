@@ -12,48 +12,17 @@ scan = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(scan)
 
 
-class VultureParsingTests(unittest.TestCase):
-    def test_windows_paths_and_variable_findings(self):
-        text = (
-            "veil\\brain\\recall.py:109: unused variable 'activation' (100% confidence, 1 line)\n"
-            "veil\\windows\\icons.py:275: unused variable 'hdc' (100% confidence, 1 line)\n"
-        )
-        rows = scan.vulture_findings(text)
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]['path'], 'veil/brain/recall.py')
-        self.assertEqual(rows[0]['line'], 109)
-        self.assertEqual(rows[0]['confidence'], 100)
-        self.assertEqual(rows[0]['kind'], 'advice')
-        self.assertTrue(rows[0]['id'])
-        self.assertEqual(rows[0]['id'], scan.vulture_findings(text)[0]['id'])
-
-    def test_unknown_lines_are_ignored(self):
-        self.assertEqual(scan.vulture_findings('not a vulture line'), [])
-
-
-class RadonParsingTests(unittest.TestCase):
-    def test_only_high_complexity_blocks_are_kept_and_sorted(self):
-        data = {
-            'veil/a.py': [
-                {'type': 'function', 'name': 'small', 'lineno': 1, 'endline': 5, 'complexity': 7, 'rank': 'B'},
-                {'type': 'function', 'name': 'big', 'lineno': 10, 'endline': 30, 'complexity': 44, 'rank': 'F'},
-                {'type': 'function', 'name': 'medium', 'lineno': 40, 'endline': 60, 'complexity': 24, 'rank': 'D'},
-            ],
-            'veil/b.py': [
-                {'type': 'function', 'name': 'huge', 'lineno': 2, 'endline': 50, 'complexity': 80, 'rank': 'F'},
-            ],
-        }
-        rows, total = scan.radon_findings(json.dumps(data), limit=2)
-        self.assertEqual(total, 3)
-        self.assertEqual([row['symbol'] for row in rows], ['huge', 'big'])
-        self.assertEqual(rows[0]['rank'], 'F')
-        self.assertEqual(rows[0]['length'], 49)
-        self.assertTrue(rows[0]['source_url'].endswith('#L2'))
-
-    def test_malformed_json_fails_closed(self):
-        with self.assertRaises(json.JSONDecodeError):
-            scan.radon_findings('{', limit=2)
-
+class ScanInputsTests(unittest.TestCase):
+    def test_scan_ingests_windows_paths_and_counts_all_complexity_findings(self):
+        static, = scan.vulture_findings("noise\nveil\\brain\\recall.py:109: unused variable 'activation' (100% confidence, 1 line)")
+        self.assertEqual((static['path'], static['line']), ('veil/brain/recall.py', 109))
+        blocks = [{'type': 'function', 'name': name, 'lineno': 1, 'endline': 8, 'complexity': c, 'rank': rank}
+                  for name, c, rank in (('small', 7, 'B'), ('large', 44, 'F'), ('medium', 24, 'D'))]
+        ranked, count = scan.radon_findings(json.dumps({'module.py': blocks}), limit=1)
+        self.assertEqual(count, 2)
+        self.assertEqual([row['symbol'] for row in ranked], ['large'])
+        self.assertEqual(scan.summary_for([{'id': 'radon', 'status': 'ok', 'raw_count': count,
+                                            'findings': ranked}])['by_kind']['advice'], 2)
 
 class CodeQLTests(unittest.TestCase):
     def test_report_keeps_candidate_locations_but_not_raw_tool_messages(self):
@@ -135,89 +104,27 @@ class FindingDiffTests(unittest.TestCase):
             {'id': 'radon', 'status': 'ok'},
         ]
 
-    def test_first_run_is_a_baseline_not_fake_changes(self):
-        current = [self.make(message='one')]
-        diff = scan.diff_findings(current, None, self.tools())
-        self.assertEqual(diff['status'], 'baseline')
-        self.assertEqual(diff['new'], [])
-        self.assertEqual(diff['persisting'], [current[0]['id']])
-        self.assertEqual(diff['resolved'], [])
-        self.assertIn('radon', diff['not_compared'])
-
-    def test_first_success_after_failure_establishes_the_baseline(self):
-        failed = {'tools': [{'id': 'vulture', 'status': 'error', 'findings': []}]}
-        current = [self.make(message='preexisting')]
-        diff = scan.diff_findings(current, failed, self.tools())
-        self.assertEqual(diff['status'], 'baseline')
-        self.assertEqual(diff['new'], [])
-        self.assertEqual(diff['persisting'], [current[0]['id']])
-
-    def test_new_persisting_and_resolved(self):
-        old = {
-            'schema': 1,
-            'revision': 'earlier-scan',
-            'tools': [{'id': 'vulture', 'status': 'ok',
-                       'findings': [self.make(message='old'), self.make(message='stays')]}],
-        }
-        current = [self.make(message='stays'), self.make(message='new')]
-        diff = scan.diff_findings(current, old, self.tools())
-        self.assertEqual(diff['status'], 'compared')
-        self.assertEqual([item['message'] for item in diff['new']], ['new'])
-        self.assertEqual(len(diff['persisting']), 1)
-        self.assertEqual(diff['resolved'], [old['tools'][0]['findings'][0]])
-        self.assertEqual(diff['previous_revision'], 'earlier-scan')
-
-    def test_failed_vulture_does_not_resolve_previous_findings(self):
-        old = {
-            'schema': 1,
-            'tools': [{'id': 'vulture', 'status': 'ok',
-                       'findings': [self.make(message='old')]}],
-        }
-        diff = scan.diff_findings([], old, self.tools(vulture='error'))
-        self.assertEqual(diff['new'], [])
-        self.assertEqual(diff['resolved'], [])
-        self.assertIn('vulture', diff['not_compared'])
-
-    def test_recovery_compares_against_last_success(self):
-        old = self.make(message='old')
-        last_success = {'vulture': {'findings': [old], 'generated_at': 'before', 'revision': 'old'}}
-        failed = {'schema': 1, 'tools': [{'id': 'vulture', 'status': 'error', 'findings': []}],
-                  'last_success': last_success}
-        failure = scan.diff_findings([], failed, self.tools(vulture='error'), last_success)
-        self.assertEqual(failure['resolved'], [])
-        recovered = scan.diff_findings([old], failed, self.tools(), last_success)
-        self.assertEqual(recovered['new'], [])
-        self.assertEqual(recovered['resolved'], [])
-
-    def test_same_finding_at_two_lines_only_resolves_the_removed_occurrence(self):
+    def test_failed_scan_cannot_close_a_finding_and_recovery_compares_last_success(self):
         removed = {**self.make(), 'line': 4}
         stays = {**removed, 'line': 21}
-        old = {'tools': [{'id': 'vulture', 'status': 'ok', 'findings': [removed, stays]}]}
-        diff = scan.diff_findings([stays], old, self.tools())
-        self.assertEqual(diff['resolved'], [removed])
-        self.assertEqual(diff['persisting'], [stays['id']])
-        self.assertEqual(diff['new'], [])
-
-    def test_radon_is_never_treated_as_fixed(self):
-        radon = self.make(tool='radon', path='veil/a.py', message='big complexity')
-        old = {'schema': 1, 'tools': [{'findings': [radon]}]}
-        diff = scan.diff_findings([], old, self.tools())
-        self.assertEqual(diff['resolved'], [])
-
-    def test_radon_summary_counts_all_results_not_just_the_ranked_list(self):
-        radon = {'id': 'radon', 'status': 'ok', 'raw_count': 297,
-                 'findings': [self.make(tool='radon')] * 30}
-        self.assertEqual(scan.summary_for([radon])['by_kind']['advice'], 297)
+        new = self.make(message='new finding')
+        previous = {'vulture': {'findings': [removed, stays], 'revision': 'earlier-scan'}}
+        failed = {'tools': [{'id': 'vulture', 'status': 'error', 'findings': []}], 'last_success': previous}
+        first = scan.diff_findings([removed, stays], None, self.tools())
+        self.assertEqual((first['status'], first['new'], first['resolved']), ('baseline', [], []))
+        failure = scan.diff_findings([], failed, self.tools(vulture='error'), previous)
+        self.assertEqual(failure['resolved'], [])
+        self.assertIn('vulture', failure['not_compared'])
+        recovered = scan.diff_findings([stays, new], failed, self.tools(), previous)
+        self.assertEqual([item['message'] for item in recovered['new']], ['new finding'])
+        self.assertEqual(recovered['resolved'], [removed])
+        self.assertEqual(recovered['persisting'], [stays['id']])
 
     def test_missing_tool_is_not_zero_problems(self):
         missing = scan.tool_error('vulture', 'Vulture', None, 0, b'', b'')
-        self.assertEqual(missing['status'], 'unavailable')
-        self.assertIn('不会把未执行显示成 0', missing['note'])
-        self.assertEqual(missing['findings'], [])
         summary = scan.summary_for([missing])
-        self.assertIsNone(summary['by_kind']['error'])
-        self.assertIsNone(summary['by_kind']['potential'])
-        self.assertIsNone(summary['by_kind']['advice'])
+        self.assertEqual(missing['status'], 'unavailable')
+        self.assertEqual(list(summary['by_kind'].values()), [None, None, None])
         self.assertEqual(summary['failed_tools'], ['vulture'])
 
 

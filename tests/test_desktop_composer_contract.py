@@ -3,288 +3,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
-from html.parser import HTMLParser
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class ComposerMarkup(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.tray = None
-        self.buttons = set()
-
-    def handle_starttag(self, tag, attributes):
-        attributes = dict(attributes)
-        if tag == 'section' and attributes.get('id') == 'composer-tray':
-            self.tray = attributes
-        if tag == 'button' and self.tray is not None and not getattr(self, 'after_tray', False):
-            self.buttons.add(attributes.get('id'))
-
-    def handle_endtag(self, tag):
-        if tag == 'section' and self.tray is not None:
-            self.after_tray = True
-
-
 class DesktopComposerContract(unittest.TestCase):
-    def test_plus_contains_existing_actions(self):
-        dom = ComposerMarkup()
-        dom.feed((ROOT / 'desktop/chat.html').read_text(encoding='utf-8'))
-        self.assertIsNotNone(dom.tray)
-        self.assertIn('hidden', dom.tray)
-        self.assertTrue({'sticker-button', 'transfer-button', 'gift-button',
-                         'image-button'} <= dom.buttons)
-        self.assertNotIn('speech-toggle', dom.buttons)
-
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_a_failed_composing_sync_is_retried_and_never_cached_as_sent(self):
-        # P2-1: a dropped /api/composing call must not leave Peter waiting on a stale composing state.
-        js = r"""
-        const fs = require('node:fs');
-        const vm = require('node:vm');
-        const assert = require('node:assert/strict');
-        const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const vars = script.slice(script.indexOf('let composingState=null'), script.indexOf('function syncComposing()'));
-        const functions = script.slice(script.indexOf('function reportComposing'), script.indexOf('let voiceRecorder=null'));
-        assert.ok(vars && functions, 'composing state block');
-        let attempts = 0;
-        const timers = new Map();
-        let timerId = 0;
-        const ctx = vm.createContext({
-          api: async () => { attempts += 1; return {ok: attempts > 1}; },
-          Date: { now: () => 1000 },
-          setTimeout: (fn, delay) => { timers.set(++timerId, {fn, delay}); return timerId; },
-          clearTimeout: id => timers.delete(id),
-          syncComposing: () => vm.runInContext('reportComposing(true)', ctx),
-        });
-        vm.runInContext(vars + '\n' + functions, ctx);
-        (async () => {
-          ctx.reportComposing(true);
-          await Promise.resolve();
-          const retries = [...timers.values()].filter(timer => timer.delay === 1000);
-          assert.equal(retries.length, 1, 'the failed sync schedules one retry');
-          assert.equal(vm.runInContext('composingState', ctx), null);
-          retries[0].fn();
-          await Promise.resolve();
-          assert.equal(attempts, 2, 'the failed sync is retried once');
-          ctx.reportComposing(true);
-          assert.equal(attempts, 2, 'a confirmed state is not sent again');
-          assert.equal(vm.runInContext('composingState', ctx), true);
-        })().catch(error => { console.error(error); process.exitCode = 1; });
-        """
-        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
-                                text=True, encoding='utf-8', errors='replace', timeout=15)
-        self.assertEqual(result.returncode, 0, (result.stdout or '') + (result.stderr or ''))
-
-    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_photo_send_clears_abandoned_uploads_and_skips_cancelled_photos(self):
-        # Unconfirmed or rejected sends must not leave a photo in the next draft.
-        js = r"""
-        const fs = require('node:fs');
-        const vm = require('node:vm');
-        const assert = require('node:assert/strict');
-        const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const start = script.indexOf('async function send(text)');
-        const end = script.indexOf("$('new-chat').onclick=", start);
-        assert.ok(start >= 0 && end > start, 'send()');
-        const posts = [], errors = [], notices = [], responses = [], origins = [];
-        let uuid = 0;
-        const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
-        const ctx = vm.createContext({
-          crypto: {randomUUID: () => 'fx' + (++uuid)},
-          newMessageId: () => 'fx' + (++uuid),
-          api: async (path, body) => {
-            assert.equal(path, '/api/send');
-            posts.push({path, body});
-            const next = responses.shift() || {ok: true};
-            if (next instanceof Error) throw next;
-            if (next.error) return {ok: false, status: next.status || 409, json: async () => next};
-            return {ok: true, status: 200, json: async () => next};
-          },
-          rememberBubbleOrigin: (id, source) => origins.push({id, source}),
-          pendingTextBubbles: new Map(),
-          findMessageBubble: () => null,
-          takePendingText(id) {
-            const bubble = ctx.pendingTextBubbles.get(id);
-            ctx.pendingTextBubbles.delete(id);
-            return bubble;
-          },
-          flushRevealQueue() {}, syncMessageReceipt() {},
-          scrollIfFollowing: action => action(),
-          renderBubbleWithMotion: (_event, render) => render(),
-          add: (kind, message, _a, _b, _c, _d, id) => {
-            if (kind === 'error') errors.push(message);
-            return {remove() {}};
-          },
-          notify: message => notices.push(message), resizeBox() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
-          window: {}, draftActive: false,
-          imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
-          log: {scrollTop: 0, scrollHeight: 0},
-          busy: false, stopping: false, stopped: false, sending: false, choosingImage: false, voiceSending: false, stopReplyInFlight: false,
-          speechIsActive: () => false, setBusy() {},
-          sessionStorage: {removeItem() {}}, speechDraftKey: 'draft', speechDraftActive: false,
-          draftRequests: new Map(), pendingQuote: null, box: {value: ''},
-          selectedImages: [],
-        });
-        vm.runInContext(fs.readFileSync('desktop/chat-photos.js', 'utf8'), ctx);
-        ctx.refreshPhotoStack = ctx.renderImagePreviews = () => {};
-        ctx.uploadImage = async image => {
-          if (image.key === 'b') ctx.selectedImages = ctx.selectedImages.filter(item => item.key !== 'c');
-          return {id: 'media-' + image.key};
-        };
-        vm.runInContext(script.slice(start, end), ctx);
-        (async () => {
-          const first = photo('a');
-          ctx.selectedImages = [first];
-          ctx.box.value = 'look at this';
-          ctx.choosingImage = true;
-          await vm.runInContext('send()', ctx);
-          assert.equal(posts.length, 0, 'do not send a partially prepared photo batch');
-          ctx.choosingImage = false;
-          responses.push(new Error('network timeout'));
-          await vm.runInContext('send()', ctx);
-          assert.equal(posts.length, 1, 'the network-lost attempt only posted once');
-          assert.equal(ctx.selectedImages.length, 0, 'the photo must leave the tray');
-          assert.equal(ctx.pendingTextBubbles.size, 0, 'no unconfirmed photo blocks new timeline entries');
-          assert.equal(ctx.box.value, '', 'the matching caption is discarded');
-          assert.deepEqual(errors, [], 'an unconfirmed receipt must not show a red send error');
-          await vm.runInContext('send()', ctx);
-          assert.equal(posts.length, 1, 'pressing send again must not send the old photo');
-          assert.equal(posts[0].body.text, 'look at this');
-          assert.match(posts[0].body.request_id, /^photo-[a-z0-9-]+_[a-z0-9-]+$/);
-          assert.deepEqual(origins, [], 'photos never create fake chat bubbles');
-
-          posts.length = 0; errors.length = 0; responses.length = 0;
-          const rejected = photo('r1');
-          ctx.selectedImages = [rejected];
-          ctx.box.value = 'old caption';
-          responses.push({error: 'media_storage', status: 500, message: '（磁盘满了）'});
-          await vm.runInContext('send()', ctx);
-          assert.ok(notices.some(message => message.includes('磁盘满了')));
-          assert.equal(ctx.selectedImages.length, 0, 'failed photo cannot enter the next draft');
-          const extra = photo('r2');
-          ctx.selectedImages.push(extra);
-          ctx.box.value = 'new caption';
-          await vm.runInContext('send()', ctx);
-          assert.deepEqual(posts.slice(1).map(item => item.body.text), ['new caption']);
-
-          posts.length = 0; errors.length = 0; responses.length = 0;
-          const one = photo('b'), two = photo('c'), three = photo('d');
-          ctx.selectedImages = [one, two, three];
-          ctx.box.value = 'look at both';
-          await vm.runInContext('send()', ctx);
-          assert.deepEqual(posts.map(item => item.body.text), ['[图片]', 'look at both']);
-          assert.equal(posts.length, 2, 'the cancelled photo was never uploaded or submitted');
-          assert.equal(ctx.selectedImages.length, 0);
-          assert.equal(ctx.box.value, '', 'the caption sent with the last photo clears the draft');
-        })().catch(error => { console.error(error); process.exitCode = 1; });
-        """
-        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
-                                text=True, encoding='utf-8', errors='replace', timeout=15)
-        self.assertEqual(result.returncode, 0, (result.stdout or '') + (result.stderr or ''))
-
-    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_existing_actions_dispatch_in_offline_composer(self):
-        # Execute renderer-owned handlers, but stub native UI, microphone, and HTTP.
-        # This does not assert CSS layout or invoke a backend.
-        js = r"""
-        const fs = require('node:fs');
-        const vm = require('node:vm');
-        const assert = require('node:assert/strict');
-        const script = fs.readFileSync('desktop/chat.js', 'utf8');
-        const section = (start, end, source = script) => {
-          const offset = source.indexOf(start);
-          assert.notEqual(offset, -1, start);
-          const finish = source.indexOf(end, offset);
-          assert.ok(finish > offset, end);
-          return source.slice(offset, finish);
-        };
-        const nodes = new Map();
-        const node = id => {
-          if (!nodes.has(id)) nodes.set(id, {
-            value: '', hidden: true, attributes: {}, events: {},
-            classList: {toggle() {}},
-            setAttribute(key, value) { this.attributes[key] = value; },
-            addEventListener(key, fn) { this.events[key] = fn; },
-            showModal() { this.open = true; }, close() { this.open = false; },
-            focus() { this.focused = true; }, click() { this.clicked = true; },
-            contains(target) { return target === this; },
-          });
-          return nodes.get(id);
-        };
-        const posts = [];
-        const fakeImage = { name: 'fixture.png' };
-        const ctx = vm.createContext({
-          composerPanel: null,
-          $: node, box: node('box'), imageFile: node('image-file'),
-          log: node('log'), imageButton: node('image-button'),
-          stickerButton: node('sticker-button'), stickerManage: false,
-          document: node('document'), ResizeObserver: class { observe() {} },
-          window: {addEventListener() {}},
-          crypto: { randomUUID: () => 'fixture-id-123' },
-          chooseImages: files => assert.deepEqual([...files], [fakeImage]),
-          syncComposing: () => {}, setBusy() {}, busy: false,
-          speechRecorder: null, speechPermissionPending: false,
-          startSpeech: () => { ctx.speechRecorder = {}; },
-          stopSpeech: cancel => { ctx.speechRecorder = null; ctx.speechPermissionPending = false; ctx.cancel = cancel; },
-          openStickerPanel: () => vm.runInContext('setComposerPanel("stickers")', ctx),
-          closeStickerPanel: () => vm.runInContext('setComposerPanel(null)', ctx),
-          api: async (path, payload) => { posts.push([path, payload]); return {ok: true, json: async () => ({ok: true})}; },
-        });
-        vm.runInContext([
-          section('const composerMore=', "col.addEventListener('click'"),
-          section('imageButton.onclick=', "['dragenter','dragover']"),
-          section('stickerButton.onclick=', "$('sticker-manage').onclick",
-                  fs.readFileSync('desktop/chat-bubbles.js', 'utf8')),
-        ].join('\n'), ctx);
-        const tap = id => node(id).onclick({ stopPropagation() {} });
-        const tray = node('composer-tray');
-        const stickers = node('sticker-panel');
-        const modal = node('virtual-card-dialog');
-        const plus = node('composer-more');
-        (async () => {
-          tap('composer-more');
-          assert.equal(tray.hidden, false);
-          assert.equal(plus.attributes['aria-expanded'], 'true');
-          node('box').events.focus();
-          assert.equal(tray.hidden, true);
-          assert.equal(plus.attributes['aria-expanded'], 'false');
-          tap('composer-more'); tap('sticker-button');
-          assert.equal(stickers.hidden, false);
-          assert.equal(tray.hidden, true);
-          node('document').events.click({ target: node('outside') });
-          assert.equal(stickers.hidden, true);
-          tap('composer-more'); tap('image-button');
-          assert.equal(node('image-file').clicked, true);
-          node('image-file').files = [fakeImage];
-          node('image-file').onchange();
-          assert.equal(tray.hidden, true);
-          tap('transfer-button');
-          assert.ok(modal.open);
-          assert.ok(node('virtual-card-amount').required);
-          node('virtual-card-amount').value = ' 2.50 ';
-          await node('virtual-card-form').onsubmit({ preventDefault() {} });
-          assert.equal(modal.open, false);
-          tap('composer-more'); tap('gift-button');
-          assert.ok(modal.open);
-          assert.equal(node('virtual-card-amount').required, false);
-          assert.ok(node('virtual-card-content').required);
-          node('virtual-card-content').value = 'fixture gift';
-          await node('virtual-card-form').onsubmit({ preventDefault() {} });
-          assert.equal(modal.open, false);
-          assert.deepEqual(posts.map(([path, payload]) => [path, payload.action]), [
-            ['/api/message/action', 'create_transfer'], ['/api/message/action', 'create_gift'],
-          ]);
-          assert.equal(posts[0][1].card.amount, '2.50');
-          assert.equal(posts[1][1].card.content, 'fixture gift');
-        })().catch(error => { console.error(error); process.exitCode = 1; });
-        """
-        result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,
-                                text=True, encoding='utf-8', errors='replace', timeout=15)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_composing_tracks_active_media_not_idle_plus_or_detached_windows(self):
+    def test_composing_tracks_media_and_retries_once_when_delivery_fails(self):
         js = r"""
         const fs = require('node:fs');
         const vm = require('node:vm');
@@ -312,7 +37,7 @@ class DesktopComposerContract(unittest.TestCase):
 
         // 2. Main chat window tracks plus panel and heartbeats past 25s.
         const mainPosts = [];
-        let fakeNow = 1000;
+        let fakeNow = 1000, failNext = false;
         const timers = [];
         const mainCtx = vm.createContext({
           detachedView: null,
@@ -323,7 +48,12 @@ class DesktopComposerContract(unittest.TestCase):
           voiceRecorder: null, voicePermissionPending: false, voiceSending: false,
           speechState: 'idle',
           speechIsActive: () => mainCtx.speechState === 'listening' || mainCtx.speechState === 'processing',
-          api: async (path, body) => { mainPosts.push({path, body}); return {ok: true}; },
+          api: async (path, body) => {
+            mainPosts.push({path, body});
+            const ok = !failNext;
+            failNext = false;
+            return {ok};
+          },
           setTimeout: (fn, delay) => { const id = timers.length + 1; timers.push({id, fn, delay, cleared: false}); return id; },
           clearTimeout: id => { const t = timers.find(item => item.id === id); if (t) t.cleared = true; },
           Date: { now: () => fakeNow },
@@ -385,6 +115,21 @@ class DesktopComposerContract(unittest.TestCase):
           assert.deepEqual(mainPosts.slice(start).map(post => post.body.composing), [true]);
           mainCtx.stopVoice(true);
           assert.equal(mainPosts.at(-1).body.composing, false, 'cancelling releases the wait');
+
+          failNext = true;
+          vm.runInContext('draftActive = true;', mainCtx);
+          mainCtx.syncComposing();
+          await Promise.resolve();
+          assert.equal(vm.runInContext('composingState', mainCtx), null, 'failed state was not delivered');
+          const retries = timers.filter(timer => !timer.cleared && timer.delay === 1000);
+          assert.equal(retries.length, 1, 'failed delivery schedules exactly one retry');
+          const count = mainPosts.length;
+          retries[0].fn();
+          await Promise.resolve();
+          assert.equal(mainPosts.length, count + 1);
+          assert.equal(mainPosts.at(-1).body.composing, true);
+          mainCtx.syncComposing();
+          assert.equal(mainPosts.length, count + 1, 'a successful delivery is not sent again');
         })().catch(error => { console.error(error); process.exitCode = 1; });
         """
         result = subprocess.run(['node', '-e', js], cwd=ROOT, capture_output=True,

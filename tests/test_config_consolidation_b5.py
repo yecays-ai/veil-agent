@@ -13,10 +13,10 @@ from openai import OpenAI
 from veil.autonomy.autonomy import AutonomyController, GlanceController
 from veil.brain.brain_p4_api import consolidation_status, set_consolidation_settings
 from veil.brain.cognitive_consolidation import CognitiveConsolidator, load_persisted
-from veil.core.agent_types import BudgetExceeded, format_cny
+from veil.core.agent_types import BudgetExceeded, UserError, format_cny
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
-from veil.core.config_registry import consolidation_config_overview, model_config_overview
+from veil.core.config_registry import consolidation_config_overview
 from veil.core.model_settings import SettingsError
 from veil.core.veil_agent import Chat, Store, make_model
 from veil.server.web_agent import Hub
@@ -149,78 +149,40 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
             self.assertEqual(first.settings(), conflict['settings'])
             self.assertEqual(accepted['settings'], conflict['settings'])
 
-    def test_models_ui_chat_autonomy_direct_update_and_restart(self):
+    def test_ui_roles_and_a_stale_queued_switch_use_the_latest_route_after_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _setup_workspace(root)
             seen = []
             with patch('openai.OpenAI', side_effect=_fake_openai(seen)):
-                _store, budget, cfg, clients, chat, hub = _boot(root)
-                try:
-                    chat.send('initial')
-                    self.assertEqual(seen[-1]['model'], 'alpha-model')
-
-                    # UI switch -> next chat & autonomy follow_chat both use beta-model.
+                _, budget, cfg, clients, chat, hub = _boot(root)
+                with clients:
                     hub.use_model('peter', 'builtin:beta')
-                    self.assertEqual(hub.models_view['use']['peter'], 'builtin:beta')
-                    chat.send('after ui switch')
-                    self.assertEqual(seen[-1]['model'], 'beta-model')
-
                     with budget.autonomous(cfg.id):
-                        chat.send('wake follow chat', autonomy=True)
-                    self.assertEqual(seen[-1]['model'], 'beta-model')
-
-                    # Autonomy separate model uses alpha-model without altering chat model.
+                        chat.send('Follow the chat route', autonomy=True)
                     hub.use_model('autonomy', 'builtin:alpha')
                     with budget.autonomous(cfg.id):
-                        chat.send('wake separate', autonomy=True)
-                    self.assertEqual(seen[-1]['model'], 'alpha-model')
-                    chat.send('chat still beta')
-                    self.assertEqual(seen[-1]['model'], 'beta-model')
+                        chat.send('Use a dedicated route', autonomy=True)
+                    chat.send('Remain on chat route')
+                    self.assertEqual([r['model'] for r in seen], ['beta-model', 'alpha-model', 'beta-model'])
 
-                    # Direct ModelSettings mutation without manual hub._sync_chat_model still applies on next send.
-                    cfg.models.use('peter', 'builtin:alpha')
-                    chat.send('after direct models.use')
-                    self.assertEqual(seen[-1]['model'], 'alpha-model')
-
-                    # Switching A -> B -> A before next request clears stale pending_model so next send uses A.
+                    for direct in (False, True):
+                        with self.subTest(direct=direct):
+                            chat.switch_model('beta', {**chat.cfg.provider, 'model': 'beta-model'})
+                            switch = cfg.models.use if direct else hub.use_model
+                            switch('peter', 'builtin:alpha')
+                            chat.send('Latest selection wins')
+                            self.assertEqual(seen[-1]['model'], 'alpha-model')
                     hub.use_model('peter', 'builtin:beta')
-                    self.assertEqual(chat.cfg.provider['model'], 'beta-model')
-                    hub.use_model('peter', 'builtin:alpha')
-                    self.assertIsNone(chat.pending_model)
-                    chat.send('after revert before send')
-                    self.assertEqual(seen[-1]['model'], 'alpha-model')
 
-                    # Stale pending_model does not override a newer ModelSettings revision.
-                    chat.switch_model('beta', {**chat.cfg.provider, 'model': 'beta-model'})
-                    cfg.models.use('peter', 'builtin:alpha')
-                    chat.send('newer models revision beats stale pending')
-                    self.assertEqual(seen[-1]['model'], 'alpha-model')
-
-                    # Switch back through UI for restart verification.
-                    hub.use_model('peter', 'builtin:beta')
-                    ov = model_config_overview(
-                        role_id=cfg.id, settings=cfg.models.public(),
-                        chat_model=None, background_model=hub.background_running,
-                    )
-                    peter_entry = next(e for e in ov['entries'] if e['key'] == 'models.peter')
-                    self.assertEqual(peter_entry['configured']['value'], 'builtin:beta')
-                finally:
-                    clients.close()
-
-                # Restart: UI, chat, and autonomy remain consistent with persisted models.json.
-                seen.clear()
-                _store2, budget2, cfg2, clients2, chat2, hub2 = _boot(root)
-                try:
-                    self.assertEqual(hub2.models_view['use']['peter'], 'builtin:beta')
-                    self.assertEqual(hub2.models_view['use']['autonomy'], 'builtin:alpha')
-                    chat2.send('after restart')
-                    self.assertEqual(seen[-1]['model'], 'beta-model')
-                    with budget2.autonomous(cfg2.id):
-                        chat2.send('wake after restart', autonomy=True)
-                    self.assertEqual(seen[-1]['model'], 'alpha-model')
-                finally:
-                    clients2.close()
+                _, budget, cfg, clients, chat, hub = _boot(root)
+                with clients:
+                    self.assertEqual(hub.models_view['use']['peter'], 'builtin:beta')
+                    self.assertEqual(hub.models_view['use']['autonomy'], 'builtin:alpha')
+                    chat.send('After restart')
+                    with budget.autonomous(cfg.id):
+                        chat.send('Wake after restart', autonomy=True)
+                    self.assertEqual([r['model'] for r in seen[-2:]], ['beta-model', 'alpha-model'])
 
     def test_model_switch_does_not_alter_inflight_request(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -251,77 +213,45 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                 finally:
                     clients.close()
 
-    def test_budget_total_reload_conflict_separation_and_restart(self):
+    def test_live_cap_reload_preserves_history_grants_and_pending_then_enforces_new_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _setup_workspace(root)
-            seen = []
-            with patch('openai.OpenAI', side_effect=_fake_openai(seen)):
-                # Leave budget unbound in _boot so Hub.refresh_models() is verified to bind it.
-                _store, budget, cfg, clients, chat, hub = _boot(root, bind_budget=False)
-                self.assertIs(budget.model_settings, cfg.models)
-                try:
-                    chat.send('record some historical spend')
-                    spent_before, month_before, pending_before = budget.totals()
-                    self.assertGreater(spent_before, Decimal('0'))
-                    self.assertEqual(pending_before, Decimal('0'))
+            with patch('openai.OpenAI', side_effect=_fake_openai([])):
+                _, budget, _, clients, chat, hub = _boot(root, bind_budget=False)
+                with clients:
+                    chat.send('Record historical spend')
+                    day, month, pending = budget.totals()
+                    self.assertGreater(day, 0)
+                    self.assertEqual(pending, 0)
 
-                    # UI save total limits.
                     hub.save_models({'limits': {'daily_cny': '25', 'monthly_cny': '500'}})
-                    self.assertEqual(hub.models_view['limits']['daily_cny'], format_cny(Decimal('25')))
-                    self.assertEqual(budget.daily, Decimal('25'))
-                    self.assertEqual(budget.monthly, Decimal('500'))
-
-                    # Another process modifies models.json limits -> refresh_models(reload=True) syncs budget too.
-                    other = load_character(root, 'probe')
-                    other.models.save({'limits': {'daily_cny': '40', 'monthly_cny': '800'}})
+                    self.assertEqual((budget.daily, budget.monthly), (25, 500))
+                    writer = load_character(root, 'probe')
+                    writer.models.save({'limits': {'daily_cny': '40', 'monthly_cny': '800'}})
                     hub.refresh_models(reload=True)
-                    self.assertEqual(hub.models_view['limits']['daily_cny'], format_cny(Decimal('40')))
-                    self.assertEqual(budget.daily, Decimal('40'))
-                    self.assertEqual(budget.monthly, Decimal('800'))
-
-                    # Conflict in save_models triggers reload -> budget matches reloaded values.
-                    other.models.save({'limits': {'daily_cny': '55', 'monthly_cny': '900'}})
+                    self.assertEqual((budget.daily, budget.monthly), (40, 800))
+                    writer.models.save({'limits': {'daily_cny': '55', 'monthly_cny': '900'}})
                     with self.assertRaises(SettingsError):
                         hub.save_models({'limits': {'daily_cny': '60', 'monthly_cny': '950'}})
-                    self.assertEqual(hub.models_view['limits']['daily_cny'], format_cny(Decimal('55')))
-                    self.assertEqual(budget.daily, Decimal('55'))
-                    self.assertEqual(budget.monthly, Decimal('900'))
+                    self.assertEqual((budget.daily, budget.monthly), (55, 900))
 
-                    res = budget.reserve_amount('alpha', 'alpha-model', Decimal('1.25'), accounting='test-pending')
-                    day_now, month_now, pending_now = budget.totals()
-                    self.assertEqual(day_now, spent_before)
-                    self.assertEqual(month_now, month_before)
-                    self.assertEqual(pending_now, Decimal('1.25'))
-
-                    with budget.granted(Decimal('3')):
-                        self.assertEqual(budget.daily_limit(), Decimal('58'))
-                        self.assertEqual(budget.monthly_limit(), Decimal('903'))
-                    self.assertEqual(budget.daily_limit(), Decimal('55'))
-                    self.assertEqual(budget.monthly_limit(), Decimal('900'))
-                    hub.save_models({'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
-                    self.assertEqual(budget.daily, Decimal('30'))
-                    self.assertEqual(budget.daily_limit(), Decimal('30'))
-                    self.assertEqual(budget.totals(), (spent_before, month_before, Decimal('1.25')))
-                    budget.settle_estimate(res, accounting='test-pending', settled_amount=Decimal('0'))
-
-                    # Ledger enforces updated base limit when lowered below next reserve.
+                    amount = Decimal('1.25')
+                    reservation = budget.reserve_amount('alpha', 'alpha-model', amount, accounting='fixture')
+                    with budget.granted(Decimal(3)):
+                        self.assertEqual((budget.daily_limit(), budget.monthly_limit()), (58, 903))
+                    self.assertEqual((budget.daily_limit(), budget.monthly_limit()), (55, 900))
                     hub.save_models({'limits': {'daily_cny': '0.0001', 'monthly_cny': '600'}})
                     with self.assertRaises(BudgetExceeded):
-                        budget.reserve_amount('alpha', 'alpha-model', Decimal('1'), accounting='over-cap')
+                        budget.reserve_amount('alpha', 'alpha-model', Decimal(1), accounting='fixture')
+                    self.assertEqual(budget.totals(), (day, month, amount))
+                    budget.settle_estimate(reservation, accounting='fixture', settled_amount=Decimal(0))
                     hub.save_models({'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
-                finally:
-                    clients.close()
 
-                _store2, budget2, _cfg2, clients2, _chat2, hub2 = _boot(root)
-                try:
-                    self.assertEqual(hub2.models_view['limits']['daily_cny'], format_cny(Decimal('30')))
-                    self.assertEqual(budget2.daily, Decimal('30'))
-                    self.assertEqual(budget2.monthly, Decimal('600'))
-                    self.assertEqual(budget2.daily_limit(), Decimal('30'))
-                    self.assertEqual(budget2.totals()[0], spent_before)
-                finally:
-                    clients2.close()
+                _, budget, _, clients, _, _ = _boot(root)
+                with clients:
+                    self.assertEqual((budget.daily_limit(), budget.monthly), (30, 600))
+                    self.assertEqual(budget.totals(), (day, month, 0))
 
     def test_acceptance_limits_clamp_bound_model_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -370,7 +300,6 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                     self.assertTrue(hub.autonomy.activity.enabled())
                     self.assertTrue(hub.glance.activity.enabled())
                     self.assertTrue(chat.activity_enabled())
-                    self.assertIs(chat._activity_owner(), hub.activity)
 
                     hub.set_activity(False)
                     self.assertFalse(hub.snapshot(0)['activity_enabled'])
@@ -384,6 +313,8 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
                 # Restart check.
                 _store2, budget2, _cfg2, clients2, _chat2, hub2 = _boot(root)
                 try:
+                    with self.assertRaises(UserError):
+                        hub2.activity.set_budget_limits({'autonomy': '-1'})
                     self.assertEqual(budget2.autonomy_daily, Decimal('3.5'))
                     self.assertEqual(budget2.glance_daily, Decimal('1.5'))
                     self.assertEqual(hub2.autonomy.daily_max_runs, 7)

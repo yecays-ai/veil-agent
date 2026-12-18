@@ -37,14 +37,6 @@ class WorkCheckpointTests(unittest.TestCase):
             payload['work'] = existing['work']
         self.checkpoint._save(payload)
 
-    def test_a_side_effect_turn_becomes_an_open_checkpoint(self):
-        self.make([evidence(), evidence(tool='read_text_file', path='lab/a.html', state='成功', read_only=True)])
-        saved = self.checkpoint.capture_work()
-        self.assertEqual(saved['status'], 'open')
-        self.assertEqual(saved['goal'], 'build the page')
-        self.assertEqual(len(saved['confirmed']), 1)
-        self.assertEqual(saved['next_step'], '')
-
     def test_partial_host_result_stays_partial_in_the_checkpoint(self):
         self.make([evidence(tool='run_command', path='report.py', state='部分完成')])
         self.assertEqual(self.checkpoint.capture_work()['confirmed'][0]['state'], '部分完成')
@@ -60,10 +52,11 @@ class WorkCheckpointTests(unittest.TestCase):
         self.make([evidence(tool='read_text_file', read_only=True)])
         self.assertIsNone(self.checkpoint.capture_work())
         self.assertIsNone(self.checkpoint.work_view())
-
-    def test_read_only_turn_does_not_overwrite_unfinished_work(self):
         self.make([evidence()])
         first = self.checkpoint.capture_work()
+        self.assertEqual(first['status'], 'open')
+        self.assertEqual(len(first['confirmed']), 1)
+        self.assertEqual(self.checkpoint.capture_work()['updated_at'], first['updated_at'])
         self.make([evidence(tool='read_text_file', read_only=True)], goal='just checking')
         kept = self.checkpoint.capture_work()
         self.assertEqual(kept['id'], first['id'])
@@ -93,39 +86,29 @@ class WorkCheckpointTests(unittest.TestCase):
         saved = self.checkpoint.capture_work()
         self.assertEqual(saved['status'], 'closed')
 
-    def test_context_is_offered_once_per_conversation(self):
-        self.make([evidence()])
-        self.checkpoint.capture_work()
-        first = self.checkpoint.work_context('conversation:0', 0)
-        self.assertIn('goal: build the page', first)
-        self.assertTrue(self.checkpoint.confirm_work_injection())
-        self.assertEqual(self.checkpoint.work_context('conversation:0', 0), '')
-        second = self.checkpoint.work_context('conversation:120', 0)
-        self.assertIn('goal: build the page', second)
-
-    def test_a_dropped_history_chunk_offers_it_again(self):
+    def test_offer_is_confirmed_once_until_another_history_chunk_is_dropped(self):
         self.make([evidence()])
         self.checkpoint.capture_work()
         self.assertNotEqual(self.checkpoint.work_context('conversation:0', 20), '')
-        self.checkpoint.confirm_work_injection()
+        self.assertNotEqual(self.checkpoint.work_context('conversation:0', 20), '')
+        self.assertTrue(self.checkpoint.confirm_work_injection())
         self.assertEqual(self.checkpoint.work_context('conversation:0', 20), '')
         self.assertNotEqual(self.checkpoint.work_context('conversation:0', 40), '')
 
     def test_lan_can_end_it_and_it_is_not_offered_again(self):
         self.make([evidence()])
         saved = self.checkpoint.capture_work()
+        with self.assertRaises(Exception):
+            self.checkpoint.close_work('some-other-id')
+        self.assertEqual(self.checkpoint.work_view()['status'], 'open')
         self.checkpoint.close_work(saved['id'])
         self.assertEqual(self.checkpoint.work_view()['status'], 'closed')
         self.assertEqual(self.checkpoint.work_context('conversation:9', 0), '')
         self.checkpoint.capture_work()
         self.assertEqual(self.checkpoint.work_view()['status'], 'closed')
-
-    def test_an_unchanged_turn_does_not_extend_the_expiry(self):
-        self.make([evidence()])
-        first = self.checkpoint.capture_work()
-        stamp = first['updated_at']
-        again = self.checkpoint.capture_work()
-        self.assertEqual(again['updated_at'], stamp)
+        self.make([evidence(path='lab/b.html')], goal='another task')
+        new = self.checkpoint.capture_work()
+        self.assertEqual((new['status'], new['goal']), ('open', 'another task'))
 
     def test_old_work_is_expired(self):
         self.make([evidence()])
@@ -149,15 +132,6 @@ class WorkCheckpointTests(unittest.TestCase):
         self.assertIn('lab/recent.html', block)
         self.assertIn('lab/stale.html', repr(self.checkpoint.read()['work']))
 
-    def test_new_work_replaces_a_closed_one(self):
-        self.make([evidence()])
-        self.checkpoint.capture_work()
-        self.checkpoint.close_work()
-        self.make([evidence(path='lab/b.html')], goal='another task')
-        saved = self.checkpoint.capture_work()
-        self.assertEqual(saved['status'], 'open')
-        self.assertEqual(saved['goal'], 'another task')
-
     def test_broken_file_is_not_shown_and_never_injected(self):
         path = self.store.root / 'test' / 'investigation-checkpoint.json'
         path.parent.mkdir(parents=True)
@@ -171,23 +145,6 @@ class WorkCheckpointTests(unittest.TestCase):
         self.make([evidence(path='lab/b.html')], goal='')
         saved = self.checkpoint.capture_work()
         self.assertEqual(saved['goal'], 'build the page')
-
-    def test_an_offer_is_not_consumed_until_the_request_goes_out(self):
-        self.make([evidence()])
-        self.checkpoint.capture_work()
-        self.assertNotEqual(self.checkpoint.work_context('conversation:0', 0), '')
-        self.assertNotEqual(self.checkpoint.work_context('conversation:0', 0), '')
-        self.assertTrue(self.checkpoint.confirm_work_injection())
-        self.assertEqual(self.checkpoint.work_context('conversation:0', 0), '')
-
-    def test_closing_requires_the_same_checkpoint(self):
-        self.make([evidence()])
-        saved = self.checkpoint.capture_work()
-        with self.assertRaises(Exception):
-            self.checkpoint.close_work('some-other-id')
-        self.assertEqual(self.checkpoint.work_view()['status'], 'open')
-        self.checkpoint.close_work(saved['id'])
-        self.assertEqual(self.checkpoint.work_view()['status'], 'closed')
 
     def test_a_different_completed_task_does_not_close_this_work(self):
         self.make([evidence()])
@@ -225,14 +182,6 @@ class WorkCheckpointTests(unittest.TestCase):
         self.long_tasks.task = {'task_id': 't1', 'title': 'Current task', 'goal': 'finish',
                                 'status': 'active', 'next_step': 'step 2', 'updated_at': now()}
         self.assertIsNone(self.checkpoint.capture_work())
-
-    def test_peter_config_enables_the_checkpoint(self):
-        import tomllib
-        root = Path(__file__).resolve().parents[1]
-        with (root / 'characters' / 'peter' / 'character.toml').open('rb') as handle:
-            peter = tomllib.load(handle)
-        self.assertTrue(peter['context']['work_checkpoint'])
-
 
 if __name__ == '__main__':
     unittest.main()

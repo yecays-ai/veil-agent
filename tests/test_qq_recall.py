@@ -111,69 +111,32 @@ class QQWithdrawalTest(QQFixture):
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])
         self.assertTrue(any(m.get('recalled') for m in self.store.read(self.chat.path)))
 
+    def qq_tool(self, tool, label, args, *, accepted=True):
+        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__' + tool, args, 'fixture', label, True)
+        self.assertEqual(state == '成功', accepted, value)
+        return json.loads(value) if accepted else None
+
     def test_private_message_tool_withdraws_only_own_reference_for_that_friend(self):
-        value, state, _ = invoke_mcp(
-            self.chat,
-            'mcp__qq__private_message',
-            {'peer': '2002', 'text': 'This was my own message.'},
-            'fixture',
-            'send',
-            True,
-        )
-        self.assertEqual(state, '成功', value)
-        ref = json.loads(value)['reference']
-        value, state, _ = invoke_mcp(
-            self.chat, 'mcp__qq__private_message', {'peer': '3003', 'withdraw': ref}, 'fixture', 'wrong-peer', True
-        )
-        self.assertNotEqual(state, '成功', value)
+        tool = 'private_message'
+        ref = self.qq_tool(tool, 'send', {'peer': '2002', 'text': 'This was my own message.'})['reference']
+        self.qq_tool(tool, 'wrong-peer', {'peer': '3003', 'withdraw': ref}, accepted=False)
         self.assertFalse(self.withdrawals())
         self.endpoint.emit(2002, 981, 'Sent by my friend, not me.')
         inbound = event_key('1001', '2002', 'message', 981)
         eventually(lambda: self.qq.history.by_key(inbound))
-        value, state, _ = invoke_mcp(
-            self.chat,
-            'mcp__qq__private_message',
-            {'peer': '2002', 'withdraw': inbound},
-            'fixture',
-            'incoming',
-            True,
-        )
-        self.assertNotEqual(state, '成功', value)
+        self.qq_tool(tool, 'incoming', {'peer': '2002', 'withdraw': inbound}, accepted=False)
         self.assertFalse(self.withdrawals())
-        value, state, _ = invoke_mcp(
-            self.chat, 'mcp__qq__private_message', {'peer': '2002', 'withdraw': ref}, 'fixture', 'withdraw', True
-        )
-        self.assertEqual(state, '成功', value)
+        self.qq_tool(tool, 'withdraw', {'peer': '2002', 'withdraw': ref})
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])
         self.assertFalse(any(m.get('source') == 'qq' for m in self.store.read(self.chat.path)))
-        value, state, _ = invoke_mcp(
-            self.chat, 'mcp__qq__browse', {'view': 'source', 'ref': ref}, 'fixture', 'browse', True
-        )
-        self.assertEqual(state, '成功', value)
-        visible = json.loads(value)
+        visible = self.qq_tool('browse', 'browse', {'view': 'source', 'ref': ref})
         self.assertEqual(visible['state'], 'recalled')
         self.assertNotIn('This was my own message.', visible['text'])
 
     def test_owner_private_tool_withdrawal_updates_main_timeline_too(self):
-        value, state, _ = invoke_mcp(
-            self.chat,
-            'mcp__qq__private_message',
-            {'peer': 'owner', 'text': 'A message to my owner.'},
-            'fixture',
-            'send',
-            True,
-        )
-        self.assertEqual(state, '成功', value)
-        ref = json.loads(value)['reference']
-        value, state, _ = invoke_mcp(
-            self.chat,
-            'mcp__qq__private_message',
-            {'peer': 'owner', 'withdraw': ref},
-            'fixture',
-            'withdraw',
-            True,
-        )
-        self.assertEqual(state, '成功', value)
+        tool = 'private_message'
+        ref = self.qq_tool(tool, 'send', {'peer': 'owner', 'text': 'A message to my owner.'})['reference']
+        self.qq_tool(tool, 'withdraw', {'peer': 'owner', 'withdraw': ref})
         recalled = next(m for m in self.store.read(self.chat.path) if m['message_id'] == ref)
         self.assertTrue(recalled['recalled'])
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])

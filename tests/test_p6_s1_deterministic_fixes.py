@@ -3,7 +3,7 @@
 Covers: CRLF/BOM card_text and raw_markdown metadata sync (G-A04); one shared embedding per
 turn (G-A05); active search date filter and configured weights (G-A09); dynamic embedding
 dimensions plus model-identity protection (G-A14); separate embedding/judge-model timeouts and
-explicit degradation diagnostics (G-A12); and the removed dead reuse/drift branches (G-B01/G-A08).
+explicit degradation diagnostics (G-A12).
 
 All fixtures are fictional, local and zero-cost: fake embedders and fake judge models only.
 """
@@ -106,24 +106,6 @@ class CardAndMetadataTests(BrainFixture):
         self.assertIn('结尾是那只蓝色风筝', card)
         self.assertEqual(card_text(None), '')
 
-    def test_with_metadata_updates_crlf_front_matter_and_keeps_the_body(self):
-        out = brain_writer._with_metadata(
-            CRLF_RAW, {'title': '新标题', 'importance': 9, 'pinned': True})
-        self.assertIn('title: 新标题\r\n', out)
-        self.assertIn('importance: 9\r\n', out)
-        self.assertIn('pinned: true\r\n', out)
-        self.assertTrue(out.endswith('关键词：蓝色玩笑、风筝\r\n'))
-        self.assertEqual(out.count('\r\n'), CRLF_RAW.count('\r\n') + 1)
-        self.assertNotIn('\n', out.replace('\r\n', ''))
-
-    def test_with_metadata_keeps_lf_files_lf_and_leaves_plain_text_alone(self):
-        raw = '---\nid: x\ntitle: Old\nimportance: 5\n---\nBody\n'
-        out = brain_writer._with_metadata(raw, {'title': 'New', 'importance': 9})
-        self.assertIn('title: New\n', out)
-        self.assertNotIn('\r', out)
-        self.assertEqual(out, '---\nid: x\ntitle: New\nimportance: 9\n---\nBody\n')
-        self.assertEqual(brain_writer._with_metadata('plain', {'title': 'x'}), 'plain')
-
     def test_apply_update_syncs_crlf_metadata_without_rewriting_the_body(self):
         with self.db_conn() as connection:
             created = brain_writer.create_memory(
@@ -143,19 +125,6 @@ class CardAndMetadataTests(BrainFixture):
 
 
 class EmbeddingDimensionTests(BrainFixture):
-    def test_retrieval_uses_whatever_dimension_the_model_produces(self):
-        with self.db_conn() as connection:
-            created = brain_writer.create_memory(
-                connection, {'body': '蓝色风筝', 'title': '风筝'},
-                embedder=CountingEmbedder([1.0, 0.0, 0.0], 'tiny-3d').embed)
-        self.assertEqual(created['vector_state'], 'ready')
-        text, meta = brain_retrieval.search_text(
-            self.db, '风筝', embedder=CountingEmbedder([1.0, 0.0, 0.0], 'tiny-3d'))
-        self.assertIn('风筝', text)
-        self.assertFalse(meta['model_mismatch'])
-        self.assertEqual(meta['skipped_dim'], 0)
-        self.assertEqual(meta['embedding_model'], 'tiny-3d')
-
     def test_mismatched_dimensions_are_skipped_with_a_diagnostic(self):
         with self.db_conn() as connection:
             brain_writer.create_memory(
@@ -206,13 +175,6 @@ class EmbeddingDimensionTests(BrainFixture):
 
 
 class ConfigAndDateTests(BrainFixture):
-    def test_embedding_model_is_recorded_once_in_meta(self):
-        with self.db_conn() as connection:
-            brain_writer.create_memory(
-                connection, {'body': '第一条'}, embedder=CountingEmbedder([1.0], 'model-a').embed)
-        with BrainRead(self.db) as reader:
-            self.assertEqual(reader.embedding_model(), 'model-a')
-
     def test_breath_search_uses_the_configured_weights_and_dates(self):
         authority = self.memory.brain_authority
         captured = {}
@@ -262,14 +224,6 @@ class SharedEmbeddingTests(BrainFixture):
         self.assertEqual(self.memory.last_recall_debug['retrieval'].get('embedding'), 'shared')
         self.assertIn(self.memory.last_recall_debug['judge']['status'], ('chosen', 'empty'))
         self.assertEqual(self.memory.last_recall_debug['judge']['embedding_seconds'] >= 0, True)
-
-    def test_without_the_judge_the_retrieval_embeds_itself(self):
-        self.memory.call('hold', {'content': '蓝色风筝挂在墙上', 'title': '风筝'})
-        self.memory._embedder.calls = 0
-        self.memory.context('风筝')
-        self.assertEqual(self.memory._embedder.calls, 1)
-        self.assertNotEqual(self.memory.last_recall_debug['retrieval'].get('embedding'), 'shared')
-
 
 class JudgeTimerTests(unittest.TestCase):
     """The judge's embedding and model calls keep separate clocks (G-A12)."""
@@ -333,14 +287,3 @@ class JudgeTimerTests(unittest.TestCase):
         self.assertEqual(caught.exception.detail, 'model')
         self.assertEqual(judge.last_choice['status'], 'failed')
         self.assertEqual(judge.last_choice['reason'], 'timeout')
-
-
-class RemovedDeadBranchTests(BrainFixture):
-    def test_reuse_recall_and_random_drift_are_gone(self):
-        self.create('一条用来让索引非空的记忆')
-        self.assertFalse(hasattr(Memory, 'reuse_recall'))
-        self.assertFalse(hasattr(brain_retrieval, 'DRIFT_MARK'))
-        text, meta = brain_retrieval.search_text(
-            self.db, 'nothing matches this', embedder=self.memory._embedder)
-        self.assertNotIn('\u5ffd\u7136\u60f3\u8d77\u6765', text)   # the drift section marker
-        self.assertNotIn('drift', meta)

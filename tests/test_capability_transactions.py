@@ -77,6 +77,9 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.interleave(lambda: self.manager._record_capabilities(['read_text_file', 'write_file']),
                         lambda: other._record_capabilities(['read_text_file']))
         row = self.read()
+        self.assertEqual(row['version'], 1)
+        self.assertEqual(row['folder'], self.manager.folder_name)
+        self.assertNotIn(str(self.root), json.dumps(row))
         self.assertEqual(row['tools'], {'read_text_file': 'allow'})
         self.assertTrue(other.enabled)
 

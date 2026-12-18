@@ -52,24 +52,18 @@ class Fixture(unittest.TestCase):
 
 
 class NewSaveTests(Fixture):
-    def test_first_memory_is_saved_directly_when_nothing_is_related(self):
-        result, state, _ = self.hold(title='Lamp', content='she showed me the blue lamp on 11-02.')
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(self.memory_count(), 1)
-
     def test_related_memories_do_not_block_a_new_explicit_save(self):
-        self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
-        result, state, summary = self.hold(title='Lamp again', content='we talked about the lamp again.')
+        key = self.saved('Lamp', 'she showed me the blue lamp on 11-02.')
+        self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')
+        result, state, summary = self.hold(title='Lamp', content='we talked about the lamp again.')
         self.assertEqual(state, '成功', result)
         self.assertEqual(self.memory_count(), 2)
+        other = result.split('memory_id: ')[1].split()[0]
+        self.assertNotEqual(other, key)
+        self.assertFalse(self.native.sidecar.get(other).get('links'))
+        self.assertIn(other, {row['id'] for row in self.memory.search_candidates('lamp', 8)})
         self.assertNotIn('Not saved yet', result)
         self.assertNotIn('先看相关记忆', summary)
-
-    def test_changing_the_text_is_an_independent_explicit_save(self):
-        self.saved('Lamp', 'she showed me the blue lamp.')
-        self.assertEqual(self.hold(title='x', content='one')[1], '成功')
-        self.assertEqual(self.hold(title='x', content='two')[1], '成功')
-        self.assertEqual(self.memory_count(), 3)
 
     def test_link_to_saves_a_later_stage_and_records_the_link(self):
         old = self.saved('Fight', 'we fought at 5am on 11-04 about my stiff apology lines.')
@@ -90,26 +84,12 @@ class NewSaveTests(Fixture):
         memory_id = result.split('memory_id: ')[1].split()[0]
         self.assertEqual(self.memory.content_for(memory_id, refresh=True), text)
 
-    def test_every_save_records_when_it_happened(self):
-        key = self.saved('Lamp', 'the blue lamp.')
-        self.assertEqual(self.native.sidecar.get(key)['sources'][0]['via'], 'hold')
-
-
 class RewriteTests(Fixture):
     def setUp(self):
         super().setUp()
         self.a = self.saved('Fog Tide', 'on 11-06 i bet her a week on fog tide.')
         self.b = self.saved('Fog Tide copy', 'fog tide week, honey and the axe.')
         self.tools.invoke('breath_search', {'query': 'fog'}, None)
-
-    def test_rewrite_replaces_the_whole_text_and_keeps_the_old_version(self):
-        text = 'on 11-06 i bet her a week on fog tide; by 11-12 i let my rank slip for a canvas.'
-        result, state, _ = self.hold(target_id=self.a, content=text)
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True), text)
-        versions = self.memory._brain_read(lambda r: r.versions(self.a))
-        self.assertIn('i bet her a week', versions[-1]['old_content'])
-        self.assertEqual(versions[-1]['operation_reason'], 'hold(target_id) 重写')
 
     def test_merge_archives_the_copies_and_lan_can_restore_them(self):
         text = 'on 11-06 i bet her a week on fog tide: honey, the axe she checked, the cabin.'

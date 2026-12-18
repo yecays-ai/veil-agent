@@ -35,25 +35,17 @@ test('all quotes already shown from say are omitted from the same-activity query
   assert.equal(parse(say, [say]).text, 'One fictional note');
 });
 
-test('truncated say records do not hide quote text from the query result', () => {
-  const say = { tool: 'mcp__nowhere__say', state: '成功', result_state: '已截断',
-    autonomy_run_id: 'wake-truncated', tool_input: 'Hidden by truncated result' };
-  const quotes = { tool: 'mcp__nowhere__quotes', state: '成功',
-    autonomy_run_id: 'wake-truncated',
-    detail: result({ quotes: [{ text: 'Hidden by truncated result' }] }) };
-  assert.deepEqual(parse(quotes, [say, quotes]).quotes.map(quote => quote.text),
-    ['Hidden by truncated result']);
-});
-
-test('truncated say input does not hide a full query quote', () => {
-  const say = { tool: 'mcp__nowhere__say', state: '成功',
-    tool_input_truncated: true, autonomy_run_id: 'wake-input-truncated',
-    tool_input: 'Partial fictional' };
-  const quotes = { tool: 'mcp__nowhere__quotes', state: '成功',
-    autonomy_run_id: 'wake-input-truncated',
-    detail: result({ quotes: [{ text: 'Partial fictional note', place: 'North Ridge' }] }) };
-  assert.deepEqual(parse(quotes, [say, quotes]).quotes.map(quote => quote.text),
-    ['Partial fictional note']);
+test('incomplete say records never hide the full query quote', () => {
+  const text = 'Partial fictional note';
+  const run = { state: '成功', autonomy_run_id: 'wake-truncated' };
+  const quotes = { ...run, tool: 'mcp__nowhere__quotes', detail: result({ quotes: [{ text }] }) };
+  for (const partial of [
+    { result_state: '已截断', tool_input: text },
+    { tool_input_truncated: true, tool_input: 'Partial fictional' },
+  ]) {
+    const say = { ...run, tool: 'mcp__nowhere__say', ...partial };
+    assert.deepEqual(parse(quotes, [say, quotes]).quotes.map(quote => quote.text), [text]);
+  }
 });
 
 test('aliased tools use their canonical name and malformed quote rows fall back', () => {

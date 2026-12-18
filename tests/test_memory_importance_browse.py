@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock
 
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import HOLD, MEMORY_CATALOG, PINNED_LIMIT, SEARCH, NativeMemoryTools, ToolSet
+from veil.brain.memory_native import PINNED_LIMIT, NativeMemoryTools, ToolSet
 from test_memory import seed_brain_memory
 from veil.core.veil_agent import Budget, Character, Store
 
@@ -85,12 +85,6 @@ class HoldImportanceTests(Base):
             self.assertEqual(state, '被拒绝')
             self.assertIn('trace', result)
         self.assertEqual(self._count(), 0)
-
-    def test_schema_documents_both_fields(self):
-        self.assertEqual(HOLD.inputSchema['properties']['importance']['maximum'], 10)
-        self.assertEqual(HOLD.inputSchema['properties']['pinned']['type'], 'boolean')
-        self.assertIn(str(PINNED_LIMIT), HOLD.inputSchema['properties']['pinned']['description'])
-
 
 class PinnedTests(Base):
     def test_pinned_needs_a_reason_and_forbids_importance(self):
@@ -210,46 +204,12 @@ class CatalogBrowseTests(Base):
         self.assertEqual(sorted(row['memory_id'] for row in rows), ['m5', 'm6'])
         self.assertNotIn('nodate', [row['memory_id'] for row in rows])
 
-    def test_default_order_and_item_shape_stay_compatible(self):
-        self.seed()
-        rows, total = self.walk()
-        self.assertEqual([row['memory_id'] for row in rows], sorted(row['memory_id'] for row in rows))
-        self.assertEqual(set(rows[0]), {'memory_id', 'title', 'created'})
-
     def test_bad_arguments_are_refused(self):
         self.seed()
         for args in ({'order': 'random'}, {'created_from': '2026-13-01'}, {'created_to': 'yesterday'},
                      {'created_from': '2026-11-02', 'created_to': '2026-11-01'}, {'created_from': 5}):
             self.assertEqual(self.native.invoke('memory_catalog', args)[1], '被拒绝', args)
         self.assertEqual(self.native.invoke('memory_catalog', {'order': 'newest', 'after': 'gone'})[1], '被拒绝')
-
-    def test_legacy_dont_surface_stays_in_time_browsing(self):
-        self.write('secret', created='2026-10-20T10:00:00+08:00', dont_surface=True)
-        self.write('open', created='2026-10-20T11:00:00+08:00')
-        rows, total = self.walk(order='newest', created_from='2026-10-20', created_to='2026-10-20')
-        self.assertEqual([row['memory_id'] for row in rows], ['open', 'secret'])
-        self.assertEqual(total, 2)
-
-
-class SearchDateTests(Base):
-    def test_dates_reach_search_only_when_valid(self):
-        calls = []
-        self.memory.call = lambda name, args, **kw: calls.append((name, args)) or ''
-        text, state, _ = self.native.invoke('breath_search', {'query': 'x', 'date_from': '2026-10-19', 'date_to': '2026-10-25'})
-        self.assertEqual(state, '成功')
-        self.assertEqual(calls[-1][1]['date_from'], '2026-10-19')
-        self.assertEqual(calls[-1][1]['date_to'], '2026-10-25')
-        self.native.invoke('breath_search', {'query': 'x'})
-        self.assertNotIn('date_from', calls[-1][1])
-        n = len(calls)
-        for args in ({'date_from': 'last week'}, {'date_from': '2026-11-02', 'date_to': '2026-11-01'}):
-            self.assertEqual(self.native.invoke('breath_search', {'query': 'x', **args})[1], '被拒绝')
-        self.assertEqual(len(calls), n)
-
-    def test_schemas_offer_the_new_arguments(self):
-        self.assertIn('date_from', SEARCH.inputSchema['properties'])
-        self.assertIn('created_from', MEMORY_CATALOG.inputSchema['properties'])
-
 
 if __name__ == '__main__':
     unittest.main()

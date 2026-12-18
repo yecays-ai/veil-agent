@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from veil.integrations import browser_tools
 from veil.integrations.browser_tools import (BrowserTools, PublicProxy, public_addresses, public_url, MAX_BYTES)
-from veil.chat.request_context import model_tool_result
 
 
 CFG = SimpleNamespace(user_name='Lan', web={'enabled': True, 'browser_interaction': True})
@@ -86,13 +85,6 @@ class BrowserSafetyTests(unittest.TestCase):
         self.assertNotIn('q2', names)
         for control in result['controls']:
             self.assertIn(control['control_id'], browser.controls)
-
-    def test_close_clears_the_worker_loop_for_a_later_reuse(self):
-        browser = BrowserTools(CFG, platform_enabled=True, monitor=Idle())
-        browser._start_loop()
-        browser.close()
-        self.assertIsNone(browser.loop)
-        self.assertIsNone(browser.thread)
 
     def test_unsafe_urls_and_write_parameters_are_refused(self):
         for url in ['file:///secret', 'http://example.com', 'https://127.0.0.1',
@@ -183,11 +175,6 @@ class BrowserSafetyTests(unittest.TestCase):
         with patch.object(BrowserTools, '_operate', side_effect=Error('Page.goto: net::ERR_TIMED_OUT at https://example.com/')):
             result, state, _ = browser.invoke('browser', {'action': 'open', 'url': 'https://example.com/'})
         self.assertIn('Error: Page.goto: net::ERR_TIMED_OUT', result)
-
-    def test_cjk_evidence_is_kept_and_wrapped_as_untrusted(self):
-        result = model_tool_result('browser', '视频页面已准备，播放未确认', '成功')
-        self.assertIn('视频页面', result)
-        self.assertIn('untrusted_browser', result)
 
     def test_capture_rejects_without_open_page_and_packages_screenshot_when_open(self):
         def run_coro(coro):
@@ -345,22 +332,6 @@ class BrowserChromiumTests(unittest.TestCase):
         self.browser._start_loop()
         asyncio.run_coroutine_threadsafe(scenario(), self.browser.loop).result(timeout=30)
 
-    def test_hidden_field_before_search_input_keeps_the_control_reference_aligned(self):
-        async def scenario():
-            browser = self.browser
-            await browser._launch()
-            async def fixture(route):
-                await route.fulfill(status=200, content_type='text/html', body=(
-                    '<form action="/results" method="get"><input type="hidden" name="token" value="x">'
-                    '<input type="search" name="q" aria-label="Search"><button>Search</button></form>'))
-            await browser.context.route('https://example.com/**', fixture)
-            page = await browser._operate({'action': 'open', 'url': 'https://example.com/search'}, lambda: False)
-            field = next(item for item in page['controls'] if item['name'] == 'q')
-            await browser._operate({'action': 'fill', 'control_id': field['control_id'], 'text': 'VEIL'}, lambda: False)
-            self.assertEqual(await browser.page.locator('input[name=q]').input_value(), 'VEIL')
-        self.browser._start_loop()
-        asyncio.run_coroutine_threadsafe(scenario(), self.browser.loop).result(timeout=20)
-
     def test_fill_and_submit_a_public_search_form_and_read_the_result_page(self):
         async def scenario():
             browser = self.browser
@@ -379,6 +350,7 @@ class BrowserChromiumTests(unittest.TestCase):
             field = next(item for item in page['controls'] if item['name'] == 'q')
             page = await browser._operate({'action': 'fill', 'control_id': field['control_id'],
                                            'text': 'VEIL'}, lambda: False)
+            self.assertEqual(await browser.page.locator('input[name=q]').input_value(), 'VEIL')
             submit = next(item for item in page['controls'] if item['kind'] == 'input' and item['type'] == 'submit')
             result = await browser._operate({'action': 'submit', 'control_id': submit['control_id']}, lambda: False)
             self.assertIn('q=VEIL', browser.page.url)

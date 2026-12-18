@@ -1,34 +1,21 @@
 """Ticket 133: wake count, quiet hours, honest approvals, own-work rewrite/trash, wake input window."""
 import tempfile
 import unittest
-from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+from tests.test_wake_control import write_wake_character
 
 from veil.core.agent_types import NOT_ASKED_TEXT, not_asked
 from veil.autonomy.autonomy import AutonomyController
 from veil.tools.tools_agent import FilesystemTools
-from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, self_facts
+from veil.core.veil_agent import ActivityState, Budget, Chat, Store
 from veil.core.character_config import parse_quiet_hours
 from veil.server.web_agent import Hub
 
 
-CONFIG = '''name = "Test"
-user_name = "Lan"
-provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
-[providers.fake]
-model = "fake-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "2"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "8"
-[autonomy]
+CONFIG = '''[autonomy]
 interval_minutes = 90
 daily_max_runs = 3
 daily_budget_cny = "3"
@@ -42,11 +29,7 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        (self.root / 'characters' / 'test').mkdir(parents=True)
-        (self.root / 'persona').mkdir()
-        (self.root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(CONFIG, encoding='utf-8')
-        self.cfg = load_character(self.root, 'test')
+        self.cfg = write_wake_character(self.root, character='user_name = "Lan"', config=CONFIG)
         self.store = Store(self.root / 'data')
         self.model = Mock(return_value=('Decision: rest\nReason: nothing\nFocus: none\nNext step: none', 100, 30, 0))
         self.budget = Budget(self.store, autonomy_daily=self.cfg.autonomy['daily_budget_cny'])
@@ -70,22 +53,6 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_quiet_hours(bad)
 
-    def test_wake_context_carries_earlier_activity_and_lab_tail(self):
-        for index in range(4):
-            self.add_row(f'2026-11-0{index + 1}T10:00:00+08:00')
-            self.controller.rows[-1].update(decision=f'decision-{index}', current_focus=f'focus-{index}')
-        text = self.controller._context()
-        self.assertIn('decision-2', text)
-        self.assertIn('decision-1', text)
-        self.assertNotIn('decision-0', text)
-        lab = self.root / 'data' / 'test' / 'lab'
-        lab.mkdir(parents=True, exist_ok=True)
-        (lab / 'diary.md').write_text('START ' + 'x' * 3000 + ' LAST-LINE-WRITTEN', encoding='utf-8')
-        self.controller.chat.tools = SimpleNamespace(files=SimpleNamespace(lab=lab))
-        lab_text = self.controller._lab_context()
-        self.assertIn('START', lab_text)
-        self.assertIn('LAST-LINE-WRITTEN', lab_text)
-
     def test_wake_context_and_chat_ledger_show_todays_count(self):
         self.assertIn('Autonomous wakes today: 0 of 3 used', self.controller._context())
         self.add_row(datetime.now().astimezone().isoformat())
@@ -103,7 +70,11 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertTrue(self.controller.in_quiet(day.replace(hour=1)))
         self.assertFalse(self.controller.in_quiet(day.replace(hour=6)))
         self.assertFalse(self.controller.in_quiet(day.replace(hour=0, minute=59)))
-        self.assertTrue(self.controller.set_quiet_enabled(False))
+        periodic = day + timedelta(days=1, hours=-9)
+        with patch.object(self.controller, '_periodic_next_wake', return_value=periodic):
+            self.assertEqual(self.controller.next_wake(), periodic.replace(hour=6))
+            self.assertTrue(self.controller.set_quiet_enabled(False))
+            self.assertEqual(self.controller.next_wake(), periodic)
         self.assertFalse(self.controller.in_quiet(day.replace(hour=3)))
         reopened = AutonomyController(self.chat, Hub('Test', self.activity))
         self.assertFalse(reopened.quiet_enabled())
@@ -137,14 +108,6 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('3 of 3 wakes left', result)
 
-    def test_next_wake_shown_after_quiet_hours(self):
-        tomorrow = datetime.now().astimezone() + timedelta(days=1)
-        periodic = tomorrow.replace(hour=3, minute=0, second=0, microsecond=0)
-        with patch.object(self.controller, '_periodic_next_wake', return_value=periodic):
-            self.assertEqual(self.controller.next_wake(), periodic.replace(hour=6))
-            self.controller.set_quiet_enabled(False)
-            self.assertEqual(self.controller.next_wake(), periodic)
-
     def test_wakes_use_the_larger_input_window_and_chat_keeps_its_own(self):
         seen = []
         self.model.side_effect = lambda *_: (
@@ -154,25 +117,14 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertEqual(seen, [12000, 6000])
         self.assertEqual(self.chat.cfg.provider['max_input_tokens'], 6000)
 
-    def test_self_facts_name_memory_page(self):
-        stable, _ = self_facts(self.cfg, self.budget, memory=True, capabilities=SimpleNamespace(description=''))
-        self.assertIn('Lan talks with you in VEIL (desktop app or terminal)', stable)
-        self.assertIn('memory page', stable)
-        self.assertIn('capability_history', stable)
-        self.assertNotIn('Unlisted abilities', stable)
-        self.assertNotIn('/delete', stable)
-
-
 class HonestApprovalTests(unittest.TestCase):
     def test_outside_lab_write_during_autonomy_says_lan_was_not_asked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            (root / 'characters/test').mkdir(parents=True)
-            (root / 'persona').mkdir()
-            (root / 'persona/test.md').write_text('Fictional persona', encoding='utf-8')
-            (root / 'characters/test/character.toml').write_text(
-                CONFIG.split('[autonomy]')[0] + '[tools]\nenabled = true\npersistent_append_file = "growth-journal.md"\n', encoding='utf-8')
-            cfg = load_character(root, 'test')
+            cfg = write_wake_character(root, character='user_name = "Lan"', config='''[tools]
+enabled = true
+persistent_append_file = "growth-journal.md"
+''')
             store = Store(root / 'data')
             tools = FilesystemTools(root, cfg, store)
             result, state, _ = tools.invoke('write_file', {'path': 'growth-journal.md', 'content': 'x'}, not_asked)

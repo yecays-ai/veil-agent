@@ -47,6 +47,11 @@ def _make_env(tmp_dir, *, now_ref=None):
     return store, cfg, budget, memory, profile
 
 
+def _make_native(tmp_dir, *, now_ref):
+    store, cfg, budget, memory, profile = _make_env(tmp_dir, now_ref=now_ref)
+    return store, cfg, budget, memory, profile, NativeMemoryTools(memory, 8192, model=StubModel())
+
+
 def _record_user_evidence(cons, event_id, message_id, text):
     # Synthetic input only. A real hold stores the same payload via the existing ledger route.
     cons.memory.event_memory().append_ledger('stage-evidence', {
@@ -66,9 +71,8 @@ class Phase4M3DreamTests(unittest.TestCase):
 
     def test_dream_learns_a_routine_from_separate_experiences(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             for title, detail in [('Monday', 'At 2am she started packing orders.'),
                                   ('Friday', 'At 3am she drew a poster for the Oslo conference.')]:
                 self.assertEqual(native.invoke('hold', {
@@ -108,9 +112,8 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             for title in ('Old garden plan', 'New weather note'):
                 self.assertEqual(native.invoke('hold', {
                     'title': title, 'content': title + ' remains in progress.',
@@ -199,9 +202,8 @@ class Phase4M3DreamTests(unittest.TestCase):
             previous = datetime.now(timezone(timedelta(hours=8))).date()
             today = previous + timedelta(days=1)
             now = [f'{previous}T21:00:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             _, status, _ = native.invoke('hold', {
                 'title': 'The fictional lake lamp',
                 'content': 'We noticed a small light at the lake and wrote down the date.',
@@ -236,9 +238,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             day = datetime.now(timezone(timedelta(hours=8))).date()
             now = [f'{day}T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             _, status, _ = native.invoke('hold', {
                 'title': 'The paper lighthouse',
                 'content': 'Lan asked me to listen before helping to repair the lamp.',
@@ -302,8 +303,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         for action in ('forward', 'recall', 'reverse', 'single_slot'):
             with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
                 now = ['2026-12-13T23:40:00+08:00']
-                store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
-                native = NativeMemoryTools(memory, 8192, model=StubModel())
+                store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
                 events = native.events
                 calls = []
                 source = 'The Zurich observatory copper key has the celestial stamp; it is safely in my blue envelope.'
@@ -412,9 +412,8 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_dream_revises_one_shown_memory_without_creating_a_stage(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = [datetime.now(timezone(timedelta(hours=8))).date().isoformat() + 'T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             native.invoke('hold', {'title': 'Quiet walk', 'content': 'I thought she wanted advice.',
                                    'why_remembered': 'I kept offering ideas.'})
             seen = []
@@ -445,9 +444,8 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_nightly_noop_completes_without_retrying_same_night(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             _, st, _ = native.invoke('hold', {
                 'title': 'Quiet walk',
                 'content': 'On Dec 3 we walked by the river and talked about winter.',
@@ -511,9 +509,8 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_dream_relates_event_updates_cognition_and_preserves_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
 
             # Old event & initial understanding.
             r1, s1, _ = native.invoke('hold', {
@@ -628,9 +625,8 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_dream_does_not_replace_a_correction_hidden_by_the_old_story(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             self.assertEqual(native.invoke('hold', {
                 'title': 'The report', 'content': 'She wanted the long report.',
             })[1], '成功')
@@ -670,109 +666,79 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(len(native.events.visible_events()), 2)
 
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = _make_native(
+            self.enterContext(tempfile.TemporaryDirectory()), now_ref=now)
+        self.addCleanup(memory.__exit__, None, None, None)
+        body = 'On Nov 20 we fixed the old router DNS issue completely.'
+        self.assertEqual(native.invoke('hold', {'title': 'Old router setup', 'content': body,
+                                              'why_remembered': 'Resolved'})[1], '成功')
+        eid, = native.events.events()
+        mid = native.events.events()[eid]['memory_id']
+        ref, quote = 'router-finished', 'We got the router working yesterday, so I took it off the list.'
+        proposal = {'event_closures': [{'event_ref': f'event:{eid}', 'evidence_ref': f'chat:{ref}',
+                                       'evidence_quote': quote, 'reason': quote}]}
 
-            r1, s1, _ = native.invoke('hold', {
-                'title': 'Old router setup',
-                'content': 'On Nov 20 we fixed the old router DNS issue completely.',
-                'why_remembered': 'Resolved',
-            })
-            self.assertEqual(s1, '成功', r1)
-            eid = next(iter(native.events.events()))
-            mid = native.events.events()[eid]['memory_id']
+        def close_model(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            self.assertEqual(payload['new_experiences'][0]['ending_evidence'], {f'chat:{ref}': quote})
+            return json.dumps({'cognition_updates': [], **proposal}), 120, 25, 0, 'stop'
 
-            ref = 'router-finished'
-            quote = 'We got the router working yesterday, so I took it off the list.'
+        cons = CognitiveConsolidator(cfg, store, budget, close_model, memory=memory,
+                                     profile=profile, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        _record_user_evidence(cons, eid, ref, quote)
+        row = {'message_id': ref, 'role': 'user', 'content': quote}
+        batch = cons.select_batch(cons._load_state(), cons.settings())
+        for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
+            (store.root / cfg.id / 'chat.jsonl').write_text(json.dumps({**row, **edit}) + '\n', encoding='utf8')
+            if not edit:  # Exact original quote, superseded by newer event-side evidence.
+                _record_user_evidence(cons, eid, 'router-back', 'The router issue is happening again.')
+            summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
+            cons._apply_event_ops(proposal, batch, summary)
+            self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
+            self.assertEqual(native.events.events()[eid]['status'], 'open')
+        _record_user_evidence(cons, eid, ref, quote)
+        out = cons.run_once(trigger='scheduled')
+        self.assertTrue(out['ok'], out)
+        self.assertEqual(out['results']['event_closures'][0]['outcome'], 'closed')
+        ev = native.events.events()[eid]
+        self.assertEqual((ev['status'], ev.get('closed_reason')), ('closed', CLOSED_FINISHED))
+        self.assertTrue(is_finished(ev))
+        self.assertFalse(is_retired(ev) or memory.is_archived(mid))
 
-            def close_model(messages, **kwargs):
-                payload = json.loads(messages[-1]['content'])
-                self.assertEqual(payload['new_experiences'][0]['ending_evidence'], {f'chat:{ref}': quote})
-                return json.dumps({
-                    'cognition_updates': [],
-                    'event_moves': [],
-                    'event_closures': [
-                        {'event_ref': f'event:{eid}', 'evidence_ref': f'chat:{ref}',
-                         'evidence_quote': quote, 'reason': quote},
-                    ],
-                }), 120, 25, 0, 'stop'
+        memory.opening = [{'id': mid, 'title': '', 'body': body}]
+        self.assertFalse(any(mid in blk['content'] for blk in memory.context('router DNS')))
+        self.assertIn(eid, [event['event_id'] for event in native.events.visible_events()])
+        result, state, _ = native.invoke('breath_search', {'query': 'router DNS'})
+        self.assertEqual(state, '成功')
+        self.assertIn(mid, result)
+        self.assertIn('fixed the old router DNS issue', result)
+        found = result.split('memory_timeline event_id: ', 1)[1].split(']', 1)[0]
+        self.assertEqual(eid, found)
+        result, state, _ = native.invoke('memory_timeline', {'event_id': found})
+        self.assertEqual(state, '成功')
+        self.assertIn('fixed the old router DNS issue', result)
 
-            cons = CognitiveConsolidator(
-                cfg, store, budget, close_model, memory=memory, profile=profile, now_fn=lambda: now[0],
-            )
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            _record_user_evidence(cons, eid, ref, quote)
-            chat_path = store.root / cfg.id / 'chat.jsonl'
-            chat_row = {'message_id': ref, 'role': 'user', 'content': quote}
-            batch = cons.select_batch(cons._load_state(), cons.settings())
-            proposal = {'event_closures': [{'event_ref': f'event:{eid}', 'evidence_ref': f'chat:{ref}',
-                'evidence_quote': quote, 'reason': quote}]}
-            for current_chat in ({**chat_row, 'recalled': True},
-                                 {**chat_row, 'content': 'The router issue is still open.'},
-                                 chat_row):
-                chat_path.write_text(json.dumps(current_chat) + '\n', encoding='utf8')
-                if current_chat == chat_row:
-                    # Canonical text remains exact, but a newer event-side status supersedes it.
-                    _record_user_evidence(cons, eid, 'router-back', 'The router issue is happening again.')
-                summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
-                cons._apply_event_ops(proposal, batch, summary)
-                self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
-                self.assertEqual(native.events.events()[eid]['status'], 'open')
-            _record_user_evidence(cons, eid, ref, quote)
-            out = cons.run_once(trigger='scheduled')
-            self.assertTrue(out['ok'], out)
-            self.assertEqual(out['results']['event_closures'][0]['outcome'], 'closed')
-
-            ev = native.events.events()[eid]
-            self.assertEqual(ev['status'], 'closed')
-            self.assertEqual(ev.get('closed_reason'), CLOSED_FINISHED)
-            self.assertTrue(is_finished(ev))
-            self.assertFalse(is_retired(ev))
-            self.assertFalse(memory.is_archived(mid))
-
-            # Ordinary chat automatic recall does NOT surface the finished event.
-            memory.opening = [{'id': mid, 'title': '', 'body': 'On Nov 20 we fixed the old router DNS issue completely.'}]
-            recalled = memory.context('router DNS')
-            self.assertFalse(any(mid in blk['content'] for blk in recalled), recalled)
-
-            self.assertIn(eid, [event['event_id'] for event in native.events.visible_events()])
-            # Direct search / memory_read / memory_timeline still find it with story & stages intact.
-            search_res, search_st, _ = native.invoke('breath_search', {'query': 'router DNS'})
-            self.assertEqual(search_st, '成功')
-            self.assertIn(mid, search_res)
-            self.assertIn('fixed the old router DNS issue', search_res)
-
-            found_event = search_res.split('memory_timeline event_id: ', 1)[1].split(']', 1)[0]
-            self.assertEqual(eid, found_event)
-            tl_res, tl_st, _ = native.invoke('memory_timeline', {'event_id': found_event})
-            self.assertEqual(tl_st, '成功')
-            self.assertIn('fixed the old router DNS issue', tl_res)
-
-            # A pending stage recovered after an interruption is still a new development.
-            native.events._save_event_row('event-stages', {
-                'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
-                'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.',
-                'event_row': ev,
-            })
-            self.assertEqual(native.events.retry_pending(), 1)
-            self.assertEqual(len(native.events.stages(eid)), 2)
-            reopened_ev = native.events.events()[eid]
-            self.assertEqual(reopened_ev['status'], 'open')
-            self.assertNotIn('closed_reason', reopened_ev)
-            native.sidecar.lan_edited(mid)
-            self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
-            self.assertFalse(is_finished(native.events.events()[eid]))
+        native.events._save_event_row('event-stages', {
+            'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
+            'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.', 'event_row': ev,
+        })
+        self.assertEqual(native.events.retry_pending(), 1)
+        self.assertEqual(len(native.events.stages(eid)), 2)
+        reopened = native.events.events()[eid]
+        self.assertEqual(reopened['status'], 'open')
+        self.assertNotIn('closed_reason', reopened)
+        native.sidecar.lan_edited(mid)
+        self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
+        self.assertFalse(is_finished(native.events.events()[eid]))
 
     def test_invalid_model_configuration_finishes_run_without_dispatch(self):
         from types import SimpleNamespace
 
         with tempfile.TemporaryDirectory() as tmp:
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=['2026-12-03T23:40:00+08:00'])
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=['2026-12-03T23:40:00+08:00'])
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             native.invoke('hold', {'title': 'Morning coffee', 'content': 'Lan tried a new pour-over bean.',
                                    'why_remembered': 'Daily life'})
             cfg.models = SimpleNamespace(blocked=True)
@@ -788,9 +754,8 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_failure_and_apply_interruption_follow_m1_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             _, st, _ = native.invoke('hold', {
                 'title': 'Morning coffee',
                 'content': 'On Dec 3 Lan tried a new pour-over bean.',
@@ -849,104 +814,60 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn('pour-over coffee beans', profile.context() or '')
 
     def test_dream_writes_new_revises_and_merges_relationship_notes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
-            _, state, _ = native.invoke('hold', {
-                'title': 'A shared preference',
-                'content': 'On Dec 3 Lan said she prefers a short summary before the long report.',
-                'why_remembered': 'A preference that changed',
-            })
-            self.assertEqual('成功', state)
-            new_event = next(iter(native.events.events()))
-            new_mid = native.events.events()[new_event]['memory_id']
-            for text in ('旧关系甲：她喜欢先看短摘要。', '旧关系乙：她不喜欢被追问行程。',
-                         '旧关系丙：她忙的时候不要连发消息。', '旧关系丁：重要的事当面说。'):
-                _, state, _ = add_note(profile, 'relationship', text, status='uncertain')
-                self.assertEqual('成功', state, text)
-            protected = 'Lan 锁定的关系约定：不要改这一条。'
-            profile.save_relationship(profile.read()['relationship']['items'] + [{
-                'id': 'lan-locked', 'text': protected, 'status': 'confirmed', 'locked': True,
-                'sources': [f'memory:{new_mid}'],
-            }])
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = _make_native(
+            self.enterContext(tempfile.TemporaryDirectory()), now_ref=now)
+        self.addCleanup(memory.__exit__, None, None, None)
+        _, state, _ = native.invoke('hold', {'title': 'A shared preference',
+            'content': 'Lan prefers a short summary before the long report.', 'why_remembered': 'Changed'})
+        self.assertEqual('成功', state)
+        event, = native.events.events().values()
+        memory_ref = f"memory:{event['memory_id']}"
+        a, b, c, d = ('她喜欢先看短摘要。', '她不喜欢被追问行程。', '她忙时别连发。', '重要的事当面说。')
+        protected = 'Lan 锁定的关系约定：不要改这一条。'
+        new, revised, merged = ('短摘要放在长报告前。', '先看一页短摘要。', '别连发，重要的事当面说。')
+        for note in (a, b, c, d):
+            self.assertEqual('成功', add_note(profile, 'relationship', note, status='uncertain')[1])
+        profile.save_relationship(profile.read()['relationship']['items'] + [{
+            'id': 'lan-locked', 'text': protected, 'status': 'confirmed', 'locked': True,
+            'sources': [memory_ref],
+        }])
 
-            def dream_model(messages, **kwargs):
-                payload = None
-                for message in messages:
-                    content = message.get('content')
-                    if isinstance(content, str) and '"existing_cognition"' in content:
-                        try:
-                            payload = json.loads(content)
-                        except ValueError:
-                            pass
-                relationship = payload['existing_cognition']['relationship']
-                ref = payload['new_experiences'][0]['ref']
-                protected_row = next(row for row in relationship if row['text'] == protected)
-                self.assertTrue(protected_row['locked'])
-                self.assertEqual(protected_row['sources'], [ref])
-                by_text = {row['text']: row['id'] for row in relationship}
-                revisable = next(value for text, value in by_text.items() if '旧关系甲' in text)
-                merged = next(value for text, value in by_text.items() if '旧关系丙' in text)
-                retired = next(value for text, value in by_text.items() if '旧关系丁' in text)
-                return json.dumps({
-                    'cognition_updates': [
-                        {'kind': 'revision', 'section': 'relationship', 'text': '不应保存的改动。',
-                         'replace_id': protected_row['id'], 'reason': 'Exercise the locked write path.',
-                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
-                        {'kind': 'new', 'section': 'relationship',
-                         'text': '新的关系认知：她想要短摘要先于长报告。',
-                         'reason': 'A later preference changed the old assumption.',
-                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
-                        {'kind': 'revision', 'section': 'relationship',
-                         'text': '修改后的旧关系甲：她喜欢先看一页短摘要。', 'replace_id': revisable,
-                         'reason': 'The same preference was refined.',
-                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
-                        {'kind': 'revision', 'section': 'relationship',
-                         'text': '合并后的关系丙丁：她忙时别连发消息，重要的事当面说。',
-                         'replace_id': merged, 'retire_ids': [retired],
-                         'reason': 'Both notes describe the same communication rule.',
-                         'evidence_refs': [ref], 'claim_status': 'uncertain'},
-                    ],
-                    'event_moves': [], 'event_closures': [],
-                }), 150, 40, 0, 'stop'
+        def model(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            notes = {row['text']: row for row in payload['existing_cognition']['relationship']}
+            ref = payload['new_experiences'][0]['ref']
+            self.assertTrue(notes[protected]['locked'])
+            self.assertEqual(notes[protected]['sources'], [ref])
+            updates = [
+                {'kind': 'revision', 'text': '不应保存的改动。', 'replace_id': notes[protected]['id']},
+                {'kind': 'new', 'text': new},
+                {'kind': 'revision', 'text': revised, 'replace_id': notes[a]['id']},
+                {'kind': 'revision', 'text': merged, 'replace_id': notes[c]['id'], 'retire_ids': [notes[d]['id']]},
+            ]
+            return json.dumps({'cognition_updates': [
+                {**update, 'section': 'relationship', 'reason': 'A later preference clarified the earlier one.',
+                 'evidence_refs': [ref], 'claim_status': 'uncertain'}
+                for update in updates
+            ]}), 150, 40, 0, 'stop'
 
-            cons = CognitiveConsolidator(cfg, store, budget, dream_model, memory=memory,
-                                         profile=profile, now_fn=lambda: now[0])
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            out = cons.run_once(trigger='scheduled')
-            self.assertTrue(out['ok'], out)
-            items = profile.read()['relationship']['items']
-            current = [row for row in items if row['status'] != 'outdated']
-            texts = [row['text'] for row in current]
-            self.assertIn(protected, texts)
-            self.assertNotIn('不应保存的改动。', texts)
-            self.assertIn('新的关系认知：她想要短摘要先于长报告。', texts)
-            self.assertIn('修改后的旧关系甲：她喜欢先看一页短摘要。', texts)
-            self.assertIn('合并后的关系丙丁：她忙时别连发消息，重要的事当面说。', texts)
-            self.assertTrue(any(row['text'] == '旧关系丙：她忙的时候不要连发消息。' and row['status'] == 'outdated'
-                                for row in items))
-            self.assertTrue(any(row['text'] == '旧关系丁：重要的事当面说。' and row['status'] == 'outdated'
-                                for row in items))
+        cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory,
+                                     profile=profile, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        out = cons.run_once(trigger='scheduled')
+        self.assertTrue(out['ok'], out)
+        items = profile.read()['relationship']['items']
+        self.assertEqual({row['text'] for row in items if row['status'] != 'outdated'},
+                         {protected, b, new, revised, merged})
+        self.assertEqual({row['text'] for row in items if row['status'] == 'outdated'}, {a, c, d})
 
-            by_id = {row['id']: row for row in items}
-            history = cons.status()['recent_runs'][0]['results']['cognition_updates']
-            links = {}
-            for row in history:
-                self.assertNotIn('text', row)
-                self.assertNotIn('replace_old_text', row)
-                if row['kind'] == 'revision' and row['governance_outcome'] == 'accepted':
-                    ref = row['item_id']
-                    links[by_id[ref]['text']] = {
-                        item['text'] for item in items if item.get('superseded_by') == ref
-                    }
-            self.assertEqual(links, {
-                '修改后的旧关系甲：她喜欢先看一页短摘要。': {'旧关系甲：她喜欢先看短摘要。'},
-                '合并后的关系丙丁：她忙时别连发消息，重要的事当面说。': {
-                    '旧关系丙：她忙的时候不要连发消息。', '旧关系丁：重要的事当面说。',
-                },
-            })
+        by_id = {row['id']: row['text'] for row in items}
+        history = cons.status()['recent_runs'][0]['results']['cognition_updates']
+        accepted = {row['item_id'] for row in history
+                    if row['kind'] == 'revision' and row['governance_outcome'] == 'accepted'}
+        self.assertTrue(all('text' not in row and 'replace_old_text' not in row for row in history))
+        self.assertEqual({by_id[ref]: {row['text'] for row in items if row.get('superseded_by') == ref}
+                          for ref in accepted}, {revised: {a}, merged: {c, d}})
 
 
     def test_parse_consolidation_output_ignores_legacy_experience_candidates(self):
@@ -975,9 +896,8 @@ class Phase4M3DreamTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             now = ['2026-12-01T10:00:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(root, now_ref=now)
+            store, cfg, budget, memory, profile, native = _make_native(root, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
             _, st1, _ = native.invoke('hold', {
                 'title': 'Alpha notebook',
                 'content': 'Bought an orange stationery notebook at the corner shop.',

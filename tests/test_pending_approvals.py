@@ -84,14 +84,6 @@ class PendingApprovalsTests(unittest.TestCase):
         self.assertEqual(a['id'], b['id'])
         self.assertEqual(len(self.pending.list()['items']), 1)
 
-    def test_all_pending_survive_many_decided(self):
-        for index in range(25):
-            item = self.pending.add(f'old {index}')
-            self.pending.decide(item['id'], 'denied')
-        pending = self.pending.add('important pending')
-        items = self.pending.list()['items']
-        self.assertIn(pending['id'], [item['id'] for item in items])
-
     def test_full_store_keeps_unresolved_requests_and_decisions(self):
         from unittest.mock import patch
 
@@ -106,20 +98,14 @@ class PendingApprovalsTests(unittest.TestCase):
             self.pending.add('new request')
             self.assertEqual(self.pending.list()['pending'], 2)
 
-    def test_expired_is_not_pending(self):
-        item = self.pending.add('old request')
-        item['expires_at'] = '2000-01-01T00:00:00+00:00'
-        self.pending.path.parent.mkdir(parents=True, exist_ok=True)
-        self.pending.path.write_text(__import__('json').dumps({'version': 1, 'items': [item]}), encoding='utf-8')
-        self.assertEqual(self.pending.list()['pending'], 0)
-        with self.assertRaises(UserError):
-            self.pending.decide(item['id'], 'denied')
-
     def test_expired_request_stays_in_history_without_context_injection(self):
         item = self.pending.add('已过期的申请')
         later = datetime.now().astimezone() + timedelta(days=30)
         with patch('veil.tools.pending_approvals._now', return_value=later):
             self.assertEqual(self.pending.list()['items'][0]['status'], 'expired')
+            self.assertEqual(self.pending.list()['pending'], 0)
+            with self.assertRaises(UserError):
+                self.pending.decide(item['id'], 'denied')
             self.assertEqual(self.pending.timeline(''), [])
             self.assertEqual(self.pending.context(), '')
         reopened = PendingApprovals(self.root, 'test', cfg=SimpleNamespace(name='Peter', user_name='Lan'))

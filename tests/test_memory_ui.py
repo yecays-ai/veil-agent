@@ -17,13 +17,46 @@ from veil.server.web_agent import Hub, make_handler
 
 
 class MemoryUIFlowTests(unittest.TestCase):
-    def test_library_events_and_chat_use_one_memory_surface(self):
+    def start_browser(self):
         try:
-            from playwright.sync_api import expect, sync_playwright
+            from playwright.sync_api import sync_playwright
         except ImportError:
             if os.environ.get('VEIL_REQUIRE_MEMORY_UI') == '1':
                 raise
             self.skipTest('Playwright is not installed')
+        pw = self.enterContext(sync_playwright())
+        try:
+            browser = pw.chromium.launch()
+        except Exception as exc:
+            if "Executable doesn't exist" in str(exc) and os.environ.get('VEIL_REQUIRE_MEMORY_UI') != '1':
+                self.skipTest('Playwright Chromium is not installed')
+            raise
+        self.addCleanup(browser.close)
+        return browser
+
+    def open_page(self, browser, transport, *, detached=False, request=None):
+        page = browser.new_page(viewport={'width': 600 if detached else 1100, 'height': 850})
+        page.set_default_timeout(8000)
+        errors = []
+        page.on('pageerror', lambda exc: errors.append(str(exc)))
+        if request:
+            page.expose_function('fixtureRequest', request)
+        page.add_init_script(transport + """
+window.veilDesktop = new Proxy({
+            request: (path, body) => window.fixtureRequest(path, body),
+            detachedViews: async () => [], getVisualTheme: async () => 'rose',
+            getCustomCss: async () => ({}), getAvatar: async () => '',
+            getBackground: async () => '', getPinned: async () => false,
+        }, {get: (target, key) => target[key] || (async () => null)});""")
+        url = (Path(__file__).resolve().parents[1] / 'desktop' / 'chat.html').as_uri()
+        page.goto(url + ('?view=memory&detached=1' if detached else ''))
+        page.wait_for_function('() => !!window.veilWorkspace && !!window.veilBrain')
+        return page, url, errors
+
+    def test_library_events_and_chat_use_one_memory_surface(self):
+        browser = self.start_browser()
+        from playwright.sync_api import expect
+
         fixture = fixtures.EventMemoryTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -67,29 +100,8 @@ class MemoryUIFlowTests(unittest.TestCase):
                 return {'ok': response.status < 400, 'status': response.status,
                         'data': json.loads(response.read())}
 
-        pw = self.enterContext(sync_playwright())
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:
-            if "Executable doesn't exist" in str(exc) and os.environ.get('VEIL_REQUIRE_MEMORY_UI') != '1':
-                self.skipTest('Playwright Chromium is not installed')
-            raise
-        self.addCleanup(browser.close)
         for detached in [False, True]:
-            page = browser.new_page(viewport={'width': 1100 if not detached else 600, 'height': 850})
-            errors = []
-            page.set_default_timeout(8000)
-            page.on('pageerror', lambda exc: errors.append(str(exc)))
-            page.expose_function('fixtureRequest', request)
-            page.add_init_script("""window.veilDesktop = new Proxy({
-                request: (path, body) => window.fixtureRequest(path, body),
-                detachedViews: async () => [], getVisualTheme: async () => 'rose',
-                getCustomCss: async () => ({}), getAvatar: async () => '',
-                getBackground: async () => '', getPinned: async () => false,
-            }, {get: (target, key) => target[key] || (async () => null)});""")
-            url = (Path(__file__).resolve().parents[1] / 'desktop' / 'chat.html').as_uri()
-            page.goto(url + ('?view=memory&detached=1' if detached else ''))
-            page.wait_for_function('() => !!window.veilWorkspace && !!window.veilBrain')
+            page, url, errors = self.open_page(browser, '', detached=detached, request=request)
             page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
             page.wait_for_timeout(300)
             self.assertFalse(errors, errors)
@@ -222,3 +234,74 @@ class MemoryUIFlowTests(unittest.TestCase):
                             ('/api/memory/archived', {'id': ''})]:
             self.assertEqual(request(route, body)['status'], 404)
         self.assertFalse(any('/api/memory/panel' in path for path in requests[:-3]))
+
+    def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
+        browser = self.start_browser()
+        from playwright.sync_api import expect
+
+        transport = r"""
+            window.delayedReads = [];
+            window.fixtureRequest = path => {
+              const url = new URL(path, 'http://fixture');
+              const route = url.pathname;
+              if (route === '/api/memory/library' || ['/api/brain/overview', '/api/brain/growth'].includes(route))
+                return new Promise(resolve => delayedReads.push({
+                  key: route === '/api/memory/library' ? url.searchParams.get('id') || 'list' : route,
+                  finish: data => resolve({ok: true, status: 200, data}),
+                }));
+              return Promise.resolve({ok: true, status: 200, data: {events: [], items: [], records: [], packs: []}});
+            };
+        """
+        for detail_first in (False, True):
+            with self.subTest(detail_first=detail_first):
+                page, _, errors = self.open_page(browser, transport)
+                self.addCleanup(page.close)
+                preview = page.locator('#memory-view .reader-title')
+
+                def finish(key, data, *, newest=False):
+                    page.wait_for_function('key => delayedReads.some(read => read.key === key)', arg=key)
+                    page.evaluate('''([key, data, newest]) => {
+                        const matches = delayedReads.map((r, i) => r.key === key ? i : -1).filter(i => i !== -1);
+                        delayedReads.splice(newest ? matches.at(-1) : matches[0], 1)[0].finish(data);
+                    }''', [key, data, newest])
+
+                def library(*ids):
+                    return {'items': [{'memory_id': item, 'title': item} for item in ids],
+                            'total': len(ids), 'filtered': len(ids)}
+
+                page.evaluate('() => window.veilWorkspace.go("memory")')
+                page.wait_for_function('() => delayedReads.some(read => read.key === "list")')
+                page.evaluate('() => window.veilWorkspace.openMemory("linked")')
+                replies = [('list', library('First', 'Second', 'Third')), ('linked', library('linked'))]
+                for key, data in reversed(replies) if detail_first else replies:
+                    finish(key, data)
+                expect(preview).to_have_text('linked')
+                expect(page.locator('#memory-view .index-item[aria-current="true"]')).to_have_count(0)
+                page.locator('#memory-view .index-item').get_by_text('Third', exact=True).click()
+                expect(preview).to_have_text('Third')
+
+                search = page.locator('#memory-view .filter-bar input').first
+                search.fill('old filter')
+                search.press('Enter')
+                page.wait_for_function('() => delayedReads.some(read => read.key === "list")')
+                page.evaluate('() => {window.veilWorkspace.openMemory("A"); window.veilWorkspace.openMemory("B");}')
+                finish('B', library('B'))
+                expect(preview).to_have_text('B')
+                page.evaluate('() => window.veilWorkspace.go("brain-home")')
+                page.wait_for_function('() => delayedReads.some(read => read.key === "/api/brain/overview")')
+                page.evaluate('() => window.veilWorkspace.go("memory")')
+                page.wait_for_function('() => delayedReads.filter(read => read.key === "list").length === 2')
+                finish('list', library('C', 'B'), newest=True)
+                expect(page.locator('#brain-library-addon')).to_have_count(1)
+                expect(page.locator('#memory-view .index-item[aria-current="true"]')).to_have_attribute('data-mem-id', 'B')
+                finish('list', library('old list'))
+                finish('/api/brain/overview', {'counts': {'active': 99}, 'layers': []})
+                finish('/api/brain/growth', {'summary': {}, 'days': []})
+                finish('A', library('A'))
+                # Flush the queued DOM work, then inspect the still-active B and the inactive Brain page.
+                page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                expect(preview).to_have_text('B')
+                expect(page.locator('#brain-home-view .kpi-grid')).to_have_count(0)
+                self.assertEqual(page.locator('#memory-view .index-item').evaluate_all('rows => rows.map(row => row.dataset.memId)'),
+                                 ['C', 'B'])
+                self.assertFalse(errors, errors)

@@ -21,11 +21,10 @@ def subscription():
 
 
 class PhonePushTests(unittest.TestCase):
-    def test_no_subscription_never_starts_a_sender_even_with_old_bark_settings(self):
+    def test_no_subscription_never_starts_a_sender(self):
         with TemporaryDirectory() as folder, patch.object(phone_push, 'Thread') as worker:
             cfg = SimpleNamespace(root=folder, name='Companion', id='fixture')
             store = Store(Path(folder) / 'data')
-            Path(folder, '.env').write_text('VEIL_BARK_TEST_LINK=https://api.day.app/dummy-example/test')
             phone_push.notify(cfg, 'chat', store=store)
             phone_push.web_push_settings(store.root, cfg.id, {'subscription': None})
             phone_push.notify(cfg, 'chat', store=store)

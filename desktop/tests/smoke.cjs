@@ -37,7 +37,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     { id: 'fictional-rel-2', text: 'Stale confirmed relation', status: 'confirmed', source: 'evidence', stale_ref: true },
   ];
   const relationshipRevision = '2026-12-01T12:00:00+00:00';
-  const requests = [], approvalBodies = [];
+  const requests = [], approvalBodies = [], cards = [], probeUploads = [], probePosts = [];
+  let releasePhoto;
   let contextMode='ready', instructionText='Fictional context instruction.', instructionOverridden=false;
   let mcpState = {enabled:false,services:[]};
   const modelFixture={use:{peter:'a',autonomy:'follow-chat',delegate:'',background:'a',glance:'follow-chat'},endpoints:[],
@@ -49,8 +50,19 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   let voiceStyle = {available:true, enabled:false, text:'Fictional example.', samples:1, characters:18, limit:100};
   const media = new Map();
   const voiceFixture=wavFixture();
-  const day=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
-  let lifeRecords=[
+  const lifeDate = offset => {
+    const clock = new Date();
+    clock.setDate(clock.getDate() + offset);
+    return new Date(clock.getTime() - clock.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  };
+  const day = lifeDate(0), yesterday = lifeDate(-1), lifeWrites = [];
+  let periods = [{start:lifeDate(-4), end:lifeDate(-3)}];
+  const dailyChecks = {started:yesterday, days:{[yesterday]:{
+    'fictional-daily':{state:'completed', at:yesterday+'T16:00:00', by:'Mira'}
+  }}};
+  const lifeRecords=[
+    {id:'early',kind:'event',title:'Early fictional event',date:yesterday,time:'09:00',state:'active',owner:'共同'},
+    {id:'late',kind:'event',title:'Late fictional event',date:yesterday,time:'14:00',state:'active',owner:'共同'},
     {id:'fictional-event',kind:'event',title:'Fictional afternoon walk',content:'Along the river',owner:'共同',date:day,state:'active',mood:'',repeat:'none'},
     {id:'fictional-todo',kind:'note',title:'Fictional send weekly note',content:'',owner:'Peter',date:day,state:'active',mood:'',repeat:'none'},
     {id:'fictional-daily',kind:'note',title:'Fictional daily stretch',content:'',owner:'共同',date:day,state:'active',mood:'',repeat:'daily'},
@@ -116,6 +128,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         assert.equal(body.text, '[voice message]', 'recording is submitted before transcription completes');
         assert.equal(body.request_id, `voice-send-${body.media.id}`);
       }
+      if (body.media?.id?.startsWith('probe-')) {
+        probePosts.push(body);
+        if (body.media.id === 'probe-offline') { res.destroy(); return; }
+        if (body.media.id === 'probe-storage') {
+          json(res, {error:'media_storage', message:'测试：图片存储磁盘满了'}, 500); return;
+        }
+      }
       if (body.media?.id === 'fictional-image' && imageSendAttempts++ === 0) {
         events.push({ id: nextId++, kind: 'error', text: 'Fictional budget limit', request_id: body.request_id });
         json(res, { ok: true }); return;
@@ -138,10 +157,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     } else if (url.pathname === '/api/media') {
       const body = await readBody(req); assert.equal(body.mime, 'image/jpeg');
       images++;
-      const filename = 'fictional-image.jpg';
+      const id = body.name.startsWith('probe-') ? path.parse(body.name).name : 'fictional-image';
+      const filename = id + '.jpg';
+      if (id.startsWith('probe-')) probeUploads.push(id);
+      if (id === 'probe-first') await new Promise(resolve => { releasePhoto = resolve; });
       const bytes=Buffer.from(body.data,'base64');assert.ok(bytes.length>0&&bytes.length<5*1024*1024);
-      const entry = { id: 'fictional-image', filename, type: 'image/jpeg', bytes,
-        eventMedia: { id: 'fictional-image', filename, mime: 'image/jpeg', kind: 'image', name: body.name } };
+      const entry = { id, filename, type: 'image/jpeg', bytes,
+        eventMedia: { id, filename, mime: 'image/jpeg', kind: 'image', name: body.name } };
       media.set(filename, entry); json(res, { media: entry.eventMedia });
     } else if (url.pathname === '/api/voice') {
       const body = await readBody(req); assert.equal(body.mime, 'audio/wav'); assert.ok(body.data);
@@ -156,18 +178,31 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     } else if (url.pathname === '/api/message/action') {
       const body = await readBody(req);
       if (body.action === 'memory') json(res, {items:['fictional-memory']});
-      else json(res, {error:'unsupported fictional action'}, 400);
+      else if (['create_transfer', 'create_gift'].includes(body.action)) {
+        cards.push(body);
+        json(res, {ok:true});
+      } else json(res, {error:'unsupported fictional action'}, 400);
+    } else if (url.pathname === '/api/stickers') {
+      json(res, {packs:[]});
     } else if (url.pathname === '/api/memory/read') {
       json(res, {version:'1',next_offset:null,text:'---\ncreated: 2026-10-26T12:30:00+08:00\ntags:\n- games\n- laughter\n---\nA fictional shared memory.'});
     } else if (url.pathname === '/api/life') {
       if(req.method==='POST'){
-        const body=await readBody(req),prior=lifeRecords.find(item=>item.id===body.id);
-        if(body.delete)lifeRecords=lifeRecords.filter(item=>item.id!==body.id);
-        else if(prior)Object.assign(prior,body);
-        else lifeRecords.push({id:'fictional-new-life',kind:body.kind||'note',title:body.title||'Fictional new note',content:body.content||'',owner:body.owner||'共同',date:body.date||day,state:body.state||'active',mood:'',repeat:body.repeat||'none'});
-        json(res,{record:lifeRecords.find(item=>item.id===body.id)||lifeRecords.at(-1)});return;
+        const body = await readBody(req);
+        lifeWrites.push(body);
+        if (body.period) {
+          const {previous, start, end} = body.period;
+          periods = periods.filter(period => period.start !== previous).concat({start, end});
+          json(res, {periods}); return;
+        }
+        const prior = lifeRecords.find(item => item.id === body.id);
+        const record = prior || {id:body.create_id || 'fictional-'+lifeWrites.length, created_at:new Date().toISOString(),
+          owner:'Mira', date:day, state:'active', repeat:'none'};
+        Object.assign(record, body);
+        if (!prior) lifeRecords.push(record);
+        json(res, {record}); return;
       }
-      json(res,{records:lifeRecords,folded:0});
+      json(res, {records:lifeRecords, periods, daily_checks:dailyChecks, folded:0});
     } else if (url.pathname === '/api/mcp') {
       if(req.method==='POST'){
         const body=await readBody(req);
@@ -272,6 +307,9 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   app.setPath('userData', temp);
   app.setPath('sessionData', path.join(temp, 'session'));
   await app.whenReady();
+  const output = path.join(__dirname, '../test-output');
+  await fs.mkdir(output, {recursive:true});
+  const screenshot = async (window, name) => fs.writeFile(path.join(output, name), (await window.webContents.capturePage()).toPNG());
   let pet;
   await wait(() => { pet = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('pet.html')); return pet?.isVisible(); }, 'pet not visible');
   assert.equal(pet.getBounds().width, 320);
@@ -360,7 +398,17 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const composer=document.querySelector(".composer").getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),send=document.querySelector("#send").getBoundingClientRect();return shell.width>100&&mic.left>=shell.left&&mic.right<=shell.right&&send.right<=composer.right&&Math.abs(mic.top+mic.bottom-shell.top-shell.bottom)<=2})()'),true,'narrow detached composer must keep the voice control inside its input');
   await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click()');
   assert.equal(await detachedChat.webContents.executeJavaScript('(()=>{const trayEl=document.querySelector("#composer-tray"),tray=trayEl.getBoundingClientRect(),shell=document.querySelector(".chat-input-shell").getBoundingClientRect(),mic=document.querySelector("#voice-hold").getBoundingClientRect(),reply=document.querySelector("#request-reply").getBoundingClientRect();const ok=tray.top>=shell.bottom&&mic.right<=shell.right&&reply.left>=shell.right&&trayEl.scrollWidth<=trayEl.clientWidth;if(ok)return true;return JSON.stringify({trayTop:Math.round(tray.top),shellBottom:Math.round(shell.bottom),micRight:Math.round(mic.right),shellRight:Math.round(shell.right),replyLeft:Math.round(reply.left),scrollWidth:trayEl.scrollWidth,clientWidth:trayEl.clientWidth,hidden:trayEl.hidden,replyPos:getComputedStyle(reply).position});})()'),true,'narrow detached composer must keep the tray below the input and reply outside it');
-  await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click();setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
+  await detachedChat.webContents.executeJavaScript('document.querySelector("#composer-more").click()');
+  // Detached windows start pinned (settings default), so the first click unpins and the second re-pins.
+  await wait(() => detachedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin should start pinned');
+  await detachedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").click()');
+  await wait(() => detachedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="false"'), 'detached pin did not turn off');
+  await detachedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").click()');
+  await wait(() => detachedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin did not persist back on');
+  await detachedChat.webContents.executeJavaScript('document.querySelector("#detached-css").click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && !!document.querySelector("#custom-css")'), 'detached CSS shortcut did not open the shared editor');
+
+  await detachedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
   await wait(()=>detachedChat.isDestroyed()&&chat.webContents.executeJavaScript('!document.body.dataset.detachedViews.includes("chat")'),'detached chat did not merge cleanly');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=more]").click();document.querySelector("#config-overview-refresh").click()');
   await wait(() => chat.webContents.executeJavaScript(`(() => {
@@ -377,8 +425,113 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector("[data-life-kind=note]").click()');
   assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll(".life-sticky .sticky-add input").length'),2,'Lan needs daily and one-off add forms even with no existing notes');
   await chat.webContents.executeJavaScript('document.querySelector("[data-life-owner=all]").click();document.querySelector("[data-life-kind=all]").click()');
-  await fs.mkdir(path.join(__dirname, '../test-output'), { recursive: true });
-  await fs.writeFile(path.join(__dirname, '../test-output/life.png'), (await chat.webContents.capturePage()).toPNG());
+  // Real calendar UI across an actual date boundary, using the same isolated Hub.
+  const lifeEffects = await chat.webContents.executeJavaScript(`(async () => {
+    const q = selector => document.querySelector(selector);
+    const button = label => [...document.querySelectorAll('#life-view button')].find(
+      b => b.textContent === label || b.getAttribute('aria-label') === label);
+    const choose = day => {
+      const label = new Date(day + 'T12:00:00').toLocaleDateString('zh-CN', {year:'numeric', month:'long', day:'numeric'});
+      let cell = [...document.querySelectorAll('.life-calendar-days button')].find(b => b.getAttribute('aria-label').split('，')[0] === label);
+      if (!cell) {
+        button(day < q('#life-day').value ? '上个月' : '下个月').click();
+        cell = [...document.querySelectorAll('.life-calendar-days button')].find(b => b.getAttribute('aria-label').split('，')[0] === label);
+      }
+      cell.click();
+      return cell;
+    };
+    const agenda = () => [...document.querySelectorAll('.life-agenda .agenda-title')].map(n => n.textContent);
+    const fill = (selector, value) => { q(selector).value = value; };
+    const waitFor = async (label, ready) => {
+      for (let i=0; i<100; i++) {
+        if (ready()) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw new Error(label);
+    };
+    const out = {};
+    button('上个月').click();
+    out.previous = q('#life-day').value;
+    button('下个月').click();
+    out.current = q('#life-day').value;
+    choose('${yesterday}');
+    out.agenda = agenda();
+    const historic = button('那天完成了：Fictional daily stretch');
+    out.historicReadOnly = historic.disabled;
+    historic.click();
+    [...document.querySelectorAll('.agenda-title')].find(x => x.textContent === 'Early fictional event').click();
+    q('#life-edit').click();
+    out.edit = [q('#lf-date').value, q('#lf-time').value];
+    fill('#lf-title', 'Edited fictional event');
+    q('#lf-save').click();
+    await waitFor('calendar edit did not render', () => q('.detail-title')?.textContent === 'Edited fictional event');
+    button('＋ 写一条待办').click();
+    out.note = [q('#lf-kind').value, q('#lf-date').value];
+    fill('#lf-title', 'New fictional todo');
+    q('#lf-save').click();
+    await waitFor('one-off to-do missing', () => agenda().includes('New fictional todo'));
+    button('＋ 写一条待办').click();
+    fill('#lf-title', 'Pack orders weekly');
+    fill('#lf-repeat', 'weekly');
+    q('#lf-save').click();
+    await waitFor('weekly to-do not saved', () => q('.detail-title')?.textContent === 'Pack orders weekly');
+    choose('${lifeDate(6)}');
+    out.weekly = button('还没到这一天：Pack orders weekly')?.disabled;
+    choose('${lifeDate(7)}');
+    out.notOnOtherDay = !button('还没到这一天：Pack orders weekly');
+    button('今天').click();
+    out.today = q('#life-day').value;
+    button('标记完成：Fictional daily stretch').click();
+    await waitFor('daily completion not visible', () => button('改回未完成：Fictional daily stretch'));
+    choose('${lifeDate(-3)}');
+    out.cycle = q('.life-period-copy').textContent.includes('周期第 5 天');
+    button('编辑经期').click();
+    fill('#lp-end', '${lifeDate(-2)}');
+    q('#lp-save').click();
+    await waitFor('period update not rendered', () => !q('#life-detail').classList.contains('open'));
+    choose('${lifeDate(-2)}');
+    out.periodMarked = q('.life-calendar-days button.selected').classList.contains('calendar-period-day');
+    button('＋ 添加截止日').click();
+    out.deadline = [q('#lf-kind').value, q('#lf-remind-field').hidden];
+    fill('#lf-title', 'Draft due');
+    fill('#lf-date', '${lifeDate(20)}');
+    q('#lf-save').click();
+    await waitFor('deadline countdown missing', () => q('.life-deadlines')?.textContent.includes('还剩 20 天'));
+    button('＋ 贴一张').click();
+    fill('#ls-content', 'A note without a push');
+    q('#ls-save').click();
+    await waitFor('sticky note missing', () => q('.life-note-wall .wall-text')?.textContent === 'A note without a push');
+    document.querySelector('[data-life-kind=event]').click();
+    out.eventCalendar = Boolean(q('.life-calendar'));
+    document.querySelector('[data-life-kind=note]').click();
+    out.todoView = Boolean(q('.life-sticky'));
+    document.querySelector('[data-life-kind=all]').click();
+    return out;
+  })()`);
+  const firstOfMonth = offset => {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() + offset);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  };
+  assert.deepEqual(lifeEffects, {
+    previous:firstOfMonth(-1), current:firstOfMonth(0), agenda:['Early fictional event','Late fictional event','Fictional organize the studio'],
+    historicReadOnly:true, edit:[yesterday,'09:00'], note:['note',yesterday], weekly:true, notOnOtherDay:true,
+    today:day, cycle:true, periodMarked:true, deadline:['deadline',true], eventCalendar:true, todoView:true,
+  });
+  assert.equal(lifeWrites.length, 7, 'historical completion must not send a write');
+  const [edit, note, weekly, tick, period, deadline, sticky] = lifeWrites;
+  assert.deepEqual([edit.id, edit.title, note.date, note.kind, weekly.repeat], ['early','Edited fictional event',yesterday,'note','weekly']);
+  assert.match(note.create_id, /^[0-9a-f]{32}$/);
+  assert.deepEqual(tick, {id:'fictional-daily', state:'completed'});
+  assert.deepEqual(period.period, {previous:lifeDate(-4), start:lifeDate(-4), end:lifeDate(-2)});
+  assert.deepEqual([deadline.kind, deadline.date, deadline.remind, sticky.content],
+    ['deadline',lifeDate(20),false,'A note without a push']);
+  lifeRecords.find(row => row.kind === 'sticky').replies = [{at:new Date().toISOString(), content:'A quiet reply'}];
+  await chat.webContents.executeJavaScript('loadLife()');
+  await wait(() => chat.webContents.executeJavaScript('document.querySelector(".life-note-wall .wall-reply")?.textContent.includes("A quiet reply")'),
+    'the same Life view must read the stored reply');
+  await screenshot(chat, 'life.png');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=chat]").click()');
   await chat.webContents.executeJavaScript(`(()=>{
     const button=document.querySelector('#sidebar-toggle');
@@ -443,6 +596,44 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#speech-language")'), null, 'dictation language is detected automatically');
   await wait(() => chat.webContents.executeJavaScript('!!document.querySelector(".msg-voice audio")'), 'saved voice reply did not render');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#send").disabled'), 'send disabled');
+
+  // One renderer path covers the real tray, focus, picker, and both card actions.
+  await chat.webContents.executeJavaScript(`(() => {
+    const $ = id => document.getElementById(id);
+    const tray = $('composer-tray'), plus = $('composer-more'), stickers = $('sticker-panel');
+    plus.click();
+    if (tray.hidden || plus.getAttribute('aria-expanded') !== 'true') throw new Error('tools tray did not open');
+    $('box').focus();
+    if (!tray.hidden || plus.getAttribute('aria-expanded') !== 'false') throw new Error('focus did not close the tools tray');
+    plus.click();
+    $('sticker-button').click();
+    if (stickers.hidden || !tray.hidden) throw new Error('sticker panel did not replace the tools tray');
+    $('log').click();
+    if (!stickers.hidden) throw new Error('outside click did not close the sticker panel');
+    let picker = false;
+    $('image-file').addEventListener('click', event => { event.preventDefault(); picker = true; }, {once:true});
+    plus.click();
+    $('image-button').click();
+    $('image-file').dispatchEvent(new Event('cancel'));
+    if (!picker || !tray.hidden) throw new Error('photo picker did not replace the tools tray');
+  })()`);
+  for (const [kind, field, value] of [['transfer','amount','2.50'], ['gift','content','fixture gift']]) {
+    const count = cards.length;
+    await chat.webContents.executeJavaScript(`(() => {
+      document.querySelector('#composer-more').click();
+      document.querySelector('#${kind}-button').click();
+      const dialog = document.querySelector('#virtual-card-dialog');
+      const input = document.querySelector('#virtual-card-${field}');
+      const amount = document.querySelector('#virtual-card-amount');
+      if (!dialog.open || !input.required || amount.required !== ${kind === 'transfer'}) throw new Error('wrong card fields');
+      input.value = ${JSON.stringify(value)};
+      document.querySelector('#virtual-card-form').requestSubmit();
+    })()`);
+    await wait(() => cards.length === count + 1 &&
+      chat.webContents.executeJavaScript('!document.querySelector("#virtual-card-dialog").open'), `"${kind}" was not sent`);
+    assert.equal(cards[count].action, 'create_' + kind);
+    assert.equal(cards[count].card[field], value);
+  }
 
   await chat.webContents.executeJavaScript(`document.querySelector('[data-message-id="fictional-history"]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))`);
   assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector(".chat-action-selected")'), true, 'selected message should float above the backdrop');
@@ -528,9 +719,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
 
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=context]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#context-view").hidden && /send_message ×2/.test(document.querySelector("#context-turns").textContent)'), 'live context page did not render');
-  await fs.mkdir(path.join(__dirname, '../test-output'), { recursive: true });
   await new Promise(resolve => setTimeout(resolve, 500));
-  await fs.writeFile(path.join(__dirname, '../test-output/context.png'), (await chat.webContents.capturePage()).toPNG());
+  await screenshot(chat, 'context.png');
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=memory]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#memory-view").hidden'), 'memory page did not open');
   // Ticket 427: Ombre's own dashboard entry is gone from the memory page.
@@ -563,13 +753,55 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript(`document.querySelector('.chat-message-actions .chat-action-item').click()`);
   assert.equal(await chat.webContents.executeJavaScript('!document.querySelector(".msg[data-media-id=fictional-voice] .voice-transcript").hidden'),true,'transcription should appear only after choosing the menu item');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector(".msg-image").complete && document.querySelector(".msg-image").naturalWidth > 0'), 'restored image did not decode');
-  await fs.mkdir(path.join(__dirname, '../test-output'), { recursive: true });
-  await fs.writeFile(path.join(__dirname, '../test-output/pet.png'), (await pet.webContents.capturePage()).toPNG());
-  await fs.writeFile(path.join(__dirname, '../test-output/chat.png'), (await chat.webContents.capturePage()).toPNG());
+  await screenshot(pet, 'pet.png');
+  await screenshot(chat, 'chat.png');
 
   chat.close(); assert.equal(chat.isDestroyed(), false); assert.equal(chat.isVisible(), false);
   await toggle(); await wait(() => chat.isVisible(), 'chat did not reopen');
   assert.equal(sends, 4); assert.equal(approvals, 1);
+  const loadProbePhotos = async (...names) => {
+    await chat.webContents.executeJavaScript(`(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      const paint = canvas.getContext('2d');
+      paint.fillStyle = 'red'; paint.fillRect(0, 0, 32, 32);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      const input = document.querySelector('#image-file');
+      Object.defineProperty(input, 'files', {configurable:true, value:
+        ${JSON.stringify(names)}.map(name => new File([blob], name+'.png', {type:'image/png'}))});
+      return input.onchange();
+    })()`);
+    await wait(() => chat.webContents.executeJavaScript(
+      `document.querySelectorAll('#image-preview .image-slot').length === ${names.length} && !document.querySelector('#send').disabled`),
+      'photo selection did not finish');
+  };
+  const submitProbe = text => chat.webContents.executeJavaScript(`
+    document.querySelector('#box').value = ${JSON.stringify(text)};
+    document.querySelector('#send').click();
+    !document.querySelector('.msg.user:not([data-message-id]) .msg-image');
+  `);
+  for (const [mode, error] of [['offline',false], ['storage',true]]) {
+    await loadProbePhotos('probe-' + mode);
+    assert.equal(await submitProbe('this caption must not remain'), true);
+    await wait(() => probePosts.some(row => row.media.id === 'probe-' + mode) &&
+      chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && !document.querySelector("#box").value'),
+      'failed photo must leave the composer');
+    assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#toasts").textContent.includes("图片存储磁盘满了")'), error);
+    const count = probePosts.length;
+    await chat.webContents.executeJavaScript('document.querySelector("#send").click()');
+    assert.equal(probePosts.length, count, 'a rejected photo must not retry automatically');
+  }
+  await loadProbePhotos('probe-first', 'probe-cancel', 'probe-last');
+  assert.equal(await submitProbe('send the remaining photos'), true);
+  await wait(() => releasePhoto, 'first upload did not reach isolated server');
+  await chat.webContents.executeJavaScript('document.querySelectorAll("#image-preview .image-slot button")[1].click()');
+  releasePhoto();
+  await wait(() => probePosts.some(row => row.media.id === 'probe-last') &&
+    chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && !document.querySelector("#box").value'),
+    'the two deliberately kept photos did not finish');
+  assert.deepEqual(probeUploads, ['probe-offline','probe-storage','probe-first','probe-last']);
+  assert.deepEqual(probePosts.slice(-2).map(row => row.text), ['[图片]', 'send the remaining photos']);
+  assert.ok(probePosts.every(row => /^photo-[a-z0-9-]+_[a-z0-9-]+$/.test(row.request_id)));
   await pet.webContents.executeJavaScript('window.companion.menu()');
   let menuWindow;
   await wait(() => { menuWindow = BrowserWindow.getAllWindows().find(w => w !== pet && w !== chat); return menuWindow?.isVisible(); }, 'pet menu missing');
@@ -666,18 +898,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript('document.querySelector("[data-page=activity]").click()');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#activity-view").hidden && document.querySelectorAll("#activity-view .settings-group").length===1 && document.querySelectorAll("#activity-view .settings-group [role=switch]").length===3 && document.querySelectorAll("#activity-view .workspace-activity-aside").length===0'), 'activity switches must share one settings group');
 
-  assert.equal(await chat.webContents.executeJavaScript('window.veilDesktop.detachView("chat",{x:760,y:320})'), true, 'chat detach for pin test failed');
-  let pinnedChat;
-  await wait(() => { pinnedChat = BrowserWindow.getAllWindows().find(w => w !== pet && w !== chat && w.webContents.getURL().includes('view=chat')); return pinnedChat?.isVisible(); }, 'detached chat for pin check missing');
-  await wait(() => pinnedChat.webContents.executeJavaScript('!!document.querySelector("#detached-pin")'), 'detached pin button missing');
-  // Detached windows start pinned (settings default), so the first click unpins and the second re-pins.
-  await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin should start pinned');
-  await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").click()');
-  await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="false"'), 'detached pin did not turn off');
-  await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").click()');
-  await wait(() => pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-pin").getAttribute("aria-pressed")==="true"'), 'detached pin did not persist back on');
-  await pinnedChat.webContents.executeJavaScript('document.querySelector("#detached-css").click()');
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#more-view").hidden && !!document.querySelector("#custom-css")'), 'detached CSS shortcut did not open the shared editor');
   await chat.webContents.executeJavaScript('document.querySelector(\'[aria-label="自动翻译的说明"]\').scrollIntoView({block:"center"}); void 0');
   await new Promise(resolve=>setTimeout(resolve,240));
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
@@ -764,7 +984,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
     await chat.webContents.executeJavaScript('document.querySelector("#voice-style-toggle").click()');
     await wait(()=>voiceStyle.enabled===enabled, 'voice sample switch did not save '+enabled);
   }
-  await chat.webContents.executeJavaScript('window.veilWorkspace.go("more")');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("activity")');
   for(const [id,route] of [['activity-toggle','/api/activity'],['glance-toggle','/api/glance'],['quiet-toggle','/api/quiet-hours']]){
     for(const enabled of [true,false]){
@@ -773,9 +992,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       await wait(()=>activitySwitches[route]===enabled,id+' did not save '+enabled);
     }
   }
-  await pinnedChat.webContents.executeJavaScript('setTimeout(()=>document.querySelector("#merge-view").click(),0); true');
-  await wait(() => pinnedChat.isDestroyed(), 'detached chat did not merge back');
-
   const albumView = await chat.webContents.executeJavaScript(`(() => {
     const photo = id => ({id, mime:'image/png', filename:id+'.png'});
     showEvent({id:9001,kind:'user',source:'qq',text:'Fictional QQ album',message_id:'qq-fixture',

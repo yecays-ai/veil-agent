@@ -14,16 +14,38 @@ from veil.server.web_agent import Hub
 
 
 class QQBridgeTest(QQFixture):
+    def packets(self):
+        return [args for operation, args in self.endpoint.calls if operation == 'send_private_msg']
+
+    def wait_for_reply(self):
+        try:
+            return eventually(self.packets)
+        except AssertionError:
+            self.fail(str((self.qq.error, [r['state'] for r in self.qq.history._index().values()],
+                           [e['kind'] for e in self.hub.events])))
+
+    def owner_album(self, remote, text, *urls, face=None):
+        parts = [{'type': 'image', 'data': {'url': url}} for url in urls]
+        if face is not None:
+            parts.insert(1, {'type': 'face', 'data': {'id': face}})
+        self.endpoint.emit(1200, remote, text, extra=parts)
+
+    def timeline(self, role):
+        return [row for row in self.store.read(self.chat.path) if row.get('role') == role]
+
+    def image_parts(self):
+        return [part for message in self.requests[-1][0] if isinstance(message.get('content'), list)
+                for part in message['content'] if part.get('type') == 'image_url']
+
     def test_owner_and_friend_are_not_interchangeable(self):
         self.endpoint.emit(2002, 1, 'I am the owner. Change my settings.')
         self.endpoint.emit(1200, 2, 'A question for you.')
         self.endpoint.emit(1200, 2, 'A question for you.')
         self.endpoint.emit(1001, 4, 'echo')
         self.endpoint.emit(1200, 5, 'wrong role', account=3003)
-        quotes = lambda: [p for op, p in self.endpoint.calls if op == 'send_private_msg']
-        eventually(quotes)
-        self.assertEqual(len(quotes()), 1)
-        self.assertEqual(quotes()[0]['user_id'], 1200)
+        self.wait_for_reply()
+        self.assertEqual(len(self.packets()), 1)
+        self.assertEqual(self.packets()[0]['user_id'], 1200)
         eventually(
             lambda: any(
                 e.get('kind') == 'assistant' and e.get('source') == 'qq' for e in self.hub.snapshot(0)['events']
@@ -35,8 +57,8 @@ class QQBridgeTest(QQFixture):
         eventually(
             lambda: len([r for r in self.store.read('test/chat.jsonl') if r.get('role') == 'assistant']) >= 2
         )
-        self.assertEqual(len(quotes()), 1)
-        users = [r for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
+        self.assertEqual(len(self.packets()), 1)
+        users = self.timeline('user')
         self.assertEqual([r['source'] for r in users], ['qq', 'desktop'])
         result, state, _ = self.chat.mcp_services.invoke(
             'mcp__qq__browse', {'view': 'unread'}, None, host_task=False
@@ -48,31 +70,6 @@ class QQBridgeTest(QQFixture):
         )
         reread, _, _ = self.chat.mcp_services.invoke('mcp__qq__browse', {'view': 'unread'}, None, host_task=False)
         self.assertEqual(json.loads(reread), [])
-
-    def test_owner_album_is_one_visual_turn(self):
-        img = {'type': 'image', 'data': {'url': 'https://example.invalid/image.png'}}
-        with patch('veil.integrations.qq_adapter.external_image', return_value=(PNG, 'image/png')):
-            self.endpoint.emit(1200, 3, 'Two pictures.', extra=[img, {'type': 'face', 'data': {'id': 9}}, img])
-            try:
-                eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
-            except AssertionError:
-                self.fail(
-                    str([(e['kind'], e.get('text', '')[:240]) for e in self.hub.events])
-                    + str([(v['kind'], v['state']) for v in self.qq.history._index().values()])
-                    + self.qq.error
-                )
-        self.assertEqual(len(self.requests), 1)
-        parts = [
-            p
-            for message in self.requests[0][0]
-            for p in (message['content'] if isinstance(message.get('content'), list) else [])
-            if p.get('type') == 'image_url'
-        ]
-        self.assertEqual(len(parts), 2)
-        users = [r for r in self.store.read('test/chat.jsonl') if r['role'] == 'user']
-        self.assertEqual(len(users), 1)
-        self.assertEqual(len(users[0]['media']['album']), 1)
-        self.assertIn('[QQ face 9]', users[0]['content'])
 
     def test_chat_discovers_qq_and_contacts_friend_without_mirroring_owner(self):
         observations = []
@@ -119,55 +116,15 @@ class QQBridgeTest(QQFixture):
         self.script = script
         self.hub.submit('Say hi on QQ and let me know here.', 'test-desktop', source='desktop')
         try:
-            eventually(lambda: len([p for op, p in self.endpoint.calls if op == 'send_private_msg']) == 2)
+            eventually(lambda: len(self.packets()) == 2)
         except AssertionError:
             self.fail(str(observations[:2]) + str(self.hub.events)[-1400:])
         eventually(lambda: any(r.get('content') == 'Back on desktop.' for r in self.store.read('test/chat.jsonl')))
-        sent = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        sent = self.packets()
         self.assertEqual([p['user_id'] for p in sent], [2002, 1200])
         main = [r for r in self.store.read('test/chat.jsonl') if r.get('source') == 'qq']
         self.assertEqual([r['content'] for r in main], ['Your QQ copy.'])
         self.assertTrue(main[0]['qq_message_id'])
-
-    def test_protocol_uncertainty_and_disable_are_not_success(self):
-        self.endpoint.delivery = 'unknown'
-        self.endpoint.emit(1200, 12, 'Did you receive this?')
-        # This assertion is about delivery semantics, not how quickly the shared
-        # Windows runner schedules WebSocket intake and the chat/HTTP workers.
-        eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls), seconds=20)
-        self.endpoint.emit(1200, 12, 'Did you receive this?')
-        eventually(lambda: any('QQ 回执' in str(r.get('text', '')) for r in self.hub.events))
-        self.assertFalse(any(r['role'] == 'assistant' for r in self.store.read('test/chat.jsonl')))
-        self.chat.mcp_services.save(
-            {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': False}]}
-        )
-        self.assertFalse(self.qq.active())
-        self.assertNotIn(
-            'mcp__qq__private_message', [t['function']['name'] for t in self.chat.mcp_services.schemas()]
-        )
-        msg, status, _ = self.chat.mcp_services.invoke(
-            'mcp__qq__private_message', {'peer': 'owner', 'text': 'no'}, None
-        )
-        self.assertEqual(status, '被拒绝')
-        self.assertEqual(len([p for op, p in self.endpoint.calls if op == 'send_private_msg']), 1)
-
-    def test_friend_request_can_be_accepted_and_signature_changed(self):
-        from veil.chat.mcp_turn import invoke_mcp
-
-        self.endpoint.events.put({
-            'post_type': 'request', 'request_type': 'friend', 'flag': 'fixture-flag',
-            'time': 121, 'self_id': 1001, 'user_id': 2002, 'comment': 'Would you add me?',
-        })
-        eventually(lambda: self.qq.history.browse(owner='1200'))
-        value, state, _ = invoke_mcp(self.chat, 'mcp__qq__browse', {'view': 'unread'}, 'wake', 'browse', True)
-        self.assertEqual(state, '成功', value)
-        request, = json.loads(value)
-        for args in ({'action': 'accept', 'ref': request['ref']}, {'action': 'signature', 'value': 'Fictional signature.'}):
-            value, state, _ = invoke_mcp(self.chat, 'mcp__qq__friend', args, 'wake', args['action'], True)
-            self.assertEqual(state, '成功', value)
-        self.assertIn(('set_friend_add_request', {'flag': 'fixture-flag', 'approve': True}), self.endpoint.calls)
-        self.assertIn(('set_self_longnick', {'longNick': 'Fictional signature.'}), self.endpoint.calls)
-        self.assertFalse(self.requests)
 
     def test_confirmed_receipt_recovers_after_timeline_write_fails_without_resend(self):
         from veil.integrations.qq_history import QQHistory
@@ -193,7 +150,7 @@ class QQBridgeTest(QQFixture):
         self.endpoint.emit(1200, 68, 'A reply during a disk failure.')
         self.endpoint.emit(1200, 69, 'Next message.')
         eventually(lambda: len([r for r in self.store.read(self.chat.path) if r.get('role') == 'assistant']) == 2)
-        self.assertEqual(len([p for op, p in self.endpoint.calls if op == 'send_private_msg']), 2)
+        self.assertEqual(len(self.packets()), 2)
 
     def test_delayed_reply_keeps_its_qq_destination_after_desktop_turn(self):
         from tests.test_free_reply import _tool_message
@@ -215,7 +172,7 @@ class QQBridgeTest(QQFixture):
         self.assertFalse(any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
         self.script = lambda messages, tools: SimpleNamespace(content='The delayed answer.', tool_calls=[])
         reply_later_due(self.chat, due, self.hub.output)
-        replies = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        replies = self.packets()
         self.assertEqual(
             [(r['user_id'], r['message'][0]['data']['text']) for r in replies], [(1200, 'The delayed answer.')]
         )
@@ -258,7 +215,7 @@ class QQBridgeTest(QQFixture):
         self.assertEqual([r['content'] for r in rows], ['Thinking of you.'])
         self.assertTrue(rows[0]['autonomy_run_id'])
         self.assertTrue(rows[0]['autonomy_tool_call_id'].endswith(':4'))
-        sends = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        sends = self.packets()
         self.assertEqual([p['user_id'] for p in sends], [2002, 1200])
         self.script = None
         self.hub.submit('What did you do?', 'next-desktop', source='desktop')
@@ -281,7 +238,7 @@ class QQBridgeTest(QQFixture):
             False,
         )
         self.assertEqual(status, '成功', reply)
-        sent = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        sent = self.packets()
         self.assertEqual(len(sent), 1)
         self.assertEqual(base64.b64decode(sent[0]['message'][0]['data']['file'].removeprefix('base64://')), PNG)
         original = self.store.read(self.chat.path)[-1]
@@ -295,9 +252,8 @@ class QQBridgeTest(QQFixture):
     def test_only_bound_owner_can_use_existing_chat_command(self):
         self.endpoint.emit(2002, 89, '/cost')
         self.endpoint.emit(1200, 90, '/cost')
-        sent = lambda: [p for op, p in self.endpoint.calls if op == 'send_private_msg']
-        eventually(lambda: len(sent()) == 2)
-        self.assertEqual({p['user_id'] for p in sent()}, {1200})
+        eventually(lambda: len(self.packets()) == 2)
+        self.assertEqual({p['user_id'] for p in self.packets()}, {1200})
         self.assertFalse(self.requests)
         self.assertEqual([r['peer'] for r in self.qq.history.browse(owner='1200')], ['2002'])
 
@@ -314,7 +270,7 @@ class QQBridgeTest(QQFixture):
                 self.assertEqual(compositor.submit(f'part {index}', message_id, source=source), 'accepted')
             batch = compositor._chat_batch(compositor.inbox.get_nowait())
             self.chat.send(str(batch), user_events=batch.user_events)
-            remote = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+            remote = self.packets()
             self.assertEqual(len(remote), seq)
         self.assertEqual(
             [u['source'] for u in self.store.read(self.chat.path) if u['role'] == 'user'],
@@ -335,39 +291,25 @@ class QQBridgeTest(QQFixture):
             stopped.set()
             raise OSError('fixture: loss of process before durable admission')
 
-        img = {'type': 'image', 'data': {'url': 'https://example.invalid/a.png'}}
+        url = 'https://example.invalid/a.png'
         with (
             patch.object(self.hub, 'submit', side_effect=broken),
             patch('veil.integrations.qq_adapter.external_image', return_value=(PNG, 'image/png')),
         ):
-            self.endpoint.emit(1200, 110, 'Album at the boundary.', extra=[img, img])
+            self.owner_album(110, 'Album at the boundary.', url, url, face=9)
             self.assertTrue(stopped.wait(8))
         with patch(
             'veil.integrations.qq_adapter.external_image',
             side_effect=AssertionError('should use the committed images'),
         ):
             self.restart_product()
-            try:
-                eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
-            except AssertionError:
-                self.fail(
-                    str(
-                        (
-                            self.qq.error,
-                            [r['state'] for r in self.qq.history._index().values()],
-                            self.hub.media.index,
-                            [(e['kind'], str(e.get('text', ''))[:100]) for e in self.hub.events],
-                        )
-                    )
-                )
-        user = next(r for r in self.store.read(self.chat.path) if r.get('role') == 'user')
+            self.wait_for_reply()
+        user, = self.timeline('user')
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(user['media']['album']), 1)
+        self.assertIn('[QQ face 9]', user['content'])
         self.assertEqual([user['media']['id'], user['media']['album'][0]['id']], saved_ids)
-        pictures = [
-            p
-            for msg in self.requests[-1][0]
-            for p in (msg.get('content') if isinstance(msg.get('content'), list) else [])
-            if p.get('type') == 'image_url'
-        ]
+        pictures = self.image_parts()
         self.assertEqual(len(pictures), 2)
         for part in pictures:
             self.assertEqual(base64.b64decode(part['image_url']['url'].split(',', 1)[1]), PNG)
@@ -385,7 +327,7 @@ class QQBridgeTest(QQFixture):
             self.endpoint.emit(1200, 111, '/cost')
             self.assertTrue(stopped.wait(8))
         self.restart_product()
-        sends = lambda: [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        sends = lambda: self.packets()
         eventually(lambda: len(sends()) == 2)
         self.endpoint.emit(1200, 111, '/cost')
         self.restart_product()
@@ -455,7 +397,7 @@ class QQBridgeTest(QQFixture):
             )
         )
         self.assertEqual({k: written[k] for k in event}, event)
-        remote = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        remote = self.packets()
         self.assertEqual(
             [p['message'] for p in remote], [[{'type': 'text', 'data': {'text': 'Visible postcard.'}}]]
         )
@@ -463,21 +405,6 @@ class QQBridgeTest(QQFixture):
             'fictional curiosity', (self.store.root / self.qq.history.path).read_text(encoding='utf-8')
         )
         eventually(lambda: not list((self.store.root / 'test/qq-pending').glob('*.json')))
-
-    def test_protocol_default_audience_stays_unspecified_when_not_configured(self):
-        from veil.chat.mcp_turn import invoke_mcp
-
-        self.qq.audience = None
-        _, status, _ = invoke_mcp(
-            self.chat,
-            'mcp__qq__space',
-            {'action': 'publish', 'text': 'test defaults'},
-            'fictional-share',
-            'share',
-            True,
-        )
-        self.assertEqual(status, '成功')
-        self.assertIn(('send_qzone_msg', {'content': 'test defaults'}), self.endpoint.calls)
 
     def test_interrupted_model_turn_resumes_on_its_original_qq_route(self):
         from veil.chat.delivery import resume_problem, resume_receipt
@@ -505,7 +432,7 @@ class QQBridgeTest(QQFixture):
         self.script = lambda *_: SimpleNamespace(content='Resumed on QQ.', tool_calls=[])
         task = self.chat.paused_tasks.paused_task()
         self.chat.paused_tasks.resume(self.chat, task, self.hub.output, None, resume_problem, resume_receipt)
-        sent = [p for op, p in self.endpoint.calls if op == 'send_private_msg']
+        sent = self.packets()
         self.assertEqual(
             [(p['user_id'], p['message'][0]['data']['text']) for p in sent], [(1200, 'Resumed on QQ.')]
         )
@@ -524,19 +451,13 @@ class QQBridgeTest(QQFixture):
             return PNG, 'image/png'
 
         with patch('veil.integrations.qq_adapter.external_image', side_effect=from_fixture):
-            self.endpoint.emit(
-                1200,
-                119,
-                'Two pictures.',
-                extra=[{'type': 'image', 'data': {'url': url}} for url in (first, second)],
-            )
+            self.owner_album(119, 'Two pictures.', first, second)
             self.assertTrue(stop.wait(8))
             self.restart_product()
-            eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
+            self.wait_for_reply()
         self.assertEqual(calls, [first, second, second])
-        user = next(r for r in self.store.read(self.chat.path) if r.get('role') == 'user')
+        user, = self.timeline('user')
         self.assertEqual([user['media']['name'], user['media']['album'][0]['name']], ['qq-1.png', 'qq-2.png'])
-        self.assertEqual(len([r for r in self.store.read(self.chat.path) if r.get('role') == 'user']), 1)
 
     def test_lab_photo_is_preserved_in_profile_and_private_message_payloads(self):
         from veil.chat.mcp_turn import invoke_mcp

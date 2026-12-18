@@ -13,12 +13,18 @@ from tests.timeline_support import timeline_payload, without_time
 from veil.tools import tool_failures
 from veil.tools.tools_agent import (ALLOW, LAB_ONLY, OWN_WORK, FilesystemTools, checked_path,
                          permitted_tools, tool_policy)
-from veil.chat.request_context import model_tool_result
 from veil.chat.bubble_split import join_reply_continuation
 from veil.autonomy.investigation_checkpoint import stable_hash
 from veil.core.veil_agent import (Budget, Chat, RequestFailed, Store, load_character,
                         UserError, request_byte_size,
                         run_chat)
+
+
+def stub_tools(*names):
+    descriptions = {'read_text_file': 'Read', 'write_file': 'Write', 'send_message': 'Send',
+                    'hold': 'Save a memory', 'memory_catalog': 'List'}
+    return Mock(tools=[SimpleNamespace(name=name, description=descriptions.get(name, name), inputSchema={})
+                       for name in names], capability_event=None)
 
 
 class ToolPolicyTests(unittest.TestCase):
@@ -137,15 +143,6 @@ class ToolPolicyTests(unittest.TestCase):
             'version': 1, 'path': target.name, 'device': stat.st_dev, 'inode': stat.st_ino,
             'ctime_ns': stat.st_ctime_ns, 'size': stat.st_size,
         }), encoding='utf-8')
-
-    def test_ordinary_workspace_files_are_written_without_asking(self):
-        manager = self.manager()
-        no_prompt = Mock(side_effect=AssertionError('the workspace is Peter\'s own; no approval'))
-        self.assertEqual(manager.invoke('write_file', {'path': 'summary.txt', 'content': 'one'}, no_prompt)[1], '成功')
-        self.assertEqual(manager.invoke('write_file', {'path': 'summary.txt', 'content': 'two'}, no_prompt)[1], '成功')
-        self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two')
-        self.assertEqual(manager.invoke('write_file', {'operation': 'append', 'path': 'summary.txt', 'content': '!'}, no_prompt)[1], '成功')
-        self.assertEqual((self.workspace / 'summary.txt').read_text(encoding='utf-8'), 'two!')
 
     def test_lab_write_reports_invalid_text_instead_of_invalid_path(self):
         manager = self.manager()
@@ -296,22 +293,6 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertEqual(state, '成功', result)
         self.assertEqual(target.read_text(encoding='utf-8'), 'keep note')
 
-    def test_journal_tools_are_offered_when_filesystem_starts(self):
-        store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'host_execution': True,
-            'folder': 'data/test/workspace', 'max_steps': 3,
-            'max_result_bytes': 64, 'persistent_append_file': 'growth-journal.md'})
-        manager = FilesystemTools(self.root, cfg, store)
-        names = {tool.name for tool in manager.tools}
-        self.assertLessEqual({'run_command', 'list_directory', 'read_text_file', 'write_file',
-                              'move_lab_file', 'lab_file_digest',
-                              'preview_lab_page'}, names)
-        self.assertEqual({item['function']['name'] for item in permitted_tools(manager.tools)},
-                         names)
-        manager.attach_game_manager(object())
-        self.assertIn('open_lab_game', {tool.name for tool in manager.tools})
-        self.assertNotIn('grant_append', names)
-
     def test_append_refuses_file_replaced_between_check_and_open(self):
         manager = self.journal_manager()
         target = self.workspace / 'growth-journal.md'
@@ -370,38 +351,6 @@ class ToolPolicyTests(unittest.TestCase):
         self.assertIn('已截断，共 120 字节', result)
         self.assertLessEqual(len(result.split('\n')[0].encode('utf-8')), 64)
         self.assertEqual(state, '成功')
-
-    def test_capability_manifest_is_versioned_and_relative(self):
-        store = Store(self.root / 'data')
-        manager = FilesystemTools.__new__(FilesystemTools)
-        manager.cfg = SimpleNamespace(id='test')
-        manager.store = store
-        manager.folder_name = 'workspace'
-        manager.cap_path = self.root / 'data' / 'test' / 'capabilities.json'
-        manager._record_capabilities(['run_command', 'read_text_file', 'write_file'])
-        manifest = json.loads(manager.cap_path.read_text(encoding='utf-8'))
-        self.assertEqual(manifest['version'], 1)
-        self.assertEqual(manifest['folder'], 'workspace')
-        self.assertEqual(manifest['tools'], {'run_command': 'allow', 'read_text_file': 'allow', 'write_file': 'allow'})
-        self.assertNotIn(str(self.root), json.dumps(manifest))
-        self.assertIn('write_file (direct use)', FilesystemTools._description(manager, ['write_file']))
-        reopened = FilesystemTools.__new__(FilesystemTools)
-        reopened.cfg, reopened.store = manager.cfg, store
-        reopened.folder_name, reopened.cap_path = manager.folder_name, manager.cap_path
-        reopened._record_capabilities(['run_command', 'read_text_file', 'write_file'])
-        self.assertEqual(json.loads(reopened.cap_path.read_text(encoding='utf-8')), manifest)
-
-    def test_native_host_tools_start_without_node_mcp_server(self):
-        store = Store(self.root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True, 'host_execution': True, 'folder': 'data/test/workspace',
-            'max_steps': 6, 'max_result_bytes': 8192})
-        manager = FilesystemTools(self.root, cfg, store)
-        names = {tool.name for tool in manager.tools}
-        self.assertLessEqual({'run_command', 'read_text_file', 'write_file', 'list_directory'}, names)
-        self.assertTrue(manager.host_ready)
-        self.assertIsNone(manager.startup_notice)
-        self.assertTrue((self.root / 'data' / 'test' / 'capabilities.json').exists())
-
 
 class ToolLoopTests(unittest.TestCase):
     def setUp(self):
@@ -464,9 +413,7 @@ max_result_bytes = 200
         first.reasoning = 'provider words'
         final = self.message(content='Here is the summary.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = ('one contents', '成功', 'one.txt')
         self.cfg.provider['reasoning_field'] = 'reasoning'
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
@@ -535,25 +482,10 @@ max_result_bytes = 200
         self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 2)
         approval.assert_not_called()
 
-    def test_tool_log_records_argument_and_result_hashes(self):
-        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
-        final = self.message(content='Here is the summary.')
-        model = Mock(side_effect=[(first, 100, 20, 0), (final, 150, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.return_value = ('one contents', '成功', 'one.txt')
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
-        self.assertEqual(chat.send('read one'), 'Here is the summary.')
-        rows = self.store.read('test/tools.jsonl')
-        started = next(row for row in rows if row.get('state') == '进行中')
-        finished = next(row for row in rows if row.get('state') == '成功')
-        self.assertEqual(started['arguments_hash'], stable_hash({'path': 'one.txt'}))
-        self.assertEqual(finished['arguments_hash'], stable_hash({'path': 'one.txt'}))
-        self.assertEqual(finished['result_hash'], stable_hash('one contents'))
-        self.assertEqual(len(finished['result_hash']), 40)
-
-    def test_context_log_marks_preflight_and_real_call_diagnostics(self):
+    def test_real_file_read_records_receipt_hash_and_provider_usage(self):
+        self.cfg.provider['max_input_tokens'] = 32768
+        tools = FilesystemTools(self.root, self.cfg, self.store)
+        (tools.workspace / 'one.txt').write_text('one contents', encoding='utf-8')
         first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
         final = self.message(content='Here is the summary.')
         responses = [first, final]
@@ -564,13 +496,17 @@ max_result_bytes = 200
             seen['n'] += 1
             return responses[index], max(1, round(request_byte_size(messages, kwargs.get('tools')) * 0.2)), 20, 0, 'stop'
 
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.return_value = ('one contents', '成功', 'one.txt')
-        chat = Chat(self.cfg, self.store, self.budget, Mock(side_effect=respond), tools=tools,
-                    output=lambda _: None)
+        model = Mock(side_effect=respond)
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
         self.assertEqual(chat.send('read one'), 'Here is the summary.')
+        self.assertEqual(model.call_args.args[0][-1]['content'], 'one contents')
+        started, finished = self.store.read('test/tools.jsonl')
+        self.assertEqual((started['state'], finished['state']), ('进行中', '成功'))
+        for receipt in (started, finished):
+            self.assertEqual(receipt['arguments_hash'], stable_hash({'path': 'one.txt'}))
+        self.assertEqual(finished['result_hash'], stable_hash('one contents'))
+        self.assertEqual(len(finished['result_hash']), 40)
         rows = self.store.read('test/context-log.jsonl')
         preflight = next(row for row in rows if row.get('kind') == 'chat')
         self.assertFalse(preflight['sent'])
@@ -597,59 +533,34 @@ max_result_bytes = 200
 
     def _tool_loop(self, responses, invoke_result, tool_names=('read_text_file',)):
         self.cfg.tools['max_steps'] = max(5, self.cfg.tools.get('max_steps', 3))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={}) for name in tool_names]
-        tools.capability_event = None
+        tools = stub_tools(*tool_names)
         tools.preview_summary = Mock(side_effect=lambda name, args: str(args.get('path') or name))
         tools.invoke.return_value = invoke_result
         chat = Chat(self.cfg, self.store, self.budget,
                     self._respond_with_proportional_usage(responses), tools=tools, output=lambda _: None)
         return chat, tools
 
-    def test_repeated_read_result_still_reaches_the_model(self):
-        call = self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')
-        responses = [self.message([call]), self.message([call]), self.message(content='Done.')]
-        chat, tools = self._tool_loop(responses, ('one contents', '成功', 'one.txt'))
-        self.assertEqual(chat.send('read one twice'), 'Done.')
-        self.assertEqual(tools.invoke.call_count, 2)
-        third = chat.model.call_args_list[2].args[0]
-        tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
-        self.assertFalse(any('Same result as step 0' in text for text in tool_text))
-        self.assertEqual(sum('one contents' in text for text in tool_text), 2)
-
-    def test_dynamic_and_side_effect_results_are_not_compacted(self):
-        peek = self.tool_call('web_fetch', '{"url":"https://example.invalid"}', 'peek')
-        responses = [self.message([peek]), self.message([peek]), self.message(content='Done.')]
-        chat, tools = self._tool_loop(responses, ('window text', '成功', 'page'),
-                                      tool_names=('web_fetch',))
-        self.assertEqual(chat.send('look twice'), 'Done.')
-        self.assertEqual(tools.invoke.call_count, 2)
-        third = chat.model.call_args_list[2].args[0]
-        tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
-        self.assertFalse(any('Same result as step' in text for text in tool_text))
-        self.assertFalse(any('No new information in the last two tool batches' in (message.get('content') or '')
-                             for message in third if message.get('role') == 'system'))
-
-        write = self.tool_call('write_file', '{"path":"one.txt","content":"same"}', 'write')
-        responses = [self.message([write]), self.message([write]), self.message(content='Done.')]
-        chat, tools = self._tool_loop(responses, ('saved', '成功', 'one.txt'),
-                                      tool_names=('write_file',))
-        self.assertEqual(chat.send('write twice'), 'Done.')
-        third = chat.model.call_args_list[2].args[0]
-        tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
-        self.assertEqual(sum('saved' in text for text in tool_text), 2)
-
-    def test_side_effect_failure_keeps_the_full_error(self):
-        write = self.tool_call('write_file', '{"path":"one.txt","content":"same"}', 'write')
-        responses = [self.message([write]), self.message([write]), self.message(content='Done.')]
-        chat, tools = self._tool_loop(responses, ('permission denied', '出错', 'one.txt'),
-                                      tool_names=('write_file',))
-        self.assertEqual(chat.send('write twice'), 'Done.')
-        self.assertEqual(tools.invoke.call_count, 2)
-        third = chat.model.call_args_list[2].args[0]
-        tool_text = [message.get('content') or '' for message in third if message.get('role') == 'tool']
-        self.assertEqual(sum('permission denied' in text for text in tool_text), 2)
-        self.assertFalse(any('Same failure as step' in text for text in tool_text))
+    def test_repeated_dynamic_and_side_effect_tool_receipts_keep_their_contents(self):
+        for name, args, receipt, state in (
+            ('web_fetch', {'url': 'https://example.invalid'}, 'window text', '成功'),
+            ('write_file', {'path': 'one.txt', 'content': 'same'}, 'saved', '成功'),
+            ('write_file', {'path': 'one.txt', 'content': 'same'}, 'permission denied', '出错'),
+            ('read_text_file', {'path': 'one.txt'}, 'boom', '出错'),
+        ):
+            with self.subTest(tool=name, state=state):
+                replies = [self.message([self.tool_call(name, json.dumps(args), f'c{step}')])
+                           for step in (1, 2)] + [self.message(content='Done.')]
+                chat, tools = self._tool_loop(replies, (receipt, state, 'test path'), tool_names=(name,))
+                self.assertEqual(chat.send('try twice'), 'Done.')
+                self.assertEqual(tools.invoke.call_count, 2)
+                received = chat.model.call_args.args[0]
+                results = [m['content'] for m in received if m.get('role') == 'tool']
+                self.assertEqual(sum(receipt in text for text in results), 2)
+                self.assertFalse(any('Same result as step' in text or 'Same failure as step' in text
+                                     for text in results))
+                if name == 'web_fetch':
+                    self.assertFalse(any('No new information in the last two tool batches' in (m.get('content') or '')
+                                         for m in received if m.get('role') == 'system'))
 
     def test_truncated_first_result_is_not_registered_for_dedup(self):
         call = self.tool_call('read_text_file', '{"path":"big.txt"}', 'big')
@@ -668,19 +579,12 @@ max_result_bytes = 200
         chat, tools = self._tool_loop(responses, ('one contents', '成功', 'one.txt'))
         self.assertEqual(chat.send('keep reading'), 'Done.')
         self.assertEqual(tools.invoke.call_count, 3)
-        fourth = chat.model.call_args_list[3].args[0]
+        fourth = chat.model.call_args.args[0]
+        results = [m['content'] for m in fourth if m.get('role') == 'tool']
+        self.assertEqual(sum('one contents' in text for text in results), 3)
+        self.assertFalse(any('Same result as step' in text for text in results))
         self.assertTrue(any('No new information in the last two tool batches' in (message.get('content') or '')
                             for message in fourth if message.get('role') == 'system'))
-
-    def test_same_failure_is_marked_instead_of_repeating_the_full_error(self):
-        call = self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')
-        responses = [self.message([call]), self.message([call]), self.message(content='Done.')]
-        chat, tools = self._tool_loop(responses, ('boom', '出错', 'one.txt'))
-        self.assertEqual(chat.send('try the same read'), 'Done.')
-        self.assertEqual(tools.invoke.call_count, 2)
-        second = chat.model.call_args_list[2].args[0]
-        tool_text = [message.get('content') or '' for message in second if message.get('role') == 'tool']
-        self.assertFalse(any('Same failure as step 0' in text for text in tool_text))
 
     def test_first_self_preview_shows_tools_and_capability_notice(self):
         tools = SimpleNamespace(
@@ -721,9 +625,7 @@ max_result_bytes = 200
             self.tool_call('read_text_file', '{"path":"two.txt"}', 'two')])
         final = self.message(content='Here is the summary.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 150, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.side_effect = [('one contents', '成功', 'one.txt'),
                                     ('two contents', '成功', 'two.txt')]
         output = []
@@ -746,9 +648,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')], reasoning=None)
         final = self.message(content='Done.', reasoning=None)
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 150, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.side_effect = [('one contents', '成功', 'one.txt')]
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
@@ -757,46 +657,11 @@ max_result_bytes = 200
         self.assertEqual(str(output[0]), '🔧 Peter 用了 read_text_file：one.txt（成功）')
 
 
-    def test_program_tool_failures_are_actionable_english_for_model_and_user(self):
-        first = self.message([self.tool_call('write_file',
-            '{"path":"report.md","content":"fictional"}', 'write')])
-        final = self.message(content='I will ask before trying again.')
-        model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.return_value = ('Lan did not approve this write, so the file was not changed; request approval before retrying.', '被拒绝', 'report.md')
-        output = []
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-
-        self.assertEqual(chat.send('create a fictional report'), 'I will ask before trying again.')
-        tool_result = model.call_args_list[1].args[0][-1]['content']
-        expected = 'Lan did not approve this write, so the file was not changed; request approval before retrying.'
-        self.assertEqual(tool_result, expected)
-        self.assertNotRegex(tool_result, r'[\u3400-\u9fff]')
-        self.assertTrue(any(expected in line for line in output))
-
-    def test_memory_target_id_error_is_source_authored_english_and_passed_through(self):
-        source = 'target_id must be an exact visible result from breath_search in this turn; search again and use its ID.'
-        translated = model_tool_result('trace', source, '被拒绝')
-        self.assertEqual(translated, source)
-        self.assertIn('breath_search in this turn', translated)
-        self.assertIn('use its ID', translated)
-
-        task_state = 'The task status is invalid; choose active, paused, blocked, or completed.'
-        self.assertEqual(model_tool_result('long_task_update', task_state, '被拒绝'), task_state)
-        failure = 'The fictional file target is not available; choose a permitted path.'
-        self.assertEqual(model_tool_result('read_text_file', failure, '被拒绝'), failure)
-        digest = '{"path":"lab/archive/设计.md","byte_length":12000,"sha256":"abc"}'
-        self.assertEqual(model_tool_result('lab_file_digest', digest, '成功'), digest)
-
     def test_invalid_json_is_returned_as_tool_error_and_counted(self):
         first = self.message([self.tool_call('read_text_file', '{bad', 'bad')])
         final = self.message(content='I could not read it.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
         self.assertEqual(chat.send('read it'), 'I could not read it.')
@@ -811,9 +676,7 @@ max_result_bytes = 200
             first = self.message([self.tool_call('memory_catalog', raw, 'empty')])
             final = self.message(content='Listed.')
             model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-            tools = Mock()
-            tools.tools = [SimpleNamespace(name='memory_catalog', description='List', inputSchema={})]
-            tools.capability_event = None
+            tools = stub_tools('memory_catalog')
             tools.invoke.return_value = ('{"items": []}', '成功', 'catalog')
             chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
             self.assertEqual(chat.send('list them'), 'Listed.')
@@ -826,9 +689,7 @@ max_result_bytes = 200
             '{"path":"journal.md","content":"hello"}', 'write')])
         final = self.message(content='Created journal.md.')
         model = Mock(side_effect=[(first, 100, 2048, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         tools.invoke.return_value = ('新文件已创建。', '成功', 'journal.md')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('create journal.md'), 'Created journal.md.')
@@ -845,9 +706,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('write_file',
             '{"path":"journal.md","content":"partial"}', 'write')])
         model = Mock(return_value=(first, 100, 50, 0, 'length'))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
         self.assertIn('output limit', chat.send('create journal.md'))
@@ -856,8 +715,11 @@ max_result_bytes = 200
         self.assertTrue(any('output limit' in line for line in output))
 
     def test_output_recovery_keeps_confirmed_write_and_discards_truncated_json(self):
-        self.cfg.tools['max_steps'] = 5
-        self.cfg.tools['max_output_tokens'] = 1024
+        self.cfg.tools.update(max_steps=5, max_output_tokens=1024, host_execution=False)
+        self.cfg.provider['max_input_tokens'] = 32768
+        tools = FilesystemTools(self.root, self.cfg, self.store)
+        for path in ('one', 'two'):
+            (tools.workspace / path).write_bytes(b'original:')
         first = self.message([self.tool_call('write_file', '{"operation":"append","path":"one","content":"kept"}', 'ok')])
         partial = self.message([self.tool_call('write_file', '{"operation":"append","path":"two","content":"BROKEN', 'bad')])
         recovered = self.message([self.tool_call('write_file', '{"operation":"append","path":"two","content":"small"}', 'new')])
@@ -867,13 +729,13 @@ max_result_bytes = 200
         def model(messages, **kwargs):
             snapshots.append(json.loads(json.dumps(messages)))
             return next(replies)
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.side_effect = [('kept', '成功', 'one'), ('small', '成功', 'two')]
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
+        approval = Mock(side_effect=AssertionError('owned workspace append should not ask'))
+        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, approval=approval, output=lambda _: None)
+        self.addCleanup(chat.mcp_services.close)
         self.assertEqual(chat.send('continue'), 'done')
-        self.assertEqual(tools.invoke.call_count, 2)
+        self.assertEqual((tools.workspace / 'one').read_bytes(), b'original:kept')
+        self.assertEqual((tools.workspace / 'two').read_bytes(), b'original:small')
+        approval.assert_not_called()
         serialized = json.dumps(snapshots[2])
         self.assertNotIn('BROKEN', serialized)
         self.assertIn('kept', serialized)
@@ -885,8 +747,7 @@ max_result_bytes = 200
         self.cfg.tools['max_steps'] = 1
         partial = self.message([self.tool_call('write_file', '{', 'bad')])
         model = Mock(return_value=(partial, 100, 50, 0, 'length'))
-        tools = Mock(tools=[SimpleNamespace(name='write_file', description='Write', inputSchema={})],
-                     capability_event=None)
+        tools = stub_tools('write_file')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertIn('this step did not run', chat.send('continue'))
         model.assert_called_once()
@@ -897,9 +758,7 @@ max_result_bytes = 200
         self.cfg.tools['max_output_tokens'] = 10
         model = Mock(side_effect=[(self.message(content='A partial ans'), 100, 50, 0, 'length'),
                                  (self.message(content='answer.'), 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('explain this'), 'A partial answer.')
         self.assertEqual(model.call_count, 2)
@@ -916,9 +775,7 @@ max_result_bytes = 200
     def test_length_finish_with_no_text_is_reported_not_silent(self):
         self.cfg.tools['max_output_tokens'] = 10
         model = Mock(return_value=(self.message(content=''), 100, 50, 0, 'length'))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
 
@@ -946,20 +803,23 @@ max_result_bytes = 200
                               and row.get('accounting') != 'request-not-sent']), 2)
         self.assertEqual(self.budget.totals()[2], 0)
 
-    def test_continuation_failure_preserves_partial_reply_and_reports_separately(self):
-        output = []
-        model = Mock(side_effect=[(self.message(content='A partial sentence'), 100, 50, 0, 'length'),
-                                 ValueError('maximum context length exceeded')])
-        chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
-
-        reply = chat.send('finish this')
-
-        self.assertEqual(reply, 'A partial sentence')
-        assistant_rows = [row for row in self.store.read('test/chat.jsonl')
-                          if row.get('role') == 'assistant']
-        self.assertEqual(assistant_rows[-1]['content'], reply)
-        self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
-        self.assertEqual(chat.tool_stop_reason, str(output[-1]))
+    def test_provider_failure_or_interruption_keeps_the_partial_reply_and_reports_separately(self):
+        partial = 'A partial sentence'
+        first = (self.message(content=partial), 100, 50, 0, 'length')
+        for label, failure in (('provider', ValueError('maximum context length exceeded')),
+                               ('interrupted', KeyboardInterrupt())):
+            with self.subTest(failure=label):
+                store = Store(self.root / f'continuation-{label}')
+                output = []
+                model = Mock(side_effect=[first, failure])
+                chat = Chat(self.cfg, store, Budget(store), model, output=output.append)
+                self.addCleanup(chat.mcp_services.close)
+                self.assertEqual(chat.send('finish this'), partial)
+                self.assertEqual([row['content'] for row in store.read('test/chat.jsonl')
+                                  if row.get('role') == 'assistant'], [partial])
+                self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
+                if label == 'provider':
+                    self.assertEqual(chat.tool_stop_reason, str(output[-1]))
 
     def test_continuation_does_not_swallow_dispatch_ledger_failure(self):
         model = Mock(return_value=(self.message(content='A partial sentence'), 100, 50, 0, 'length'))
@@ -968,17 +828,6 @@ max_result_bytes = 200
             with self.assertRaisesRegex(UserError, 'ledger write failed'):
                 chat.send('finish this')
         model.assert_called_once()
-
-    def test_cancelled_continuation_preserves_partial_reply(self):
-        output = []
-        model = Mock(side_effect=[(self.message(content='A partial sentence'), 100, 50, 0, 'length'),
-                                 KeyboardInterrupt()])
-        chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
-
-        self.assertEqual(chat.send('finish this'), 'A partial sentence')
-        self.assertEqual([row['content'] for row in self.store.read('test/chat.jsonl')
-                          if row.get('role') == 'assistant'], ['A partial sentence'])
-        self.assertTrue(any(getattr(item, 'is_error', False) for item in output))
 
     def test_user_stop_during_continuation_drops_unsent_draft(self):
         output = []
@@ -1017,12 +866,10 @@ max_result_bytes = 200
                          ['模型回复达到输出上限，结果不完整。'])
 
     def test_chat_permission_still_needs_terminal_y_and_shows_refusal(self):
-        tools = FilesystemTools.__new__(FilesystemTools)
-        tools.workspace = self.root / 'workspace'
-        tools.workspace.mkdir()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
-        tools.cfg = SimpleNamespace(id='test', user_name='Lan', tools={**self.cfg.tools, 'persistent_append_file': 'growth-journal.md'})
+        self.cfg.user_name = 'Lan'
+        self.cfg.provider['max_input_tokens'] = 32768
+        self.cfg.tools.update(host_execution=False, persistent_append_file='growth-journal.md', enabled=True)
+        tools = FilesystemTools(self.root, self.cfg, self.store)
         call = self.message([self.tool_call('write_file',
             '{"path":"growth-journal.md","content":"fictional entry"}', 'write')])
         for approval, expected_state in [('n', '被拒绝'), ('y', '成功')]:
@@ -1035,8 +882,12 @@ max_result_bytes = 200
                 chat.send('I agree to create the journal')
                 self.assertTrue(any(expected_state in line for line in output))
                 self.assertEqual((tools.workspace / 'growth-journal.md').exists(), approval == 'y')
+                self.addCleanup(chat.mcp_services.close)
                 if approval == 'n':
-                    self.assertTrue(any('Lan did not approve this write' in line for line in output))
+                    result = model.call_args_list[1].args[0][-1]['content']
+                    self.assertIn('Lan did not approve this write', result)
+                    self.assertNotRegex(result, r'[\u3400-\u9fff]')
+                    self.assertTrue(any(result in line for line in output))
                 else:
                     self.assertEqual((tools.workspace / 'growth-journal.md').read_text(encoding='utf-8'),
                                      'fictional entry')
@@ -1044,9 +895,7 @@ max_result_bytes = 200
     def test_larger_tool_reservation_still_obeys_daily_cap(self):
         self.cfg.tools['max_output_tokens'] = 4096
         self.budget.daily = Decimal('0.02')
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         model = Mock()
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools)
         from veil.core.veil_agent import BudgetExceeded
@@ -1055,44 +904,47 @@ max_result_bytes = 200
         model.assert_not_called()
         tools.invoke.assert_not_called()
 
-    def test_max_steps_stops_without_another_model_request(self):
+    def test_final_tool_step_accepts_the_answer_but_never_executes_another_tool(self):
         self.cfg.tools['max_steps'] = 2
         first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
-        final_unexpected_call = self.message([self.tool_call('read_text_file', '{"path":"two.txt"}', 'two')])
-        model = Mock(side_effect=[(first, 100, 20, 0), (final_unexpected_call, 100, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.return_value = ('contents', '成功', 'one.txt')
-        output = []
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        chat.investigation.record('Investigate A.', 'request-0', 'read_text_file',
-                                  {'path': 'old.txt'}, '成功', 'old.txt', 'confirmed fact')
-        chat.investigation.interrupt('step_limit', 'request-0')
-        self.assertEqual(chat.send('继续'), 'The tool-step limit for this request has been reached.')
-        self.assertEqual(model.call_count, 2)
-        self.assertEqual(tools.invoke.call_count, 1)
-        self.assertIn('The tool-step limit for this request has been reached.', output)
-        self.assertEqual(chat.investigation.read()['status'], 'interrupted')
-        self.assertEqual(chat.investigation.read()['reason'], 'step_limit')
-
-    def test_raw_tool_text_on_the_last_step_is_a_step_limit(self):
-        self.cfg.tools['max_steps'] = 2
-        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
-        raw = self.message(content='<|DSML|tool_calls><|DSML|invoke name="read_the_notes">')
-        model = Mock(side_effect=[(first, 100, 20, 0), (raw, 100, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
-        tools.preview_summary.return_value = 'one.txt'
-        tools.invoke.return_value = ('contents', '成功', 'one.txt')
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
-
-        self.assertEqual(chat.send('read it'), 'The tool-step limit for this request has been reached.')
-        self.assertEqual(tools.invoke.call_count, 1)
-        saved = chat.investigation.read()
-        self.assertEqual(saved['status'], 'interrupted')
-        self.assertEqual(saved['reason'], 'step_limit')
+        limit = 'The tool-step limit for this request has been reached.'
+        for suffix, final, expected in (
+            ('text', self.message(content='The file says hello.'), 'The file says hello.'),
+            ('structured', self.message([self.tool_call('read_text_file', '{"path":"two.txt"}', 'two')]), limit),
+            ('raw', self.message(content='<|DSML|tool_calls><|DSML|invoke name="read_the_notes">'), limit),
+        ):
+            with self.subTest(final=suffix):
+                store = Store(self.root / f'last-step-{suffix}')
+                model = Mock(side_effect=[(first, 100, 20, 0), (final, 130, 20, 0)])
+                tools = stub_tools('read_text_file')
+                tools.preview_summary.return_value = 'one.txt'
+                tools.invoke.return_value = ('hello', '成功', 'one.txt')
+                output = []
+                chat = Chat(self.cfg, store, Budget(store), model, tools=tools, output=output.append)
+                self.addCleanup(chat.mcp_services.close)
+                if suffix == 'structured':
+                    chat.investigation.record('Investigate A.', 'previous', 'read_text_file',
+                                              {'path': 'old.txt'}, '成功', 'old.txt', 'confirmed fact')
+                    chat.investigation.interrupt('step_limit', 'previous')
+                self.assertEqual(chat.send('继续' if suffix == 'structured' else 'read it'), expected)
+                tools.invoke.assert_called_once()
+                self.assertEqual(model.call_count, 2)
+                self.assertIsNotNone(model.call_args_list[0].kwargs['tools'])
+                self.assertIsNone(model.call_args_list[1].kwargs['tools'])
+                self.assertIn(limit, output)
+                if expected == limit:
+                    checkpoint = chat.investigation.read()
+                    self.assertEqual((checkpoint['status'], checkpoint['reason']), ('interrupted', 'step_limit'))
+                else:
+                    messages = model.call_args.args[0]
+                    self.assertEqual(sum(isinstance(row.get('content'), str)
+                                         and row['content'].startswith('Tool steps are finished.')
+                                         for row in messages), 1)
+                    self.assertIn('hello', [row['content'] for row in messages if row['role'] == 'tool'])
+                    costs = store.read('costs.jsonl')
+                    self.assertEqual(sum(row['type'] == 'dispatch' for row in costs), 2)
+                    self.assertEqual(sum(row['type'] == 'settle' and row.get('accounting') != 'request-not-sent'
+                                         for row in costs), 2)
 
     def test_production_alias_is_recorded_as_read_only_in_checkpoint(self):
         self.cfg.tool_aliases = {'read_text_file': 'read_the_notes'}
@@ -1100,9 +952,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_the_notes', '{"path":"one.txt"}', 'one')])
         second = self.message([self.tool_call('read_the_notes', '{"path":"two.txt"}', 'two')])
         model = Mock(side_effect=[(first, 100, 20, 0), (second, 100, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.preview_summary.return_value = 'one.txt'
         tools.invoke.return_value = ('contents', '成功', 'one.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
@@ -1116,47 +966,12 @@ max_result_bytes = 200
         self.assertIsNone(chat.investigation.resume_guard(
             'read_the_notes', {'path': 'one.txt'}))
 
-    def test_final_step_uses_existing_tool_results_without_offering_more_tools(self):
-        self.cfg.tools['max_steps'] = 2
-        first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
-        final = self.message(content='The file says hello.')
-        model = Mock(side_effect=[(first, 100, 20, 0), (final, 130, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
-        tools.invoke.return_value = ('hello', '成功', 'one.txt')
-        output = []
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        from veil.chat.tool_turn import ToolTurn
-        execute = ToolTurn._execute_tool_calls
-        hint = 'Tool steps are finished.'
-
-        def check_preflight(turn, step, message, offered):
-            self.assertTrue(any(row['content'].startswith(hint) for row in turn.loop_messages
-                                if row['role'] == 'system' and isinstance(row['content'], str)))
-            return execute(turn, step, message, offered)
-
-        with patch.object(ToolTurn, '_execute_tool_calls', check_preflight):
-            self.assertEqual(chat.send('read it'), 'The file says hello.')
-        self.assertEqual(sum(1 for row in model.call_args_list[1].args[0]
-                             if isinstance(row.get('content'), str) and row['content'].startswith(hint)), 1)
-        self.assertEqual(model.call_count, 2)
-        self.assertIsNotNone(model.call_args_list[0].kwargs['tools'])
-        self.assertIsNone(model.call_args_list[1].kwargs['tools'])
-        self.assertIn('The tool-step limit for this request has been reached.', output)
-        costs = self.store.read('costs.jsonl')
-        self.assertEqual(len([row for row in costs if row['type'] == 'dispatch']), 2)
-        self.assertEqual(len([row for row in costs if row['type'] == 'settle'
-                              and row.get('accounting') != 'request-not-sent']), 2)
-
     def test_final_truncated_reply_keeps_confirmed_tool_evidence_resumable(self):
         self.cfg.tools['max_steps'] = 2
         first = self.message([self.tool_call('read_text_file', '{"path":"one.txt"}', 'one')])
         final = self.message(content='The file says')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 130, 20, 0, 'length')])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = ('hello', '成功', 'one.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
 
@@ -1172,8 +987,7 @@ max_result_bytes = 200
         partial = self.message([self.tool_call('write_file', '{"path":"two.txt"', 'broken')])
         model = Mock(side_effect=[(first, 100, 20, 0), (partial, 130, 20, 0, 'length'),
                                  (partial, 130, 20, 0, 'length')])
-        tools = Mock(tools=[SimpleNamespace(name=name, description=name, inputSchema={})
-                            for name in ('read_text_file', 'write_file')], capability_event=None)
+        tools = stub_tools('read_text_file', 'write_file')
         tools.invoke.return_value = ('hello', '成功', 'one.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
@@ -1190,8 +1004,7 @@ max_result_bytes = 200
         partial = self.message(content='The file says')
         model = Mock(side_effect=[(first, 100, 20, 0), (partial, 130, 20, 0, 'length'),
                                  ConnectionError('Provider unreachable')])
-        tools = Mock(tools=[SimpleNamespace(name='read_text_file', description='Read', inputSchema={})],
-                     capability_event=None)
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = ('hello', '成功', 'one.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
@@ -1208,9 +1021,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('write_file',
             '{"path":"summary.txt","content":"new"}', 'write')])
         model = Mock(return_value=(first, 100, 20, 0))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         tools.preview_summary.return_value = 'summary.txt'
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
@@ -1227,9 +1038,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path":"large.txt"}', 'read')])
         final = self.message(content='The file says hello.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.preview_summary.return_value = 'large.txt'
         tools.invoke.return_value = ('hello', '成功', 'large.txt')
         output = []
@@ -1238,30 +1047,11 @@ max_result_bytes = 200
         tools.invoke.assert_called_once()
         self.assertEqual(model.call_args_list[1].args[0][-1]['content'], 'hello')
 
-    def test_windows_reported_read_tools_all_run_for_short_results(self):
-        self.cfg.tools['max_result_bytes'] = 6000
-        names = ('list_directory', 'list_directory', 'read_text_file')
-        first = self.message([self.tool_call(name, json.dumps({'path': 'test.txt',
-            **({'operation': 'info'} if index == 1 else {})}), f'call-{index}') for index, name in enumerate(names)])
-        final = self.message(content='test.txt contains hello')
-        model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name=name, description=name, inputSchema={}) for name in dict.fromkeys(names)]
-        tools.capability_event = None
-        tools.invoke.side_effect = [(name + ': hello', '成功', 'test.txt') for name in names]
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
-        self.assertEqual(chat.send('inspect test.txt'), 'test.txt contains hello')
-        self.assertEqual([call.args[0] for call in tools.invoke.call_args_list], list(names))
-        self.assertEqual([row['content'] for row in model.call_args_list[1].args[0][-3:]],
-                         [name + ': hello' for name in names])
-
     def test_oversized_tool_call_record_refuses_write_before_approval(self):
         first = self.message([self.tool_call('write_file',
             '{"path":"new.txt","content":"hello"}', 'write')], reasoning='x' * 14000)
         model = Mock(return_value=(first, 100, 20, 0))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         with self.assertRaises(RequestFailed):
             chat.send('write it')
@@ -1273,9 +1063,7 @@ max_result_bytes = 200
             self.tool_call('send_message', '{"text":"I am here."}', 'say'),
         ], reasoning='x' * 14000)
         model = Mock(return_value=(first, 100, 20, 0))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         outputs = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=outputs.append)
         self.assertEqual(chat.send('write it'), 'I am here.')
@@ -1299,9 +1087,7 @@ max_result_bytes = 200
             return responses[index], max(1, round(request_byte_size(messages, _kwargs.get('tools')) * 0.1)), 20, 0
 
         model = Mock(side_effect=respond)
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='write_file', description='Write', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('write_file')
         tools.invoke.return_value = ('saved', '成功', 'lab/new.md')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('write it'), 'Saved.')
@@ -1315,9 +1101,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path":"large.txt"}', 'read')])
         final = self.message(content='The result was too long.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = ('中文片段 English data ' * 1500, '成功', 'large.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read it'), 'The result was too long.')
@@ -1339,9 +1123,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path":"preview"}', 'preview')])
         final = self.message(content='The preview text was read.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = (preview, '成功', 'preview')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
@@ -1370,10 +1152,7 @@ max_result_bytes = 200
             prompt_tokens = max(100, request_byte_size(messages, kwargs.get('tools')) // 2)
             self.assertLessEqual(prompt_tokens, self.cfg.provider['max_input_tokens'])
             return next(responses), prompt_tokens, 20, 0
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={}),
-                       SimpleNamespace(name='send_message', description='Send', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file', 'send_message')
         tools.invoke.side_effect = lambda name, args, _approval=None, *, should_stop: (
             ('source-%s ' % args['path'][-1]) + ('x' * 5990), '成功', args['path'])
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
@@ -1404,9 +1183,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path":"x"}', 'read')],
                              reasoning='r' * 12000)
         model = Mock(return_value=(first, 100, 20, 0))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
 
@@ -1423,10 +1200,7 @@ max_result_bytes = 200
         second = self.message([self.tool_call('read_text_file', '{"path":"x"}', 'read')],
                               reasoning='r' * 30000)
         model = Mock(side_effect=[(first, 100, 20, 0), (second, 100, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={}),
-                       SimpleNamespace(name='send_message', description='Send', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file', 'send_message')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
         reply = chat.send('查来源')
@@ -1540,10 +1314,7 @@ max_result_bytes = 200
             self.tool_call('send_message', '{"text":"The result is ready."}', 'send')],
             reasoning='r' * 30000)
         model = Mock(return_value=(response, 100, 20, 0))
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={}),
-                       SimpleNamespace(name='send_message', description='Send', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file', 'send_message')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
 
         reply = chat.send('查完后告诉我')
@@ -1570,9 +1341,7 @@ max_result_bytes = 200
             requests.append(json.loads(json.dumps(messages)))
             # Report a prompt size that matches the request, as a real provider would.
             return responses[len(requests) - 1], min(6000, len(json.dumps(messages, ensure_ascii=False).encode('utf-8')) + 256 * len(messages) + 500), 20, 0
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = ('test data ' * 80, '成功', 'test.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         self.assertEqual(chat.send('read test.txt'), 'The file has test data.')
@@ -1588,15 +1357,14 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path": "lab/notes.txt"}', 'boom')])
         final = self.message(content='It failed inside the program.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.side_effect = ValueError(r'C:\Users\lan\Documents\secret.txt is locked')
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
         self.assertEqual(chat.send('read it'), 'It failed inside the program.')
         tool_message = model.call_args_list[1].args[0][-1]['content']
         self.assertIn('failed inside the program', tool_message)
+        self.assertIn('outcome is unconfirmed', tool_message)
         self.assertIn('err-', tool_message)
         self.assertNotIn('secret.txt', tool_message)
         self.assertNotIn('C:\\Users', tool_message)
@@ -1611,6 +1379,8 @@ max_result_bytes = 200
         self.assertIn(errors[-1]['error_id'], tool_message)
         self.assertIn('err-', errors[-1]['error_id'])
         # 原始错误留在本机，仍是可追踪的。
+        self.assertEqual(errors[-1]['tool'], 'read_text_file')
+        self.assertIn('ValueError', errors[-1]['traceback'])
         self.assertIn('secret.txt', errors[-1]['traceback'])
 
     def test_tool_refusal_carries_reason_received_arguments_and_known_fix(self):
@@ -1622,9 +1392,7 @@ max_result_bytes = 200
         first = self.message([self.tool_call('read_text_file', '{"path": ""}', 'nofile')])
         final = self.message(content='I will read a real file.')
         model = Mock(side_effect=[(first, 100, 20, 0), (final, 120, 20, 0)])
-        tools = Mock()
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.capability_event = None
+        tools = stub_tools('read_text_file')
         tools.invoke.return_value = (result, '被拒绝', 'notes.txt')
         chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=lambda *_: None)
         self.assertEqual(chat.send('read it'), 'I will read a real file.')
@@ -1659,22 +1427,30 @@ class MultiMessageTests(unittest.TestCase):
         self.assertEqual([without_time(m['content']) for m in reopened.history], ['hello', *texts])
         self.assertEqual(self.budget.totals()[2], 0)
 
-    def test_mixed_tools_continue_and_final_duplicate_is_not_displayed_or_saved(self):
+    def test_mixed_tools_emit_one_first_message_and_only_a_distinct_final_reply(self):
+        self.cfg.provider['max_input_tokens'] = 32768
+        opening = '先看一下。'
         first = self.message([self.tool_call('send_message', '{"text":"先看一下。"}', 'say'),
                               self.tool_call('read_text_file', '{"path":"lab/a.md"}', 'read')])
-        model = Mock(side_effect=[(first, 100, 30, 0), (self.message(content='先看一下。'), 120, 20, 0)])
-        tools = Mock()
-        tools.capability_event = None
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.invoke.return_value = ('fictional lab', '成功', 'lab/a.md')
-        output = []
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        run_chat(chat, Mock(side_effect=['read', '/quit']), output.append)
-        self.assertEqual(model.call_count, 2)
-        tools.invoke.assert_called_once()
-        self.assertEqual(output.count('Peter: 先看一下。'), 1)
-        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')], ['read', '先看一下。'])
-        self.assertEqual([m['role'] for m in model.call_args.args[0][-2:]], ['tool', 'tool'])
+        for i, final_text in enumerate((opening, '我看完了。')):
+            with self.subTest(final_text=final_text):
+                root = self.root / f'case-{i}'
+                store = Store(root / 'data')
+                model = Mock(side_effect=[(first, 100, 30, 0), (self.message(content=final_text), 120, 20, 0)])
+                tools = FilesystemTools(root, self.cfg, store)
+                (tools.lab / 'a.md').write_text('fictional lab', encoding='utf-8')
+                output = []
+                chat = Chat(self.cfg, store, Budget(store), model, tools=tools, output=output.append)
+                self.addCleanup(chat.mcp_services.close)
+                run_chat(chat, Mock(side_effect=['read', '/quit']), output.append)
+                self.assertEqual(model.call_count, 2)
+                receipts = model.call_args.args[0][-2:]
+                self.assertEqual([m['role'] for m in receipts], ['tool', 'tool'])
+                self.assertEqual(receipts[-1]['content'], 'fictional lab')
+                replies = [opening] if final_text == opening else [opening, final_text]
+                self.assertEqual([line for line in output if line.startswith('Peter: ')],
+                                 [f'Peter: {text}' for text in replies])
+                self.assertEqual([r['content'] for r in store.read('test/chat.jsonl')], ['read', *replies])
 
     def test_text_written_right_after_messages_is_not_repeated(self):
         # Lan saw every reply followed by a restatement of the same bubbles.
@@ -1689,23 +1465,6 @@ class MultiMessageTests(unittest.TestCase):
         self.assertNotIn('Peter: Found it. Go to sleep.', output)
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['hello', 'found it.', 'go to sleep.'])
-
-    def test_mixed_tools_keep_distinct_final_reply(self):
-        first = self.message([self.tool_call('send_message', '{"text":"先看一下。"}', 'say'),
-                              self.tool_call('read_text_file', '{"path":"lab/a.md"}', 'read')])
-        model = Mock(side_effect=[(first, 100, 30, 0),
-                                  (self.message(content='我看完了。'), 120, 20, 0)])
-        tools = Mock()
-        tools.capability_event = None
-        tools.tools = [SimpleNamespace(name='read_text_file', description='Read', inputSchema={})]
-        tools.invoke.return_value = ('fictional lab', '成功', 'lab/a.md')
-        output = []
-        chat = Chat(self.cfg, self.store, self.budget, model, tools=tools, output=output.append)
-        run_chat(chat, Mock(side_effect=['read', '/quit']), output.append)
-        self.assertEqual(output.count('Peter: 先看一下。'), 1)
-        self.assertEqual(output.count('Peter: 我看完了。'), 1)
-        self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
-                         ['read', '先看一下。', '我看完了。'])
 
     def test_a_lone_message_with_done_false_continues_the_turn(self):
         # Peter can open with one line and explicitly continue with done=false.
@@ -1740,49 +1499,6 @@ class MultiMessageTests(unittest.TestCase):
         self.assertEqual([without_time(m['content']) for m in chat.history], ['I can start.', '你好。'])
         self.assertEqual([m['origin'] for m in chat.history_events], ['reply', 'proactive'])
         self.assertEqual((self.root / 'data/test/chat.jsonl').read_bytes(), before)
-
-
-class NativeFileToolTests(unittest.TestCase):
-    def test_native_tools_list_write_append_and_read_without_node(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        store = Store(root / 'data')
-        cfg = SimpleNamespace(id='test', user_name='Lan', tools={'enabled': True,
-            'folder': 'data/test/workspace', 'max_steps': 6, 'max_result_bytes': 8192})
-        manager = FilesystemTools(root, cfg, store)
-        with manager:
-            (manager.workspace / 'fiction.txt').write_text('fictional', encoding='utf-8')
-            result, state, summary = manager.invoke('list_directory',
-                {'path': str(manager.workspace)})
-            no_prompt = Mock(side_effect=AssertionError('lab should not ask'))
-            created, create_state, create_summary = manager.invoke(
-                'write_file', {'operation': 'mkdir', 'path': 'lab/research'}, no_prompt)
-            self.assertEqual(create_state, '成功',
-                f'create_directory returned {create_state}: {created}; '
-                f'lab={manager.lab!r}; startup_notice={manager.startup_notice!r}; '
-                f'summary={create_summary!r}')
-            self.assertEqual(manager.invoke('write_file',
-                {'path': 'lab/research/v1.md', 'content': 'original'}, no_prompt)[1], '成功')
-            self.assertEqual(manager.invoke('write_file', {'operation': 'append', 'path': 'lab/research/v1.md', 'content': '\naddition'}, no_prompt)[1], '成功')
-            read, read_state, _ = manager.invoke('read_text_file', {'path': 'lab/research/v1.md'})
-            self.assertEqual(read_state, '成功')
-            self.assertEqual(read, 'original\naddition')
-            # Ticket 133: Peter may rewrite his own lab file; the program keeps the previous version.
-            self.assertEqual(manager.invoke('write_file',
-                {'path': 'lab/research/v1.md', 'content': 'rewritten'}, no_prompt)[1], '成功')
-            self.assertEqual(manager.invoke('read_text_file', {'path': 'lab/research/v1.md'})[0], 'rewritten')
-            missing, missing_state, _ = manager.invoke('read_text_file', {'path': 'lab/research/missing.md'})
-            self.assertEqual(missing_state, '出错')
-            self.assertIn('File not found', missing)
-            retired, retired_state, _ = manager.invoke('move_file',
-                {'source': 'lab/research/v1.md', 'destination': 'lab/research/wrong.md'})
-            self.assertEqual(retired_state, '被拒绝')
-            self.assertIn('not authorized', retired)
-            self.assertFalse((manager.workspace / 'lab/research/wrong.md').exists())
-
-        self.assertEqual((state, summary), ('成功', '.'))
-        self.assertIn('fiction.txt', result)
 
 
 if __name__ == '__main__':

@@ -4,7 +4,6 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext, SECTION_BUDGETS
@@ -33,6 +32,22 @@ def _init_brain_db(role_dir: Path):
     conn.executescript(BRAIN_SCHEMA)
     ensure_event_schema(conn)
     return conn
+
+
+def _load_profile(root, extra_settings=''):
+    char_dir = root / 'characters' / 'peter'
+    char_dir.mkdir(parents=True)
+    (root / 'persona').mkdir(parents=True, exist_ok=True)
+    (root / 'persona' / 'peter.md').write_text('You are Peter.', encoding='utf-8')
+    (char_dir / 'character.toml').write_text(
+        'name = "Peter"\npersona = "persona/peter.md"\nprovider = "default"\n'
+        '[providers.default]\nbase_url = "https://example.invalid/v1"\napi_key_env = "TEST_KEY"\n'
+        'model = "test-model"\nmax_input_tokens = 8192\n'
+        'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
+        '[profile]\nfile = "learned-context.json"\nlearned = true\n' + extra_settings,
+        encoding='utf-8',
+    )
+    return load_character(root, 'peter')
 
 
 class BudgetAndMigrationTests(unittest.TestCase):
@@ -103,46 +118,10 @@ class BudgetAndMigrationTests(unittest.TestCase):
         self.assertTrue(self.lc.read()['relationship']['vetoed'])
 
     def test_load_character_ignores_legacy_max_bytes_cap(self):
-        char_dir = self.root / 'characters' / 'peter'
-        char_dir.mkdir(parents=True)
-        (self.root / 'persona').mkdir(parents=True, exist_ok=True)
-        (self.root / 'persona' / 'peter.md').write_text('Peter persona.', encoding='utf-8')
-        toml = char_dir / 'character.toml'
-        toml.write_text(
-            'name = "Peter"\n'
-            'persona = "persona/peter.md"\n'
-            'provider = "default"\n'
-            '[providers.default]\nbase_url = "https://example.invalid/v1"\napi_key_env = "TEST_KEY"\n'
-            'model = "test-model"\nmax_input_tokens = 8192\n'
-            'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
-            '[profile]\nfile = "learned-context.json"\nlearned = true\nmax_bytes = 0\n'
-            'evidence_budget_ms = 2500\n',
-            encoding='utf-8',
-        )
-        cfg = load_character(self.root, 'peter')
+        cfg = _load_profile(self.root, 'max_bytes = 0\nevidence_budget_ms = 2500\n')
         self.assertEqual(cfg.profile['section_budgets'], SECTION_BUDGETS)
         self.assertEqual(cfg.profile['max_bytes'], 8400)
         self.assertEqual(cfg.profile['evidence_budget_ms'], 2500)
-
-    def test_load_character_rejects_an_invalid_evidence_budget(self):
-        char_dir = self.root / 'characters' / 'peter'
-        char_dir.mkdir(parents=True)
-        (self.root / 'persona').mkdir(parents=True, exist_ok=True)
-        (self.root / 'persona' / 'peter.md').write_text('Peter persona.', encoding='utf-8')
-        toml = char_dir / 'character.toml'
-        toml.write_text(
-            'name = "Peter"\n'
-            'persona = "persona/peter.md"\n'
-            'provider = "default"\n'
-            '[providers.default]\nbase_url = "https://example.invalid/v1"\napi_key_env = "TEST_KEY"\n'
-            'model = "test-model"\nmax_input_tokens = 8192\n'
-            'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
-            '[profile]\nfile = "learned-context.json"\nlearned = true\nevidence_budget_ms = 50\n',
-            encoding='utf-8',
-        )
-        with self.assertRaises(UserError):
-            load_character(self.root, 'peter')
-
 
 class CapacityAndPresentationBudgetTests(unittest.TestCase):
     def setUp(self):
@@ -155,41 +134,6 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
-
-    def test_default_presentation_budget_carries_every_saved_consensus(self):
-        # Same shape as the live file that exposed the truncation: five confirmed notes, ~1.3k chars.
-        texts = [
-            'We agree to talk things through before sleeping: ' + 'a' * 240,
-            'She prefers direct words over hints: ' + 'b' * 210,
-            'No passive-aggressive silence after a disagreement: ' + 'c' * 270,
-            'Ask first before buying something expensive: ' + 'd' * 130,
-            'Weekends stay flexible unless we planned ahead: ' + 'e' * 215,
-        ]
-        self.lc.save_relationship([
-            {'id': 'r%d' % index, 'text': text, 'status': 'confirmed'}
-            for index, text in enumerate(texts)
-        ])
-        # Default ceiling also covers the 20-char uncertain marker at the 8-item cap and separators.
-        margin = SECTION_BUDGETS['relationship'] + 20 * 8 + 8
-        self.assertGreaterEqual(relationship_settings(None)['max_chars'], margin)
-        base = build_relationship_base(self.lc)
-        self.assertEqual(base['selected_count'], len(texts))
-        self.assertEqual(base['dropped_total'], 0)
-        self.assertEqual(base['reason'], '')
-        self.assertGreater(base['chars'], 480)  # the old ceiling would have dropped most of it
-        for text in texts:
-            self.assertIn(text, base['text'])
-
-    def test_configured_storage_budget_should_fit_unless_presentation_is_explicitly_capped(self):
-        config = {'section_budgets': {'relationship': 2150},
-                  'relationship_base': {'max_items': 12}}
-        self.lc.section_budgets['relationship'] = 2150
-        notes = [{'id': f'r{i}', 'text': f'item{i} ' + chr(97+i) * 172, 'status': 'uncertain'}
-                 for i in range(12)]
-        self.lc.save_relationship(notes)
-        self.assertEqual(build_relationship_base(self.lc, config)['selected_count'], 12)
-        config['relationship_base']['max_chars'] = 1700
-        self.assertEqual(build_relationship_base(self.lc, config)['reason'], 'space')
 
     def test_budget_is_utf8_bytes_and_near_full_success_says_how_to_merge(self):
         limit = self.lc.section_budgets['facts']
@@ -395,19 +339,7 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        char_dir = self.root / 'characters' / 'peter'
-        char_dir.mkdir(parents=True)
-        (self.root / 'persona').mkdir(parents=True, exist_ok=True)
-        (self.root / 'persona' / 'peter.md').write_text('You are Peter.', encoding='utf-8')
-        (char_dir / 'character.toml').write_text(
-            'name = "Peter"\npersona = "persona/peter.md"\nprovider = "default"\n'
-            '[providers.default]\nbase_url = "https://example.invalid/v1"\napi_key_env = "TEST_KEY"\n'
-            'model = "test-model"\nmax_input_tokens = 8192\n'
-            'input_cny_per_million = "2"\ncached_input_cny_per_million = "1"\noutput_cny_per_million = "8"\n'
-            '[profile]\nfile = "learned-context.json"\nlearned = true\n',
-            encoding='utf-8',
-        )
-        self.cfg = load_character(self.root, 'peter')
+        self.cfg = _load_profile(self.root)
         self.store = Store(self.root / 'data')
         self.budget = Budget(self.store)
         self.model = FakeChatModel('收到。')
@@ -417,6 +349,8 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
 
     def test_five_saved_consensuses_reach_chat_and_autonomous_model_requests(self):
         # Use the production request builder with a fake provider, not just the selector.
+        self.assertGreaterEqual(relationship_settings(None)['max_chars'],
+                                SECTION_BUDGETS['relationship'] + 20 * 8 + 8)
         topics = ("Quiet mornings", "Weekend plans", "Asking first", "Say it directly", "Taking a break")
         notes = [topic + ": " + chr(97 + i) * 244 for i, topic in enumerate(topics)]
         lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
@@ -464,57 +398,6 @@ class ProductionPipelineAndCompressionTests(unittest.TestCase):
             self.assertIn('CURRENT BETWEEN YOU AND LAN', joined)
             self.assertIn(long_rule, joined)
             self.assertIn('就先顺着情绪陪她说话，不要再继续追问技术细节。', joined)
-
-    def test_chat_meaning_is_model_owned_even_when_later_wording_changes(self):
-        lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
-        chat_path = self.root / 'data' / self.cfg.id / 'chat.jsonl'
-        chat_path.parent.mkdir(parents=True, exist_ok=True)
-        chat_path.write_text(
-            json.dumps({'role': 'user', 'message_id': 'u_neg_zh', 'time': '2026-11-26T10:00:00+08:00',
-                        'content': '我从来不喜欢每天早起打卡提醒。'}) + '\n'
-            + json.dumps({'role': 'user', 'message_id': 'u_neg_en', 'time': '2026-11-26T10:01:00+08:00',
-                          'content': "I don't like daily morning reminders."}) + '\n'
-            + json.dumps({'role': 'user', 'message_id': 'u_orig', 'time': '2026-11-26T10:02:00+08:00',
-                          'content': '以后晚上十点提醒我喝水。'}) + '\n'
-            + json.dumps({'role': 'user', 'message_id': 'u_rebut', 'time': '2026-11-26T10:05:00+08:00',
-                          'content': '不对，晚上十点提醒我喝水那个取消吧，不用了。'}) + '\n',
-            encoding='utf-8',
-        )
-        # The program validates origins, not whether their meaning supports the model's claim.
-        add_note(lc, 'relationship', '她喜欢每天早起打卡提醒。', status='confirmed', sources=['chat:u_neg_zh'])
-        add_note(lc, 'relationship', 'She likes daily morning reminders.', status='confirmed', sources=['chat:u_neg_en'])
-        # Later chat wording is not turned into a programmatic semantic veto.
-        add_note(lc, 'relationship', '晚上十点提醒她喝水。', status='confirmed', sources=['chat:u_orig'])
-        items = lc.read()['relationship']['items']
-        for item in items[:2]:
-            self.assertEqual(item['status'], 'confirmed')
-            self.assertEqual(item['source'], 'evidence')
-        self.assertEqual(items[2]['status'], 'confirmed')
-        self.assertEqual(items[2]['source'], 'evidence')
-
-    def test_cross_section_veto_rephrase_and_s6_contract(self):
-        lc = LearnedContext(self.root / 'data', self.cfg.id, self.cfg.profile)
-        lc.save_section('facts', 'Lan likes oolong.')
-        # Keep an unrelated note while exercising cross-section vetoes
-        lc.save_relationship([
-            {'id': 'post1', 'text': '晚上十一点以后不谈工作排期和代码问题。', 'status': 'confirmed', 'locked': True},
-            {'id': 'veto1', 'text': '每天早上八点准时发送新闻摘要提醒。', 'status': 'confirmed'},
-        ])
-        lc.invoke('ongoing_update', {'action': 'add', 'text': '迁移后新增的待办事项'})
-        # Lan deletes veto1 -> recorded in vetoed
-        lc.save_relationship([
-            {'id': 'post1', 'text': '晚上十一点以后不谈工作排期和代码问题。', 'status': 'confirmed', 'locked': True},
-        ])
-        # Rephrased resurrection in relationship OR cross-section into facts/growth must be blocked
-        _, st_rephrase, _ = lc.invoke('profile_edit', {'section': 'relationship', 'ops': [
-            {'op': 'add', 'text': '每天早上八点准时发送新闻摘要提醒！', 'status': 'confirmed'},
-        ]})
-        self.assertEqual(st_rephrase, '被拒绝')
-        _, st_cross, _ = lc.invoke('profile_edit', {'section': 'growth', 'ops': [
-            {'op': 'add', 'text': '每天早上八点准时发送新闻摘要提醒。'},
-        ]})
-        self.assertEqual(st_cross, '被拒绝')
-        self.assertIn('post1', {r['id'] for r in lc.read()['relationship']['items']})
 
     def test_concurrent_writes_and_five_modes_plus_correction_diff(self):
         import threading

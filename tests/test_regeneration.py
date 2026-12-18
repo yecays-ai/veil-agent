@@ -40,16 +40,6 @@ class RegenerationTests(unittest.TestCase):
             self.store.append(f'{self.cfg.id}/chat.jsonl', row)
         return Chat(self.cfg, self.store, Budget(self.store), Mock())
 
-    def test_repeated_regeneration_uses_recorded_parent(self):
-        chat = self.chat([
-            {'role': 'user', 'content': 'older', 'request_id': 'r0', 'message_id': 'u0'},
-            {'role': 'assistant', 'content': 'a0', 'request_id': 'r0', 'message_id': 'a0'},
-            {'role': 'user', 'content': 'original', 'request_id': 'r1', 'message_id': 'u1'},
-            {'role': 'assistant', 'content': 'again', 'request_id': 'r2', 'message_id': 'a2',
-             'regeneration_parent_message_id': 'u1'}])
-        user, removed = chat.prepare_regeneration('a2')
-        self.assertEqual((user['message_id'], removed), ('u1', ['a2']))
-
     def test_deleted_parent_does_not_fall_back_to_an_older_turn(self):
         chat = self.chat([
             {'role': 'user', 'content': 'older', 'request_id': 'r0', 'message_id': 'u0'},

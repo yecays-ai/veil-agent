@@ -8,40 +8,33 @@ from veil.integrations.qq_history import QQHistory, event_key
 
 
 class QQAdapterReliabilityTest(QQFixture):
-    def test_incoming_archive_retry_does_not_drop_the_dequeued_event(self):
-        real = self.qq.history.add
-        denied = []
+    def test_incoming_message_reaches_chat_once_after_storage_or_admission_failure(self):
+        for mid, field, target, failure in (
+            (801, 'add', self.qq.history, UserError('fixture storage temporarily unavailable')),
+            (802, 'submit', self.hub, 'storage'),
+        ):
+            with self.subTest(stage=field):
+                real = getattr(target, field)
 
-        def fail_once(*args, **kwargs):
-            if not denied and args[2] == 'message':
-                denied.append(True)
-                raise UserError('fixture storage temporarily unavailable')
-            return real(*args, **kwargs)
+                attempts = []
 
-        with patch.object(self.qq.history, 'add', side_effect=fail_once):
-            self.endpoint.emit(1200, 801, 'Durable after reconnect.')
-            eventually(lambda: len(self.requests) == 1)
-        events = [row for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
-        self.assertEqual(len(events), 1)
-        self.assertEqual(QQHistory(self.store, 'test', None).reply_route(events[0]['message_id']), ('1001', '1200'))
+                def intercept(*args, **kwargs):
+                    attempts.append(True)
+                    if len(attempts) != 1:
+                        return real(*args, **kwargs)
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure
 
-    def test_storage_status_leaves_inbound_row_retryable(self):
-        real = self.hub.submit
-        refused = []
-
-        def fail_once(*args, **kwargs):
-            if not refused:
-                refused.append(True)
-                return 'storage'
-            return real(*args, **kwargs)
-
-        with patch.object(self.hub, 'submit', side_effect=fail_once):
-            self.endpoint.emit(1200, 802, 'Reattempt local admission.')
-            key = event_key('1001', '1200', 'message', 802)
-            eventually(lambda: (self.qq.history.by_key(key) or {}).get('state') == 'admitted')
-        eventually(lambda: len(self.requests) == 1)
-        self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
-                              if row.get('message_id') == key]), 1)
+                with patch.object(target, field, side_effect=intercept):
+                    self.endpoint.emit(1200, mid, f'Keep message {mid}.')
+                    key = event_key('1001', '1200', 'message', mid)
+                    eventually(lambda: (self.qq.history.by_key(key) or {}).get('state') == 'admitted')
+                    eventually(lambda: any(row.get('message_id') == key for row in self.store.read(self.chat.path)))
+                self.assertGreaterEqual(len(attempts), 2)
+                rows = [row for row in self.store.read(self.chat.path) if row.get('message_id') == key]
+                self.assertEqual([row['content'] for row in rows], [f'Keep message {mid}.'])
+                self.assertEqual(QQHistory(self.store, 'test', None).reply_route(key), ('1001', '1200'))
 
     def test_shutdown_after_durable_admission_preserves_recoverable_receipt(self):
         real = self.chat.persist_incoming

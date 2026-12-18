@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from veil.autonomy.investigation_checkpoint import InvestigationCheckpoint
+from veil.core.facts import tool_arguments_hash
 from veil.core.veil_agent import Store
 
 
@@ -38,16 +39,6 @@ class InvestigationCheckpointTests(unittest.TestCase):
         self.assertIsNone(checkpoint.resume_guard('read_text_file', {'path': 'notes.txt'}))
         self.assertIn('unknown outcome', checkpoint.resume_guard('write_file', {'path': 'answer.txt'}))
 
-    def test_unrelated_chat_does_not_change_an_interrupted_checkpoint(self):
-        checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Investigate A.', 'request-1', 'read_text_file',
-                          {'path': 'a.txt'}, '出错', 'a.txt', 'fictional error')
-        checkpoint.interrupt('context_limit')
-
-        self.assertIn('Investigate A.', checkpoint.work_context('test-conversation', 0))
-        self.assertEqual(checkpoint.read()['goal'], 'Investigate A.')
-        self.assertEqual(checkpoint.read()['reason'], 'context_limit')
-
     def test_resumed_execution_records_unknown_outcome_and_latest_stop_reason(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         checkpoint.record('Investigate A.', 'request-1', 'write_file', {'path': 'a.txt'},
@@ -65,8 +56,6 @@ class InvestigationCheckpointTests(unittest.TestCase):
 
     def test_user_verified_nonexecution_releases_only_the_matching_checkpoint(self):
         from veil.chat.chat_search import verify_autonomous_action
-        from veil.core.facts import tool_arguments_hash
-        import json
 
         checkpoint = InvestigationCheckpoint(self.store, 'test')
         for call_id in ('a', 'b'):
@@ -97,135 +86,72 @@ class InvestigationCheckpointTests(unittest.TestCase):
                           {'path': 'a.txt'}, '成功', 'a.txt', 'confirmed fact')
         checkpoint.interrupt('step_limit', 'request-1')
 
+        self.assertIn('Investigate A.', checkpoint.work_context('test-conversation', 0))
         checkpoint.complete('unrelated-request')
-        self.assertEqual(checkpoint.read()['status'], 'interrupted')
+        saved = checkpoint.read()
+        self.assertEqual((saved['status'], saved['reason'], saved['goal']), ('interrupted', 'step_limit', 'Investigate A.'))
         checkpoint.complete('request-2', resuming=True)
         self.assertEqual(checkpoint.read()['status'], 'completed')
 
     def test_production_alias_is_classified_by_canonical_name(self):
         checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Read the notes.', 'request-1', 'read_the_notes',
-                          {'path': 'notes.txt'}, '成功', 'notes.txt', 'confirmed fact',
-                          canonical_name='read_text_file')
+        for alias, canonical, path in (('read_the_notes', 'read_text_file', 'notes.txt'),
+                                       ('scribble', 'write_file', 'answer.txt')):
+            checkpoint.record('Answer from the notes.', 'request-1', alias, {'path': path},
+                              '成功', path, 'confirmed', canonical_name=canonical)
         checkpoint.interrupt('step_limit', 'request-1')
 
         saved = checkpoint.read()
-        self.assertTrue(saved['evidence'][0]['read_only'])
-        self.assertIsNone(checkpoint.resume_guard('read_the_notes', {'path': 'notes.txt'}))
+        self.assertEqual([row['read_only'] for row in saved['evidence']], [True, False])
+        self.assertIn('already completed', checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
+        notes = {'path': 'notes.txt'}
+        self.assertIsNone(checkpoint.resume_guard('read_the_notes', notes))
+        saved['evidence'][0]['time'] = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+        checkpoint._save(saved)
+        self.assertIsNone(checkpoint.resume_guard('read_the_notes', notes))
 
-        # A stale read-only result must be allowed through for an on-demand recheck.
-        with checkpoint.store.mutex:
-            saved = checkpoint._read()
-            saved['evidence'][0]['time'] = (
-                datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
-            checkpoint._save(saved)
-        self.assertIsNone(checkpoint.resume_guard('read_the_notes', {'path': 'notes.txt'}))
+    def record_wake_receipt(self, tool, args, state, *, minute, reason='', outcome='部分完成'):
+        wake = f'2026-12-09T19:{minute:02d}:00+08:00'
+        self.store.append('test/autonomy.jsonl', {
+            'started_at': wake, 'finished_at': wake, 'result': outcome, 'result_reason': reason,
+            'tools': [{'tool': tool, 'state': state}],
+        })
+        row = {'request_id': f'old-{minute}', 'call_id': f'old-{minute}-c1', 'tool': tool,
+               'canonical_name': tool, 'arguments_hash': tool_arguments_hash(args), 'side_effect': True,
+               'autonomy_run_id': wake, 'state': state}
+        self.store.append('test/tools.jsonl', row)
+        return row
 
-    def test_production_alias_side_effect_is_still_blocked(self):
-        checkpoint = InvestigationCheckpoint(self.store, 'test')
-        checkpoint.record('Write the answer.', 'request-1', 'scribble',
-                          {'path': 'answer.txt'}, '成功', 'answer.txt', 'written',
-                          canonical_name='write_file')
-        checkpoint.interrupt('step_limit', 'request-1')
-
-        saved = checkpoint.read()
-        self.assertFalse(saved['evidence'][0]['read_only'])
-        self.assertIn('already completed',
-                      checkpoint.resume_guard('scribble', {'path': 'answer.txt'}))
+    def wake_guard(self, current=()):
+        return InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=[], current_rows=current,
+            regeneration_parent_message_id=None, retry_of_request_id=None)
 
     def test_partial_wake_blocks_replayed_write_but_allows_read_only(self):
-        from veil.autonomy.investigation_checkpoint import tool_arguments_hash
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': '2026-12-09T19:30:00+08:00',
-            'finished_at': '2026-12-09T19:39:00+08:00',
-            'result': '部分完成',
-            'result_reason': '未成功或结果不可用的工具操作：run_command（出错）',
-            'tools': [{'tool': 'mcp__nowhere__walk', 'state': '成功'}, {'tool': 'run_command', 'state': '出错'}],
-        })
-        self.store.append('test/tools.jsonl', {
-            'request_id': 'req-1', 'call_id': 'req-1:0:c1', 'tool': 'mcp__nowhere__walk',
-            'canonical_name': 'mcp__nowhere__walk', 'state': '成功', 'side_effect': True,
-            'autonomy_run_id': '2026-12-09T19:30:00+08:00',
-            'arguments_hash': tool_arguments_hash('{}'),
-        })
-        checkpoint = InvestigationCheckpoint(self.store, 'test')
-        guard = checkpoint.tool_replay_guard(
-            autonomy=True, checkpoint_resuming=False, history_events=[],
-            regeneration_parent_message_id=None, retry_of_request_id=None,
-        )
-        self.assertIn('do not replay', guard('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
-        self.assertIsNone(guard('mcp__nowhere__where_am_i', {}, 'mcp__nowhere__where_am_i', False))
-
-        # A genuinely interrupted wake (e.g. crash or program stop) still blocks replay.
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': '2026-12-09T20:00:00+08:00',
-            'finished_at': '2026-12-09T20:05:00+08:00',
-            'result': '部分完成',
-            'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
-            'tools': [{'tool': 'mcp__nowhere__walk', 'state': '成功'}],
-        })
-        self.store.append('test/tools.jsonl', {
-            'request_id': 'req-2', 'call_id': 'req-2:0:c1', 'tool': 'mcp__nowhere__walk',
-            'canonical_name': 'mcp__nowhere__walk', 'state': '成功', 'side_effect': True,
-            'autonomy_run_id': '2026-12-09T20:00:00+08:00',
-            'arguments_hash': tool_arguments_hash('{}'),
-        })
-        guard2 = checkpoint.tool_replay_guard(
-            autonomy=True, checkpoint_resuming=False, history_events=[],
-            regeneration_parent_message_id=None, retry_of_request_id=None,
-        )
-        self.assertIn('do not replay', guard2('mcp__nowhere__walk', {}, 'mcp__nowhere__walk', True))
+        walk, read = 'mcp__nowhere__walk', 'mcp__nowhere__where_am_i'
+        for minute, reason in ((30, '未成功或结果不可用的工具操作：run_command（出错）'),
+                               (40, '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。')):
+            with self.subTest(reason=reason):
+                self.record_wake_receipt(walk, {}, '成功', minute=minute, reason=reason)
+                guard = self.wake_guard()
+                self.assertIn('do not replay', guard(walk, {}, walk, True))
+                self.assertIsNone(guard(read, {}, read, False))
 
     def test_sticker_edits_with_unknown_results_are_not_replayed(self):
-        from veil.core.facts import tool_arguments_hash
-
-        tool = 'stickers'
         args = {'pack': 'own', 'delete': 'dot'}
-        stamp = '2026-12-09T19:30:00+08:00'
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': stamp, 'finished_at': '2026-12-09T19:39:00+08:00',
-            'result': '未完成',
-        })
-        self.store.append('test/tools.jsonl', {
-            'request_id': 'old', 'call_id': 'old-c1', 'tool': tool, 'canonical_name': tool,
-            'side_effect': True, 'autonomy_run_id': stamp,
-            'arguments_hash': tool_arguments_hash(args), 'state': '结果未确认',
-        })
-        guard = InvestigationCheckpoint(self.store, 'test').tool_replay_guard(
-            autonomy=True, checkpoint_resuming=False, history_events=[],
-            regeneration_parent_message_id=None, retry_of_request_id=None,
-        )
-        self.assertIn('do not replay', guard(tool, args, tool, True))
-        self.assertIsNone(guard(tool, {'pack': 'own'}, tool, False))
+        self.record_wake_receipt('stickers', args, '结果未确认', minute=30, outcome='未完成')
+        guard = self.wake_guard()
+        self.assertIn('do not replay', guard('stickers', args, 'stickers', True))
+        self.assertIsNone(guard('stickers', {'pack': 'own'}, 'stickers', False))
 
     def test_garden_can_poll_next_wake_after_a_confirmed_poll_not_an_unknown_one(self):
-        from veil.core.facts import tool_arguments_hash
-
         tool = 'mcp__galatea_garden__list_notifications'
-        stamp = '2026-12-09T19:30:00+08:00'
-        self.store.append('test/autonomy.jsonl', {
-            'started_at': stamp, 'finished_at': '2026-12-09T19:39:00+08:00',
-            'result': '部分完成',
-        })
-        row = {
-            'request_id': 'old', 'call_id': 'old-c1', 'tool': tool, 'canonical_name': tool,
-            'side_effect': True, 'autonomy_run_id': stamp,
-            'arguments_hash': tool_arguments_hash('{}'), 'state': '成功',
-        }
-        self.store.append('test/tools.jsonl', row)
-        checkpoint = InvestigationCheckpoint(self.store, 'test')
-
-        def verdict(current=()):
-            guard = checkpoint.tool_replay_guard(
-                autonomy=True, checkpoint_resuming=False, history_events=[], current_rows=current,
-                regeneration_parent_message_id=None, retry_of_request_id=None,
-            )
-            return guard(tool, {}, tool, True)
-
-        self.assertIsNone(verdict())
-        self.assertIn('do not replay', verdict([dict(row, request_id='current', call_id='current-c1')]))
-        self.store.append('test/tools.jsonl', dict(row, request_id='other', call_id='other-c1', state='结果未确认'))
-        self.assertIn('do not replay', verdict())
+        row = self.record_wake_receipt(tool, {}, '成功', minute=30)
+        self.assertIsNone(self.wake_guard()(tool, {}, tool, True))
+        current = [dict(row, request_id='current', call_id='current-c1')]
+        self.assertIn('do not replay', self.wake_guard(current)(tool, {}, tool, True))
+        self.record_wake_receipt(tool, {}, '结果未确认', minute=40)
+        self.assertIn('do not replay', self.wake_guard()(tool, {}, tool, True))
 
     def test_existing_workspace_move_uses_destination_for_legacy_receipt_guard(self):
         from veil.autonomy.long_tasks import LongTaskStore
@@ -245,7 +171,6 @@ class InvestigationCheckpointTests(unittest.TestCase):
             self.assertEqual(bool(guard('move_lab_file', args, 'move_lab_file', True, target)), should_block)
 
     def test_retry_can_reobserve_window_but_cannot_repeat_write(self):
-        from veil.core.facts import tool_arguments_hash
         for name in ('windows_foreground', 'windows_list', 'windows_observe', 'write_file'):
             args = {'window_id': 'w-1'} if name == 'windows_observe' else {}
             self.store.append('test/tools.jsonl', {

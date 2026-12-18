@@ -1,6 +1,9 @@
 import json
 import tempfile
 import unittest
+
+import httpx
+from openai import OpenAI
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -32,8 +35,45 @@ cached_input_cny_per_million = "1"
 output_cny_per_million = "16"
 '''
 
+CHARACTER_HEADER, FAKE_API_CONFIG = TOML.split('[providers.fake]', 1)
+FAKE_API_CONFIG = '[providers.fake]' + FAKE_API_CONFIG.split('[providers.other]', 1)[0]
+RETIRED_CC = '''
+[providers.claude_agent]
+kind = "claude_agent"
+model = "sonnet"
+base_url = "https://claude.invalid/v1"
+api_key_env = "FAKE_KEY"
+max_input_tokens = 200000
+input_cny_per_million = "1"
+cached_input_cny_per_million = "1"
+output_cny_per_million = "1"
+'''
+BROKEN_API = '\n[providers.broken]\nmodel = "broken-model"\n'
+
 RELAY = {'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1/', 'key': 'sk-fake-relay-1234'}],
          'models': [], 'limits': {'daily_cny': '30', 'monthly_cny': '600'}}
+
+
+def _request_payload(request):
+    return json.loads(request.content)
+
+
+def _capture_model_requests(requests):
+    def transport(request):
+        requests.append(request)
+        model = _request_payload(request)['model']
+        return httpx.Response(200, json={
+            'id': 'fixture', 'object': 'chat.completion', 'created': 0, 'model': model,
+            'choices': [{'index': 0, 'finish_reason': 'stop',
+                         'message': {'role': 'assistant', 'content': 'Fixture reply.'}}],
+            'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120},
+        })
+
+    def client(**kwargs):
+        kwargs.pop('http_client', None)
+        return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
+
+    return patch('openai.OpenAI', side_effect=client)
 
 
 class ModelSettingsTests(unittest.TestCase):
@@ -95,18 +135,6 @@ class ModelSettingsTests(unittest.TestCase):
         self.assertEqual(cfg.models.save({'request_parameters': {'role': 'peter', 'values': {}}})['request_options'],
                          {'peter': desktop, 'glance': {'top_p': 0.7}})
 
-    def test_key_goes_to_env_only_and_is_masked(self):
-        cfg, _ = self.add_relay()
-        saved = (self.root / 'data' / 'test' / 'models.json').read_text(encoding='utf-8')
-        self.assertNotIn('sk-fake-relay-1234', saved)
-        env = (self.root / '.env').read_text(encoding='utf-8')
-        self.assertIn('sk-fake-relay-1234', env)
-        self.assertIn('FAKE_KEY=fake', env)
-        view = cfg.models.public()
-        self.assertNotIn('sk-fake-relay-1234', json.dumps(view))
-        self.assertEqual(view['endpoints'][0]['key_hint'], '…1234')
-        self.assertEqual(view['endpoints'][0]['base_url'], 'https://relay.invalid/v1')
-
     def test_reasoning_field_is_explicit_and_defaults_to_legacy(self):
         cfg, model_id = self.add_relay()
         cfg.models.use('peter', model_id)
@@ -121,19 +149,13 @@ class ModelSettingsTests(unittest.TestCase):
         with self.assertRaises(SettingsError):
             cfg.models.save(data)
 
-    def test_custom_model_keeps_explicit_image_input_capability(self):
-        cfg, model_id = self.add_relay()
-        data = cfg.models.data
-        data['models'][0]['input_modalities'] = ['text', 'image']
-        cfg.models.save(data)
-        cfg.models.use('peter', model_id)
-        self.assertEqual(cfg.models.chosen('peter')[2]['input_modalities'], ['text', 'image'])
-
     def test_settings_edit_preserves_hidden_modalities_only_for_the_same_model(self):
-        cfg, _ = self.add_relay()
+        cfg, model_id = self.add_relay()
         payload = json.loads(json.dumps(cfg.models.data))
         payload['models'][0]['input_modalities'] = ['text', 'image']
         cfg.models.save(payload)
+        cfg.models.use('peter', model_id)
+        self.assertEqual(cfg.models.chosen('peter')[2]['input_modalities'], ['text', 'image'])
         payload['models'][0].pop('input_modalities')  # Desktop editor does not submit this hidden field.
         cfg.models.save(payload)
         self.assertEqual(cfg.models.data['models'][0]['input_modalities'], ['text', 'image'])
@@ -144,32 +166,6 @@ class ModelSettingsTests(unittest.TestCase):
         payload['models'][0]['model'] = 'different-text-model'
         cfg.models.save(payload)
         self.assertNotIn('input_modalities', cfg.models.data['models'][0])
-
-    def test_new_endpoint_needs_key_and_https(self):
-        cfg = load_character(self.root, 'test')
-        with self.assertRaises(SettingsError):
-            cfg.models.save({'endpoints': [{'name': 'x', 'base_url': 'https://x.invalid/v1'}]})
-        with self.assertRaises(SettingsError):
-            cfg.models.save({'endpoints': [{'name': 'x', 'base_url': 'http://x.invalid/v1', 'key': 'sk-1'}]})
-
-    def test_defaults_without_local_file(self):
-        cfg = load_character(self.root, 'test')
-        self.assertEqual((cfg.provider_name, cfg.provider['model']), ('fake', 'fake-model'))
-        self.assertEqual(cfg.background_provider['model'], 'fake-model')
-        self.assertEqual(cfg.models.limits(), (Decimal('10'), Decimal('300')))
-        self.assertIsNone(cfg.models.public()['use']['delegate'])
-        self.assertEqual(cfg.models.chosen('delegate'), cfg.models.chosen('peter'))
-
-    def test_delegate_follows_chat_unless_explicitly_selected(self):
-        cfg, model_id = self.add_relay()
-        _, name, provider = cfg.models.use('delegate', model_id)
-        self.assertEqual((name, provider['model']), ('relay', '[k]fake-sonnet'))
-        self.assertEqual(cfg.models.public()['use']['delegate'], model_id)
-        self.assertEqual(cfg.models.primary_id('delegate'), model_id)
-        cfg.models.use('delegate', '')
-        self.assertIsNone(cfg.models.public()['use']['delegate'])
-        self.assertEqual(cfg.models.chosen('delegate'), cfg.models.chosen('peter'))
-        self.assertTrue(cfg.models.is_authorized(cfg.models.primary_id('peter'), role='delegate'))
 
     def test_subagent_follows_chat_model_by_default_and_uses_selected_delegate_model(self):
         from dataclasses import replace
@@ -203,6 +199,7 @@ class ModelSettingsTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         for raw in ('{broken', '[]', '{"models": "bad"}',
                     '{"use": {"peter": "mabcdef"}}',
+                    '{"use": {"peter": "builtin:fake", "background": "not-a-model"}}',
                     '{"endpoints": [{"name": "broken"}]}'):
             with self.subTest(raw=raw):
                 path.write_text(raw, encoding='utf-8')
@@ -274,92 +271,28 @@ output_cny_per_million = "2"
         self.assertEqual(cfg.provider['model'], '[k]claude-sonnet-5.5')
         self.assertEqual(cfg.models.public()['use']['peter'], 'mabcdef')
 
-    def test_stale_cc_provider_in_character_toml_is_not_registered(self):
-        toml = TOML + '''
-[providers.claude_agent]
-kind = "claude_agent"
-label = "Claude Code · Sonnet（均衡）"
-model = "sonnet"
-base_url = "https://claude.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 200000
-input_cny_per_million = "1"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "1"
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        view = load_character(self.root, 'test').models.public()
-        self.assertFalse([item for item in view['models'] if item.get('kind') == 'claude_agent'])
+    def test_retired_cc_migration_keeps_real_models_and_rejects_broken_api(self):
+        for selected, details, expected in (
+                ('fake', FAKE_API_CONFIG + RETIRED_CC, 'fake'),
+                ('claude_agent', FAKE_API_CONFIG + RETIRED_CC, 'fake'),
+                ('claude_agent', RETIRED_CC + BROKEN_API + FAKE_API_CONFIG, 'fake'),
+                ('broken', BROKEN_API + FAKE_API_CONFIG, None)):
+            with self.subTest(selected=selected, available=details):
+                self._write_character_provider(selected, details)
+                if expected is None:
+                    with self.assertRaises(UserError):
+                        load_character(self.root, 'test')
+                else:
+                    cfg = load_character(self.root, 'test')
+                    self.assertEqual((cfg.provider_name, cfg.provider['model']), (expected, 'fake-model'))
+                    self.assertNotIn('builtin:claude_agent', {m['id'] for m in cfg.models.public()['models']})
 
-    def test_old_cc_default_provider_falls_back_to_a_normal_api_provider(self):
-        toml = TOML.replace('provider = "fake"', 'provider = "claude_agent"') + '''
-[providers.claude_agent]
-kind = "claude_agent"
-label = "Claude Code · Sonnet（均衡）"
-model = "sonnet"
-max_input_tokens = 200000
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
-        self.assertEqual(cfg.provider_name, 'fake')
-        self.assertEqual(cfg.provider['model'], 'fake-model')
-        self.assertFalse([item for item in cfg.models.public()['models']
-                          if item.get('kind') == 'claude_agent'])
-
-    def test_fallback_skips_invalid_provider_and_uses_the_next_valid_one(self):
-        toml = '''name = "Test"
-provider = "claude_agent"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.claude_agent]
-kind = "claude_agent"
-model = "sonnet"
-[providers.broken]
-model = "broken-model"
-[providers.valid]
-model = "valid-model"
-base_url = "https://valid.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "1"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "2"
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
-        self.assertEqual(cfg.provider_name, 'valid')
-        self.assertEqual(cfg.provider['model'], 'valid-model')
-
-    def test_broken_non_cc_default_provider_still_reports_an_error(self):
-        toml = '''name = "Test"
-provider = "broken"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.broken]
-model = "broken-model"
-[providers.valid]
-model = "valid-model"
-base_url = "https://valid.invalid/v1"
-api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
-input_cny_per_million = "1"
-cached_input_cny_per_million = "1"
-output_cny_per_million = "2"
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        with self.assertRaises(UserError):
-            load_character(self.root, 'test')
+    def _write_character_provider(self, selected, providers=''):
+        header = CHARACTER_HEADER.replace('provider = "fake"', f'provider = "{selected}"')
+        (self.root / 'characters' / 'test' / 'character.toml').write_text(header + providers, encoding='utf-8')
 
     def test_character_without_a_providers_table_starts_in_recovery(self):
-        toml = '''name = "Test"
-provider = "claude_agent"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
+        self._write_character_provider('claude_agent')
         cfg = load_character(self.root, 'test')
         self.assertTrue(cfg.provider.get('missing'))
         self.assertIsNone(cfg.models.public()['use']['peter'])
@@ -372,52 +305,23 @@ max_output_tokens = 50
                          'limits': {'daily_cny': '30', 'monthly_cny': '600'}})
         self.assertIn('缺少 API Key', cfg.models.public()['migration_notice'])
 
-    def test_only_cc_providers_start_without_a_model_and_keep_settings_usable(self):
-        toml = '''name = "Test"
-provider = "claude_agent"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.claude_agent]
-kind = "claude_agent"
-model = "sonnet"
-max_input_tokens = 200000
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
-        cfg = load_character(self.root, 'test')
-        self.assertTrue(cfg.provider.get('missing'))
-        view = cfg.models.public()
-        self.assertIsNone(view['use']['peter'])
-        self.assertIn('还没有可用的聊天模型', view['migration_notice'])
-        from dataclasses import replace
-        from veil.core.veil_agent import memory_available
-        self.assertFalse(memory_available(replace(cfg, memory={'enabled': True})))
-        clients, call = make_model(self.root, cfg)
-        with clients, self.assertRaises(UserError):
-            call([{'role': 'user', 'content': 'fake'}])
-        store = Store(self.root / 'data')
-        with self.assertRaises(UserError):
-            Chat(cfg, store, Budget(store), Mock()).send('fake')
-
     def test_saving_first_endpoint_and_model_works_without_a_chat_model(self):
-        from veil.core.veil_agent import ActivityState
+        from dataclasses import replace
+        from veil.core.veil_agent import ActivityState, memory_available
         from veil.server.web_agent import Hub
 
-        toml = '''name = "Test"
-provider = "claude_agent"
-persona = "persona/test.md"
-history_rounds = 20
-max_output_tokens = 50
-[providers.claude_agent]
-kind = "claude_agent"
-model = "sonnet"
-'''
-        (self.root / 'characters' / 'test' / 'character.toml').write_text(toml, encoding='utf-8')
+        self._write_character_provider('claude_agent', RETIRED_CC)
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
         hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'),
                   media_root=store.root / 'test' / 'media')
-        hub.chat = Chat(cfg, store, Budget(store), Mock())
+        model = Mock()
+        hub.chat = Chat(cfg, store, Budget(store), model)
+        self.assertIn('还没有可用的聊天模型', cfg.models.public()['migration_notice'])
+        self.assertFalse(memory_available(replace(cfg, memory={'enabled': True})))
+        with self.assertRaises(UserError):
+            hub.chat.send('fake')
+        model.assert_not_called()
         limits = {'daily_cny': '30', 'monthly_cny': '600'}
         view = hub.save_models({'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1',
                                                'key': 'sk-fake'}], 'models': [], 'limits': limits})
@@ -442,27 +346,6 @@ model = "sonnet"
             call([{'role': 'user', 'content': 'fake'}])
         self.assertIn('API Key', str(result.exception))
 
-    def test_invalid_choice_rejects_load_without_touching_file(self):
-        path, _ = self._write_legacy_models({
-            'peter': 'builtin:fake',
-            'background': 'not-a-model',
-        })
-        before = path.read_bytes()
-        with self.assertRaises(UserError):
-            load_character(self.root, 'test')
-        self.assertEqual(path.read_bytes(), before)
-
-    def test_stale_instance_can_reload_and_edit_again(self):
-        first = load_character(self.root, 'test')
-        second = load_character(self.root, 'test')
-        first.models.save(RELAY)
-        with self.assertRaisesRegex(SettingsError, '另一个进程'):
-            second.models.save(RELAY)
-        view = second.models.reload()
-        self.assertEqual(view['limits'], {'daily_cny': '30', 'monthly_cny': '600'})
-        second.models.use('peter', 'builtin:other')
-        self.assertEqual(second.models.public()['use']['peter'], 'builtin:other')
-
     def test_initialization_and_save_do_not_deadlock(self):
         import threading
 
@@ -470,58 +353,34 @@ model = "sonnet"
         barrier = threading.Barrier(4)
         errors = []
 
-        def init_loop():
+        def initialize():
+            ModelSettings(self.root, 'test', cfg.models.builtins, cfg.provider_name)
+
+        def save():
+            with cfg.models.env_lock, cfg.models.lock:
+                cfg.models.save(RELAY)
+
+        def select():
+            with cfg.models.env_lock, cfg.models.lock:
+                cfg.models.use('peter', 'builtin:fake')
+
+        def repeat(action):
             barrier.wait()
             for _ in range(20):
                 try:
-                    ModelSettings(self.root, 'test', cfg.models.builtins, cfg.provider_name)
+                    action()
                 except Exception as exc:
                     errors.append(exc)
 
-        def save_loop():
-            barrier.wait()
-            for _ in range(20):
-                try:
-                    with cfg.models.env_lock, cfg.models.lock:
-                        cfg.models.save(RELAY)
-                except Exception as exc:
-                    errors.append(exc)
-
-        def use_loop():
-            barrier.wait()
-            for _ in range(20):
-                try:
-                    with cfg.models.env_lock, cfg.models.lock:
-                        cfg.models.use('peter', 'builtin:fake')
-                except Exception as exc:
-                    errors.append(exc)
-
-        init_thread = threading.Thread(target=init_loop, daemon=True)
-        save_thread = threading.Thread(target=save_loop, daemon=True)
-        use_thread = threading.Thread(target=use_loop, daemon=True)
-        for thread in (init_thread, save_thread, use_thread):
-            thread.start()
+        workers = [threading.Thread(target=repeat, args=(action,), daemon=True)
+                   for action in (initialize, save, select)]
+        for worker in workers:
+            worker.start()
         barrier.wait()
-        for thread in (init_thread, save_thread, use_thread):
-            thread.join(10)
-            self.assertFalse(thread.is_alive(), 'model settings lock deadlocked')
+        for worker in workers:
+            worker.join(10)
+            self.assertFalse(worker.is_alive(), 'model settings lock deadlocked')
         self.assertEqual(errors, [])
-
-    def test_reload_syncs_chat_provider_to_new_chat_model(self):
-        from veil.core.veil_agent import ActivityState
-        from veil.server.web_agent import Hub
-
-        first = load_character(self.root, 'test')
-        second = load_character(self.root, 'test')
-        store = Store(self.root / 'data')
-        hub = Hub('Test', ActivityState(store.root / 'test' / 'resident-state.json'),
-                  media_root=store.root / 'test' / 'media')
-        hub.chat = Chat(second, store, Budget(store), Mock())
-        first.models.use('peter', 'builtin:other')
-        hub.refresh_models(reload=True)
-        self.assertEqual(hub.models_view['use']['peter'], 'builtin:other')
-        self.assertIsNone(hub.chat.pending_model)
-        self.assertEqual(hub.chat.cfg.provider['model'], 'other-model')
 
     def test_model_settings_conflict_reloads_output_only_changes_for_the_next_request(self):
         from veil.core.veil_agent import ActivityState
@@ -534,22 +393,8 @@ model = "sonnet"
         hub.busy = False
         seen = []
 
-        import httpx
-        from openai import OpenAI
 
-        def transport(request):
-            seen.append(json.loads(request.content)['max_tokens'])
-            return httpx.Response(200, json={
-                'id': 'fixture', 'object': 'chat.completion', 'created': 0, 'model': 'fake-model',
-                'choices': [{'index': 0, 'finish_reason': 'stop',
-                             'message': {'role': 'assistant', 'content': 'fixture'}}],
-                'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}})
-
-        def client(**kwargs):
-            kwargs.pop('http_client', None)
-            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
-
-        with patch('openai.OpenAI', side_effect=client):
+        with _capture_model_requests(seen):
             clients, model = make_model(self.root, cfg)
             with clients:
                 hub.chat = Chat(cfg, store, Budget(store), model)
@@ -561,93 +406,24 @@ model = "sonnet"
                 with self.assertRaisesRegex(SettingsError, '另一个进程'):
                     hub.use_model('peter', 'builtin:other')
                 hub.chat.send('fixture after stale model switch')
-        self.assertEqual(seen, [500, 650])
+        self.assertEqual([_request_payload(r)['max_tokens'] for r in seen], [500, 650])
         self.assertEqual(hub.chat.cfg.provider['model'], 'fake-model')
 
-    def test_stale_instance_cannot_overwrite_newer_models(self):
-        first = load_character(self.root, 'test')
-        second = load_character(self.root, 'test')
-        first.models.save(RELAY)
-        before = first.models.path.read_bytes()
-        with self.assertRaisesRegex(SettingsError, '另一个进程'):
-            second.models.save(RELAY)
-        self.assertEqual(first.models.path.read_bytes(), before)
-        with self.assertRaisesRegex(SettingsError, '另一个进程'):
-            second.models.use('peter', 'builtin:other')
-        self.assertEqual(first.models.path.read_bytes(), before)
-
-    def test_key_and_model_transaction_recovers_after_second_write_failure(self):
+    def test_key_and_model_save_rolls_back_env_or_settings_failure_before_retry(self):
         cfg = load_character(self.root, 'test')
-        initial_env = (self.root / '.env').read_bytes()
-        path = cfg.models.path
-        original_write = cfg.models._write
-        def fail_write(data):
-            raise OSError('fictional write failure')
-        with patch.object(cfg.models, '_write', side_effect=fail_write):
-            with self.assertRaises(OSError):
-                cfg.models.save(RELAY)
-        self.assertEqual((self.root / '.env').read_bytes(), initial_env)
-        self.assertFalse(path.exists())
-        self.assertFalse(cfg.models.journal.exists())
-        self.assertEqual(load_character(self.root, 'test').provider['model'], 'fake-model')
-        cfg.models._write = original_write
+        env = self.root / '.env'
+        before = env.read_bytes()
+        for stage in ('_write_env', '_write'):
+            with self.subTest(stage=stage):
+                with self.assertRaises(OSError), patch.object(cfg.models, stage, side_effect=OSError('fixture write failed')):
+                    cfg.models.save(RELAY)
+                self.assertEqual(env.read_bytes(), before)
+                self.assertFalse(cfg.models.path.exists())
+                self.assertFalse(cfg.models.journal.exists())
+                self.assertEqual(load_character(self.root, 'test').provider['model'], 'fake-model')
         cfg.models.save(RELAY)
-        self.assertTrue(path.exists())
-        self.assertIn('sk-fake-relay-1234', (self.root / '.env').read_text(encoding='utf-8'))
-
-    def test_env_write_failure_keeps_old_files_and_can_retry(self):
-        cfg = load_character(self.root, 'test')
-        before = (self.root / '.env').read_bytes()
-        with patch.object(cfg.models, '_write_env', side_effect=OSError('fake denied')):
-            with self.assertRaises(OSError):
-                cfg.models.save(RELAY)
-        self.assertEqual((self.root / '.env').read_bytes(), before)
-        self.assertFalse(cfg.models.path.exists())
-        self.assertFalse(cfg.models.journal.exists())
-        cfg.models.save(RELAY)
+        self.assertIn('sk-fake-relay-1234', env.read_text(encoding='utf-8'))
         self.assertEqual(len(load_character(self.root, 'test').models.public()['endpoints']), 1)
-
-    def test_model_selection_waits_for_both_files_to_finish(self):
-        import threading
-        cfg = load_character(self.root, 'test')
-        env_written = threading.Event()
-        finish = threading.Event()
-        selected = threading.Event()
-        selecting_started = threading.Event()
-        errors = []
-        original = cfg.models._write
-        def paused_write(data):
-            env_written.set()
-            self.assertTrue(finish.wait(5))
-            original(data)
-        def save():
-            try:
-                cfg.models.save(RELAY)
-            except Exception as exc:
-                errors.append(exc)
-        def select():
-            selecting_started.set()
-            try:
-                cfg.models.chosen('peter')
-                selected.set()
-            except Exception as exc:
-                errors.append(exc)
-        with patch.object(cfg.models, '_write', side_effect=paused_write):
-            saving = threading.Thread(target=save)
-            saving.start()
-            self.assertTrue(env_written.wait(5))
-            selecting = threading.Thread(target=select)
-            selecting.start()
-            self.assertTrue(selecting_started.wait(5))
-            self.assertFalse(selected.wait(0.1))
-            finish.set()
-            saving.join(5)
-            selecting.join(5)
-        self.assertFalse(saving.is_alive())
-        self.assertFalse(selecting.is_alive())
-        self.assertEqual(errors, [])
-        self.assertTrue(selected.is_set())
-        self.assertFalse(cfg.models.journal.exists())
 
     def test_cleanup_sync_failure_does_not_report_committed_save_as_failed(self):
         cfg = load_character(self.root, 'test')
@@ -711,6 +487,7 @@ model = "sonnet"
         self.assertFalse(requesting.is_alive())
         self.assertEqual(errors, [])
         self.assertTrue(called.is_set())
+        self.assertFalse(first.models.journal.exists())
 
     def test_interrupted_save_rolls_back_on_restart(self):
         cfg = load_character(self.root, 'test')
@@ -793,23 +570,9 @@ model = "sonnet"
         cfg, model_id = self.add_relay()
         requests = []
 
-        import httpx
-        from openai import OpenAI
-
-        def transport(request):
-            requests.append((str(request.url), request.headers['authorization'], json.loads(request.content)))
-            return httpx.Response(200, json={
-                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'm',
-                'choices': [{'index': 0, 'finish_reason': 'stop',
-                             'message': {'role': 'assistant', 'content': '模拟回复'}}],
-                'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'total_tokens': 120}})
-
-        def factory(**kwargs):
-            kwargs.pop('http_client', None)
-            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
 
         store = Store(self.root / 'data')
-        with patch('openai.OpenAI', side_effect=factory):
+        with _capture_model_requests(requests):
             clients, model = make_model(self.root, cfg)
             with clients:
                 chat = Chat(cfg, store, Budget(store), model)
@@ -820,13 +583,15 @@ model = "sonnet"
                 _, name, provider = cfg.models.use('peter', model_id)
                 chat.switch_model(name, provider)
                 chat.send('第二句')
-        self.assertTrue(requests[0][0].startswith('https://example.invalid/v1/'))
-        self.assertEqual(requests[0][1], 'Bearer fake')
-        self.assertTrue(requests[1][0].startswith('https://relay.invalid/v1/'))
-        self.assertEqual(requests[1][1], 'Bearer sk-fake-relay-1234')
-        self.assertEqual(requests[1][2]['model'], '[k]fake-sonnet')
-        self.assertNotIn('thinking', requests[1][2])
-        self.assertIn('model "[k]fake-sonnet"', requests[1][2]['messages'][1]['content'])
+        first, second = requests
+        self.assertEqual(str(first.url), 'https://example.invalid/v1/chat/completions')
+        self.assertEqual(first.headers['authorization'], 'Bearer fake')
+        self.assertEqual(str(second.url), 'https://relay.invalid/v1/chat/completions')
+        self.assertEqual(second.headers['authorization'], 'Bearer sk-fake-relay-1234')
+        body = _request_payload(second)
+        self.assertEqual(body['model'], '[k]fake-sonnet')
+        self.assertNotIn('thinking', body)
+        self.assertIn('model "[k]fake-sonnet"', body['messages'][1]['content'])
         models = [row['model'] for row in store.read('costs.jsonl') if row['type'] == 'reserve']
         self.assertEqual(models, ['fake-model', '[k]fake-sonnet'])
 
@@ -945,27 +710,13 @@ model = "sonnet"
         request_id, amount = hub.chat.budget.reserve(hub.chat.cfg)
         self.assertGreater(amount, Decimal('0.27'))
         self.assertTrue(request_id)
-        import httpx
-        from openai import OpenAI
         requests = []
 
-        def transport(request):
-            requests.append(json.loads(request.content))
-            return httpx.Response(200, json={
-                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'm',
-                'choices': [{'index': 0, 'finish_reason': 'stop',
-                             'message': {'role': 'assistant', 'content': '模拟回复'}}],
-                'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
-
-        def factory(**kwargs):
-            kwargs.pop('http_client', None)
-            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
-
-        with patch('openai.OpenAI', side_effect=factory):
+        with _capture_model_requests(requests):
             clients, model = make_model(self.root, hub.chat.cfg)
             with clients:
                 model([{'role': 'user', 'content': 'test'}])
-        self.assertEqual(requests[0]['max_tokens'], 4000)
+        self.assertEqual(_request_payload(requests[0])['max_tokens'], 4000)
         _, name, provider = cfg.models.use('peter', 'builtin:other')
         hub.chat.switch_model(name, provider)
         hub.chat._apply_pending_model()
@@ -976,18 +727,7 @@ model = "sonnet"
         self.assertEqual(restarted.max_output_tokens, 500)
         self.assertEqual(hub.chat.cfg.max_output_tokens, restarted.max_output_tokens)
 
-    def test_background_builtin_uses_its_own_output_limit(self):
-        cfg = load_character(self.root, 'test')
-        cfg.models.save({'builtin_overrides': {'other': {'max_output_tokens': 3000}}})
-        cfg.models.use('background', 'builtin:other')
-        restarted = load_character(self.root, 'test')
-        from veil.core.veil_agent import background_cfg
-        self.assertEqual(restarted.max_output_tokens, 50)
-        self.assertEqual(background_cfg(restarted).max_output_tokens, 3000)
-
     def test_advanced_options_reach_the_selected_purpose_request(self):
-        import httpx
-        from openai import OpenAI
         from veil.brain.experience_memory import ExperienceMemory, load_settings
         cfg = load_character(self.root, 'test')
         cfg.models.save({'request_options': {'peter': {'temperature': 0.3, 'top_p': 0.9,
@@ -995,19 +735,7 @@ model = "sonnet"
             'extra_headers': {'X-Route': 'local'}}, 'background': {'temperature': 0.7}}})
         seen = []
 
-        def transport(request):
-            seen.append((request.headers.get('x-route'), json.loads(request.content)))
-            return httpx.Response(200, json={
-                'id': 'fake', 'object': 'chat.completion', 'created': 0, 'model': 'm',
-                'choices': [{'index': 0, 'finish_reason': 'stop',
-                             'message': {'role': 'assistant', 'content': '模拟回复'}}],
-                'usage': {'prompt_tokens': 10, 'completion_tokens': 2, 'total_tokens': 12}})
-
-        def factory(**kwargs):
-            kwargs.pop('http_client', None)
-            return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(transport)))
-
-        with patch('openai.OpenAI', side_effect=factory):
+        with _capture_model_requests(seen):
             clients, model = make_model(self.root, cfg)
             with clients:
                 model([{'role': 'user', 'content': 'test'}])
@@ -1017,36 +745,22 @@ model = "sonnet"
                 experience = ExperienceMemory(cfg, store, Budget(store), model, 'test/chat.jsonl',
                                               None, load_settings(None))
                 experience._request([{'role': 'user', 'content': 'tidy'}], 'test')
-        self.assertEqual(seen[0][0], 'local')
-        self.assertEqual((seen[0][1]['temperature'], seen[0][1]['top_p'], seen[0][1]['max_tokens']),
-                         (0.3, 0.9, 25))
-        self.assertEqual(seen[0][1]['vendor_mode'], 'fast')
-        self.assertEqual(seen[0][1]['reasoning_effort'], 'xhigh')
-        self.assertEqual(seen[1][1]['temperature'], 0.7)
-        self.assertNotIn('vendor_mode', seen[1][1])
-        self.assertNotIn('reasoning_effort', seen[1][1])
-        self.assertEqual(seen[2][1]['max_tokens'], 777)
-        tidy_header, tidy_body = seen[3]
-        self.assertEqual(tidy_header, 'local')
-        self.assertEqual(tidy_body['model'], seen[0][1]['model'])
-        self.assertEqual(tidy_body['max_tokens'], 25)
-        self.assertEqual(tidy_body['vendor_mode'], 'fast')
-
-    def test_activity_category_caps_survive_switch_and_restart(self):
-        from veil.core.veil_agent import ActivityState
-        path = self.root / 'data' / 'test' / 'resident-state.json'
-        state = ActivityState(path)
-        state.set_budget_limits({'autonomy': '3.5', 'glance': '0.25'})
-        state.set(True)
-        restarted = ActivityState(path)
-        self.assertEqual(restarted.budget_limit('autonomy', Decimal(2)), Decimal('3.5'))
-        self.assertEqual(restarted.budget_limit('glance', Decimal(1)), Decimal('0.25'))
-        with self.assertRaises(UserError):
-            restarted.set_budget_limits({'autonomy': '-1', 'glance': '0.25'})
+        first, background, explicit, tidy = map(_request_payload, seen)
+        self.assertEqual(seen[0].headers['x-route'], 'local')
+        self.assertEqual((first['temperature'], first['top_p'], first['max_tokens']), (0.3, 0.9, 25))
+        self.assertEqual(first['vendor_mode'], 'fast')
+        self.assertEqual(first['reasoning_effort'], 'xhigh')
+        self.assertEqual(background['temperature'], 0.7)
+        self.assertNotIn('vendor_mode', background)
+        self.assertNotIn('reasoning_effort', background)
+        self.assertEqual(explicit['max_tokens'], 777)
+        self.assertEqual(seen[3].headers['x-route'], 'local')
+        self.assertEqual(tidy['model'], first['model'])
+        self.assertEqual(tidy['max_tokens'], 25)
+        self.assertEqual(tidy['vendor_mode'], 'fast')
 
 
     def test_settings_page_requests_save_switch_and_never_return_the_key(self):
-        import socket
         import urllib.error
         import urllib.request
         from veil.core.veil_agent import ActivityState
@@ -1058,10 +772,8 @@ model = "sonnet"
         hub.chat = Chat(cfg, store, Budget(store), Mock(return_value=('A fictional reply', 100, 20, 10)))
         hub.background_running = cfg.models.chosen('background')[0]
         hub.refresh_models()
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            port = sock.getsockname()[1]
-        server = start_server(hub, 'fake-token', port)
+        server = start_server(hub, 'fake-token', 0)
+        port = server.server_address[1]
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
@@ -1078,14 +790,34 @@ model = "sonnet"
         status, data = call('/api/models', {'endpoints': [{'name': 'relay', 'base_url': 'ftp://x'}]})
         self.assertEqual(status, 400)
         self.assertIn('https://', data['message'])
+        self.assertEqual(call('/api/models', {'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1'}]})[0], 400)
         status, data = call('/api/models', RELAY)
         self.assertEqual(status, 200)
         endpoint = data['models']['endpoints'][0]['id']
-        import httpx
-        with patch('httpx.get', return_value=httpx.Response(200, json={'data': [{'id': '[k]fake-sonnet'}]})):
-            status, fetched = call('/api/models/fetch', {'endpoint_id': endpoint})
-        self.assertEqual((status, fetched['ok']), (200, True))
-        self.assertEqual([m['id'] for m in fetched['models']], ['[k]fake-sonnet'])
+        relay_models = {'data': [
+            {'id': 'gpt-5-mini', 'owned_by': 'openai',
+             'context_window': 1_048_576, 'max_output_tokens': 48_576},
+            {'id': '[k]fake-sonnet', 'owned_by': 'anthropic', 'context_window': 1_000_000},
+            {'id': 'gpt-5-mini', 'owned_by': 'openai'},
+        ]}
+        path = '/api/models/fetch'
+        with patch('httpx.get', side_effect=[httpx.Response(200, json=relay_models),
+                                              httpx.Response(404, text='not found')]) as relay:
+            status, fetched = call(path, {'endpoint_id': endpoint})
+            self.assertEqual((status, fetched['ok']), (200, True))
+            self.assertEqual(fetched['models'], [
+                {'id': '[k]fake-sonnet', 'owned_by': 'anthropic'},
+                {'id': 'gpt-5-mini', 'owned_by': 'openai',
+                 'max_input_tokens': 1_000_000, 'max_output_tokens': 48_576},
+            ])
+            status, unavailable = call(path, {'endpoint_id': endpoint})
+            self.assertEqual(status, 400)
+            self.assertIn('不支持 /models', unavailable['message'])
+            self.assertEqual(relay.call_count, 2)
+            for request in relay.call_args_list:
+                self.assertEqual(request.args[0], 'https://relay.invalid/v1/models')
+                self.assertEqual(request.kwargs['headers']['Authorization'], 'Bearer sk-fake-relay-1234')
+                self.assertIs(request.kwargs['follow_redirects'], False)
         status, data = call('/api/models', {
             'endpoints': [{'id': endpoint, 'name': 'relay', 'base_url': 'https://relay.invalid/v1'}],
             'models': [{'endpoint': endpoint, 'model': '[k]fake-sonnet', 'billing': 'call', 'cny_per_call': '0.06'}],
@@ -1101,44 +833,13 @@ model = "sonnet"
         self.assertEqual(hub.chat.cfg.background_provider['model'], '[k]fake-sonnet')
         status, events = call('/api/events?after=0')
         self.assertEqual(events['models']['use']['peter'], model_id)
-        self.assertNotIn('sk-fake-relay-1234', json.dumps(events))
-
-    def test_fetch_models_from_relay_returns_sorted_ids_and_redacts_errors(self):
-        import httpx
-        cfg = load_character(self.root, 'test')
-        view = cfg.models.save({'endpoints': [{'name': 'relay', 'base_url': 'https://relay.invalid/v1',
-                                               'key': 'sk-secret-key-9999'}], 'models': []})
-        endpoint_id = view['endpoints'][0]['id']
-        seen = {}
-
-        def fake_get(url, headers=None, timeout=None, follow_redirects=None):
-            seen['url'] = url
-            seen['auth'] = headers.get('Authorization')
-            seen['follow_redirects'] = follow_redirects
-            return httpx.Response(200, json={
-                'object': 'list',
-                'data': [
-                    {'id': 'gpt-5-mini', 'owned_by': 'openai',
-                     'context_window': 1_048_576, 'max_output_tokens': 48_576},
-                    {'id': '[k]claude-sonnet-5.5', 'owned_by': 'anthropic',
-                     'context_window': 1_000_000},
-                    {'id': 'gpt-5-mini', 'owned_by': 'openai'},
-                ],
-            })
-
-        with patch('httpx.get', side_effect=fake_get):
-            models = cfg.models.fetch_models(endpoint_id=endpoint_id)
-        self.assertEqual(seen['url'], 'https://relay.invalid/v1/models')
-        self.assertEqual(seen['auth'], 'Bearer sk-secret-key-9999')
-        self.assertIs(seen['follow_redirects'], False)
-        self.assertEqual(models, [
-            {'id': '[k]claude-sonnet-5.5', 'owned_by': 'anthropic'},
-            {'id': 'gpt-5-mini', 'owned_by': 'openai', 'max_input_tokens': 1_000_000, 'max_output_tokens': 48_576},
-        ])
-
-        with patch('httpx.get', return_value=httpx.Response(404, text='not found')):
-            with self.assertRaisesRegex(SettingsError, '不支持 /models'):
-                cfg.models.fetch_models(endpoint_id=endpoint_id)
+        key = 'sk-fake-relay-1234'
+        self.assertNotIn(key, json.dumps(events))
+        self.assertNotIn(key, cfg.models.path.read_text(encoding='utf-8'))
+        env = (self.root / '.env').read_text(encoding='utf-8')
+        self.assertIn(key, env)
+        self.assertIn('FAKE_KEY=fake', env)
+        self.assertEqual(events['models']['endpoints'][0]['key_hint'], '…1234')
 
     def test_fetch_models_does_not_reuse_saved_key_for_an_edited_url(self):
         import httpx
@@ -1195,7 +896,7 @@ model = "sonnet"
                 'fake': {'max_output_tokens': 12000},
                 'other': {'max_output_tokens': 2400},
             },
-            'use': {'peter': 'builtin:fake', 'autonomy': 'builtin:other'},
+            'use': {'peter': 'builtin:fake', 'autonomy': 'builtin:other', 'background': 'builtin:other'},
         })
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
@@ -1207,6 +908,7 @@ model = "sonnet"
 
         chat = Chat(cfg, store, Budget(store), fake_model)
         self.assertEqual(chat.cfg.max_output_tokens, 12000)
+        self.assertEqual(background_cfg(cfg).max_output_tokens, 2400)
         chat.send('wake', autonomy=True)
         self.assertEqual(seen_limits, [2400])
         self.assertEqual(chat.cfg.max_output_tokens, 12000)

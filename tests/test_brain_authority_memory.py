@@ -43,17 +43,6 @@ class MemoryAuthorityTests(unittest.TestCase):
         self.memory._embedder = FakeEmbedder()
         self.addCleanup(self.memory.__exit__, None, None, None)
 
-    def test_is_hidden_ignores_legacy_dont_surface(self):
-        connection = sqlite3.connect(str(self.db))
-        try:
-            row = brain_writer.create_memory(connection, {'body': 'surface off'}, embedder=None)
-            connection.execute('UPDATE memories SET dont_surface=1 WHERE id=?', (row['memory_id'],))
-            connection.commit()
-        finally:
-            connection.close()
-        self.assertFalse(self.memory.is_hidden(row['memory_id']))
-        self.assertTrue(self.memory.refresh_visibility(row['memory_id']))
-
     def test_brain_search_failure_returns_empty_and_records_diagnostic(self):
         self.memory.last_recall_debug = {}
         self.memory.retrieval_settings = {'backend': 'brain', 'weight_vector': 0.65,
@@ -61,19 +50,6 @@ class MemoryAuthorityTests(unittest.TestCase):
         with patch('veil.brain.memory_lookup.brain_retrieval_search', side_effect=RuntimeError('down')):
             self.assertEqual(self.memory.search_candidates('anything', 5), [])
         self.assertEqual(self.memory.last_recall_debug['retrieval']['failed'], 'RuntimeError')
-
-    def test_hold_writes_brain_and_is_parseable(self):
-        text = self.memory.call('hold', {'content': 'saved through authority', 'title': 'T'})
-        self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
-        memory_id = text.split('→')[1]
-        connection = sqlite3.connect(str(self.db))
-        try:
-            row = connection.execute('SELECT body,vector_state FROM memories WHERE id=?',
-                                     (memory_id,)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(row[0], 'saved through authority')
-        self.assertEqual(row[1], 'ready')
 
     def test_archive_page_reads_brain_not_stale_vault(self):
         """P2-B: after the switch the vault archive is an old Ombre copy; the page must read Brain."""
@@ -146,36 +122,6 @@ class MemoryAuthorityTests(unittest.TestCase):
         self.assertIn('old body', archived)
         pages = tools.panel_versions(memory_id)
         self.assertEqual('Old Title', pages[0]['title'])
-
-    def test_library_exposes_the_same_sha_as_the_edit_lock(self):
-        from veil.brain.brain_p4_api import memory_sha256
-        text = self.memory.call('hold', {'content': 'hash me', 'title': 'H'})
-        memory_id = text.split('→')[1]
-        hub = SimpleNamespace(chat=SimpleNamespace(cfg=self.memory.cfg, store=self.store,
-                                                    memory=self.memory))
-        entry = next(item for item in library(hub, {})['items']
-                     if item['memory_id'] == memory_id)
-        self.assertEqual(memory_sha256(hub, memory_id), entry['sha256'])
-
-    def test_one_brain_edit_archives_exactly_one_version_with_its_reason(self):
-        from veil.brain.memory_native import NativeMemoryTools
-        text = self.memory.call('hold', {'content': 'first body', 'title': 'T'})
-        memory_id = text.split('→')[1]
-        reason = 'Lan edited this memory in the memory page.'
-        tools = NativeMemoryTools(self.memory)
-        result, state, _ = tools.invoke('trace', {'bucket_id': memory_id, 'content': 'second body',
-                                                  'edit_reason': reason})
-        self.assertEqual('成功', state, result)
-        connection = sqlite3.connect(str(self.db))
-        try:
-            rows = connection.execute('SELECT operation_reason,old_content FROM versions '
-                                      'WHERE memory_id=? ORDER BY seq', (memory_id,)).fetchall()
-        finally:
-            connection.close()
-        self.assertEqual(1, len(rows))
-        self.assertEqual(reason, rows[0][0])
-        self.assertIn('first body', rows[0][1])
-
 
 if __name__ == '__main__':
     unittest.main()

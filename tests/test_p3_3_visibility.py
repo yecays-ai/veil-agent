@@ -53,37 +53,6 @@ class VisibilityInvariantTests(unittest.TestCase):
         self.assertIn(normal, {entry['memory_id'] for entry in entries})
         self.assertIn(archived, {entry['memory_id'] for entry in entries})
 
-    def test_pending_delete_stays_unreadable_after_hidden_removal(self):
-        from unittest.mock import Mock
-        from veil.brain.memory_agent import Memory
-        from veil.core.veil_agent import Budget, Character
-        memory_id = self._create('pending runtime')
-        connection = sqlite3.connect(str(self.db))
-        try:
-            connection.execute(
-                "INSERT INTO delete_requests(request_id,memory_id,reason,status) "
-                "VALUES('r2',?,'reason','pending')", (memory_id,))
-            brain_writer.refresh_digest(connection)
-        finally:
-            connection.close()
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
-                    'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
-        cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake',
-                        {'model': 'fake-embedding', 'input_cny_per_million': '0',
-                         'mode': 'native', 'events': {'enabled': False}})
-        memory = Memory(cfg, self.store, Budget(self.store), Mock())
-        try:
-            self.assertFalse(memory.refresh_visibility(memory_id))
-            self.assertTrue(memory.is_hidden(memory_id))
-            self.assertNotIn('pending runtime', memory.brain_authority.breath())
-            with BrainRead(self.db) as reader:
-                self.assertTrue(reader.memory(memory_id)['delete_pending'])
-                self.assertTrue(any(entry['memory_id'] == memory_id
-                                    and entry['delete_pending']
-                                    for entry in reader.panel_entries()))
-        finally:
-            memory.__exit__(None, None, None)
-
     def test_autonomous_delete_request_reaches_lan_and_approval_removes(self):
         from unittest.mock import Mock
         from veil.brain.memory_agent import Memory
@@ -165,26 +134,6 @@ class VisibilityInvariantTests(unittest.TestCase):
             self.assertTrue(memory.refresh_visibility(memory_id))
         finally:
             memory.__exit__(None, None, None)
-
-
-class PageContractTests(unittest.TestCase):
-    def test_page_uses_brain_library_without_legacy_groups(self):
-        root = Path(__file__).resolve().parents[1]
-        html = (root / 'desktop' / 'chat.html').read_text(encoding='utf-8')
-        js = '\n'.join(
-            (root / 'desktop' / name).read_text(encoding='utf-8')
-            for name in ('workspace-memory-editors.js', 'workspace-brain.js')
-        )
-        self.assertNotIn('data-memory-group=', html)
-        self.assertIn('mountMemoryLibraryAddon', js)
-        self.assertIn('/api/memory/library?', js)
-        self.assertIn("['archived', '状态: 已归档']", js)
-
-    def test_native_trace_schema_no_longer_offers_a_hide_argument(self):
-        root = Path(__file__).resolve().parents[1]
-        source = (root / 'veil' / 'brain' / 'memory_native.py').read_text(encoding='utf-8')
-        schema = source.split('trace_schema', 1)[1][:3000] if 'trace_schema' in source else source
-        self.assertNotIn("'dont_surface': {'type': 'boolean'", schema)
 
 
 if __name__ == '__main__':

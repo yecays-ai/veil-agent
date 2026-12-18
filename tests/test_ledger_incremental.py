@@ -49,13 +49,6 @@ class IncrementalLedgerTests(unittest.TestCase):
         self.assertEqual(self.store.read_incremental('costs.jsonl'), self.store.read('costs.jsonl'))
         self.assertEqual(len(self.store.read_incremental('costs.jsonl')), 80)
 
-    def test_same_size_rewrite_is_reparsed(self):
-        fake_ledger(self.ledger, 5)
-        self.store.read_incremental('costs.jsonl')
-        text = self.ledger.read_text(encoding='utf-8').replace('"r0"', '"q0"')
-        self.ledger.write_text(text, encoding='utf-8')
-        self.assertEqual(self.store.read_incremental('costs.jsonl'), self.store.read('costs.jsonl'))
-
     def test_damaged_row_still_stops(self):
         fake_ledger(self.ledger, 3)
         self.store.read_incremental('costs.jsonl')

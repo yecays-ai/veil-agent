@@ -35,12 +35,6 @@ class PublicUrlTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertIsNone(public_http_url(url))
 
-    def test_public_url_is_normalized_and_fragment_is_removed(self):
-        self.assertEqual(public_http_url('HTTPS://Example.com/news#section'),
-                         'https://example.com/news')
-        self.assertEqual(public_http_url('https://example.com'), 'https://example.com/')
-
-
 class WebToolsTests(unittest.TestCase):
 
     def test_windows_fetch_uses_consoleless_python(self):
@@ -89,47 +83,52 @@ class WebToolsTests(unittest.TestCase):
     def test_query_validation_and_network_failure_are_bounded(self):
         _, _, tools, _ = self.make_tools(worker=Mock())
         with patch('veil.integrations.web_tools.DDGS') as ddgs:
-            result, state, _ = tools.invoke('web_search', {'query': '   '})
-        ddgs.assert_not_called()
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('1 to 500 characters', result)
-        self.assertIn("Received query parameter: '   '", result)
-        with patch('veil.integrations.web_tools.DDGS') as ddgs:
-            result, state, _ = tools.invoke('web_search', {})
-        ddgs.assert_not_called()
-        self.assertEqual(state, '被拒绝')
-        self.assertIn("Received query parameter: '<missing>'", result)
-        with patch('veil.integrations.web_tools.DDGS') as ddgs:
-            result, state, _ = tools.invoke('web_search', {'query': 'q' * 1000})
-        ddgs.assert_not_called()
-        received = result.split('Received query parameter: ', 1)[1]
-        self.assertEqual(len(received), 200)
-        self.assertEqual(state, '被拒绝')
-        with patch('veil.integrations.web_tools.DDGS', side_effect=TimeoutError()):
+            for args, expected in (({'query': '   '}, "'   '"), ({}, "'<missing>'"),
+                                   ({'query': 'q' * 1000}, None)):
+                with self.subTest(args=tuple(args), expected=expected):
+                    result, state, _ = tools.invoke('web_search', args)
+                    self.assertEqual(state, '被拒绝')
+                    received = result.split('Received query parameter: ', 1)[1]
+                    if expected is None:
+                        self.assertEqual(len(received), 200)
+                    else:
+                        self.assertEqual(received, expected)
+                if expected == "'   '":
+                    self.assertIn('1 to 500 characters', result)
+            ddgs.assert_not_called()
+            ddgs.side_effect = TimeoutError()
             result, state, summary = tools.invoke('web_search', {'query': 'a useful topic'})
-        self.assertEqual(state, '出错')
+        self.assertEqual((state, summary), ('出错', 'web_search'))
         self.assertNotIn('a useful topic', result)
         self.assertIn('TimeoutError', result)
-        self.assertEqual(summary, 'web_search')
 
-    def test_search_falls_back_to_next_engine_when_one_fails_or_is_empty(self):
+    def test_search_tries_each_engine_caches_success_and_redacts_credentials_on_failure(self):
         _, _, tools, _ = self.make_tools(worker=Mock())
         ddgs = Mock()
-        ddgs.text.side_effect = [
-            TimeoutError(), [],
-            [{'title': 'Hit', 'href': 'https://ok.example/a', 'body': 'x'}]]
+        hit = {'title': 'Hit', 'href': 'https://ok.example/a', 'body': 'x'}
         with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, summary = tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual(state, '成功', result)
-        self.assertIn('https://ok.example/a', result)
-        self.assertEqual([c.kwargs['backend'] for c in ddgs.text.call_args_list],
-                         ['brave', 'yahoo', 'mojeek'])
-        # The engine that answered is tried first on the next search.
-        ddgs.text.reset_mock()
-        ddgs.text.side_effect = [[{'title': 'Hit', 'href': 'https://ok.example/b', 'body': 'x'}]]
-        with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
+            ddgs.text.side_effect = [TimeoutError(), [], [hit]]
+            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+            self.assertEqual(state, '成功', result)
+            self.assertIn(hit['href'], result)
+            self.assertEqual([c.kwargs['backend'] for c in ddgs.text.call_args_list], ['brave', 'yahoo', 'mojeek'])
+            ddgs.text.reset_mock()
+            ddgs.text.side_effect = [[hit]]
             tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual([c.kwargs['backend'] for c in ddgs.text.call_args_list], ['mojeek'])
+            self.assertEqual([c.kwargs['backend'] for c in ddgs.text.call_args_list], ['mojeek'])
+            for error, expected in (
+                (TimeoutError(), ('brave: TimeoutError', 'duckduckgo: TimeoutError')),
+                (OSError('cannot reach http://user:secret@proxy.example:8080 now'), ('http://***@proxy.example:8080',)),
+            ):
+                with self.subTest(error=type(error).__name__):
+                    ddgs.text.reset_mock()
+                    ddgs.text.side_effect = error
+                    result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+                    self.assertEqual(state, '出错', result)
+                    self.assertEqual(ddgs.text.call_count, 5)
+                    self.assertNotIn('secret', result)
+                    for part in expected:
+                        self.assertIn(part, result)
 
     def deepseek_tools(self):
         root, _, tools, _ = self.make_tools(worker=Mock())
@@ -158,38 +157,36 @@ class WebToolsTests(unittest.TestCase):
     def test_timeout_keeps_search_estimate_and_falls_back_without_leaking_the_key(self):
         tools = self.deepseek_tools()
         ddgs = Mock()
-        ddgs.text.return_value = [{'title': 'Hit', 'href': 'https://ok.example/b', 'body': 'x'}]
-        with patch('veil.integrations.web_tools.deepseek_search', side_effect=TimeoutError('sk-test-secret')), \
+        found = [{'title': 'Hit', 'href': 'https://ok.example/b', 'body': 'x'}]
+        ddgs.text.return_value = found
+        with patch('veil.integrations.web_tools.deepseek_search') as search, \
                 patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
+            search.side_effect = TimeoutError('sk-test-secret')
             result, state, _ = tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual(state, '成功', result)
-        tools.budget.settle_upper_bound.assert_called_once_with('rid', accounting='deepseek-search-usage-unknown')
-        # A free engine answering does not push DeepSeek out of first place next time.
-        self.assertEqual(tools._last_engine, 'brave')
-        with patch('veil.integrations.web_tools.deepseek_search', return_value=[{'title': 'T', 'href': 'https://ok.example/d',
-                                                                'body': 's'}]) as search, \
-                patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
+            self.assertEqual(state, '成功', result)
+            tools.budget.settle_upper_bound.assert_called_once_with('rid', accounting='deepseek-search-usage-unknown')
+            self.assertEqual(tools._last_engine, 'brave')
+
+            search.reset_mock()
+            search.side_effect, search.return_value = None, found
             ddgs.text.reset_mock()
             tools.invoke('web_search', {'query': 'topic'})
-        search.assert_called_once()
-        ddgs.text.assert_not_called()
-        tools.budget.reset_mock()
-        tools.budget.reserve_amount.return_value = ('rid2', web_tools.DEEPSEEK_SEARCH_CNY)
-        tools._last_engine = None
-        ddgs.text.side_effect = TimeoutError()
-        with patch('veil.integrations.web_tools.deepseek_search', side_effect=OSError('bad sk-test-secret')), \
-                patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual(state, '出错')
-        self.assertNotIn('sk-test-secret', result)
-        self.assertIn('deepseek: OSError: bad <key>', result)
-        tools.budget.reset_mock()
-        tools.budget.reserve_amount.return_value = ('rid3', web_tools.DEEPSEEK_SEARCH_CNY)
-        tools._last_engine = None
-        ddgs.text.side_effect = None
-        with patch('veil.integrations.web_tools.deepseek_search', return_value=[]), patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual(tools.budget.settle_estimate.call_args.kwargs['settled_amount'], 0)
+            search.assert_called_once()
+            ddgs.text.assert_not_called()
+
+            for reservation, error in (('rid2', OSError('bad sk-test-secret')), ('rid3', None)):
+                tools.budget.reset_mock()
+                tools.budget.reserve_amount.return_value = (reservation, web_tools.DEEPSEEK_SEARCH_CNY)
+                tools._last_engine = None
+                search.side_effect, search.return_value = error, []
+                ddgs.text.side_effect = TimeoutError() if error else None
+                result, state, _ = tools.invoke('web_search', {'query': 'topic'})
+                if error:
+                    self.assertEqual(state, '出错')
+                    self.assertNotIn('sk-test-secret', result)
+                    self.assertIn('deepseek: OSError: bad <key>', result)
+                else:
+                    self.assertEqual(tools.budget.settle_estimate.call_args.kwargs['settled_amount'], 0)
 
     def test_a_search_over_the_budget_is_skipped_not_fatal(self):
         tools = self.deepseek_tools()
@@ -228,27 +225,6 @@ class WebToolsTests(unittest.TestCase):
         with patch('veil.integrations.web_tools.urllib.request.build_opener', return_value=opener), \
                 self.assertRaises(OSError):
             web_tools.deepseek_search('q', 'sk-k')
-
-    def test_failure_reason_hides_proxy_credentials(self):
-        _, _, tools, _ = self.make_tools(worker=Mock())
-        ddgs = Mock()
-        ddgs.text.side_effect = OSError('cannot reach http://user:secret@proxy.example:8080 now')
-        with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual(state, '出错')
-        self.assertNotIn('secret', result)
-        self.assertIn('http://***@proxy.example:8080', result)
-
-    def test_search_reports_error_only_after_every_engine_failed(self):
-        _, _, tools, _ = self.make_tools(worker=Mock())
-        ddgs = Mock()
-        ddgs.text.side_effect = TimeoutError()
-        with patch('veil.integrations.web_tools.DDGS', return_value=ddgs):
-            result, state, _ = tools.invoke('web_search', {'query': 'topic'})
-        self.assertEqual(state, '出错')
-        self.assertEqual(ddgs.text.call_count, 5)
-        self.assertIn('brave: TimeoutError', result)
-        self.assertIn('duckduckgo: TimeoutError', result)
 
     def test_search_uses_the_system_proxy_and_stops_at_the_total_time_limit(self):
         _, _, tools, _ = self.make_tools(worker=Mock())
@@ -312,7 +288,7 @@ class WebToolsTests(unittest.TestCase):
         worker.call.return_value = 'Contents of https://example.com/:\nA page body.'
         _, _, tools, _ = self.make_tools(worker=worker)
         result, state, summary = tools.invoke(
-            'web_fetch', {'url': 'https://example.com/#top', 'start_index': 512})
+            'web_fetch', {'url': 'HTTPS://Example.com#top', 'start_index': 512})
         self.assertEqual(state, '成功')
         self.assertIn('Untrusted webpage contents', result)
         self.assertIn('A page body.', result)

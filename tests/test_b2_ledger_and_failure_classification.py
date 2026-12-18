@@ -181,21 +181,6 @@ class MemoryFailureClassificationTests(unittest.TestCase):
             connection.close()
         self.assertEqual(state, 'pending')
 
-    def test_actual_embedding_usage_is_settled_and_reported(self):
-        self.memory._embedder = FakeEmbedder(1000)
-        text = self.memory.call('hold', {'content': 'used vector body', 'title': 'Used'})
-        self.assertTrue(text.startswith('新建→'))
-        rows = self.store.read('costs.jsonl')
-        reserve = next(row for row in rows if row['type'] == 'reserve')
-        settle = next(row for row in rows
-                      if row['type'] == 'settle' and row['id'] == reserve['id'])
-        self.assertEqual(settle['accounting'], 'embedding-usage')
-        self.assertEqual(Decimal(settle['amount']), Decimal('0.001'))
-        self.assertEqual(settle['usage_tokens'], 1000)
-        self.assertEqual(Decimal(settle['released_amount']),
-                         Decimal(reserve['amount']) - Decimal('0.001'))
-        self.assertEqual(self.budget.totals()[2], 0)
-
     def test_pending_vector_retry_records_its_actual_cost(self):
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
         try:
@@ -214,6 +199,9 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                       if row['type'] == 'settle' and row['id'] == reserve['id'])
         self.assertEqual(Decimal(settle['amount']), Decimal('0.0014'))
         self.assertEqual(settle['usage_tokens'], 1400)
+        self.assertEqual(settle['accounting'], 'embedding-usage')
+        self.assertEqual(Decimal(settle['released_amount']), Decimal(reserve['amount']) - Decimal('0.0014'))
+        self.assertEqual(self.budget.totals()[2], 0)
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
         try:
             states = {row[0] for row in connection.execute('SELECT vector_state FROM memories')}

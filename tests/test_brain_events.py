@@ -33,7 +33,7 @@ class EventStorageTests(unittest.TestCase):
                  'import_baseline': False, 'import_signature': 'sig',
                  'a_field_from_the_future': {'kept': True}}]
         stages = [{'stage_id': 'S1', 'event_id': 'V01', 'at': 't1', 'state': 'open',
-                   'text': 'first stage', 'facts': ['fact one']},
+                   'text': 'first stage', 'facts': ['fact one'], 'event_row': {'kept': True}},
                   {'stage_id': 'S2', 'event_id': 'V01', 'at': 't2', 'state': 'closed',
                    'text': 'second stage', 'facts': []}]
         self.events.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows) + '\n', encoding='utf-8')
@@ -47,6 +47,7 @@ class EventStorageTests(unittest.TestCase):
         connection = sqlite3.connect(self.db)
         try:
             item = brain_events.read_event(connection, 'V01')
+            self.assertEqual(brain_events.read_rows(connection, 'event-stages')[0]['event_row'], {'kept': True})
         finally:
             connection.close()
         self.assertEqual(item['story'], 'The whole story.')

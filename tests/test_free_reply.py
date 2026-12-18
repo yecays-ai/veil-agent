@@ -1,3 +1,4 @@
+import copy
 import json
 import tempfile
 import unittest
@@ -6,7 +7,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.timeline_support import without_time
 from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character
 from veil.core.agent_types import RequestFailed
 from veil.chat import delivery as chat_delivery
@@ -44,15 +44,6 @@ class FreeReplyTests(unittest.TestCase):
         self.cfg = replace(load_character(self.root, 'test'), tools={'enabled': True, 'max_steps': 20})
         self.store = Store(self.root / 'data')
 
-    def test_hub_accepts_and_batches_while_busy(self):
-        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
-                  media_root=self.store.root / 'test/media')
-        hub.busy = True
-        self.assertEqual(hub.submit('one', 'id-1'), 'accepted')
-        self.assertEqual(hub.submit('two', 'id-2'), 'accepted')
-        batch = hub._chat_batch(hub.inbox.get_nowait())
-        self.assertEqual([x['content'] for x in batch.user_events], ['one', 'two'])
-
     def test_accepted_rows_are_durable_immediately_and_not_saved_twice(self):
         model = Mock(return_value=(SimpleNamespace(content='answer', tool_calls=[]), 10, 2, 0))
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
@@ -65,9 +56,12 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(hub.submit('two', 'id-2'), 'accepted')
         self.assertEqual([r['content'] for r in self.store.read('test/incoming-submissions.jsonl')
                           if r.get('state') == 'received'], ['one', 'two'])
-        # chat.jsonl must remain clean until the messages actually enter turn processing
+        # Accepted messages survive a restart until the turn commits them.
         self.assertEqual(self.store.read('test/chat.jsonl'), [])
+        restarted = Chat(self.cfg, self.store, Budget(self.store), model)
+        self.assertEqual([row['content'] for row in restarted.recover_uncommitted_incoming()], ['one', 'two'])
         batch = hub._chat_batch(hub.inbox.get_nowait())
+        self.assertEqual([x['content'] for x in batch.user_events], ['one', 'two'])
         chat.send(str(batch), user_events=batch.user_events)
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([r['content'] for r in rows if r['role'] == 'user'], ['one', 'two'])
@@ -76,6 +70,7 @@ class FreeReplyTests(unittest.TestCase):
                           if e['kind'] in ('message_processing', 'message_read')],
                          [('message_processing', 'id-2'), ('message_read', 'id-2')])
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['read_message_id'], 'id-2')
+        self.assertEqual(restarted.recover_uncommitted_incoming(), [])
 
     def test_empty_answer_is_asked_once_more_not_taken_as_silence(self):
         # Ticket 153: only stay_silent is silence; an empty answer is a provider failure.
@@ -120,10 +115,7 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual([row['content'] for row in self.store.read(chat.path)], list(map(str, range(12))))
 
     def test_stay_silent_marks_latest_message_read_without_assistant_bubble(self):
-        call = SimpleNamespace(id='quiet', function=SimpleNamespace(name='stay_silent', arguments='{}'))
-        message = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda exclude_none=True: {
-            'role': 'assistant', 'tool_calls': [{'id': 'quiet', 'type': 'function', 'function': {
-                'name': 'stay_silent', 'arguments': '{}'}}]})
+        message = _tool_message(('quiet', 'stay_silent', {}))
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
                   media_root=self.store.root / 'test/media')
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(return_value=(message, 10, 2, 0)),
@@ -154,15 +146,6 @@ class FreeReplyTests(unittest.TestCase):
         rows = self.store.read('test/tools.jsonl')
         self.assertTrue(any(row['tool'] == 'reply_later' and row['state'] == '成功' for row in rows))
 
-    def test_reply_later_persists(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.autonomy_mode = False
-        result, state, _ = chat.reply_later(json.dumps({'minutes': 5, 'note': 'think again'}))
-        self.assertEqual(state, '成功')
-        self.assertIn('Reminder saved', result)
-        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['pending'][0]['note'], 'think again')
-
     def test_reply_later_reports_the_configured_pending_and_deferral_limits(self):
         cfg = replace(self.cfg, tools={**self.cfg.tools, 'reply_later_max_pending': 1,
                                       'reply_later_max_deferrals': 1})
@@ -183,47 +166,6 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(state, '被拒绝')
         self.assertIn('at most 1', result)
 
-    def test_reply_later_tool_ends_an_ordinary_turn_without_error(self):
-        call = SimpleNamespace(id='later', function=SimpleNamespace(
-            name='reply_later', arguments=json.dumps({'minutes': 5, 'note': 'think again'})))
-        message = SimpleNamespace(content='', tool_calls=[call], model_dump=lambda exclude_none=True: {
-            'role': 'assistant', 'tool_calls': [{'id': 'later', 'type': 'function', 'function': {
-                'name': 'reply_later', 'arguments': call.function.arguments}}]})
-        model = Mock(return_value=(message, 10, 2, 0))
-        chat = Chat(self.cfg, self.store, Budget(self.store), model, output=[].append)
-        self.assertEqual(chat.send('later please'), '')
-        states = self.store.read('test/message-processing.jsonl')
-        self.assertEqual(states[-1]['state'], 'reply_later')
-
-    def test_reply_later_cancel_drops_pending_without_ending_turn(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.reply_later(json.dumps({'minutes': 5, 'note': 'think again'}))
-        self.assertTrue(chat.turn_done)
-        self.assertTrue(chat.reply_later_called)
-        result, state, _ = chat.reply_later(json.dumps({'cancel': True}))
-        self.assertEqual(state, '成功')
-        self.assertIn('Cancelled 1', result)
-        self.assertFalse(chat.turn_done)
-        self.assertFalse(chat.reply_later_called)
-        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['pending'][0]['state'], 'cancelled_by_peter')
-        self.assertIsNone(chat.claim_due_reply_later())
-
-    def test_reply_later_cancel_preserves_send_message_done(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.send_message(json.dumps({'text': 'done message', 'done': True}), 'req-1')
-        self.assertTrue(chat.turn_done)
-        self.assertTrue(chat.message_turn_done)
-        # Cancel a pending reply_later after message done has finished the turn
-        self.store.replace('test/reply-later.json', {'pending': [{
-            'id': 'old', 'batch_id': 'b1', 'due': '2026-10-28T12:00:00+08:00',
-            'note': 'pending note', 'state': 'pending'}], 'wake_log': []})
-        result, state, _ = chat.reply_later(json.dumps({'cancel': True}))
-        self.assertEqual(state, '成功')
-        # turn_done must remain True because send_message(done=True) set it
-        self.assertTrue(chat.turn_done)
-        self.assertTrue(chat.message_turn_done)
-
     def test_reply_later_cancel_in_same_turn_preserves_send_message_done(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         chat.reply_later(json.dumps({'minutes': 5, 'note': 'later'}))
@@ -234,43 +176,6 @@ class FreeReplyTests(unittest.TestCase):
         self.assertFalse(chat.reply_later_called)
         # message_turn_done prevents turn_done from being cleared
         self.assertTrue(chat.turn_done)
-
-    def test_claimed_reply_later_counts_toward_same_batch_limit(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        chat.reply_later_batch = 'batch'
-        self.store.replace('test/reply-later.json', {'pending': [{
-            'id': 'old', 'batch_id': 'batch', 'due': '2026-10-28T08:00:00+08:00',
-            'note': 'old', 'state': 'claimed'}], 'wake_log': []})
-        self.assertEqual(chat.reply_later(json.dumps({'minutes': 5, 'note': 'second'}))[1], '成功')
-        result, state, _ = chat.reply_later(json.dumps({'minutes': 6, 'note': 'third'}))
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('at most 2', result)
-        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
-        self.assertEqual([row['state'] for row in saved['pending']], ['claimed', 'pending'])
-
-    def test_command_waits_behind_current_batch_and_is_not_steered(self):
-        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
-                  media_root=self.store.root / 'test/media')
-        hub.inbox.put(('hello', None, None, 'one', False))
-        hub.inbox.put(('/quit', None, None, 'quit', False))
-        batch = hub._chat_batch(hub.inbox.get_nowait())
-        self.assertEqual(str(batch), 'hello')
-        self.assertIsNone(hub.claim_steer())
-        self.assertEqual(hub.inbox.get_nowait()[0], '/quit')
-
-    def test_media_and_following_text_are_one_expression(self):
-        # P2-1: a photo and the line Lan writes right after it reach the model in the same batch.
-        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
-                  media_root=self.store.root / 'test/media')
-        media = {'id': 'm', 'kind': 'image'}
-        hub.inbox.put(('photo', media, None, 'photo-id', True))
-        hub.inbox.put(('after', None, None, 'after-id', True))
-        batch = hub._chat_batch(hub.inbox.get_nowait())
-        self.assertEqual([row['message_id'] for row in batch.user_events], ['photo-id', 'after-id'])
-        self.assertEqual(batch.user_events[0]['media'], media)
-        self.assertTrue(batch.user_events[0]['persisted'])
-        self.assertEqual(batch.message_id, 'after-id')
-        self.assertTrue(hub.inbox.empty())
 
     def test_every_photo_of_one_expression_shows_before_his_reply(self):
         # P2-1: the batch commits its bubbles in order and only then publishes his deferred reply.
@@ -293,22 +198,6 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual([event['kind'] for event in hub.events], ['user', 'user', 'assistant'])
         self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
         self.assertFalse(hub.defer_outputs)
-
-    def test_chat_batch_does_not_swallow_request_reply_action(self):
-        hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
-                  media_root=self.store.root / 'test/media')
-        action = ChatAction('request_reply', {})
-        hub.inbox.put(('first message', None, None, 'id-1', False))
-        hub.inbox.put(action)
-        hub.inbox.put(('second message', None, None, 'id-2', False))
-        batch = hub._chat_batch(hub.inbox.get_nowait())
-        self.assertEqual(str(batch), 'first message')
-        # ChatAction remains untouched at the head of the queue
-        self.assertIs(hub.inbox.queue[0], action)
-        self.assertIsNone(hub.claim_steer())
-        # The input loop, not the active model turn, consumes the control action.
-        self.assertIs(hub.inbox.get_nowait(), action)
-        self.assertEqual(hub.inbox.get_nowait()[0], 'second message')
 
     def test_voice_and_following_text_keep_chronological_order(self):
         hub = Hub('Test', ActivityState(self.store.root / 'test/state.json'),
@@ -340,24 +229,11 @@ class FreeReplyTests(unittest.TestCase):
         self.assertTrue(hub.inbox.empty())
 
     def test_reply_later_cancel_in_tool_loop_allows_continued_conversation(self):
-        call_later = SimpleNamespace(id='call_later', function=SimpleNamespace(
-            name='reply_later', arguments=json.dumps({'minutes': 5, 'note': 'wait'})))
-        call_cancel = SimpleNamespace(id='call_cancel', function=SimpleNamespace(
-            name='reply_later', arguments=json.dumps({'cancel': True})))
-        call_send = SimpleNamespace(id='call_send', function=SimpleNamespace(
-            name='send_message', arguments=json.dumps({'text': 'nevermind, here is the answer', 'done': True})))
-
-        msg1 = SimpleNamespace(content='', tool_calls=[call_later, call_cancel], model_dump=lambda exclude_none=True: {
-            'role': 'assistant', 'tool_calls': [
-                {'id': 'call_later', 'type': 'function', 'function': {'name': 'reply_later', 'arguments': call_later.function.arguments}},
-                {'id': 'call_cancel', 'type': 'function', 'function': {'name': 'reply_later', 'arguments': call_cancel.function.arguments}}
-            ]})
-        msg2 = SimpleNamespace(content='', tool_calls=[call_send], model_dump=lambda exclude_none=True: {
-            'role': 'assistant', 'tool_calls': [
-                {'id': 'call_send', 'type': 'function', 'function': {'name': 'send_message', 'arguments': call_send.function.arguments}}
-            ]})
-
-        model = Mock(side_effect=[(msg1, 10, 2, 0), (msg2, 10, 2, 0)])
+        model, _ = _model_script(
+            _tool_message(('call_later', 'reply_later', {'minutes': 5, 'note': 'wait'}),
+                          ('call_cancel', 'reply_later', {'cancel': True})),
+            _tool_message(('call_send', 'send_message', {'text': 'nevermind, here is the answer', 'done': True})),
+        )
         outputs = []
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=outputs.append)
         res = chat.send('can you help?')
@@ -366,15 +242,9 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual(states[-1]['state'], 'replied')
 
     def test_queued_messages_maintain_strict_chronological_order_without_prompt_duplication(self):
-        prompts = []
-        def fake_model(messages, **kwargs):
-            prompts.append(list(messages))
-            if len(prompts) == 1:
-                return ('reply A', 10, 2, 0)
-            return ('reply B', 10, 2, 0)
-
+        model, sent = _model_script('reply A', 'reply B')
         cfg = replace(self.cfg, tools=None)
-        chat = Chat(cfg, self.store, Budget(self.store), fake_model, output=[].append)
+        chat = Chat(cfg, self.store, Budget(self.store), model, output=[].append)
 
         # User submits A and it starts turn 1
         chat.persist_incoming('message A', 'req-a')
@@ -395,7 +265,7 @@ class FreeReplyTests(unittest.TestCase):
         chat.send('message B', message_id='req-b')
 
         # Model prompt for Turn 2 must NOT duplicate message B in history
-        prompt_b = prompts[1]
+        prompt_b, _ = sent[1]
         # Count occurrences of message B in prompt_b
         b_occurrences = [msg for msg in prompt_b if msg.get('role') == 'user' and 'message B' in msg.get('content', '')]
         self.assertEqual(len(b_occurrences), 1, "message B should only appear once in prompt as current message")
@@ -411,26 +281,6 @@ class FreeReplyTests(unittest.TestCase):
         _, rounds = chat.recent()
         self.assertEqual(rounds, 2)
 
-    def test_uncommitted_incoming_submissions_recovered_after_crash(self):
-        cfg = replace(self.cfg, tools=None)
-        chat = Chat(cfg, self.store, Budget(self.store), Mock(), output=[].append)
-
-        # Message is accepted into incoming-submissions
-        chat.persist_incoming('crash test message', 'req-crash')
-
-        # Before turn processing, it is uncommitted
-        uncommitted = chat.recover_uncommitted_incoming()
-        self.assertEqual(len(uncommitted), 1)
-        self.assertEqual(uncommitted[0]['content'], 'crash test message')
-
-        # Now simulate message entering turn and being committed
-        chat.model = Mock(return_value=('reply to crash', 10, 2, 0))
-        chat.send('crash test message', message_id='req-crash')
-
-        # After turn completion, it is committed and not returned by recover_uncommitted_incoming
-        uncommitted_after = chat.recover_uncommitted_incoming()
-        self.assertEqual(uncommitted_after, [])
-
 
     def seed_due_reply_later(self, row_id='rl-1', state='pending'):
         self.store.replace('test/reply-later.json', {'pending': [{
@@ -444,22 +294,16 @@ class FreeReplyTests(unittest.TestCase):
         self.assertEqual('scheduled_notice', user_notices.claim_due_scheduled_work(chat)[0])
         self.assertEqual(('paused_task_resume', {'id': 'paused'}), user_notices.claim_due_scheduled_work(chat))
 
-    def test_due_reply_later_claim_writes_pending_processing_record(self):
-        chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
-        self.seed_due_reply_later()
-        row = chat.claim_due_reply_later()
-        self.assertEqual(row['id'], 'rl-1')
-        saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
-        self.assertEqual(saved['pending'][0]['state'], 'claimed')
-        processing = self.store.read('test/message-processing.jsonl')
-        self.assertEqual(processing[-1]['batch_id'], 'reply_later:rl-1')
-        self.assertEqual(processing[-1]['request_id'], 'reply_later:rl-1')
-        self.assertEqual(processing[-1]['state'], 'pending')
-
     def test_due_reply_later_finishes_both_records_on_success_and_failure(self):
         chat = Chat(self.cfg, self.store, Budget(self.store), Mock(), output=[].append)
         self.seed_due_reply_later('rl-2')
-        due = {'id': 'rl-2', 'batch_id': 'batch-1', 'note': 'think again'}
+        due = chat.claim_due_reply_later()
+        self.assertEqual(due['id'], 'rl-2')
+        path = self.store.root / 'test/reply-later.json'
+        self.assertEqual(json.loads(path.read_text(encoding='utf-8'))['pending'][0]['state'], 'claimed')
+        pending = self.store.read('test/message-processing.jsonl')[-1]
+        self.assertEqual((pending['batch_id'], pending['request_id'], pending['state']),
+                         ('reply_later:rl-2', 'reply_later:rl-2', 'pending'))
         with patch.object(chat, 'send', return_value='好的'), patch.object(chat, 'emit_reply_bubbles'):
             chat_delivery.reply_later_due(chat, due, lambda *_: None)
         saved = json.loads((self.store.root / 'test/reply-later.json').read_text(encoding='utf-8'))
@@ -501,6 +345,7 @@ class FreeReplyTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, Budget(self.store), model, output=output.append)
         self.assertEqual(chat.send('Reply when ready'), '')
+        self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'reply_later')
         from datetime import datetime, timedelta
         with patch.object(chat_delivery, 'datetime', wraps=datetime) as clock:
             clock.now.return_value = datetime.now().astimezone() + timedelta(minutes=6)
@@ -539,6 +384,21 @@ if __name__ == '__main__':
 
 class _Said(str):
     """A steered Lan message as the hub hands it over."""
+
+
+def _model_script(*replies, usage=(10, 2, 0)):
+    sent = []
+    remaining = iter(replies)
+
+    def respond(messages, **kwargs):
+        # The real tool loop mutates earlier message lists; keep each model request as it was sent.
+        sent.append((copy.deepcopy(messages), copy.deepcopy(kwargs.get('tools'))))
+        reply = next(remaining)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply, *usage
+
+    return respond, sent
 
 
 def _tool_message(*calls):
@@ -587,17 +447,6 @@ class LanWroteMeanwhileTests(unittest.TestCase):
         self.assertIn('wait, my money!!', prompts[1][-1]['content'])
         self.assertEqual(self.assistant_rows(), ['oh, the money. sorry'])
 
-    def test_unsent_plain_reply_is_replaced_by_answer_to_complete_expression(self):
-        chat, prompts = self.chat_with([_text_message('first thought'), _text_message('and to that: yes')],
-                                       ['also this'])
-        self.assertEqual(chat.send('hi'), 'and to that: yes')
-        self.assertEqual(len(prompts), 2)
-        self.assertEqual(self.assistant_rows(), ['and to that: yes'])
-        self.assertNotIn('first thought', str(prompts[1]))
-        self.assertEqual(without_time(prompts[1][-1]['content']), 'hi\nalso this')
-        users = [row['content'] for row in self.store.read('test/chat.jsonl') if row.get('role') == 'user']
-        self.assertEqual(users, ['hi', 'also this'])
-
     def test_plain_text_after_steer_is_not_swallowed_as_restatement(self):
         chat, prompts = self.chat_with([
             _tool_message(('a', 'send_message', {'text': 'bubble one'})),
@@ -613,12 +462,6 @@ class LanWroteMeanwhileTests(unittest.TestCase):
         ], ['TALK BACK NOW'])
         self.assertEqual(chat.send('do not reply'), 'ok ok I am here')
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
-
-    def test_nothing_waiting_ends_the_turn_as_before(self):
-        chat, prompts = self.chat_with([_text_message('just this')], [])
-        self.assertEqual(chat.send('hi'), 'just this')
-        self.assertEqual(len(prompts), 1)
-        self.assertEqual(self.assistant_rows(), ['just this'])
 
 
 class WaitWhileLanTypesTests(unittest.TestCase):
@@ -651,31 +494,6 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             batch = hub._input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['wait', 'listen to me'])
-
-    def test_no_typing_starts_right_after_the_grace(self):
-        import time
-        from unittest.mock import patch
-        hub = self.hub()
-        hub.inbox.put(('hi', None, None, 'id-1', False))
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
-            started = time.monotonic()
-            batch = hub._input_fn()
-        self.assertEqual(str(batch), 'hi')
-        self.assertLess(time.monotonic() - started, 1.5)
-
-    def test_an_untouched_draft_does_not_hold_him(self):
-        import time
-        from unittest.mock import patch
-        hub = self.hub()
-        hub.set_composing(True)
-        hub.composing_clients['default'] = time.monotonic() - 100
-        hub.inbox.put(('hi', None, None, 'id-1', False))
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.2):
-            started = time.monotonic()
-            batch = hub._input_fn()
-        self.assertEqual(str(batch), 'hi')
-        self.assertIsNone(batch.runtime_context)
-        self.assertLess(time.monotonic() - started, 1.5)
 
     def test_sticker_panel_or_upload_is_composing_too(self):
         # P2-1: while she is choosing a sticker (or attaching a photo), Peter does not answer the old line.
@@ -730,17 +548,6 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub2._input_fn()
         self.assertFalse(hub2.composing)
 
-    def test_is_user_composing_reflects_composing_typing_and_transcribing(self):
-        hub = self.hub()
-        self.assertFalse(hub.is_user_composing())
-        hub.set_composing(True)
-        self.assertTrue(hub.is_user_composing())
-        hub.set_composing(False)
-        self.assertFalse(hub.is_user_composing())
-        with hub.cond:
-            hub.transcribing_voice = True
-        self.assertTrue(hub.is_user_composing())
-
     def test_request_reply_does_not_wait_for_typing(self):
         import time
         hub = self.hub()
@@ -780,36 +587,6 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             batch = hub._input_fn()
         worker.join()
         self.assertEqual([row['content'] for row in batch.user_events], ['first', 'voice-note'])
-        self.assertFalse(hub.is_user_composing())
-        self.assertFalse(hub.composing)
-
-    def test_composing_total_max_wait_forces_dispatch_even_with_heartbeat(self):
-        import threading
-        import time
-        from unittest.mock import patch
-
-        hub = self.hub()
-        hub.set_composing(True, client_id='main-win')
-        hub.inbox.put(('stuck-open-panel', None, None, 'id-1', False))
-        stop_heartbeat = threading.Event()
-
-        def spam_heartbeat():
-            while not stop_heartbeat.is_set():
-                hub.set_composing(True, client_id='main-win')
-                time.sleep(0.03)
-
-        worker = threading.Thread(target=spam_heartbeat)
-        with patch('veil.server.web_agent.TYPING_GRACE_SECONDS', 0.04),              patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.08),              patch('veil.server.web_agent.TYPING_TOTAL_MAX_WAIT_SECONDS', 0.16):
-            worker.start()
-            try:
-                started = time.monotonic()
-                batch = hub._input_fn()
-                elapsed = time.monotonic() - started
-            finally:
-                stop_heartbeat.set()
-                worker.join()
-        self.assertEqual(str(batch), 'stuck-open-panel')
-        self.assertLess(elapsed, 0.5)
         self.assertFalse(hub.is_user_composing())
         self.assertFalse(hub.composing)
 

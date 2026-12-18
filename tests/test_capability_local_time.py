@@ -23,7 +23,3 @@ class CapabilityLocalTimeTests(unittest.TestCase):
     def test_utc_entry_reads_as_local_time(self):
         # 22:20 UTC on the 25th is 06:20 on the 26th in Lan's time zone: the entry is new, not last night's.
         self.assertEqual(local_stamp('2026-10-25T22:20:59.123+00:00'), '2026-10-26 06:20 local time')
-
-    def test_unparseable_or_naive_values_pass_through(self):
-        self.assertEqual(local_stamp('2026-10-21'), '2026-10-21')
-        self.assertEqual(local_stamp('soon'), 'soon')

@@ -6,11 +6,12 @@ No network and no paid call.
 import copy
 from types import SimpleNamespace
 from unittest.mock import Mock
+import unittest
 
-from test_recall_budget_419 import ChatAssemblyBudgetTests
+from test_recall_budget_419 import ChatAssemblyFixture
 
 
-class ToolFollowUpTests(ChatAssemblyBudgetTests):
+class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)
@@ -58,7 +59,7 @@ from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Chat, Store, load_character
 
 
-class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
+class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
     def test_search_keeps_each_database_row_even_when_a_body_quotes_another_id(self):
         self.rows = {
             'a': {'title': 'Observatory window', 'content': 'We saw a comet.'},
@@ -172,7 +173,7 @@ class ToolReadThroughChatTests(ChatAssemblyBudgetTests):
         self.assertIn('she explained she had gone to buy a carrier', second_request)
 
 
-class RealChatRestartSequenceTests(ChatAssemblyBudgetTests):
+class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
     def test_topic_switch_history_trim_return_and_new_chat_memory(self):
         self.rows = {f'ev{i}': {'content': f'Video night {i}. We watched a brass lamp film. '
                                            'Then we talked for hours.',

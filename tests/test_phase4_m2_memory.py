@@ -183,92 +183,49 @@ class Phase4M2MemoryTests(unittest.TestCase):
             self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'], 'Lan changed this.')
 
     def test_event_rewrite_merge_and_recall_loop(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = Store(Path(tmp) / 'data')
-            provider = {
-                'model': 'fake', 'max_input_tokens': 20000,
-                'input_cny_per_million': Decimal(2), 'output_cny_per_million': Decimal(8),
-                'cached_input_cny_per_million': Decimal(1),
-            }
-            cfg = Character(
-                'fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
-                {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native',
-                 'events': {'enabled': True}},
-                {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 200},
-            )
-            budget = Budget(store)
-            memory = Memory(cfg, store, budget, Mock())
-            memory.embedder = lambda: None
-            self.addCleanup(memory.__exit__, None, None, None)
-            native = NativeMemoryTools(memory, 8192, model=StubModel())
+        from dataclasses import replace
+        from test_p6_s2_review_fixes import _brain_memory
 
-            # 1. Previously: initial stage & understanding ("以前怎么想")
-            res1, st1, _ = native.invoke('hold', {
-                'title': 'The charcoal note',
-                'content': 'On Dec 1 I thought the charcoal note meant Lan was upset about step 7.',
-                'why_remembered': 'First impression',
-            })
-            self.assertEqual(st1, '成功', res1)
-            event_id = next(iter(native.events.events()))
-            mem_id = native.events.events()[event_id]['memory_id']
+        memory = _brain_memory(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.addCleanup(memory.__exit__, None, None, None)
+        cfg = replace(memory.cfg, memory={**memory.cfg.memory, 'events': {'enabled': True}},
+                      tools={'enabled': False, 'max_steps': 4, 'max_result_bytes': 200})
+        memory.cfg = cfg
+        native = NativeMemoryTools(memory, 8192, model=StubModel())
+        for title, body in [('The charcoal note', 'I thought Lan was upset about the charcoal note step 7.'),
+                            ('Oslo call duplicate', 'The Oslo conference and the charcoal note step 7.')]:
+            text, state, _ = native.invoke('hold', {'title': title, 'content': body, 'why_remembered': title})
+            self.assertEqual(state, '成功', text)
+        events = {event['title']: event for event in native.events.events().values()}
+        primary, copy = events['The charcoal note'], events['Oslo call duplicate']
+        main_id, copy_id = primary['memory_id'], copy['memory_id']
+        for key in (main_id, copy_id):
+            native.search_results[key] = memory.content_for(key, refresh=True)
+        story = 'It was a quick reminder, not anger.'
+        merge = {'target_id': main_id, 'merge_ids': [copy_id], 'title': primary['title'], 'content': story}
+        with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
+            self.assertEqual(native.invoke('hold', merge)[1], '被拒绝')
+        self.assertIn('thought', memory.content_for(main_id, refresh=True))
+        self.assertTrue(memory.refresh_visibility(copy_id))
+        self.assertEqual([len(native.events.stages(e['event_id'])) for e in (primary, copy)], [1, 1])
 
-            # Also create a duplicate event for the same matter.
-            res2, st2, _ = native.invoke('hold', {
-                'title': 'Oslo call duplicate',
-                'content': 'Duplicate note: Oslo conference and charcoal note step 7.',
-                'why_remembered': 'Duplicate',
-            })
-            self.assertEqual(st2, '成功', res2)
-            dup_event_id = [eid for eid in native.events.events() if eid != event_id][0]
-            dup_mem_id = native.events.events()[dup_event_id]['memory_id']
+        result, state, _ = native.invoke('hold', merge)
+        self.assertEqual(state, '成功', result)
+        self.assertTrue(memory.is_archived(copy_id))
+        self.assertEqual(native.events.events()[copy['event_id']]['status'], 'merged')
+        detail = native.events.detail(primary['event_id'])
+        self.assertEqual(len(detail['stages']), 2)
+        self.assertIn('step 7', native.events.timeline(primary['event_id'])[0])
+        self.assertTrue(any('upset' in v['old_story'] for v in detail['versions']))
+        model = _ScriptedModel('I see it differently now.')
+        chat = Chat(cfg, memory.store, memory.budget, model, memory=memory)
+        self.addCleanup(chat.stop_memory_background_tasks)
+        chat.send('Can we talk about the charcoal note again?')
+        self.assertIn(story, '\n'.join(m['content'] for m in model.calls[-1] if isinstance(m.get('content'), str)))
 
-            # 2. Now: revise understanding (omitting old details like "step 7") and merge duplicate ("现在改了理解 + 去重")
-            native.search_results[mem_id] = memory.content_for(mem_id, refresh=True) or ''
-            native.search_results[dup_mem_id] = memory.content_for(dup_mem_id, refresh=True) or ''
-            new_story = 'Later I realized the charcoal note was just a quick reminder, not upset at all.'
-            merge = {
-                'target_id': mem_id,
-                'merge_ids': [dup_mem_id],
-                'title': 'The charcoal note',
-                'content': new_story,
-            }
-            with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
-                failed, status, _ = native.invoke('hold', merge)
-            self.assertEqual(status, '被拒绝', failed)
-            self.assertIn('thought', memory.content_for(mem_id, refresh=True))
-            self.assertEqual(len(native.events.stages(event_id)), 1)
-            self.assertEqual(len(native.events.stages(dup_event_id)), 1)
-            self.assertTrue(memory.refresh_visibility(dup_mem_id))
-            res3, st3, _ = native.invoke('hold', merge)
-            self.assertEqual(st3, '成功', res3)
-            self.assertIn(dup_mem_id, res3)
-
-            # 3. Next turn: recall brings the new understanding.
-            recalled = memory.content_for(mem_id, refresh=True)
-            self.assertEqual(recalled, new_story)
-            self.assertTrue(memory.is_archived(dup_mem_id))
-            self.assertEqual(native.events.events()[dup_event_id]['status'], 'merged')
-
-            model = _ScriptedModel('I see it differently now.')
-            chat = Chat(cfg, store, budget, model, memory=memory)
-            self.addCleanup(chat.stop_memory_background_tasks)
-            chat.send('Can we talk about the charcoal note again?')
-            request_text = '\n'.join(m.get('content', '') for m in model.calls[-1]
-                                     if isinstance(m.get('content'), str))
-            self.assertIn(new_story, request_text)
-
-            # Inspect the actual event reader, including old versions and moved stages.
-            detail = native.events.detail(event_id)
-            self.assertEqual(len(detail['stages']), 2)
-            self.assertTrue(any('step 7' in stage.get('text', '') for stage in detail['stages']))
-            self.assertTrue(any('upset' in version.get('old_story', '') for version in detail['versions']))
-            self.assertIn('step 7', native.events.timeline(event_id)[0])
-
-            # Lock protection still blocks rewriting/merging.
-            native.sidecar.set_locked(mem_id, True)
-            native.search_results[mem_id] = recalled
-            _, st_locked, _ = native.invoke('hold', {'target_id': mem_id, 'content': 'Attempt when locked'})
-            self.assertEqual(st_locked, '被拒绝')
+        native.sidecar.set_locked(main_id, True)
+        native.search_results[main_id] = story
+        self.assertEqual(native.invoke('hold', {'target_id': main_id, 'content': 'Attempt when locked'})[1], '被拒绝')
 
     def test_retired_p7_cannot_return_even_when_old_config_was_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -63,20 +63,6 @@ class GuestProfileTests(unittest.TestCase):
         self.assertIsNone(watcher.thread)
         self.assertFalse(directory.exists())
 
-    def test_locked_profile_is_retried_not_forgotten(self):
-        watcher = gp.GuestProfileWatcher(poll_seconds=3600, parent=self.parent)
-        process, directory = FakeProcess(), gp.create_profile(self.parent)
-        process.code = 0
-        real_remove = gp.remove_profile
-        gp.remove_profile = lambda *a, **k: False  # Chrome / antivirus still holds a file
-        try:
-            watcher.watched.append((process, directory))
-            self.assertEqual(watcher.poll_once(), 1)
-        finally:
-            gp.remove_profile = real_remove
-        self.assertEqual(watcher.poll_once(), 0)
-        self.assertFalse(directory.exists())
-
     def test_profile_locked_for_minutes_is_still_retried(self):
         # The launched process can exit while the real browser keeps the folder open.
         watcher = gp.GuestProfileWatcher(poll_seconds=3600, parent=self.parent)

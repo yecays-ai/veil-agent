@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from veil.brain import learned_evidence as evidence
 from veil.brain.learned_context import LearnedContext
 
 

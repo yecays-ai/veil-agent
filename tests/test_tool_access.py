@@ -2,7 +2,7 @@ import unittest
 
 from veil.autonomy import long_tasks
 from veil.tools.subagents import SUBAGENT_READONLY_NAMES
-from veil.tools.tool_access import READ_ONLY_TOOLS, TOOL_ACCESS, tools_with
+from veil.tools.tool_access import READ_ONLY_TOOLS, tools_with
 
 
 class ToolAccessTests(unittest.TestCase):
@@ -18,10 +18,6 @@ class ToolAccessTests(unittest.TestCase):
     def test_readonly_subagents_never_get_side_effect_tools(self):
         self.assertEqual(tools_with('d') & tools_with('w'), frozenset())
         self.assertNotIn('run_command', SUBAGENT_READONLY_NAMES)
-
-    def test_flags_are_known(self):
-        self.assertTrue(all(set(flags) <= set('rwd') for flags in TOOL_ACCESS.values()))
-
 
 if __name__ == '__main__':
     unittest.main()

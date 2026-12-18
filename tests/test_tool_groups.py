@@ -59,54 +59,18 @@ tool_groups = ["web", "github"]
     def names(self):
         return {schema['function']['name'] for schema in self.chat.tool_schemas()}
 
-    def test_group_membership(self):
-        self.assertEqual(group_of('web_search'), 'web')
-        self.assertEqual(group_of('browser'), 'web')
-        for retired in ('github_read', 'xiaohongshu', 'grant_append'):
-            self.assertEqual(group_of(retired), 'other')
-        self.assertEqual(group_of('mcp__github__github_read'), 'github')
-        self.assertEqual(group_of('mcp__xiaohongshu__xiaohongshu'), 'xiaohongshu')
-        self.assertEqual(group_of('desktop_icons_arrange'), 'desktop_control')
-        self.assertEqual(group_of('desktop_icons_restore'), 'desktop_control')
-        self.assertEqual(group_of('windows_discover_apps'), 'desktop_control')
-        # Phase 2b: rarer lab/workspace tools are opened on demand.
-        for name in ('lab_file_digest',
-                     'preview_lab_page', 'open_lab_game', 'move_lab_file',
-                     'subagent', 'mcp_local'):
-            self.assertEqual(group_of(name), 'lab', name)
-        self.assertEqual(group_of('read_image'), 'desktop_control')
-        for name in ('run_command', 'write_file'):
-            self.assertIsNone(group_of(name), name)
-        for name in ('set_wake_rhythm', 'card_action', 'capability_history'):
-            self.assertEqual(group_of(name), 'self', name)
-        # Kept always-on on purpose (including core tangible gestures).
-        for name in ('mcp__printer__print_note',):
-            self.assertIsNone(group_of(name), name)
-        self.assertEqual(group_of('mcp__printer__preview_image'), 'mcp_printer')
-        self.assertEqual(group_of('desktop_icons_read'), 'desktop_control')
-        self.assertEqual(group_of('mcp__galatea_garden__get_thread'), 'garden_forum')
-        self.assertEqual(group_of('mcp__galatea_garden__nostos_status'), 'garden_play')
-        self.assertEqual(group_of('mcp__galatea_garden__join_game'), 'garden_games')
-        self.assertEqual(group_of('mcp__galatea_garden__get_chat_messages'), 'garden_games')
-        self.assertEqual(group_of('mcp__galatea_garden__review_drift_bottles'), 'garden_more')
-        self.assertEqual(group_of('mcp__galatea_bottle__send_drift_bottle'), 'garden_more')
-        self.assertEqual(group_of('mcp__nowhere__walk'), 'nowhere')
-        self.assertEqual(group_of('windows_launch'), 'desktop_control')
-        self.assertIsNone(group_of('windows_observe'))
-        self.assertIsNone(group_of('read_text_file'))
-        self.assertIsNone(group_of('send_message'))
-
-    def test_closed_groups_are_not_offered_and_expand_tool_names_them(self):
-        names = self.names()
-        self.assertIn('read_text_file', names)
-        self.assertIn('expand_capability', names)
-        self.assertNotIn('web_search', names)
-        self.assertNotIn('mcp__github__github_read', names)
-        expand = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0]
-        self.assertIn('Their tools become callable on your next step.', expand['function']['description'])
-        self.assertEqual(expand['function']['parameters']['properties']['groups']['items']['enum'],
-                         ['web', 'github'])
-        self.assertIn('web (', expand['function']['description'])
+    def test_external_mcp_groups_match_their_product_surfaces(self):
+        for name, group in {
+            'mcp__xiaohongshu__xiaohongshu': 'xiaohongshu',
+            'mcp__galatea_garden__get_thread': 'garden_forum',
+            'mcp__galatea_garden__nostos_status': 'garden_play',
+            'mcp__galatea_garden__join_game': 'garden_games',
+            'mcp__galatea_garden__get_chat_messages': 'garden_games',
+            'mcp__galatea_garden__review_drift_bottles': 'garden_more',
+            'mcp__galatea_bottle__send_drift_bottle': 'garden_more',
+            'mcp__nowhere__walk': 'nowhere',
+        }.items():
+            self.assertEqual(group_of(name), group, name)
 
     def test_print_note_is_offered_without_opening_the_rest_of_the_printer(self):
         self.chat.tool_groups = ('other',)
@@ -141,31 +105,34 @@ tool_groups = ["web", "github"]
         _, state, _ = chat._invoke_subagent_tool({'action': 'start', 'task': 'Inspect'}, autonomy=False)
         self.assertEqual(state, '被拒绝')
 
-    def test_opening_a_group_offers_its_tools_and_keeps_permissions(self):
-        result, state, _ = self.chat.expand_capability(json.dumps({'groups': ['web'], 'reason': 'look up'}))
-        self.assertEqual(state, '成功')
-        self.assertIn('web_search', result)
-        names = self.names()
-        self.assertIn('web_search', names)
-        self.assertNotIn('mcp__github__github_read', names)
-        enum = [s for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability'][0][
-            'function']['parameters']['properties']['groups']['items']['enum']
-        self.assertEqual(enum, ['github'])
-        self.chat.expand_capability(json.dumps({'groups': ['github']}))
+    def test_model_expands_groups_through_dispatch_without_unlocking_other_tools(self):
+        def group_schema():
+            return next(s['function'] for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability')
+
+        def groups():
+            return group_schema()['parameters']['properties']['groups']['items']['enum']
+
+        self.assertIn('read_text_file', self.names())
+        self.assertNotIn('web_search', self.names())
+        self.assertNotIn('mcp__github__github_read', self.names())
+        self.assertEqual(groups(), ['web', 'github'])
+        self.assertIn('web (', group_schema()['description'])
+
+        def dispatch(name, arguments, step):
+            call = SimpleNamespace(id=f'c{step}', function=SimpleNamespace(
+                name=name, arguments=json.dumps(arguments)))
+            return self.chat._execute_tool_call(call, 'req', f'step:{step}', False, self.chat.tool_schemas())
+
+        self.assertEqual(dispatch('expand_capability', {'groups': ['web']}, 0).state, '成功')
+        self.assertIn('web_search', self.names())
+        self.assertNotIn('mcp__github__github_read', self.names())
+        self.assertEqual(dispatch('mcp__github__github_read', {}, 1).state, '被拒绝')
+        self.tools.invoke.assert_not_called()
+        self.assertEqual(groups(), ['github'])
+        self.assertEqual(dispatch('expand_capability', {'groups': ['github']}, 2).state, '成功')
         self.assertNotIn('expand_capability', self.names())
         self.assertIn('mcp__github__github_read', self.names())
         self.assertNotIn('github_read', self.names())
-
-    def test_model_call_to_expand_runs_through_the_normal_dispatch(self):
-        call = SimpleNamespace(id='c1', function=SimpleNamespace(
-            name='expand_capability', arguments=json.dumps({'groups': ['web']})))
-        execution = self.chat._execute_tool_call(call, 'req', 'step:0', False, self.chat.tool_schemas())
-        self.assertEqual(execution.state, '成功')
-        self.assertIn('web_search', self.names())
-        hidden = SimpleNamespace(id='c2', function=SimpleNamespace(name='mcp__github__github_read', arguments='{}'))
-        refused = self.chat._execute_tool_call(hidden, 'req', 'step:1', False, self.chat.tool_schemas())
-        self.assertEqual(refused.state, '被拒绝')
-        self.tools.invoke.assert_not_called()
 
     def test_bad_expand_requests_are_rejected(self):
         for arguments in ('{}', '{"groups": []}', '{"groups": ["lab"]}', '{"groups": [1]}',

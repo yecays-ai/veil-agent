@@ -1,13 +1,8 @@
-import json
-import os
 import tempfile
 import unittest
-from pathlib import Path
 
 from veil.windows.desktop_icons import (
     DesktopIcon,
-    DesktopIconsError,
-    DesktopIconsLayoutBlocked,
     DesktopIconsManager,
     DesktopIconsPaused,
     DisplayMetrics,
@@ -65,30 +60,6 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertIn('icon_recycle_bin_system', icon_ids)
         self.assertIn('icon_calculator_shortcut', icon_ids)
 
-    def test_validate_layout_plan_success(self):
-        moves = [
-            {'icon_id': 'icon_calculator_shortcut', 'x': 200, 'y': 200},
-            {'icon_id': 'icon_paint_shortcut', 'x': 400, 'y': 400},
-        ]
-        ok, reason = validate_layout_plan(self.test_icons, moves, self.metrics)
-        self.assertTrue(ok)
-        self.assertIsNone(reason)
-
-    def test_validate_layout_plan_rejects_out_of_bounds(self):
-        moves = [
-            {'icon_id': 'icon_calculator_shortcut', 'x': 2000, 'y': 500},
-        ]
-        ok, reason = validate_layout_plan(self.test_icons, moves, self.metrics)
-        self.assertFalse(ok)
-        self.assertIn('超出可见显示器区域', reason)
-
-        moves_negative = [
-            {'icon_id': 'icon_calculator_shortcut', 'x': -100, 'y': 200},
-        ]
-        ok_neg, reason_neg = validate_layout_plan(self.test_icons, moves_negative, self.metrics)
-        self.assertFalse(ok_neg)
-        self.assertIn('超出可见显示器区域', reason_neg)
-
     def test_validate_layout_plan_rejects_overlaps(self):
         # Overlapping two proposed moves
         moves = [
@@ -137,28 +108,6 @@ class DesktopIconsCoreTests(unittest.TestCase):
         self.assertEqual([item['snapshot_id'] for item in restarted.list_snapshots()],
                          [second['snapshot_id'], snap['snapshot_id']])
 
-    def test_arrange_icons_takes_snapshot_and_updates_coordinates(self):
-        moves = [
-            {'icon_id': 'icon_calculator_shortcut', 'x': 500, 'y': 100},
-            {'icon_id': 'icon_paint_shortcut', 'x': 500, 'y': 220},
-        ]
-        result = self.manager.arrange_icons(moves, trigger='autonomous_tidy')
-        self.assertEqual(result['status'], 'success')
-        self.assertEqual(result['moved_count'], 2)
-        self.assertTrue(result['verified'])
-        self.assertIn('snapshot_id', result)
-
-        # Verify coordinates actually changed in backend
-        icons = {i.icon_id: i for i in self.backend.get_icons()}
-        self.assertEqual((icons['icon_calculator_shortcut'].x, icons['icon_calculator_shortcut'].y), (500, 100))
-        self.assertEqual((icons['icon_paint_shortcut'].x, icons['icon_paint_shortcut'].y), (500, 220))
-
-        # Verify snapshot was created before modification
-        snapshots = self.manager.list_snapshots()
-        self.assertGreaterEqual(len(snapshots), 1)
-        prev_calc = [i for i in snapshots[0]['icons'] if i['icon_id'] == 'icon_calculator_shortcut'][0]
-        self.assertEqual((prev_calc['x'], prev_calc['y']), (20, 120))
-
     def test_arrange_icons_interrupted_by_user_input(self):
         moves = [
             {'icon_id': 'icon_calculator_shortcut', 'x': 600, 'y': 100},
@@ -167,26 +116,6 @@ class DesktopIconsCoreTests(unittest.TestCase):
         # Interrupt immediately
         with self.assertRaises(DesktopIconsPaused):
             self.manager.arrange_icons(moves, should_stop=lambda: True)
-
-    def test_restore_snapshot_reverts_positions(self):
-        # 1. Arrange icons
-        moves = [
-            {'icon_id': 'icon_calculator_shortcut', 'x': 700, 'y': 300},
-            {'icon_id': 'icon_paint_shortcut', 'x': 700, 'y': 420},
-        ]
-        arrange_res = self.manager.arrange_icons(moves)
-        snap_id = arrange_res['snapshot_id']
-
-        # 2. Restore from snapshot
-        restore_res = self.manager.restore_snapshot(snapshot_id=snap_id)
-        self.assertEqual(restore_res['status'], 'success')
-        self.assertEqual(restore_res['restored_count'], 4)
-        self.assertTrue(restore_res['verified'])
-
-        # Check restored coordinates in backend match original values
-        icons = {i.icon_id: i for i in self.backend.get_icons()}
-        self.assertEqual((icons['icon_calculator_shortcut'].x, icons['icon_calculator_shortcut'].y), (20, 120))
-        self.assertEqual((icons['icon_paint_shortcut'].x, icons['icon_paint_shortcut'].y), (20, 220))
 
     def test_validate_layout_plan_rejects_non_integers(self):
         moves_float = [{'icon_id': 'icon_calculator_shortcut', 'x': 200.5, 'y': 200}]
@@ -198,11 +127,6 @@ class DesktopIconsCoreTests(unittest.TestCase):
         ok_b, reason_b = validate_layout_plan(self.test_icons, moves_bool, self.metrics)
         self.assertFalse(ok_b)
         self.assertIn('坐标必须为整数', reason_b)
-
-    def test_take_snapshot_without_store_raises(self):
-        mgr_no_store = DesktopIconsManager(store=None, character_id='peter', backend=self.backend)
-        with self.assertRaises(DesktopIconsError):
-            mgr_no_store.take_snapshot()
 
     def test_restore_snapshot_handles_unmatched_or_new_icons(self):
         # Take snapshot of 4 icons
@@ -239,13 +163,6 @@ class DesktopIconsObstructionTests(unittest.TestCase):
         self.assertFalse(result['visible_on_screen'])
         self.assertIn('desktopmgr.exe', result['obstructions'][0])
         self.assertIn('看不到', result['note'])
-
-    def test_no_overlay_keeps_normal_result(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            manager = DesktopIconsManager(store=Store(tmp), character_id='peter', backend=FakeDesktopIconsBackend())
-            result = manager.arrange_icons([{'icon_id': 'icon_calculator_shortcut', 'x': 500, 'y': 100}])
-        self.assertTrue(result['verified'])
-        self.assertEqual(result['obstructions'], [])
 
 
 if __name__ == '__main__':

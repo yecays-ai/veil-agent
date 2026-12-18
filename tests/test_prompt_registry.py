@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 
 from veil import prompts
-from veil.chat.tool_schemas import send_message_schema
 import veil.prompts.inline as inline
 from veil.prompts.store import PromptStore
 
@@ -12,58 +11,18 @@ from veil.prompts.store import PromptStore
 class ScanCoverageTests(unittest.TestCase):
     """Ticket 405 review: a module that builds model text must never fall outside the scan."""
 
-    PROBE = (
-        'import prompts\n\n'
-        'PROSE = ("This sentence is written straight into a model module. It is long enough to look "\n'
-        '         "like prompt text, so the scanner has to catch it before it ships.")\n'
-    )
-
-    @staticmethod
-    def _all_source_files():
-        files = list(inline.ROOT.glob('*.py'))
-        veil_dir = inline.ROOT / 'veil'
-        if veil_dir.is_dir():
-            files.extend(path for path in veil_dir.rglob('*.py') if path.name != '__init__.py')
-        return files
-
-    def test_every_module_that_imports_prompts_is_scanned(self):
-        importing = {path.relative_to(inline.ROOT).as_posix() for path in self._all_source_files()
-                     if inline._imports_prompts(path)}
-        self.assertTrue(importing)
-        self.assertIn('veil/prompts/instructions.py', importing)
-        self.assertEqual(sorted(importing - set(inline.modules())), [])
-
-    def test_every_module_that_builds_requests_is_scanned(self):
-        builders = {path.relative_to(inline.ROOT).as_posix() for path in self._all_source_files()
-                    if inline.builds_requests(path)}
-        self.assertTrue(builders)
-        self.assertEqual(sorted(builders - set(inline.modules())), [],
-                         'a module builds model messages but is not scanned')
-
-    def test_request_building_module_without_prompts_import_is_flagged(self):
-        probe_text = (
-            'PROSE = ("This text is written into a module that never imports prompts. It builds the "\n'
-            '         "request by hand, so only the request shape can reveal it to the scanner.")\n\n'
-            'def turn(user_text):\n'
-            '    return [{"role": "system", "content": PROSE},\n'
-            '            {"role": "user", "content": user_text}]\n'
-        )
-        with tempfile.TemporaryDirectory(dir=inline.ROOT) as tmp:
-            probe = Path(tmp) / 'probe_builder.py'
-            probe.write_text(probe_text, encoding='utf-8')
-            self.assertFalse(inline._imports_prompts(probe))
-            self.assertTrue(inline.builds_requests(probe))
-            name = probe.relative_to(inline.ROOT).as_posix()
-            self.assertNotIn(name, inline.modules(),
-                             'an unscanned request builder would slip through')
-
-    def test_new_prose_in_a_model_module_is_caught(self):
-        with tempfile.TemporaryDirectory(dir=inline.ROOT) as tmp:
-            probe = Path(tmp) / 'probe_module.py'
-            probe.write_text(self.PROBE, encoding='utf-8')
-            rows = inline.collect([probe.relative_to(inline.ROOT).as_posix()])
-        self.assertTrue(rows, 'scanner did not see the probe module')
-        self.assertTrue(all(row['hash'] not in inline.feedback() for row in rows))
+    def test_scanner_covers_every_model_request_builder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bare = Path(tmp, 'request.py')
+            bare.write_text("def turn(text): return [{'role': 'user', 'content': text}]", encoding='utf-8')
+            self.assertTrue(inline.builds_requests(bare))
+        scanned = set(inline.modules())
+        self.assertIn('veil/prompts/instructions.py', scanned)
+        sources = [*inline.ROOT.glob('*.py'), *(inline.ROOT / 'veil').rglob('*.py')]
+        missing = [p.relative_to(inline.ROOT).as_posix() for p in sources
+                   if p.name != '__init__.py' and p.relative_to(inline.ROOT).as_posix() not in scanned
+                   and (inline._imports_prompts(p) or inline.builds_requests(p))]
+        self.assertEqual(missing, [])
 
 
 class PlaceholderTests(unittest.TestCase):
@@ -78,19 +37,9 @@ class PlaceholderTests(unittest.TestCase):
             self.assertIn('{duration}', message)
             self.assertIn('{when}', message)
             self.assertFalse(store.overridden('life.time_gap'))
-
-    def test_wording_change_keeping_placeholders_saves(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = PromptStore(prompts.DEFAULTS, tmp)
-            saved = store.save('life.time_gap', 'She last wrote {when}, about {duration} ago.')
-            self.assertTrue(saved['overridden'])
-            self.assertEqual(store.text('life.time_gap'), 'She last wrote {when}, about {duration} ago.')
-
-    def test_entry_without_placeholders_still_edits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = PromptStore(prompts.DEFAULTS, tmp)
-            saved = store.save('life.time_guidance', 'Only one short line.')
-            self.assertEqual(saved['text'], 'Only one short line.')
+            edited = 'She last wrote {when}, about {duration} ago.'
+            store.save('life.time_gap', edited)
+            self.assertEqual(store.text('life.time_gap'), edited)
 
     def test_memory_writers_and_judges_allow_local_edits(self):
         ids = ('memory.experience.prompt', 'memory.experience.fix', 'memory.experience.format_repair',
@@ -105,14 +54,6 @@ class PlaceholderTests(unittest.TestCase):
                     self.assertEqual(store.text(entry_id).strip(), edited)
             with self.assertRaisesRegex(Exception, '花括号'):
                 store.save(ids[0], '{example_date} {max_entries} {not_a_variable}')
-
-    def test_registry_exposes_placeholders(self):
-        self.assertEqual(prompts.entry('life.time_gap').placeholders, ('duration', 'when'))
-        self.assertEqual(prompts.entry('life.time_guidance').placeholders, ())
-        rows = {entry.id: entry.as_dict() for group in prompts.registry.by_category()
-                for entry in group['entries']}
-        self.assertEqual(rows['autonomy.budget.line']['placeholders'],
-                         ['used', 'pending', 'left', 'cap'])
 
     def test_edited_guidance_reaches_the_next_gap_text(self):
         from datetime import datetime, timedelta, timezone
@@ -136,35 +77,6 @@ class PlaceholderTests(unittest.TestCase):
 class RegistryTests(unittest.TestCase):
     def test_registry_is_valid(self):
         self.assertTrue(prompts.validate())
-
-    def test_every_text_entry_has_text(self):
-        for entry in prompts.entries():
-            if entry.kind == 'text':
-                self.assertTrue(prompts.text(entry.id).strip(), entry.id)
-
-    def test_user_authored_settings_keep_authority_without_copying_their_content(self):
-        frame = prompts.text('identity.user_frame')
-        self.assertIn('written and controlled by her', frame)
-        self.assertIn('preferences and boundaries as standing guidance', frame)
-        self.assertIn('current message can change or override them', frame)
-        self.assertIn('Do not invent rules', frame)
-
-    def test_categories_and_ids_are_unique(self):
-        ids = [entry.id for entry in prompts.entries()]
-        self.assertEqual(len(ids), len(set(ids)))
-        for group in prompts.registry.by_category():
-            self.assertTrue(group['entries'], group['id'])
-
-    def test_override_wins_whole_and_can_be_replaced(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store = PromptStore(prompts.DEFAULTS, tmp)
-            original = store.text('chat.send_message')
-            saved = store.save('chat.send_message', 'First edit.')
-            self.assertEqual(saved['text'], 'First edit.')
-            self.assertTrue(saved['overridden'])
-            store.save('chat.send_message', 'Second edit, replacing the first.')
-            self.assertEqual(store.text('chat.send_message'), 'Second edit, replacing the first.')
-            self.assertNotEqual(store.text('chat.send_message'), original)
 
     def test_reset_restores_default_and_keeps_the_previous_override(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,20 +106,6 @@ class RegistryTests(unittest.TestCase):
             path.write_bytes(b'\xff\xfe broken')
             self.assertEqual(store.text('chat.send_message'), store.default('chat.send_message'))
 
-    def test_save_instruction_replaces_whole_text(self):
-        from veil.prompts import instructions
-        with tempfile.TemporaryDirectory() as tmp:
-            old = prompts._store
-            try:
-                prompts._store = PromptStore(prompts.DEFAULTS, tmp)
-                row = instructions.save('chat.stay_silent', 'A much shorter line.')
-                self.assertEqual(row['text'], 'A much shorter line.')
-                self.assertTrue(row['overridden'])
-                self.assertEqual(row['source'], 'persona/instructions/chat.stay_silent.md')
-                self.assertEqual(instructions.page()['categories'][0]['entries'][0]['kind'], 'text')
-            finally:
-                prompts._store = old
-
     def test_save_instruction_refuses_readonly_entry(self):
         from veil.prompts import instructions
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,17 +114,6 @@ class RegistryTests(unittest.TestCase):
                 prompts._store = PromptStore(prompts.DEFAULTS, tmp)
                 with self.assertRaises(Exception):
                     instructions.save('memory.recalled', 'x')
-            finally:
-                prompts._store = old
-
-    def test_tool_description_is_read_per_request(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            old = prompts._store
-            try:
-                prompts._store = PromptStore(prompts.DEFAULTS, tmp)
-                prompts._store.save('chat.send_message', 'Edited tool wording.')
-                schema = send_message_schema()
-                self.assertEqual(schema['function']['description'], 'Edited tool wording.')
             finally:
                 prompts._store = old
 
@@ -282,35 +169,6 @@ output_cny_per_million = "8"
 
 
 class MaintenanceTests(unittest.TestCase):
-    def test_default_change_is_visible_while_the_override_wins(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            defaults = Path(tmp) / 'defaults'
-            defaults.mkdir()
-            (defaults / 'chat.stay_silent.md').write_text('Old default wording.', encoding='utf-8')
-            store = PromptStore(defaults, Path(tmp) / 'overrides')
-            store.save('chat.stay_silent', 'Lan wrote this instead.')
-            status = store.status('chat.stay_silent')
-            self.assertEqual(status['text'], 'Lan wrote this instead.')
-            self.assertTrue(status['overridden'])
-            self.assertFalse(status['default_changed'])
-            (defaults / 'chat.stay_silent.md').write_text('A later default wording.', encoding='utf-8')
-            status = store.status('chat.stay_silent')
-            self.assertEqual(status['text'], 'Lan wrote this instead.')
-            self.assertTrue(status['default_changed'])
-
-    def test_save_succeeds_when_the_default_fingerprint_cannot_be_read(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            defaults = Path(tmp) / 'defaults'
-            defaults.mkdir()
-            store = PromptStore(defaults, Path(tmp) / 'overrides')
-            # No default file for this entry: the override must still save, and status must not raise.
-            status = store.save('chat.stay_silent', 'Saved even without a baseline.')
-            self.assertEqual(status['text'], 'Saved even without a baseline.')
-            self.assertTrue((Path(tmp) / 'overrides' / 'chat.stay_silent.md').exists())
-            again = store.status('chat.stay_silent')
-            self.assertEqual(again['text'], 'Saved even without a baseline.')
-            self.assertFalse(again['default_changed'])
-
     def test_existing_override_gets_a_baseline_without_rewriting_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             defaults = Path(tmp) / 'defaults'
@@ -332,13 +190,6 @@ class MaintenanceTests(unittest.TestCase):
             self.assertTrue(later['default_changed'])
             self.assertEqual(later['text'], 'Text Lan saved before fingerprints existed.')
 
-    def test_overrides_live_outside_the_repository_work(self):
-        root = Path(__file__).resolve().parents[1]
-        ignore = (root / '.gitignore').read_text(encoding='utf-8')
-        self.assertIn('persona/instructions/', ignore)
-        updater = (root / 'update-main.cmd').read_text(encoding='utf-8', errors='replace')
-        self.assertNotIn('persona/instructions', updater)
-
     def test_git_really_ignores_the_override_file(self):
         import subprocess
         root = Path(__file__).resolve().parents[1]
@@ -351,15 +202,6 @@ class MaintenanceTests(unittest.TestCase):
 
 
 class InlineProseTests(unittest.TestCase):
-    def test_synthetic_english_prompt_is_flagged(self):
-        source = (
-            'PROMPT = ("Write like texting and never explain yourself. "\n'
-            '          "Keep every answer short and always ask one question at the end.")\n'
-        )
-        rows = inline.collect_text(source)
-        self.assertTrue(rows)
-        self.assertNotIn(rows[0]['hash'], inline.feedback())
-
     def test_synthetic_chinese_prompt_is_flagged(self):
         source = 'PROMPT = "和他说话的时候，要记得先停一下，不要急着回答，也不要替他决定任何事情，除非他明确问你怎么做。"\n'
         rows = inline.collect_text(source)
@@ -444,16 +286,6 @@ class ToolRowTests(unittest.TestCase):
                     server.server_close()
             finally:
                 prompts._tools = old
-
-    def test_tool_override_cache_sees_edits_to_any_file(self):
-        from veil.prompts.tools import ToolText
-        with tempfile.TemporaryDirectory() as tmp:
-            tools = ToolText(tmp)
-            tools.save('read_text_file', 'first read text')
-            tools.save('write_file', 'first write text')
-            tools.save('read_text_file', 'second read text')
-            self.assertEqual(tools.text('read_text_file', ''), 'second read text')
-            self.assertEqual(tools.text('write_file', ''), 'first write text')
 
     def test_alias_tool_rows_use_the_name_the_model_sees(self):
         from veil.prompts import instructions

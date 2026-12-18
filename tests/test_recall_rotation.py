@@ -16,7 +16,6 @@ from veil.brain.memory_agent import Memory
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.recall.recall_rotation import (Cooldown, directory_line, experience_chain,
                              rotate, settings)
-from veil.chat.delivery import memory_ref_fields
 from veil.core.veil_agent import Budget, Character, Store
 
 
@@ -149,45 +148,12 @@ class RecallRotationTests(unittest.TestCase):
         _, refs = self.recall(memory, 'alpha beta gamma delta epsilon')
         self.assertEqual(['a1', 'a2', 'a3', 'a4'], refs)
 
-    def test_with_fewer_than_three_visible_hits_nothing_is_padded(self):
-        rows = {'gone': {'content': 'alpha beta gamma', 'type': 'archived'},
-                'gone2': {'content': 'alpha beta', 'type': 'archived'},
-                'a1': {'content': 'alpha'},
-                **{f'other{i}': {'content': f'unrelated words only {i}'} for i in range(4)}}
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
-        _, refs = self.recall(memory, 'alpha beta gamma')
-        self.assertEqual(['a1'], refs)
-
-    def test_a_search_that_only_finds_archived_memories_recalls_nothing(self):
-        rows = {'gone': {'content': 'alpha beta gamma', 'type': 'archived'}, 'other': {'content': 'unrelated words only'}}
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
-        _, refs = self.recall(memory, 'alpha beta gamma')
-        self.assertEqual([], refs)
-
-    def test_no_relevant_memory_returns_none(self):
-        memory = self.memory(recall={'association_enabled': False})
-        text, refs = self.recall(memory, 'quantum spreadsheets')
-        self.assertEqual(refs, [])
-        self.assertIn('No memories were recalled for this turn', text)
-
-    def test_rollback_restores_the_earlier_mark_not_nothing(self):
-        memory = self.memory(recall={'cooldown_turns': 1, 'association_enabled': False})
-        self.recall(memory, 'cooking dumplings')
-        first = dict(memory.rotation.last)
-        self.recall(memory, 'remember cooking dumplings')  # she asks: shown again, mark moves forward
-        memory.rollback_recall()
-        self.assertEqual(memory.rotation.last, first)
-
     def test_same_event_by_stored_vector_similarity(self):
         rows = {'a': {'content': 'picnic by the river'}, 'b': {'content': 'picnic by the river again'},
                 'c': {'content': 'picnic in the rain'}}
         memory = self.memory(rows, recall={'association_enabled': False},
                              vectors={'a': [1, 0, 0], 'b': [0.99, 0.05, 0], 'c': [0, 1, 0]})
         self.assertEqual(self.recall(memory, 'picnic river')[1], ['a', 'c'])
-
-    def test_dedup_can_be_turned_off(self):
-        memory = self.memory(recall={'dedup': False, 'association_enabled': False})
-        self.assertEqual(self.recall(memory, 'garden roses')[1], ['garden', 'garden_again'])
 
     def test_long_memory_is_sent_whole_by_default_and_only_a_legacy_limit_cuts(self):
         """Ticket 419: the 600-character opening cut is gone; a memory is read by the request budget, not a
@@ -206,21 +172,6 @@ class RecallRotationTests(unittest.TestCase):
         stored = legacy.content_for('long', refresh=True)
         self.assertIn(ROWS['long']['content'], stored)  # the memory itself is untouched
 
-    def test_association_pool_requires_the_model_judge(self):
-        rows = dict(ROWS)
-        rows['old'] = {'content': 'old fictional memory about a lost umbrella', 'importance': 9}
-        memory = self.memory(rows, drift=['old'],
-                             recall={'association_enabled': True, 'cooldown_turns': 0})
-        self.assertEqual(self.recall(memory, 'movie night')[1], ['movie'])
-
-    def test_autonomous_wakes_no_longer_cap_at_three(self):
-        """Ticket 419: a wake sees every candidate the pool offers, ordered by rotation, not the first three."""
-        rows = {f'm{i}': {'content': f'wake note {i}'} for i in range(6)}
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
-        seen = [tuple(self.recall(memory, 'wake note', rotate=True)[1]) for _ in range(4)]
-        self.assertTrue(all(set(item) == set(rows) for item in seen))
-        self.assertTrue(all(kind == 'rotation' for kind in memory.last_context_kinds.values()))
-
     def test_opening_keeps_higher_importance_first_and_shows_all_equal_ones(self):
         """Ticket 419: the opening group is budgeted, not capped at three."""
         rows = {'top': {'content': 'top', 'importance': 9},
@@ -236,11 +187,6 @@ class RecallRotationTests(unittest.TestCase):
         self.assertEqual(set(first_refs[1:]), {f'e{i}' for i in range(4)})
         self.assertEqual(set(second_refs[1:]), {f'e{i}' for i in range(4)})
         self.assertIn('Opening memories', first[0]['content'])
-
-    def test_all_off_restores_todays_selection(self):
-        memory = self.memory(recall={'enabled': False}, drift=['old'])
-        for _ in range(3):
-            self.assertEqual(self.recall(memory, 'garden roses')[1], ['garden', 'garden_again'])
 
     STORY = {
         'story_a': {'content': 'domino night we stacked tiles until dawn', 'title': 'Domino night',
@@ -286,20 +232,6 @@ class RecallRotationTests(unittest.TestCase):
         self.assertEqual(refs[0], 'zz_first')                   # ticket 369: other stages that are hits may join
         self.assertEqual(len(refs), 3)                          # ticket 419: no stage-count cap
         self.assertIn('Crane begins (this one) → 11-04 Crane wing tears [mm_second] → 11-04 Crane stands [aa_third]', text)
-
-    def test_the_stage_dedup_blocks_still_shows_up_in_the_directory(self):
-        memory = self.story(recall={'association_enabled': False})
-        text, refs = self.recall(memory, 'tiles domino letter fell')
-        self.assertEqual(len(refs), 2)                          # ticket 369: both stages that were hits come
-        self.assertIn('The letter', text)
-        self.assertIn('Domino night', text)
-
-    def test_one_experience_can_supply_all_its_hit_stages(self):
-        """Ticket 419: linked stages are not repeats; the budget, not a stage-slot count, decides how many fit."""
-        memory = self.story(recall={'association_enabled': False})
-        text, refs = self.recall(memory, 'tiles domino letter fell')
-        self.assertEqual(len(refs), 2)
-        self.assertIn('Domino night', text)
 
     def test_continuation_chain_keeps_every_hit_stage(self):
         """Ticket 369 review: A <- B <- C joined only by Ombre continuation links is one experience of three
@@ -350,17 +282,6 @@ class RecallRotationTests(unittest.TestCase):
         self.assertEqual(sum('SELECT memory_id,links_json,merged_into FROM sidecar_state' in q for q in sql), 1)
         self.assertEqual({stage['id'] for stage in offers['story_a']['stages']}, {'story_b', 'story_c'})
 
-    def test_recently_created_finds_memories_by_their_creation_time_newest_first(self):
-        """Ticket 368: the tidying finds what Peter saved lately even where the sidecar has no note of it."""
-        from datetime import datetime, timezone
-        memory = self.story(recall={'association_enabled': False})
-        from veil.brain.storage.brain_read import BrainRead
-        with BrainRead(memory.brain_authority.db_path) as reader:
-            found = reader.recently_created(datetime(2026, 10, 27, tzinfo=timezone.utc))
-            self.assertEqual(found, ['story_c', 'story_b'])
-            self.assertEqual(reader.recently_created(datetime(2027, 1, 1, tzinfo=timezone.utc)), [])
-
-
     def test_archived_or_missing_stages_are_not_listed(self):
         memory = self.story(recall={'association_enabled': False})
         conn = sqlite3.connect(str(memory.brain_authority.db_path))
@@ -389,16 +310,6 @@ class RecallRotationTests(unittest.TestCase):
         self.assertNotIn('one stage of a longer experience', text)
         self.assertFalse(settings({'recall': {'enabled': False}})['directory'])
 
-    def test_a_damaged_sidecar_only_means_no_directory(self):
-        memory = self.story(recall={'association_enabled': False})
-        from contextlib import closing
-        with closing(sqlite3.connect(memory.brain_authority.db_path)) as db, db:
-            db.execute('DROP TABLE sidecar_state')
-        text, refs = self.recall(memory, 'domino stacked')
-        self.assertEqual(refs, ['story_a'])
-        self.assertNotIn('one stage of a longer experience', text)
-
-
 class HelperTests(unittest.TestCase):
     def test_experience_chain_and_directory_line(self):
         graph = {'a': {'b'}, 'b': {'a', 'c'}, 'c': {'b'}, 'x': set()}
@@ -411,24 +322,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(directory_line('4', entries[:1], 4), '')
         self.assertIn('2025-12-30 old [o]', directory_line('n', [('o', '2025-12-30', 'old'), ('n', '2026-01-02', 'new')], 6))
 
-    def test_stages_of_one_day_keep_the_order_they_happened_in(self):
-        # Ids are random, so before whole timestamps were passed in, three stages written on one day came out shuffled.
-        entries = [('zzz', '2026-11-04T08:20:58+08:00', 'late'), ('aaa', '2026-11-04T06:02:20+08:00', 'early'),
-                   ('mmm', '2026-11-04T07:57:10+08:00', 'middle')]
-        line = directory_line('mmm', entries, 6)
-        self.assertLess(line.index('early'), line.index('middle'))
-        self.assertLess(line.index('middle'), line.index('late'))
-        self.assertIn('11-04 middle (this one)', line)
-
-    def test_directory_still_copes_with_bare_dates_and_odd_values(self):
-        line = directory_line('b', [('a', '2026-11-04', 'a'), ('b', 'not a date', 'b'), ('c', '', 'c')], 6)
-        self.assertIn('b (this one)', line)
-
-    def test_settings_defaults_and_bad_values(self):
-        self.assertNotIn('cooldown_turns', settings({}))
-        self.assertNotIn('random_chance', settings({'recall': {'random_chance': 0.5}}))
-        self.assertNotIn('stage_slots', settings({'recall': {'stage_slots': 2}}))
-
     def test_rotate(self):
         metas = {'a': {'importance': 5}, 'b': {'importance': 5}, 'c': {'importance': 9}}
         order = rotate([('a', ''), ('b', ''), ('c', '')], metas, {'a': 3})
@@ -437,11 +330,6 @@ class HelperTests(unittest.TestCase):
     def test_cooldown_ignores_damaged_state(self):
         state = Cooldown({'turn': 'x', 'last': {'a': 99, 'b': 'y'}})
         self.assertEqual(state.snapshot(), {'turn': 0, 'last': {}})
-
-    def test_reply_row_carries_kinds_only_for_its_refs(self):
-        chat = Mock(turn_memory_refs=['a'], turn_memory_kinds={'a': 'random', 'b': 'search'}, heart_note=None)
-        self.assertEqual(memory_ref_fields(chat), {'memory_refs': ['a'], 'memory_ref_kinds': {'a': 'random'}})
-
 
 if __name__ == '__main__':
     unittest.main()

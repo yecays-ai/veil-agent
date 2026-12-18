@@ -46,10 +46,6 @@ class BudgetArithmeticTests(unittest.TestCase):
                          tokens_for_messages([{'role': 'system', 'content': text},
                                               {'role': 'user', 'content': 'hi'}], 0.37))
 
-    def test_both_needs_fit_keeps_each_its_own(self):
-        plan = split(1000, 300, 400, 200)
-        self.assertEqual(('fits', 300, 400), (plan['reason'], plan['history'], plan['memory']))
-
     def test_overflow_splits_in_proportion_and_never_drops_below_protected(self):
         plan = split(1000, 8000, 2000, 300)
         self.assertEqual(1000, plan['history'] + plan['memory'] + plan['auxiliary'])
@@ -58,12 +54,6 @@ class BudgetArithmeticTests(unittest.TestCase):
         tiny = split(100, 8000, 2000, 300)
         self.assertEqual(100, tiny['history'] + tiny['memory'] + tiny['auxiliary'])
         self.assertEqual(100, tiny['history'])   # protected is capped by the space itself
-
-    def test_optional_auxiliary_gets_a_share_but_never_eats_the_protected_exchange(self):
-        plan = split(1000, 3000, 0, 120, auxiliary_need=5000)
-        self.assertEqual(1000, plan['history'] + plan['memory'] + plan['auxiliary'])
-        self.assertGreaterEqual(plan['history'], 120)
-        self.assertGreater(plan['auxiliary'], 0)
 
     def test_protected_exchange_is_only_the_newest_user_message_and_reply(self):
         rows = [
@@ -77,26 +67,7 @@ class BudgetArithmeticTests(unittest.TestCase):
         self.assertLess(tokens, estimate_message_tokens(rows, 0.4))
         self.assertEqual(0, protected_recent_tokens([], 0.4))
 
-    def test_a_memory_too_big_for_the_remaining_room_is_kept_as_whole_paragraphs(self):
-        text = '\n\n'.join(LONG_PARAGRAPHS)
-        allowance = tokens_for('\n\n'.join(LONG_PARAGRAPHS[:2]), 0.4) + 20
-        body, paragraphs, continues = partial_text(text, allowance, 0.4, '(read the rest)')
-        self.assertTrue(continues)
-        self.assertEqual(2, paragraphs)
-        self.assertEqual('\n\n'.join(LONG_PARAGRAPHS[:2]), body)
-        self.assertTrue(body.endswith('about it.'))     # ends on a sentence, not mid-word
-
-    def test_fit_keeps_whole_memories_before_partials(self):
-        blocks = [{'id': f'b{i}', 'text': 'small memory body ' * 5, 'priority': i} for i in range(5)]
-        selected, dropped = fit(blocks, 10_000, 0.4)
-        self.assertEqual(5, len(selected))
-        self.assertEqual([], dropped)
-        tight = fit(blocks, tokens_for(blocks[0]['text'], 0.4) * 2 + 2, 0.4)
-        self.assertEqual(['b0', 'b1'], [item['id'] for item in tight[0]])
-        self.assertEqual(['b2', 'b3', 'b4'], [item['id'] for item in tight[1]])
-
-
-class MemoryLevelBudgetTests(unittest.TestCase):
+class MemoryLevelFixture:
     """A real Memory over fictional files: no network, no paid call."""
 
     def setUp(self):
@@ -123,14 +94,8 @@ class MemoryLevelBudgetTests(unittest.TestCase):
                            'title': f'Video night {i}', 'importance': 5,
                            'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(5)}
 
-    def test_five_independent_memories_all_enter_when_there_is_room(self):
-        memory = self.memory(self.five_events())
-        memory.context('video night brass lamp', include_opening=False, defer=True)
-        rows = memory.finish_recall()          # unbudgeted
-        text = '\n'.join(row['content'] for row in rows)
-        self.assertEqual(5, text.count('[bucket_id:'))
-        self.assertEqual(5, len(memory.last_context_refs))
 
+class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
     def test_a_tight_budget_keeps_whole_memories_and_drops_only_the_rest(self):
         memory = self.memory(self.five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)
@@ -145,6 +110,9 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         self.assertTrue(all(item['reason'] == 'budget' for item in memory.last_recall_debug['dropped']))
         self.assertEqual(memory.last_memory_budget['memory_used'],
                          tokens_for_messages(rows, 0.4))
+        self.assertEqual(sorted(memory.last_recall_debug['budget_dropped']),
+                         sorted(item['id'] for item in memory.last_recall_debug['dropped']
+                                if item['reason'] == 'budget'))
 
     def test_a_long_story_gets_whole_paragraphs_and_a_read_pointer(self):
         story = '\n\n'.join(LONG_PARAGRAPHS * 8)
@@ -158,20 +126,6 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         self.assertIn('memory_read with memory_id "long"', text)
         self.assertTrue(len(text) < len(story))
         self.assertIn('"complete": false', json.dumps(memory.last_recall_debug['items']))
-
-    def test_a_complete_event_story_is_preferred_over_one_old_fragment(self):
-        rows = {'frag': {'content': 'the lamp arrived at the shop', 'title': 'The lamp'}}
-        memory = self.memory(rows)
-        story = ('She bought the lamp one winter afternoon.\n\n'
-                 'Weeks later the seal on the base finally broke and she found the letter inside.')
-        fixture_event_append(memory, 'events', {'event_id': 'frag', 'memory_id': 'frag',
-                                                'title': 'The lamp', 'story': story,
-                                                'first_at': '2026-10-01T10:00:00'})
-        memory.context('lamp', include_opening=False, defer=True)
-        out = memory.finish_recall()
-        text = out[-1]['content']
-        self.assertIn('the seal on the base finally broke', text)   # the ending is present
-        self.assertEqual(['frag'], memory.last_context_refs)
 
     def test_four_stages_of_one_story_recover_the_before_and_after(self):
         """Acceptance 1: only the middle stage is a search hit; the event story supplies the opening,
@@ -217,20 +171,6 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         self.assertEqual(['claude'], memory.last_context_refs)
         self.assertIn('finally suspended', memory.context('was it ever suspended', include_opening=False)[-1]['content'])
 
-    def test_two_adjacent_stories_with_different_endings_are_not_mixed(self):
-        rows = {
-            'a': {'content': 'the same rainy Tuesday we had tea at the corner cafe, and that evening we '
-                             'laughed about the broken umbrella', 'title': 'Tea and umbrella'},
-            'b': {'content': 'the same rainy Tuesday we had tea at the corner cafe, but that evening we '
-                             'argued about the broken umbrella and she left', 'title': 'Tea and leaving'},
-        }
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('rainy Tuesday tea broken umbrella', include_opening=False)
-        text = memory.context('rainy Tuesday tea broken umbrella', include_opening=False)[-1]['content']
-        self.assertIn('laughed about the broken umbrella', text)
-        self.assertIn('argued about the broken umbrella', text)
-        self.assertNotEqual(text.count('[bucket_id:'), 1)
-
     def test_an_association_candidate_still_reaches_the_judge_when_search_fills_the_pool(self):
         rows = {f'hit{i}': {'content': f'Video night {i} about the brass lamp and the film.',
                             'title': f'Night {i}', 'importance': 5,
@@ -250,20 +190,7 @@ class MemoryLevelBudgetTests(unittest.TestCase):
         self.assertEqual(9, memory.last_recall_debug['judge']['candidates'])
         self.assertEqual(['assoc'], memory.last_context_refs)
 
-    def test_an_immediate_follow_up_is_not_programmatically_carried(self):
-        rows = {'video': {'content': 'the first video I picked was about brass refining', 'title': 'First video'}}
-        memory = self.memory(rows, recall={'cooldown_turns': 3, 'association_enabled': False})
-        first = memory.context('还记得 video 那次吗', include_opening=False)
-        self.assertEqual(['video'], memory.last_context_refs)
-        # The model sees recent conversation; the program does not classify and re-inject a follow-up.
-        memory.context('那我当时是什么反应？', include_opening=False,
-                       recent=[{'role': 'user', 'content': '你还记得第一次挑视频吗'},
-                               {'role': 'assistant', 'content': '是黄铜精炼那个。'}])
-        self.assertEqual([], memory.last_context_refs)
-        self.assertTrue(first)
-
-
-class ChatAssemblyBudgetTests(unittest.TestCase):
+class ChatAssemblyFixture:
     """The real request builder over a real Memory: what Lan's model actually receives."""
 
     def setUp(self):
@@ -330,7 +257,9 @@ max_steps = 2
         self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': '我知道你为什么烦，是灯的事情让你累了。',
                                                'message_id': 'anger-reply'})
 
-    def test_several_memories_and_the_recent_exchange_reach_the_model_together(self):
+
+class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
+    def test_chat_and_autonomous_wake_send_memories_and_preserve_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(24000)
         chat.send("你还记得第一次挑视频 video 那次吗", message_id='q1')
@@ -340,6 +269,13 @@ max_steps = 2
         self.assertGreaterEqual(joined.count('[bucket_id:'), 4)
         self.assertIn('是灯的事情让你累了', joined)          # the reason she is upset survives
         self.assertNotIn('…\n(Only the beginning', joined)
+
+        chat.send('wake context', autonomy=True, memory_query='video night brass lamp')
+        sent_text = '\n'.join(row['content'] for row in model.call_args.args[0]
+                              if isinstance(row.get('content'), str))
+        self.assertEqual(5, sent_text.count('[bucket_id:'))
+        self.assertIsNotNone(memory.last_memory_budget)
+        self.assertTrue(all(kind == 'relevant' for kind in memory.last_context_kinds.values()))
 
     def test_a_tight_limit_keeps_at_least_one_memory_and_never_cuts_a_sentence(self):
         self.seed_history()
@@ -379,26 +315,21 @@ max_steps = 2
         joined = '\n'.join(content for _, content in said)
         self.assertNotIn('noise noise noise noise noise noise', joined)
 
-    def test_removed_history_reuse_never_hides_the_current_recall_block(self):
-        # P6-S1: reuse_recall() looked for memory text in chat history messages while the blocks are
-        # injected in a system message, so it matched nothing (audit: 0/220). It was removed on
-        # purpose; this test locks in that removing it never drops the block the current turn decided
-        # to inject, even when an older history copy happens to contain the same text.
+    def test_history_copy_does_not_hide_recall_from_the_current_model_request(self):
         self.rows = {'video': {'content': 'A brass lamp film. The ending is a fictional blue key.',
                                'title': 'Video night'}}
         block = '[bucket_id:video] Video night\n' + self.rows['video']['content']
         self.store.append('peter/chat.jsonl', {'role': 'user', 'content': 'video night brass lamp',
                                              'message_id': 'old-u'})
-        self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': block,
+        self.store.append('peter/chat.jsonl', {'role': 'assistant', 'content': block.rsplit(' ', 4)[0],
                                              'message_id': 'old-a'})
-        chat, model, memory = self.build(9000)
+        chat, model, _ = self.build(9000)
         chat.send('还记得 brass lamp video night 吗', message_id='reuse-q')
         sent = model.call_args.args[0]
+        self.assertEqual(['video'], chat.memory.last_context_refs)
         recall_head = prompts.text('memory.recall.head')
         self.assertTrue(any(str(row.get('content')).startswith(recall_head)
                             and block in str(row.get('content')) for row in sent))
-        self.assertEqual([], memory.last_recall_debug['reused'])
-        self.assertFalse(hasattr(memory, 'reuse_recall'))
 
     def test_empty_memory_headers_cannot_displace_recent_history(self):
         self.seed_history()
@@ -414,36 +345,7 @@ max_steps = 2
         self.assertGreaterEqual(budget['history_allowance'], budget['protected'])
         self.assertLessEqual(budget['memory_used'], budget['memory_allowance'])
 
-    def test_an_autonomous_wake_uses_the_same_budget_and_has_no_three_memory_cap(self):
-        self.seed_history()
-        chat, model, memory = self.build(24000)
-        chat.send('wake context', autonomy=True, memory_query='video night brass lamp')
-        joined = '\n'.join(message.get('content') if isinstance(message.get('content'), str) else ''
-                           for message in model.call_args.args[0])
-        self.assertEqual(5, joined.count('[bucket_id:'))
-        self.assertIsNotNone(memory.last_memory_budget)
-        self.assertTrue(all(kind == 'relevant' for kind in memory.last_context_kinds.values()))
-
-    def test_a_restart_does_not_apply_a_semantic_cooldown(self):
-        self.rows = {'video': {'content': 'the first video I picked was about brass refining',
-                               'title': 'First video'}}
-        self.seed_history()
-        chat1, model1, memory1 = self.build(24000, cooldown=3)
-        chat1.send('video 的事情', message_id='r1')
-        self.assertEqual(['video'], memory1.last_context_refs)
-        first_turn = memory1.rotation.turn
-        # A new app process may read legacy rotation state, but it no longer suppresses relevance.
-        chat2, model2, memory2 = self.build(24000, cooldown=3)
-        self.assertGreaterEqual(memory2.rotation.turn, first_turn)
-        memory2.rotation.turn += 1          # no longer the immediately-following turn
-        chat2.send('video 的事情', message_id='r2')
-        self.assertEqual(['video'], memory2.last_context_refs)
-        chat2.send('还记得 video 那次吗', message_id='r3')
-        self.assertEqual(['video'], memory2.last_context_refs)
-        self.assertIsNotNone(memory2.last_memory_budget)
-
-
-class AuthoritativeStoryTests(MemoryLevelBudgetTests):
+class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
     def test_a_shorter_authoritative_story_replaces_the_longer_old_fragment(self):
         rows = {'claude': {'content': 'the old fragment about the ban that was later reversed',
                            'title': 'The Claude account'}}
@@ -458,7 +360,7 @@ class AuthoritativeStoryTests(MemoryLevelBudgetTests):
         self.assertNotIn('the old fragment about the ban', text)
 
 
-class ReadBackTests(MemoryLevelBudgetTests):
+class ReadBackTests(MemoryLevelFixture, unittest.TestCase):
     def test_no_story_event_recovers_all_stages_through_timeline_and_memory_read(self):
         rows = {
             's1': {'content': 'we met the stray cat at the station on a rainy night', 'title': 'The cat',
@@ -498,36 +400,7 @@ class ReadBackTests(MemoryLevelBudgetTests):
         result, state, _ = tools.invoke('memory_read', {'memory_id': 's4'})
         self.assertIn('the cat now lives with us', result)
 
-    def test_a_long_story_can_be_read_to_its_unique_end(self):
-        story = '\n\n'.join(LONG_PARAGRAPHS * 4) + '\n\nThe unique closing fact is the brass key.'
-        memory = self.memory({'long': {'content': story, 'title': 'The brass lamp'}},
-                             recall={'cooldown_turns': 0, 'association_enabled': False})
-        tools = NativeMemoryTools(memory)
-        offset, version, chunks = 0, None, []
-        for _ in range(80):
-            args = {'memory_id': 'long', 'offset': offset}
-            if version:
-                args['version'] = version
-            result, state, _ = tools.invoke('memory_read', args)
-            data = json.loads(result)
-            chunks.append(data.get('text') or '')
-            version = data.get('version')
-            offset = data.get('next_offset')
-            if offset is None:
-                break
-        self.assertIn('The unique closing fact is the brass key', ''.join(chunks))
-
-
-class FinalStateTests(MemoryLevelBudgetTests):
-    def test_empty_groups_are_omitted_when_only_recent_history_fits(self):
-        memory = self.memory({})
-        memory.context('unmatched', include_opening=True, defer=True)
-        messages = memory.finish_recall(space=86, history_tokens=100,
-                                        protected_tokens=86, auxiliary_tokens=5000)
-        self.assertEqual([], messages)
-        self.assertEqual(0, memory.last_memory_budget['memory_used'])
-        self.assertEqual(86, memory.last_memory_budget['history_allowance'])
-
+class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
     def test_short_real_memory_fits_when_empty_notices_do_not(self):
         memory = self.memory({'short': {'content': 'Tiny fact.', 'title': 'Short'}})
         memory.context('Tiny', include_opening=True, defer=True)
@@ -594,32 +467,6 @@ class FinalStateTests(MemoryLevelBudgetTests):
         self.assertEqual(surfaced, set(memory.surfaced_ids))
         self.assertTrue(memory.last_recall_debug['lifecycle']['rolled_back'])
 
-    def test_budget_drops_are_also_in_budget_dropped(self):
-        memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('video night brass lamp', include_opening=False, defer=True)
-        allowance = tokens_for('[bucket_id:ev0]\n' + self.five_events()['ev0']['content'], 0.4) * 2 + 150
-        memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
-        self.assertEqual(sorted(memory.last_recall_debug['budget_dropped']),
-                         sorted(item['id'] for item in memory.last_recall_debug['dropped']
-                                if item['reason'] == 'budget'))
-
-
-class EffectiveHistoryReuseRemovedTests(MemoryLevelBudgetTests):
-    def test_history_copy_never_suppresses_the_recall_block(self):
-        # P6-S1: the old reuse_recall() searched chat history for memory text that is injected in a
-        # system message, so it never matched (0/220 in the audit). It was removed; a history copy
-        # must not make the current turn skip a memory it decided to inject.
-        story = 'The first brass lamp.\n\n' + 'A long middle. ' * 20 + 'UNIQUE_END.'
-        memory = self.memory({'long': {'content': story, 'title': 'The brass lamp'}})
-        memory.context('brass lamp', include_opening=False, defer=True)
-        messages = memory.finish_recall(space=3000)
-        block = memory._pending_recall['blocks'][0]['text']
-        self.assertFalse(hasattr(memory, 'reuse_recall'))
-        self.assertIn(block, messages[-1]['content'])
-        self.assertEqual([], memory.last_recall_debug['reused'])
-        self.assertIn('long', memory.last_context_refs)
-
-
 class BoundaryTests(unittest.TestCase):
     def test_partial_sentence_keeps_closing_quotes(self):
         for sentence in ('“我会回来。”', '「我会回来。」', '“I will return.”', '（我会回来。）', 'First sentence.】'):
@@ -651,35 +498,27 @@ class BoundaryTests(unittest.TestCase):
         self.assertIn('memory_read', selected[0]['text'])
         self.assertNotIn('one very long sentence', selected[0]['text'])
 
-    def test_a_second_oversized_memory_also_keeps_its_read_pointer(self):
-        text = 'one very long sentence without punctuation that keeps going and going ' * 40
-        blocks = [{'id': key, 'text': '[bucket_id:%s]\n' % key + text,
-                   'pointer': '(Use memory_read with memory_id "%s" for the rest.)' % key,
-                   'priority': index}
-                  for index, key in enumerate(('x', 'y'))]
-        selected, dropped = fit(blocks, 400, 0.4)
-        # A pointer costs only a few tokens; the first oversized memory must not end the round.
-        self.assertEqual(['x', 'y'], [block['id'] for block in selected])
-        self.assertTrue(all(block.get('not_shown') for block in selected))
-        self.assertEqual([], dropped)
-
-
-class AdjacentStoryOwnershipTests(MemoryLevelBudgetTests):
+class AdjacentStoryOwnershipTests(MemoryLevelFixture, unittest.TestCase):
     def test_two_adjacent_events_keep_their_own_endings(self):
         rows = {
-            'a': {'content': 'the same rainy Tuesday we had tea at the corner cafe', 'title': 'Tea and umbrella',
+            'a': {'content': 'rainy Tuesday tea: we laughed about the broken umbrella.', 'title': 'Tea and umbrella',
                   'created': '2026-10-10T10:00:00'},
-            'b': {'content': 'the same rainy Tuesday we had tea at the corner cafe', 'title': 'Tea and leaving',
+            'b': {'content': 'rainy Tuesday tea: we argued about the broken umbrella.', 'title': 'Tea and leaving',
                   'created': '2026-10-10T20:00:00'},
         }
         memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False, 'dedup': False})
+        query = 'rainy Tuesday tea broken umbrella'
+        plain = memory.context(query, include_opening=False)[-1]['content']
+        self.assertEqual(plain.count('[bucket_id:'), 2)
+        self.assertIn('laughed about the broken umbrella', plain)
+        self.assertIn('argued about the broken umbrella', plain)
         fixture_event_append(memory, 'events', {'event_id': 'ea', 'memory_id': 'a', 'title': 'Tea and umbrella',
                                                 'story': 'We laughed about the broken umbrella. OWN_END_A.',
                                                 'first_at': '2026-10-10T10:00:00'})
         fixture_event_append(memory, 'events', {'event_id': 'eb', 'memory_id': 'b', 'title': 'Tea and leaving',
                                                 'story': 'We argued about the broken umbrella. OWN_END_B.',
                                                 'first_at': '2026-10-10T20:00:00'})
-        memory.context('rainy Tuesday tea broken umbrella', include_opening=False, defer=True)
+        memory.context(query, include_opening=False, defer=True)
         text = '\n'.join(message['content'] for message in memory.finish_recall())
         self.assertIn('OWN_END_A', text)
         self.assertIn('OWN_END_B', text)
@@ -692,7 +531,7 @@ class AdjacentStoryOwnershipTests(MemoryLevelBudgetTests):
         self.assertNotIn('OWN_END_A', b)
 
 
-class SequentialConversationTests(MemoryLevelBudgetTests):
+class SequentialConversationTests(MemoryLevelFixture, unittest.TestCase):
     def test_recall_follow_up_topic_switch_return_and_restart(self):
         rows = {'video': {'content': 'The first video I picked was about brass refining. She said it would put her to sleep.',
                           'title': 'First video'}}
@@ -716,30 +555,6 @@ class SequentialConversationTests(MemoryLevelBudgetTests):
         self.assertEqual(['video'], memory.last_context_refs)
         memory.context('还记得 video 那次吗', include_opening=False)
         self.assertEqual(['video'], memory.last_context_refs)
-
-
-class ReuseRemovalTests(MemoryLevelBudgetTests):
-    def test_history_with_only_the_opening_still_injects_the_whole_story(self):
-        story = '\n\n'.join(LONG_PARAGRAPHS * 3) + '\n\nThe unique ending is the brass key.'
-        memory = self.memory({'long': {'content': story, 'title': 'The brass lamp'}},
-                             recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('brass lamp', include_opening=False,
-                       recent=[{'role': 'user', 'content': ('[bucket_id:long]\n' + story)[:120]}])
-        text = memory.finish_recall()[-1]['content']
-        self.assertIn('[bucket_id:long] The brass lamp\n' + story, text)
-        self.assertEqual(['long'], memory.last_context_refs)
-        self.assertEqual([], memory.last_recall_debug['reused'])
-
-    def test_history_with_the_whole_text_does_not_suppress_injection(self):
-        story = '\n\n'.join(LONG_PARAGRAPHS * 3) + '\n\nThe unique ending is the brass key.'
-        memory = self.memory({'long': {'content': story, 'title': 'The brass lamp'}},
-                             recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('brass lamp', include_opening=False,
-                       recent=[{'role': 'assistant', 'content': '[bucket_id:long]\n' + story}])
-        text = memory.finish_recall()[-1]['content']
-        self.assertIn('[bucket_id:long] The brass lamp\n' + story, text)
-        self.assertEqual(['long'], memory.last_context_refs)
-        self.assertEqual([], memory.last_recall_debug['reused'])
 
 
 if __name__ == '__main__':

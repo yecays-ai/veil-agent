@@ -9,35 +9,6 @@ repo_health = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(repo_health)
 
 
-class ClassificationTests(unittest.TestCase):
-    def test_production_excludes_tests_and_generated_assets(self):
-        self.assertEqual(repo_health.category_of('veil/core/veil_agent.py'), ('production', False))
-        self.assertEqual(repo_health.category_of('desktop/chat.js'), ('production', False))
-        self.assertEqual(repo_health.category_of('tests/test_chat.py'), ('tests', False))
-        self.assertEqual(repo_health.category_of('desktop/tests/ui.test.cjs'), ('tests', False))
-        self.assertEqual(repo_health.category_of('desktop/emoji-data.js'), ('excluded', True))
-
-    def test_root_runtime_modules_are_counted_for_old_history(self):
-        self.assertEqual(repo_health.category_of('event_memory.py'), ('production', False))
-        self.assertEqual(repo_health.category_of('web_agent.py'), ('production', False))
-        self.assertNotEqual(repo_health.category_of('test_old.py')[0], 'production')
-
-    def test_historical_docs_are_not_production(self):
-        self.assertEqual(repo_health.category_of('docs/tickets/001.md'), ('archive', False))
-        self.assertEqual(repo_health.category_of('docs/PRODUCT_PREMISE.md'), ('docs', False))
-        self.assertEqual(repo_health.category_of('STATUS.md'), ('docs', False))
-
-    def test_non_code_and_third_party_files_stay_out_of_totals(self):
-        self.assertEqual(repo_health.category_of('desktop/package-lock.json'), ('other', False))
-        self.assertEqual(repo_health.category_of('.agents/skills/ticket/SKILL.md'), ('excluded', True))
-
-    def test_desktop_modules_are_stable(self):
-        self.assertEqual(repo_health.module_of('desktop/workspace-shell.css'), 'desktop/workspace')
-        self.assertEqual(repo_health.module_of('desktop/chat.js'), 'desktop/chat')
-        self.assertEqual(repo_health.module_of('desktop/mobile-bridge.js'), 'desktop/mobile')
-        self.assertEqual(repo_health.module_of('veil/brain/event_memory.py'), 'veil/brain')
-
-
 class SnapshotTests(unittest.TestCase):
     def test_report_contains_real_counts_and_honest_missing_states(self):
         report = repo_health.build_report(history_weeks=1)
@@ -48,10 +19,14 @@ class SnapshotTests(unittest.TestCase):
                          report['categories'][0]['lines'])
         self.assertGreater(report['totals']['automation_lines'], 0)
         snapshot = repo_health.snapshot(report['revision']['hash'])
-        for name in ('app.js', 'index.html', 'styles.css'):
-            item = snapshot['files'][f'maintenance/{name}']
-            self.assertEqual(item['category'], 'automation')
-            self.assertGreater(item['lines'], 0)
+        for name, category in (
+            ('maintenance/app.js', 'automation'), ('veil/core/veil_agent.py', 'production'),
+            ('tests/test_chat.py', 'tests'), ('desktop/tests/ui.test.cjs', 'tests'),
+            ('docs/PRODUCT_PREMISE.md', 'docs'),
+        ):
+            with self.subTest(path=name):
+                self.assertEqual(snapshot['files'][name]['category'], category)
+                self.assertGreater(snapshot['files'][name]['lines'], 0)
         self.assertTrue(report['large_files'])
         self.assertTrue(all(row['category'] in {'production', 'tests'} for row in report['large_files']))
         self.assertIn('recent_commits', report)

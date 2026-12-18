@@ -193,54 +193,5 @@ class LosslessMigrationTests(unittest.TestCase):
         self.assertEqual(self._rows('stage-evidence'), self.expected['stage-evidence.jsonl'])
 
 
-class BackupSafetyTests(unittest.TestCase):
-
-    def _add_new(self):
-        from veil.brain.storage import brain_writer
-        connection = sqlite3.connect(str(self.db))
-        try:
-            brain_writer.create_memory(connection, {'body': 'new after backup'},
-                                       embedder=lambda _: [0.1] * 1024)
-        finally:
-            connection.close()
-
-
-
-
-
-
-
-    def test_legacy_events_and_full_stage_rows_are_imported(self):
-        import json
-        from veil.brain.storage.brain_events import read_rows
-        from veil.brain.storage.brain_migrate import migrate_role
-        from veil.core.veil_agent import Store
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        store = Store(temp.name + '/data')
-        role_dir = store.root / 'peter'
-        role_dir.mkdir(parents=True)
-        initialize(role_dir / 'brain.db')
-        (role_dir / 'events.jsonl').write_text(
-            json.dumps({'event_id': 'E-file', 'memory_id': 'M-file', 'story': 'legacy story',
-                        'title': 'Legacy'}) + '\n', encoding='utf-8')
-        (role_dir / 'event-stages.jsonl').write_text(
-            json.dumps({'stage_id': 'S-file', 'event_id': 'E-file', 'text': 'legacy stage',
-                        'event_row': {'kept': True}}) + '\n', encoding='utf-8')
-        migrate_role(store, 'peter')
-        connection = sqlite3.connect(str(role_dir / 'brain.db'))
-        try:
-            events = read_rows(connection, 'events')
-            stages = read_rows(connection, 'event-stages')
-            self.assertEqual(events[0]['story'], 'legacy story')
-            self.assertEqual(stages[0]['event_row'], {'kept': True})
-        finally:
-            connection.close()
-        self.assertFalse((role_dir / 'events.jsonl').exists())
-        self.assertFalse((role_dir / 'event-stages.jsonl').exists())
-
-
-
-
 if __name__ == '__main__':
     unittest.main()

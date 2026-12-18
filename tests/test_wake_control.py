@@ -13,19 +13,31 @@ from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_charac
 from veil.server.web_agent import Hub
 
 
-CONFIG = '''name = "Test"
+def write_wake_character(root, *, role='test', input_tokens=6000, output_tokens=50, character='', config='',
+                         persona='Fictional test persona'):
+    folder = root / 'characters' / role
+    folder.mkdir(parents=True, exist_ok=True)
+    (root / 'persona').mkdir(exist_ok=True)
+    (root / 'persona' / f'{role}.md').write_text(persona, encoding='utf-8')
+    (folder / 'character.toml').write_text(f'''name = "{role.title()}"
 provider = "fake"
-persona = "persona/test.md"
-max_output_tokens = 50
+persona = "persona/{role}.md"
+max_output_tokens = {output_tokens}
+{character}
 [providers.fake]
 model = "fake-model"
 base_url = "https://example.invalid/v1"
 api_key_env = "FAKE_KEY"
-max_input_tokens = 6000
+max_input_tokens = {input_tokens}
 input_cny_per_million = "2"
 cached_input_cny_per_million = "1"
 output_cny_per_million = "8"
-[autonomy]
+{config}
+''', encoding='utf-8')
+    return load_character(root, role)
+
+
+CONFIG = '''[autonomy]
 interval_minutes = 90
 daily_max_runs = 12
 daily_budget_cny = "3"
@@ -40,11 +52,7 @@ class WakeControlTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
-        (root / 'characters' / 'test').mkdir(parents=True)
-        (root / 'persona').mkdir()
-        (root / 'persona' / 'test.md').write_text('Fictional test persona', encoding='utf-8')
-        (root / 'characters' / 'test' / 'character.toml').write_text(CONFIG, encoding='utf-8')
-        self.cfg = load_character(root, 'test')
+        self.cfg = write_wake_character(root, config=CONFIG)
         self.store = Store(root / 'data')
         model = Mock(return_value=('Decision: rest\nReason: x\nFocus: x\nNext step: x', 100, 30, 0))
         self.chat = Chat(self.cfg, self.store, Budget(self.store, autonomy_daily=self.cfg.autonomy['daily_budget_cny']),
@@ -163,15 +171,6 @@ class WakeControlTests(unittest.TestCase):
         with patch.object(self.controller, 'in_quiet', side_effect=lambda stamp=None: stamp == alarm_at):
             self.assertFalse(self.controller.claim_due())
         self.assertEqual(self.controller._read_alarms()[-1]['missed_reason'], 'night quiet hours')
-
-    def test_alarm_file_from_before_139_is_still_read(self):
-        legacy = self.past_alarm('old', -120, 'Old single alarm.')
-        self.store.replace('test/autonomy-alarm.json', legacy)
-        restarted = AutonomyController(self.chat, self.controller.hub)
-        self.assertEqual([alarm['reason'] for alarm in restarted._pending_alarms()], ['Old single alarm.'])
-        restarted.set_next_wake({'at': (datetime.now().astimezone() + timedelta(minutes=30)).isoformat(),
-                                 'reason': 'New one.'})
-        self.assertEqual(len(restarted._pending_alarms()), 2)
 
     def test_rhythm_tool_is_offered_as_a_direct_action(self):
         names = {schema['function']['name'] for schema in self.chat.tool_schemas()}

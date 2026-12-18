@@ -32,6 +32,7 @@ class SovereigntyTests(unittest.TestCase):
                     ]})
                 self.assertEqual(result[1], '被拒绝')
         self.assertEqual(add_note(self.profile, 'growth', 'Another note. ' + wrong)[1], '被拒绝')
+        self.assertEqual(add_note(self.profile, 'relationship', wrong[:-1] + '!')[1], '被拒绝')
         self.assertEqual(replace_note(self.profile, 'facts', 'Spare note.', wrong)[1], '被拒绝')
 
     def test_lan_confirmed_unlocked_is_not_replaced_or_retired(self):

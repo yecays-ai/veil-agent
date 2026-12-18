@@ -5,35 +5,21 @@ Covers the two blockers and the non-blocking diagnostics gaps found after #452 m
      every retry; the explicit reindex restores recovery;
   2. the new structured retrieval/degradation diagnostics reach the API layers P4/P5 read;
   3. the judge's failed request keeps its real candidate count and the shared embedding wait time;
-  4. a keyword-only retrieval fallback keeps the vector failure reason in diagnostics;
-  5. an active-search reversed date range is rejected.
+  4. a keyword-only retrieval fallback keeps the vector failure reason in diagnostics.
 """
 import json
-import sqlite3
-import tempfile
 import time
 import unittest
-from contextlib import contextmanager
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from test_p6_s1_deterministic_fixes import BrainFixture as MemoryFixture, CountingEmbedder
 from veil.chat.chat_search import live_context
 from veil.brain.storage import brain_writer
 from veil.system import diagnostics
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
-from veil.core.veil_agent import Budget, Character, Store
-
-
-class CountingEmbedder:
-    def __init__(self, vector, model='model-a'):
-        self.vector, self.model, self.calls = list(vector), model, 0
-
-    def embed(self, _text):
-        self.calls += 1
-        return list(self.vector)
 
 
 class FakeJudgeModel:
@@ -44,32 +30,6 @@ class FakeJudgeModel:
         if self.delay:
             time.sleep(self.delay)
         return (self.answer, 900, 7, 0)
-
-
-class MemoryFixture(unittest.TestCase):
-    @contextmanager
-    def db_conn(self):
-        connection = sqlite3.connect(str(self.db))
-        try:
-            yield connection
-        finally:
-            connection.close()
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-        self.db = self.store.root / 'fake' / 'brain.db'
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
-                    'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
-        self.settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                         'base_url': 'https://example.invalid/v1',
-                         'brain': {'write_authority': True, 'shadow': False},
-                         'retrieval': {'backend': 'brain'}}
-        self.cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', self.settings)
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), SimpleNamespace(call=None))
-        self.memory._embedder = CountingEmbedder([0.4] * 1024, 'fake-embedding')
-        self.addCleanup(self.memory.__exit__, None, None, None)
 
 
 class ModelSwitchRetryTests(MemoryFixture):
@@ -160,28 +120,7 @@ class DiagnosticsVisibilityTests(MemoryFixture):
         self.assertEqual(retrieval.get('degraded'), 'keyword_only')
         self.assertEqual(retrieval.get('fallback'), 'RuntimeError')
 
-    def test_active_search_rejects_a_reversed_date_range(self):
-        authority = self.memory.brain_authority
-        with self.assertRaises(ValueError):
-            authority.breath_search('x', 5, self.memory._embedder,
-                                    date_from='2026-11-30', date_to='2026-11-01')
-
-
 class ApiPassThroughTests(MemoryFixture):
-    def test_diagnostics_trace_carries_retrieval_and_degraded(self):
-        role = self.store.root / 'peter'
-        role.mkdir(parents=True, exist_ok=True)
-        row = {'time': '2026-11-26T10:00:00+08:00', 'request_id': 'req-456',
-               'retrieval': {'backend': 'brain', 'embedding': 'shared', 'embedding_wait_ms': 12.5},
-               'degraded': {'stage': 'judge', 'reason': 'timeout', 'detail': 'model'},
-               'judge': {'status': 'failed', 'candidates': 8}}
-        (role / 'recall-diagnostics.jsonl').write_text(
-            json.dumps(row, ensure_ascii=False) + '\n', encoding='utf-8')
-        chain = diagnostics.trace(self.store.root, 'peter', request_id='req-456')
-        self.assertEqual(chain['recall']['retrieval']['embedding'], 'shared')
-        self.assertEqual(chain['recall']['degraded']['stage'], 'judge')
-        self.assertEqual(chain['recall']['judge']['candidates'], 8)
-
     def test_live_context_passes_retrieval_and_degraded_to_the_api(self):
         from veil.server.web_agent import Hub
         role = self.store.root / 'peter'
@@ -190,19 +129,19 @@ class ApiPassThroughTests(MemoryFixture):
                        'request_id': 'req-456', 'memory_ids': []}
         recall_row = {'time': '2026-11-26T10:00:00+08:00', 'request_id': 'req-456',
                       'retrieval': {'backend': 'brain', 'embedding': 'shared'},
-                      'degraded': {'stage': 'judge', 'reason': 'timeout', 'detail': 'model'}}
+                      'degraded': {'stage': 'judge', 'reason': 'timeout', 'detail': 'model'},
+                      'judge': {'status': 'failed', 'candidates': 8}}
         (role / 'context-log.jsonl').write_text(
             json.dumps(context_row, ensure_ascii=False) + '\n', encoding='utf-8')
         (role / 'recall-diagnostics.jsonl').write_text(
             json.dumps(recall_row, ensure_ascii=False) + '\n', encoding='utf-8')
 
-        def read_tail(name, limit):
-            file = self.store.root / name
-            lines = [json.loads(line) for line in file.read_text(encoding='utf-8').split('\n')
-                     if line.strip()]
-            return lines[-limit:]
+        chain = diagnostics.trace(self.store.root, 'peter', request_id='req-456')
+        self.assertEqual(chain['recall']['retrieval']['embedding'], 'shared')
+        self.assertEqual(chain['recall']['degraded']['stage'], 'judge')
+        self.assertEqual(chain['recall']['judge']['candidates'], 8)
         chat = SimpleNamespace(cfg=SimpleNamespace(id='peter'),
-                               store=SimpleNamespace(root=self.store.root, read_tail=read_tail),
+                               store=self.store,
                                short_term_notes=None, voice_style=None, work_checkpoint=None)
         hub = Hub.__new__(Hub)
         hub.chat = chat

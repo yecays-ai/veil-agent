@@ -57,7 +57,7 @@ function budgetPayload(dailyBase, monthlyBase, dailyLimit, monthlyLimit) {
   };
 }
 
-test('budget form edits the base limit, not the effective limit with today\'s raise', async () => {
+test('budget form saves base limits without writing today\'s raise', async () => {
   const view = setup(budgetPayload('10', '25', '11', '26'));
   await view.render();
   const inputs = view.descendants('input');
@@ -65,11 +65,6 @@ test('budget form edits the base limit, not the effective limit with today\'s ra
   assert.deepEqual(inputs.slice(0, 2).map(input => [input.min, input.step]), [['0.01', 'any'], ['0.01', 'any']]);
   const kpiText = view.descendants('div').map(node => node.textContent).join(' ');
   assert.match(kpiText, /上限 ¥11/);
-});
-test('saving limits posts only limits and keeps a working form', async () => {
-  const view = setup(budgetPayload('10', '25', '11', '26'));
-  await view.render();
-  const inputs = view.descendants('input');
   inputs[0].value = '1.5';
   inputs[1].value = '26.5';
   const form = view.descendants('form')[0];
@@ -149,40 +144,46 @@ test('breakdown filters by date, module and model while distinguishing unknown c
   assert.match(smallText(), /匹配 1 组/);
 });
 
-test('formats 0E-8 and scientific notation cleanly and saves limits in the budget page', async () => {
+test('budget displays small and zero costs without scientific notation', async () => {
   const payload = budgetPayload('10', '25', '10', '25');
   payload.daily.spent_cny = '0E-8';
   payload.pending_cny = '0E-8';
   payload.categories = [{ id: 'autonomy', spent_cny: '0E-8', pending_cny: '5E-7', limit_cny: '2' }];
 
-  let posted = null;
-  const document = { createElement: tag => new Element(tag), getElementById: () => null };
-  const host = new Element('section');
-  const request = async (url, options) => {
-    if (options?.method === 'POST') {
-      posted = JSON.parse(options.body);
-      return { ok: true, json: async () => ({ ok: true, models: { limits: { daily_cny: '15', monthly_cny: '100' } } }) };
-    }
-    return { ok: true, json: async () => payload };
-  };
-  const window = { veilSettingHelp: (label, ...lines) => {
-    const details = new Element('details');
-    const summary = new Element('summary'); summary.textContent = label;
-    details.append(summary, ...lines.map(line => { const p = new Element('p'); p.textContent = line; return p; }));
-    return details;
-  } };
-  vm.runInNewContext(script, { window, document });
-  await window.renderWorkspaceBudget(host, request);
-
-  const descendants = (node, tag) => [...(node.tag === tag ? [node] : []), ...node.children.flatMap(child => descendants(child, tag))];
-  const allText = descendants(host, 'div').concat(descendants(host, 'small'), descendants(host, 'span')).map(n => n.textContent).join(' ');
+  const view = setup(payload);
+  await view.render();
+  const allText = ['div', 'small', 'span'].flatMap(tag => view.descendants(tag)).map(node => node.textContent).join(' ');
   assert.doesNotMatch(allText, /0E-8|5E-7/i);
   assert.match(allText, /¥0\b/);
   assert.match(allText, /¥0\.0000005/);
+});
 
-  const inputs = descendants(host, 'input');
-  inputs[0].value = '15';
-  inputs[1].value = '100';
-  await descendants(host, 'form')[0].listeners.submit({ preventDefault() {} });
-  assert.deepEqual(posted, { limits: { daily_cny: '15', monthly_cny: '100' } });
+test('budget shows the cost of Dream and saves its settings revision', async () => {
+  const view = setup({
+    ...budgetPayload('10', '300', '10', '300'),
+    categories: [{ id: 'cognitive_consolidation', spent_cny: '0.012', pending_cny: '0', limit_cny: null }],
+    cognitive_consolidation: {
+      enabled: false, daily_cap_cny: '0.05', spent_cny: '0.012', pending_cny: '0', remaining_cny: '0.038',
+      interval_hours: 24, max_runs_per_day: 2, runs_today: 1, status_text: '已关闭（默认关闭）',
+      cognition_written: 2, cognition_revised: 1, settings_revision: 5,
+    },
+  });
+  await view.render();
+  const out = ['h3', 'p', 'div', 'small'].flatMap(tag => view.descendants(tag)).map(node => node.textContent).join(' ');
+  assert.match(out, /后台认知巩固 · 当前角色/);
+  assert.match(out, /认知巩固/);
+  assert.match(out, /今日已用 ¥0\.012/);
+
+  const consForm = view.descendants('form')[1];
+  const inputs = view.descendants('input').slice(2, 6);
+  inputs[0].checked = true;
+  inputs[1].value = '0.08';
+  inputs[2].value = '12';
+  inputs[3].value = '3';
+  await consForm.listeners.submit({ preventDefault() {} });
+  assert.deepEqual(view.requests.filter(([, options]) => options?.method === 'POST').map(([url]) => url), ['/api/brain/consolidation/settings']);
+  assert.deepEqual(view.bodies[0], {
+    values: { enabled: true, daily_budget_cny: 0.08, interval_hours: 12, max_runs_per_day: 3 },
+    expected_revision: 5,
+  });
 });

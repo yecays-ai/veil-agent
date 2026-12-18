@@ -1,11 +1,9 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from veil import prompts
-from veil.persona.background import (LIMITS, append_context_log, background_context, chunk_paragraph,
+from veil.persona.background import (LIMITS, append_context_log, chunk_paragraph,
                         select_background, split_background)
 from veil.core.veil_agent import Budget, Character, Chat, Store
 
@@ -36,25 +34,20 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue(all('Keywords' not in item['text'] and '关键词' not in item['text'] for item in retrievable))
         self.assertEqual(retrievable[1]['keywords'], ['May', '梅姨', 'wheatcakes'])
 
-    def test_english_keyword_needs_a_whole_word(self):
-        self.assertEqual(self.pick("how's May doing?"), [(2, 'keyword+text')])
-        self.assertEqual(self.pick('this game looks fun'), [(3, 'keyword')])
-        self.assertEqual(self.pick('the gamer tag is weird'), [])
-        self.assertEqual(self.pick('Maybe later'), [])
-
-    def test_chinese_keyword_matches_as_substring(self):
-        self.assertEqual(self.pick('你想梅姨吗'), [(2, 'keyword')])
-
-    def test_body_text_matches_without_a_keyword(self):
-        self.assertEqual(self.pick('is your radiator still broken?'), [(1, 'text')])
-        self.assertEqual(self.pick('I read about tardigrades today'), [(5, 'text')])
-
-    def test_recent_rounds_need_two_shared_words(self):
-        self.assertEqual(self.pick('ok', recent='the radiator'), [])
-        self.assertEqual(self.pick('ok', recent='broken radiator again'), [(1, 'text')])
-
-    def test_unrelated_message_picks_nothing(self):
-        self.assertEqual(self.pick('what should we name the cat'), [])
+    def test_matches_real_keywords_and_body_text_without_false_substrings(self):
+        for current, recent, expected in (
+            ("how's May doing?", '', [(2, 'keyword+text')]),
+            ('this game looks fun', '', [(3, 'keyword')]),
+            ('the gamer tag is weird', '', []),
+            ('Maybe later', '', []),
+            ('你想梅姨吗', '', [(2, 'keyword')]),
+            ('is your radiator still broken?', '', [(1, 'text')]),
+            ('I read about tardigrades today', '', [(5, 'text')]),
+            ('ok', 'the radiator', []),
+            ('ok', 'broken radiator again', [(1, 'text')]),
+        ):
+            with self.subTest(current=current, recent=recent):
+                self.assertEqual(self.pick(current, recent), expected)
 
     def test_at_most_three_items_and_the_character_limit(self):
         library = '\n\n'.join(f'Paragraph {i} about pizza.' for i in range(6))
@@ -94,59 +87,42 @@ class InjectionTests(unittest.TestCase):
     def contents(self, request):
         return [m['content'] for m in request]
 
-    def test_background_sits_after_history_and_before_recalled_memory(self):
+    def test_chat_uses_current_background_but_only_logs_metadata(self):
         memory = Mock()
         memory.context.return_value = [{'role': 'system', 'content': 'recalled: blue'}]
         memory.last_context_refs = ['m1']
         chat = Chat(self.cfg, self.store, self.budget, self.model, memory)
-        chat.send('hello')
-        chat.send("how's May doing?")
-        request = self.contents(self.sent[-1])
-        history_end = next(i for i, content in enumerate(request) if content.endswith('reply'))
-        background = next(i for i, c in enumerate(request) if c.startswith('[background]'))
-        self.assertGreater(background, history_end)
-        self.assertLess(background, request.index('recalled: blue'))
-        self.assertIn(prompts.text('background.note'), request[background])
-        self.assertIn('wheatcakes', request[background])
-        self.assertIn('desktop pet', request[background])
-        self.assertNotIn('radiator', request[background])
-        self.assertNotIn('关键词', request[background])
-
-    def test_core_paragraph_is_sent_every_request(self):
-        chat = Chat(self.cfg, self.store, self.budget, self.model)
+        path = 'fake/context-log.jsonl'
         chat.send('what should we name the cat')
-        self.assertTrue(any('desktop pet' in c for c in self.contents(self.sent[-1])))
-
-    def test_file_is_read_again_and_missing_file_is_fine(self):
-        chat = Chat(self.cfg, self.store, self.budget, self.model)
-        chat.send("how's May doing?")
-        self.library.write_text('May taught me to bake.\nKeywords: May', encoding='utf-8')
-        chat.send("how's May doing?")
-        self.assertTrue(any('taught me to bake' in c for c in self.contents(self.sent[-1])))
-        self.library.unlink()
-        self.assertEqual(chat.send("how's May doing?"), 'reply')
-        self.assertFalse(any(c.startswith('[background]') for c in self.contents(self.sent[-1])))
-
-    def test_context_log_has_sizes_and_ids_but_no_text(self):
-        memory = Mock()
-        memory.context.return_value = []
-        memory.last_context_refs = ['m1']
-        chat = Chat(self.cfg, self.store, self.budget, self.model, memory)
+        self.assertIn('desktop pet', str(self.sent[-1]))
+        self.assertEqual(self.store.read(path)[-1]['background']['paragraphs'], [])
         chat.send('is your radiator still broken?')
-        row = self.store.read('fake/context-log.jsonl')[-1]
+        row = self.store.read(path)[-1]
         self.assertEqual(row['kind'], 'chat')
         self.assertEqual(row['memory_ids'], ['m1'])
         self.assertEqual(row['background']['paragraphs'], [{'n': 1, 'via': 'text', 'keywords': []}])
         self.assertEqual(row['background']['core'], [4])
         self.assertGreater(row['estimated_input_tokens'], 0)
-        raw = (self.store.root / 'fake/context-log.jsonl').read_text(encoding='utf-8')
+        raw = (self.store.root / path).read_text(encoding='utf-8')
         self.assertNotIn('radiator', raw)
         self.assertNotIn('fictional persona', raw)
 
-    def test_autonomy_requests_are_logged_as_autonomy(self):
-        chat = Chat(self.cfg, self.store, self.budget, self.model)
-        chat.send('You woke up on your own.', autonomy=True)
-        self.assertEqual(self.store.read('fake/context-log.jsonl')[-1]['kind'], 'autonomy')
+        chat.send("how's May doing?")
+        request = self.contents(self.sent[-1])
+        history_end = max(i for i, content in enumerate(request) if content.endswith('reply'))
+        background = next(i for i, content in enumerate(request) if content.startswith('[background]'))
+        self.assertLess(history_end, background)
+        self.assertLess(background, request.index('recalled: blue'))
+        self.assertIn('wheatcakes', request[background])
+        self.assertIn('desktop pet', request[background])
+        self.assertNotIn('关键词', request[background])
+
+        self.library.write_text('May taught me to bake.\nKeywords: May', encoding='utf-8')
+        chat.send("how's May doing?")
+        self.assertIn('taught me to bake', str(self.sent[-1]))
+        self.library.unlink()
+        self.assertEqual(chat.send("how's May doing?"), 'reply')
+        self.assertFalse(any(c.startswith('[background]') for c in self.contents(self.sent[-1])))
 
     def test_opening_memory_once_per_new_conversation_and_not_on_autonomy(self):
         memory = Mock()
@@ -155,6 +131,7 @@ class InjectionTests(unittest.TestCase):
             {'role': 'system', 'content': 'OPENING_MEMORY'}] if include_opening else [])
         chat = Chat(self.cfg, self.store, self.budget, self.model, memory)
         chat.send('wake up', autonomy=True)
+        self.assertEqual(self.store.read('fake/context-log.jsonl')[-1]['kind'], 'autonomy')
         self.assertNotIn('OPENING_MEMORY', self.contents(self.sent[-1]))
         chat.send('hello')
         self.assertIn('OPENING_MEMORY', self.contents(self.sent[-1]))
@@ -203,11 +180,6 @@ class InjectionTests(unittest.TestCase):
         rows = self.store.read('fake/context-log.jsonl')
         self.assertLessEqual(len(rows), 12)
         self.assertEqual(rows[-1]['n'], 29)
-
-    def test_no_path_means_no_background(self):
-        self.assertEqual(background_context(None, 'May', []), (None, {'paragraphs': [], 'core': [], 'characters': 0}))
-        self.assertIsNone(background_context(Path(self.temp.name) / 'missing.md', 'May', [])[0])
-
 
 if __name__ == '__main__':
     unittest.main()

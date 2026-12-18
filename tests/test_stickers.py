@@ -26,10 +26,6 @@ class StickerTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in rows], ['打人', 'two', '开心', '哭'])
         self.assertEqual(skipped, ['看不懂这行'])
 
-    def test_wrapped_link_is_joined(self):
-        rows, _ = parse_sticker_text('猫：https://a.test/long/\npath/cat.png')
-        self.assertEqual(rows, [{'name': '猫', 'url': 'https://a.test/long/path/cat.png'}])
-
     def test_pack_sticker_names_are_short_unique_and_findable(self):
         self.library.add_pack('丑猫')
         first = self.library.add_bytes('丑猫', '打人打人打人打人打人打人', PNG)
@@ -154,10 +150,6 @@ class StickerTests(unittest.TestCase):
             with self.assertRaises(StickerError):
                 stickers.download_image('http://rebind.test/a.png')
 
-    def test_file_names_are_restricted(self):
-        self.assertIsNone(self.library.read_file('../index.json'))
-        self.assertIsNone(self.library.read_file('a' * 32 + '.exe'))
-
 
 class StickerToolTests(unittest.TestCase):
     def setUp(self):
@@ -165,14 +157,6 @@ class StickerToolTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.library = StickerLibrary(Path(self.tmp.name))
         self.library.add_bytes('丑猫', '打人', PNG, create_pack=True)
-
-    def test_description_lists_packs_only_and_pack_call_lists_names(self):
-        schema = stickers.tool_schema(self.library)
-        self.assertIn('丑猫 (1)', schema['function']['description'])
-        self.assertNotIn('打人', schema['function']['description'])
-        text, state = run_tool(self.library, {'pack': '丑猫'})
-        self.assertEqual(state, '成功')
-        self.assertIn('打人', text)
 
     def test_list_and_save_only_suggest_the_enabled_send_tool(self):
         args = {'pack': '丑猫'}

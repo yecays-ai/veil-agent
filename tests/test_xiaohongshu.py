@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 from veil.tools.tools_agent import FilesystemTools, permitted_tools, tool_policy
 from veil.integrations import xiaohongshu_tools
 from veil.windows.windows_observer import observation_image_message
-from veil.integrations.xiaohongshu_tools import (MAX_DAILY, PAUSED_TEXT, PageFailure, Cooldown, Sidecar, TOOL, Transient, XiaohongshuTools,
+from veil.integrations.xiaohongshu_tools import (MAX_DAILY, PageFailure, Cooldown, Sidecar, TOOL, Transient, XiaohongshuTools,
                               account_lock, companion_env, private_folder, stop_process_tree)
 
 
@@ -114,53 +114,48 @@ class XiaohongshuTests(unittest.TestCase):
         self.assertEqual(self.sidecar.request.call_count, 2)
         self.assertGreaterEqual(json.loads((self.folder / 'read-budget.json').read_text())['last'], 2_000_000_010)
 
-    def test_feed_to_detail_round_trip_uses_server_side_token_and_limits_comments(self):
-        note = {'id': 'a'*24, 'xsecToken': 'PRIVATE_XSEC', 'noteCard': {
-            'displayTitle': 'Trail notes', 'user': {'nickname': 'Explorer'}}}
-        self.sidecar.request.side_effect = [
-            {'is_logged_in': True, 'user_id': 'dedicated'}, {'feeds': [note]*12},
-            {'is_logged_in': True, 'user_id': 'dedicated'},
-            {'data': {'note': {'title': 'Trail notes', 'desc': 'Body', 'xsecToken': 'PRIVATE_XSEC'},
-                      'comments': {'list': [{'content': 'A comment', 'userInfo': {}, 'subComments': []}]*30}}},
-        ]
-        with patch('veil.integrations.xiaohongshu_tools.MIN_INTERVAL', 0):
-            text, state, _ = self.invoke(action='search', query='trails')
-            self.assertEqual(state, '成功', text)
-            self.assertNotIn('PRIVATE_XSEC', text)
-            data = json.loads(text.split('\n', 1)[1])
-            self.assertEqual(len(data['notes']), 6)
-            text, state, _ = self.invoke(action='detail', note_ref=data['notes'][0]['note_ref'])
-            self.assertEqual(state, '成功', text)
-            self.assertEqual(len(json.loads(text.split('\n', 1)[1])['comments']), 10)
-            body = self.sidecar.request.call_args.args[2]
-            self.assertFalse(body['load_all_comments'])
-            self.assertFalse(body['comment_config']['click_more_replies'])
-            self.assertNotIn('PRIVATE_XSEC', text)
+    def test_search_to_detail_preserves_private_token_limits_comments_and_captures_cdn_images(self):
+        import base64
 
-    def test_detail_shows_first_note_pictures_from_cdn_hosts_only(self):
-        good = ['https://sns-webpic-qc.xhscdn.com/a!nd_dft', 'http://ci.xiaohongshu.com/b', 'https://sns-webpic-qc.xhscdn.com/c',
-                'https://sns-webpic-qc.xhscdn.com/d']
-        note = {'imageList': [{'urlDefault': 'https://evil.example/x.jpg'}, {'urlDefault': 'https://xhscdn.com.evil.io/y'},
-                              {'urlDefault': 'https://u@sns.xhscdn.com/z'}, *({'urlDefault': u} for u in good)]}
-        self.assertEqual(xiaohongshu_tools.image_urls(note), good[:3])
-        uri = 'data:image/jpeg;base64,/9j/'
+        good = ['https://sns-webpic-qc.xhscdn.com/a!nd_dft', 'http://ci.xiaohongshu.com/b',
+                'https://sns-webpic-qc.xhscdn.com/c', 'https://sns-webpic-qc.xhscdn.com/d']
+        blocked = ['https://evil.example/x.jpg', 'https://xhscdn.com.evil.io/y', 'https://u@sns.xhscdn.com/z']
+        token = 'PRIVATE_XSEC'
+        login = {'is_logged_in': True, 'user_id': 'dedicated'}
+        note = {'id': 'a' * 24, 'xsecToken': token, 'title': 'Trail notes', 'desc': 'Body',
+                'noteCard': {'displayTitle': 'Trail notes', 'user': {'nickname': 'Explorer'}},
+                'imageList': [{'urlDefault': url} for url in blocked + good]}
+        png = b'\x89PNG\r\n\x1a\nXHS'
+        uri = 'data:image/png;base64,' + base64.b64encode(png).decode('ascii')
         self.sidecar.request.side_effect = [
-            {'is_logged_in': True, 'user_id': 'dedicated'},
-            {'feeds': [{'id': 'a' * 24, 'xsecToken': 't', 'noteCard': {'displayTitle': 'x'}}]},
-            {'is_logged_in': True, 'user_id': 'dedicated'},
-            {'data': {'note': {'title': 'T', 'desc': 'D', **note}, 'comments': {'list': []}}},
+            login, {'feeds': [note] * 12}, login,
+            {'data': {'note': note, 'comments': {'list': [{'content': 'A comment', 'userInfo': {},
+                                                          'subComments': []}] * 30}}},
         ]
         with patch('veil.integrations.xiaohongshu_tools.MIN_INTERVAL', 0), \
                 patch('veil.integrations.xiaohongshu_tools.fetch_images', return_value=[uri, uri]) as fetch:
-            text, state, _ = self.invoke(action='search', query='trails')
-            ref = json.loads(text.split('\n', 1)[1])['notes'][0]['note_ref']
-            text, state, _ = self.invoke(action='detail', note_ref=ref)
-        self.assertEqual(state, '成功', text)
+            search, state, _ = self.invoke(action='search', query='trails')
+            self.assertEqual(state, '成功', search)
+            notes = json.loads(search.split('\n', 1)[1])['notes']
+            self.assertEqual(len(notes), 6)
+            ref = notes[0]['note_ref']
+            result, state, _ = self.invoke(action='detail', note_ref=ref, capture=True)
+        self.assertEqual(state, '成功', result)
+        self.assertNotIn(token, search)
+        self.assertNotIn(token, result)
+        body = self.sidecar.request.call_args.args[2]
+        self.assertIn(token, str(body))
+        self.assertFalse(body['load_all_comments'])
+        self.assertFalse(body['comment_config']['click_more_replies'])
+        fetch.assert_called_once()
         self.assertEqual(fetch.call_args.args[0], good[:3])
-        data = json.loads(text.split('\n', 1)[1])
+        data = json.loads(result.split('\n', 1)[1])
+        self.assertEqual(len(data['comments']), 10)
         self.assertNotIn('_image_urls', data)
         self.assertEqual((data['image_total'], data['images_shown']), (7, 2))
-        self.assertEqual(text.image_data_uris, [uri, uri])
+        self.assertEqual(result.image_data_uris, [uri, uri])
+        self.assertEqual(result.capture_payload[0].data, png)
+        self.assertEqual(result.capture_payload[0].source, f'xiaohongshu:{ref}')
 
     def test_image_download_accepts_only_real_images_from_cdn_hosts(self):
         class Opener:
@@ -318,7 +313,7 @@ class XiaohongshuTests(unittest.TestCase):
                 self.wfile.write(data)
             def log_message(self, *args):
                 pass
-        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        server = self.enterContext(http.server.HTTPServer(('127.0.0.1', 0), Handler))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
         real = Sidecar(self.root, 'peter')
@@ -340,29 +335,31 @@ class XiaohongshuTests(unittest.TestCase):
         self.assertIn('HTTP 401 UNAUTHORIZED', str(caught.exception))
         self.assertNotIn('secret', str(caught.exception))
 
-    def test_login_check_page_failure_keeps_existing_binding(self):
-        from veil.integrations.xiaohongshu_setup import login_and_bind
-        self.sidecar.request.side_effect = PageFailure('Xiaohongshu page did not load (STATUS_CHECK_FAILED).')
-        with patch('builtins.input', side_effect=['']), patch('builtins.print') as printed, \
-                patch('veil.integrations.xiaohongshu_setup.binary_path', return_value=self.root / 'fake.exe'), \
-                patch('veil.integrations.xiaohongshu_setup.subprocess.Popen') as process, \
-                patch('veil.integrations.xiaohongshu_setup.Sidecar', return_value=self.sidecar):
-            process.return_value.wait.return_value = 0
-            login_and_bind(self.root, self.folder, self.cfg)
-        self.assertIn('不是登录问题', ' '.join(str(c) for c in printed.call_args_list))
-        self.assertEqual(json.loads((self.folder / 'account.json').read_text())['user_id'], 'dedicated')
+    def local_login(self, *answers):
+        from veil.integrations import xiaohongshu_setup as setup
 
-    def test_login_check_page_failure_with_broken_binding_is_not_reported_as_success(self):
-        from veil.integrations.xiaohongshu_setup import login_and_bind
-        (self.folder / 'account.json').write_text('{"user_id": ""}', encoding='utf-8')
+        for dependency, replacement in (
+            ('binary_path', Mock(return_value=self.root / 'fake.exe')),
+            ('Sidecar', Mock(return_value=self.sidecar)),
+            ('stop_process_tree', Mock()),
+        ):
+            self.enterContext(patch.object(setup, dependency, replacement))
+        self.enterContext(patch('builtins.input', side_effect=answers))
+        printed = self.enterContext(patch('builtins.print'))
+        process = self.enterContext(patch.object(setup.subprocess, 'Popen'))
+        process.return_value.wait.return_value = 0
+        return lambda: setup.login_and_bind(self.root, self.folder, self.cfg), process, printed, setup.stop_process_tree
+
+    def test_login_check_page_failure_keeps_only_a_valid_existing_binding(self):
+        login, _, printed, _ = self.local_login('', '')
+        account = self.folder / 'account.json'
         self.sidecar.request.side_effect = PageFailure('Xiaohongshu page did not load (STATUS_CHECK_FAILED).')
-        with patch('builtins.input', side_effect=['']), patch('builtins.print'), \
-                patch('veil.integrations.xiaohongshu_setup.binary_path', return_value=self.root / 'fake.exe'), \
-                patch('veil.integrations.xiaohongshu_setup.subprocess.Popen') as process, \
-                patch('veil.integrations.xiaohongshu_setup.Sidecar', return_value=self.sidecar):
-            process.return_value.wait.return_value = 0
-            with self.assertRaises(ValueError):
-                login_and_bind(self.root, self.folder, self.cfg)
+        login()
+        self.assertIn('不是登录问题', ' '.join(str(c) for c in printed.call_args_list))
+        self.assertEqual(json.loads(account.read_text())['user_id'], 'dedicated')
+        account.write_text('{"user_id": ""}', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            login()
 
     def test_logged_out_account_pauses_reads_with_a_clear_reason(self):
         self.sidecar.request.return_value = {'is_logged_in': False}
@@ -401,33 +398,22 @@ class XiaohongshuTests(unittest.TestCase):
                     self.fail('second session entered')
 
     def test_human_relogin_keeps_account_binding_and_daily_budget(self):
-        from veil.integrations.xiaohongshu_setup import login_and_bind
-        cookies = self.folder / 'cookies.json'
+        cookies, quota = self.folder / 'cookies.json', self.folder / 'read-budget.json'
         cookies.write_text('fictional cookies', encoding='utf-8')
-        quota = self.folder / 'read-budget.json'
         quota.write_text('{"count":60}', encoding='utf-8')
-        with patch('builtins.input', side_effect=['RELOGIN', 'dedicated']), patch('builtins.print'), \
-                patch('veil.integrations.xiaohongshu_setup.binary_path', return_value=self.root / 'fake.exe'), \
-                patch('veil.integrations.xiaohongshu_setup.subprocess.Popen') as process, \
-                patch('veil.integrations.xiaohongshu_setup.Sidecar', return_value=self.sidecar):
-            process.return_value.wait.return_value = 0
-            login_and_bind(self.root, self.folder, self.cfg)
+        login, process, _, _ = self.local_login('RELOGIN', 'dedicated')
+        login()
         self.assertFalse(cookies.exists())
         self.assertEqual(json.loads((self.folder / 'account.json').read_text())['user_id'], 'dedicated')
         self.assertEqual(json.loads(quota.read_text())['count'], 60)
         process.assert_called_once()
 
     def test_login_timeout_uses_process_tree_cleanup(self):
-        from veil.integrations.xiaohongshu_setup import login_and_bind
-        process = Mock()
-        process.wait.side_effect = subprocess.TimeoutExpired('fake-login', 600)
-        with patch('builtins.print'), \
-                patch('veil.integrations.xiaohongshu_setup.binary_path', return_value=self.root / 'fake.exe'), \
-                patch('veil.integrations.xiaohongshu_setup.subprocess.Popen', return_value=process), \
-                patch('veil.integrations.xiaohongshu_setup.stop_process_tree') as cleanup:
-            with self.assertRaises(subprocess.TimeoutExpired):
-                login_and_bind(self.root, self.folder, self.cfg)
-        cleanup.assert_called_once_with(process)
+        login, process, _, cleanup = self.local_login()
+        process.return_value.wait.side_effect = subprocess.TimeoutExpired('fake-login', 600)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            login()
+        cleanup.assert_called_once_with(process.return_value)
         self.assertEqual(json.loads((self.folder / 'account.json').read_text())['user_id'], 'dedicated')
 
     def test_sidecar_closes_before_account_lock_is_released_on_success_or_error(self):
@@ -567,25 +553,6 @@ class XiaohongshuTests(unittest.TestCase):
         self.assertEqual([r['state'] for r in rows], ['成功', '成功', '被拒绝'])
         self.assertEqual(self.sidecar.request.call_count, 2)
         self.assertNotIn('PRIVATE_XSEC', json.dumps(seen))
-
-    def test_detail_capture_packages_capture_payload_alongside_images(self):
-        import base64
-        fake_png = b'\x89PNG\r\n\x1a\nXHS'
-        uri = 'data:image/png;base64,' + base64.b64encode(fake_png).decode('ascii')
-        self.tools.refs['ref-1'] = ('a' * 24, 'tok', self.now)
-        self.sidecar.request.side_effect = [
-            {'is_logged_in': True, 'user_id': 'dedicated'},
-            {'data': {'note': {'title': '笔记标题', 'desc': '正文内容', 'imageList': [{'urlDefault': 'https://ci.xiaohongshu.com/a.png'}]}, 'comments': {'list': []}}},
-        ]
-        with patch('veil.integrations.xiaohongshu_tools.MIN_INTERVAL', 0), \
-             patch('veil.integrations.xiaohongshu_tools.fetch_images', return_value=[uri]):
-            res, state, _ = self.tools.invoke('xiaohongshu', {'action': 'detail', 'note_ref': 'ref-1', 'capture': True})
-        self.assertEqual(state, '成功')
-        self.assertEqual(getattr(res, 'image_data_uris', None), [uri])
-        self.assertTrue(getattr(res, 'capture_payload', ()))
-        self.assertEqual(res.capture_payload[0].data, fake_png)
-        self.assertEqual(res.capture_payload[0].source, 'xiaohongshu:ref-1')
-
 
 if __name__ == '__main__':
     unittest.main()
