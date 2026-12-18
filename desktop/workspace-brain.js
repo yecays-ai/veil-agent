@@ -765,56 +765,79 @@
     return layerCard;
   }
 
-  async function renderBrainHome(host, req) {
-    host.replaceChildren(el('p', '', '正在汇总 VEIL Brain 记忆监控数据…'));
-    const [{ ok, data }, { ok: gOk, data: gData }] = await Promise.all([
-      reqJson(req, '/api/brain/overview'),
-      reqJson(req, '/api/brain/growth?range=7d'),
-    ]);
-    if (!ok || !data || !data.counts) {
-      host.replaceChildren(renderEmptyState('暂时无法读取记忆监控数据', '请确认当前角色目录与后端服务正常。'));
-      return;
+  function createBrainHomeController() {
+    let homeSeq = 0;
+    let activeHost = null;
+
+    async function mount(host, req) {
+      const seq = ++homeSeq;
+      activeHost = host;
+      host.replaceChildren(el('p', '', '正在汇总 VEIL Brain 记忆监控数据…'));
+      const [{ ok, data }, { ok: gOk, data: gData }] = await Promise.all([
+        reqJson(req, '/api/brain/overview'),
+        reqJson(req, '/api/brain/growth?range=7d'),
+      ]);
+      if (seq !== homeSeq || activeHost !== host) return;
+      if (!ok || !data || !data.counts) {
+        host.replaceChildren(renderEmptyState('暂时无法读取记忆监控数据', '请确认当前角色目录与后端服务正常。'));
+        return;
+      }
+
+      const c = data.counts;
+      const hSum = data.health_summary;
+      healthWarnFlag = Boolean(hSum && (hSum.warn_count || hSum.error_count));
+
+      const lastGrowthUpdate = gData?.summary?.last_updated_at;
+      // 1. Top KPI row
+      const kpiGrid = el('div', 'kpi-grid');
+      const kpiDefs = [
+        { label: '活跃记忆', val: c.active ?? 0, sub: `置顶 ${c.pinned ?? 0} · 归档 ${c.archived ?? 0}`, page: 'memory' },
+        { label: '共同经历', val: c.events_total ?? 0, sub: `待重整 ${c.events_pending_story ?? 0} · 待复核 ${c.events_pending_review ?? 0}`, page: 'memory' },
+        { label: '本周新增', val: `+${c.week_added ?? 0}`, sub: `待补向量 ${c.pending_vector ?? 0} · 墓碑 ${c.tombstones ?? 0}` },
+        { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !gOk ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
+      ];
+      for (const k of kpiDefs) {
+        const card = el('article', 'veil-card kpi-card');
+        const top = el('div', 'kpi-top');
+        top.append(el('span', '', k.label), k.page ? el('span', 'kpi-arrow', '→') : el('span', '', ''));
+        card.append(top, el('div', 'kpi-val', k.val), el('div', 'kpi-sub', k.sub));
+        if (k.page) card.addEventListener('click', () => window.veilWorkspace?.go(k.page));
+        kpiGrid.append(card);
+      }
+
+      const layerCard = memoryLayers(data, req, () => mount(host, req));
+      const chartCard = growthPanel(req, gOk ? gData : null);
+      const [healthCard, actCard] = healthAndActivity(req, data);
+      const bentoSplit = el('div', 'brain-home-bento');
+      const bentoSide = el('div', 'brain-home-bento-side');
+      bentoSide.append(healthCard, actCard);
+      bentoSplit.append(chartCard, bentoSide);
+
+      const wrap = el('div', 'brain-home-compact stack-sm');
+      wrap.append(kpiGrid, layerCard, bentoSplit);
+      host.replaceChildren(wrap);
     }
 
-    const c = data.counts;
-    const hSum = data.health_summary;
-    healthWarnFlag = Boolean(hSum && (hSum.warn_count || hSum.error_count));
-
-    const lastGrowthUpdate = gData?.summary?.last_updated_at;
-    // 1. Top KPI row
-    const kpiGrid = el('div', 'kpi-grid');
-    const kpiDefs = [
-      { label: '活跃记忆', val: c.active ?? 0, sub: `置顶 ${c.pinned ?? 0} · 归档 ${c.archived ?? 0}`, page: 'memory' },
-      { label: '共同经历', val: c.events_total ?? 0, sub: `待重整 ${c.events_pending_story ?? 0} · 待复核 ${c.events_pending_review ?? 0}`, page: 'memory' },
-      { label: '本周新增', val: `+${c.week_added ?? 0}`, sub: `待补向量 ${c.pending_vector ?? 0} · 墓碑 ${c.tombstones ?? 0}` },
-      { label: '本周修订', val: `${c.week_updated ?? 0}`, sub: !gOk ? '无法读取更新记录' : lastGrowthUpdate ? `最后更新 ${formatTime(lastGrowthUpdate)}` : '暂无更新记录' },
-    ];
-    for (const k of kpiDefs) {
-      const card = el('article', 'veil-card kpi-card');
-      const top = el('div', 'kpi-top');
-      top.append(el('span', '', k.label), k.page ? el('span', 'kpi-arrow', '→') : el('span', '', ''));
-      card.append(top, el('div', 'kpi-val', k.val), el('div', 'kpi-sub', k.sub));
-      if (k.page) card.addEventListener('click', () => window.veilWorkspace?.go(k.page));
-      kpiGrid.append(card);
+    function leave() {
+      homeSeq += 1;
+      activeHost = null;
     }
 
-    const layerCard = memoryLayers(data, req, () => renderBrainHome(host, req));
-    const chartCard = growthPanel(req, gOk ? gData : null);
-    const [healthCard, actCard] = healthAndActivity(req, data);
-    const bentoSplit = el('div', 'brain-home-bento');
-    const bentoSide = el('div', 'brain-home-bento-side');
-    bentoSide.append(healthCard, actCard);
-    bentoSplit.append(chartCard, bentoSide);
-
-    const wrap = el('div', 'brain-home-compact stack-sm');
-    wrap.append(kpiGrid, layerCard, bentoSplit);
-    host.replaceChildren(wrap);
+    return { mount, leave };
   }
+
+  const brainHome = createBrainHomeController();
 
   // =========================================================================
   // 2. Editors, Library & Diagnostics Modules
   // =========================================================================
-  const {renderEventsWorkspace, renderCognitionWorkspace, buildConsolidationPanel, mountMemoryLibraryAddon} = window.createVeilMemoryEditors({
+  const {
+    renderEventsWorkspace,
+    leaveEventsWorkspace,
+    renderCognitionWorkspace,
+    buildConsolidationPanel,
+    memoryLibrary,
+  } = window.createVeilMemoryEditors({
     el, pill, btn, formatTime, renderEmptyState, reqJson, buildLineDiffNode,
     buildReadableDiffNode, labelMemoryType, shortSha,
     getReq: () => lastReq,
@@ -828,12 +851,14 @@
   window.veilBrain = {
     isBrainPage: page => BRAIN_PAGES.has(page),
     hasHealthWarnings: () => healthWarnFlag,
-    mountMemoryLibraryAddon,
+    mountMemoryLibraryAddon: (req, load = true) => memoryLibrary.mount(req, load),
+    leavePage(page) {
+      if (page === 'brain-home') brainHome.leave();
+      if (page === 'memory') memoryLibrary.leave();
+      if (page === 'workspace-events') leaveEventsWorkspace();
+    },
     openMemory(memId) {
-      mountMemoryLibraryAddon(window.workspaceRequest, false);
-      const addon = document.getElementById('brain-library-addon');
-      addon?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      addon?._openMemoryById?.(memId);
+      memoryLibrary.openMemoryById(memId, window.workspaceRequest);
     },
     openEvent(eventId) {
       const host = document.querySelector('#workspace-events-view .workspace-content');
@@ -845,7 +870,7 @@
     },
     async renderPage(page, host, req) {
       lastReq = req || lastReq;
-      if (page === 'brain-home') return renderBrainHome(host, lastReq);
+      if (page === 'brain-home') return brainHome.mount(host, lastReq);
       if (page === 'workspace-events') return renderEventsWorkspace(host, lastReq);
       if (page === 'brain-cognition') return renderCognitionWorkspace(host, lastReq);
       if (page === 'brain-recall') return renderRecallWorkspace(host, lastReq);

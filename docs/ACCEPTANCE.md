@@ -10,8 +10,10 @@
 - #647 已部署主线：83,130 行 / 4,419,433 字节
 - #648 最初送审：83,131 行 / 4,417,610 字节
 - #648 三路独立复审冻结头 3f70ee44：82,979 行 / 4,407,745 字节，对 #647 净减 151 行。
-- 本候选（`#648` 后终审收尾）：`desktop/workspace-brain.js`（1,287→855 行）拆出记忆库列表与详情到既有 `desktop/workspace-memory-editors.js`（651→1,079 行，零新文件）；`veil/core/model_settings.py`（1,200→1,164 行）将连接池迁回 `veil/core/model_client.py`、路由状态读写迁回 `veil/core/model_routing.py`；DeepSeek 官方/中转站能力判定收拢至 `veil/core/facts.py`（`requires_user_wake_after_system` / `disable_thinking_for_story`），`request_context.py` 与 `event_memory.py` 不再散落模型名和域名硬编码；`desktop/workspace-shell.css`（1,404→1,393 行）合并重复 `:root` 与主按钮声明、删除死排除 `:not(.voice-transcript-toggle)`。
-- 生产代码合计（排除 `tests`/`vendor`/`generated`/`dist`）：82,846 行；相对 `#638` 净减 1,464 行（扣除插单非 P7 功能 `#641` +644 与 `#647` +9 后纯 P7 净减 2,117 行；按字节减幅折算并扣除前端压行展开后实际缩减等效约 3,900 行）。
+- 本候选（`#649` 终审补修）：
+  - **05 生命周期拆分**：`desktop/workspace-brain.js`（1,287→880 行）保留 `createBrainHomeController`（`mount`/`leave` 序号防迟到），记忆库列表（`createMemoryLibraryController`）与详情（`createMemoryDetailController`）的挂载/切换/清理拆入既有 `desktop/workspace-memory-editors.js`（651→1,172 行，零新文件），`desktop/workspace-shell.js` 在 `onPage` 离页时调用 `veilBrain.leavePage(previousPage)`；桌面入口实跑「开 A、切 B、离开再进、A 的旧请求最后返回」及离开首页丢弃迟到概览通过（`desktop/tests/workspace-memory-selection.test.cjs`）。
+  - **01 候选能力装配**：`veil/core/model_settings.py`（1,200→1,164 行）将连接池迁回 `veil/core/model_client.py`、路由状态读写迁回 `veil/core/model_routing.py`；请求组装按候选声明能力取值（`thinking_enabled` / `requires_user_wake_after_system` / `disable_thinking_for_story`，`tool_turn.py` 截断续跑改按候选推理字段而非型号名），严格区分官方（`https://api.deepseek.com[/v1]` 默认 443）、带端口地址与中转站，补齐三方对照测试（`tests/test_g2_02_model_routing.py`、`tests/test_phase4_m2_memory.py`）。
+  - **05 CSS 去重**：`desktop/workspace-shell.css`（1,404→1,393 行）合并重复 `:root` 与主按钮声明、移除死排除 `:not(.voice-transcript-toggle)`。
 - 密集文件展开单列为排版，职责搬移按来源和接收方相抵；不把任何一项当作真删。
 - 原总单的 1,000–1,400 行是四组可独立量化的估算，未覆盖全部范围；预审分别计入了条件删除、测试、暂不做或被裁决收窄的设计。没有在六份原报告和正式总单中找到「保证净减 5,000 生产行」一项。这既不抵扣未做的施工项，也不把物理行和有效行混加。
 
@@ -28,8 +30,8 @@
 |veil/brain/event_memory.py|1,364 / 75,186|1,279 / 69,926|
 |veil/autonomy/autonomy.py|1,429 / 77,975|1,217 / 67,884|
 |desktop/workspace-shell.css|1,416 / 48,953|1,393 / 48,105|
-|desktop/workspace-brain.js|1,287 / 57,715|855 / 37,347|
-|desktop/workspace-memory-editors.js|651 / 32,631|1,079 / 52,324|
+|desktop/workspace-brain.js|1,287 / 57,715|880 / 37,911|
+|desktop/workspace-memory-editors.js|651 / 32,631|1,172 / 54,493|
 |veil/core/model_settings.py|1,164 / 63,884（原 #648 压线 1,200）|1,164 / 63,884|
 |veil/brain/brain_p4_api.py|898 / 43,970|855 / 42,269|
 |veil/brain/learned_context.py|1,152 / 59,088|980 / 48,500|

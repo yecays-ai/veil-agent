@@ -138,17 +138,44 @@ def is_deepseek_v4(provider):
 
 
 def is_deepseek_official(provider):
-    return urlsplit(provider.get('base_url') or '').hostname == 'api.deepseek.com'
+    """True only for the official DeepSeek HTTPS endpoint without a custom port or extra path."""
+    parsed = urlsplit(provider.get('base_url') or '')
+    return (parsed.scheme == 'https'
+            and parsed.hostname == 'api.deepseek.com'
+            and parsed.port in (None, 443)
+            and (parsed.path or '').rstrip('/') in ('', '/v1'))
+
+
+def thinking_enabled(provider):
+    """Candidate thinking capability: explicit `thinking` field wins; model-name fallback only when unset."""
+    if not isinstance(provider, dict):
+        return False
+    explicit = provider.get('thinking')
+    if explicit == 'enabled':
+        return True
+    if explicit == 'disabled':
+        return False
+    return is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner'
 
 
 def requires_user_wake_after_system(provider):
-    """DeepSeek official and known relay thinking models reject a trailing system turn after assistant."""
-    return (is_deepseek_v4(provider) or provider.get('model') == 'deepseek-reasoner'
-            or is_deepseek_official(provider))
+    """Whether a system notice after an assistant turn needs a trailing user wake boundary.
+
+    Explicit `requires_user_wake` wins; otherwise any thinking-enabled candidate or the official
+    DeepSeek endpoint requires the boundary, while an explicitly non-thinking relay/ported endpoint
+    does not.
+    """
+    if isinstance(provider, dict) and isinstance(provider.get('requires_user_wake'), bool):
+        return provider['requires_user_wake']
+    return thinking_enabled(provider) or is_deepseek_official(provider)
 
 
 def disable_thinking_for_story(provider):
-    """Event-story synthesis does not need thinking on official deepseek-flash."""
+    """Whether event-story synthesis should request thinking=disabled for this candidate."""
+    if not isinstance(provider, dict) or provider.get('thinking') == 'disabled':
+        return False
+    if provider.get('story_thinking') == 'disabled':
+        return True
     return provider.get('model') == 'deepseek-flash' and is_deepseek_official(provider)
 
 

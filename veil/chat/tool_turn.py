@@ -6,7 +6,7 @@ from dataclasses import replace
 from itertools import count
 
 from veil import prompts
-from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, is_deepseek_v4, stable_hash, tool_arguments_hash
+from veil.core.facts import autonomy_tool_refs, decode_tool_arguments, stable_hash, tool_arguments_hash
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.stickers import sticker_write_requested
@@ -502,8 +502,7 @@ class ToolTurn:
         content = message.content or ''
         provider = self.active_cfg.provider
         short_wake_receipt = (self.autonomy and not chat.glance_mode
-                              and is_deepseek_v4(provider)
-                              and bool(getattr(message, reasoning_field_for(provider), None)))
+                              and bool(message_field(message, reasoning_field_for(provider))))
         if (content.strip() or short_wake_receipt) and not self.output_recovered and step + 1 < self.max_steps:
             try:
                 self.next_reservation = self.reserve_next_step(step, text_only=True)

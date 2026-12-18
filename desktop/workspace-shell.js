@@ -320,7 +320,11 @@
   }
 
   function onPage(page) {
+    const previousPage = currentPage;
     currentPage = page;
+    if (previousPage && previousPage !== page) {
+      window.veilBrain?.leavePage?.(previousPage);
+    }
     if (!CUSTOM_PAGES.has(page)) {
       showCustomSection(null);
     } else {

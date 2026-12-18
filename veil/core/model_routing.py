@@ -7,7 +7,7 @@ import re
 import threading
 import time
 
-from veil.core.facts import is_deepseek_v4
+from veil.core.facts import thinking_enabled
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
@@ -571,8 +571,8 @@ class ModelRouter:
     def _fit_attempt_output(self, chat, cfg, role, model_messages, tools, *, tool_turn, reserved, input_tokens,
                             short_receipt=False):
         ceiling, window = self._output_capacity(cfg, role, tool_turn or tools is not None)
-        deepseek_wake = role == 'autonomy' and tool_turn and is_deepseek_v4(cfg.provider)
-        short_receipt = short_receipt or (deepseek_wake and tools is None)
+        thinking_wake = role == 'autonomy' and tool_turn and thinking_enabled(cfg.provider)
+        short_receipt = short_receipt or (thinking_wake and tools is None)
         if short_receipt:
             ceiling = min(ceiling if ceiling is not None else cfg.max_output_tokens, 512)
         if ceiling is None:
@@ -588,8 +588,8 @@ class ModelRouter:
                                         context_window=window, output_budget_divisor=share)
         if tokens < 1:
             raise BudgetExceeded('当前金额预算不足以支付本次输入及生成，未发送。')
-        # Tight DeepSeek wakes must leave room for actual text or complete tool arguments.
-        if deepseek_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
+        # Tight thinking wakes must leave room for actual text or complete tool arguments.
+        if thinking_wake and (tokens <= 4096 or getattr(self.turn, 'autonomy_no_thinking', False)):
             self.turn.autonomy_no_thinking = True  # Do not re-enable thinking within the tool exchange.
             cfg = replace(cfg, provider={**cfg.provider, 'thinking': 'disabled'})
         return replace(cfg, max_output_tokens=tokens)

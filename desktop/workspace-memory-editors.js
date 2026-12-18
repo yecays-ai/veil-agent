@@ -5,8 +5,8 @@ window.createVeilMemoryEditors = function ({
   buildReadableDiffNode, labelMemoryType, shortSha, getReq, setReq,
 }) {
   let eventsRenderSeq = 0;
-  let memoryAddonMounted = false;
   const cognitionDrafts = new WeakMap();
+  const leaveEventsWorkspace = () => { eventsRenderSeq += 1; };
 
   function buildConsolidationPanel(req, data, refresh) {
     const initial = { ...(data.settings || {}) };
@@ -909,144 +909,36 @@ window.createVeilMemoryEditors = function ({
     readerPane.append(editFields, draftArea, actions, actionStatus, extraArea, raw);
   }
 
-  function mountMemoryLibraryAddon(req, load = true) {
-    setReq(req);
-    const view = document.getElementById('memory-view');
-    if (!view || memoryAddonMounted) return;
-    memoryAddonMounted = true;
-
-    const addon = el('section', 'brain-library-shell');
-    addon.id = 'brain-library-addon';
-
-    const head = el('div', 'veil-card-head');
-    const titleWrap = el('div');
-    titleWrap.append(el('h3', '', '记忆档案库'));
-    const statsLabel = el('small', '', '支持关键词检索、状态筛选、历史版本对比与安全编辑');
-    titleWrap.append(statsLabel);
-    const refreshBtn = btn('刷新全库', 'sm primary');
-    head.append(titleWrap, refreshBtn);
-
-    const filterBar = el('div', 'filter-bar');
-    const qInput = document.createElement('input');
-    qInput.type = 'search';
-    qInput.placeholder = '搜索标题、正文、为什么记住或 ID…';
-    qInput.style.minWidth = '210px';
-    qInput.style.flex = '1';
-
-    const mkSelect = (opts) => {
-      const sel = document.createElement('select');
-      for (const [val, label] of opts) {
-        const opt = el('option', '', label);
-        opt.value = val;
-        sel.append(opt);
-      }
-      return sel;
-    };
-    const statusSel = mkSelect([['active', '状态: 活跃'], ['archived', '状态: 已归档'], ['locked', '状态: 已锁定'], ['pending_vector', '状态: 待补向量'], ['all', '状态: 全部']]);
-    const kindSel = mkSelect([['all', '类型: 全部'], ['pinned', '仅置顶'], ['event_link', '关联事件'], ['fragment', '短碎片'], ['proposal', '有待重评建议']]);
-    const sortSel = mkSelect([['updated', '排序: 最近更新'], ['recalled', '排序: 召回频次'], ['importance', '排序: 重要度'], ['created', '排序: 创建时间']]);
-    filterBar.append(qInput, statusSel, kindSel, sortSel);
-
-    const split = el('div', 'split-reader');
-    const listPane = el('div', 'index-pane');
-    const readerPane = el('div', 'veil-card reader-pane');
-    readerPane.append(renderEmptyState('在左侧选择一条记忆', '可查看为什么记住、来源事件、版本 Diff，或进行安全编辑与归档。'));
-
-    const pager = el('div', 'workspace-links');
-    const prevBtn = btn('上一页', 'sm');
-    const nextBtn = btn('下一页', 'sm');
-    const pageStatus = el('small', '', '');
-    pager.append(prevBtn, pageStatus, nextBtn);
-
-    split.append(listPane, readerPane);
-    addon.append(head, filterBar, split, pager);
-    view.append(addon);
-
-    let state = { offset: 0, limit: 30, selectedId: null, items: [], filtered: 0, listSeq: 0, detailSeq: 0 };
+  function createMemoryDetailController({readerPane, syncSelection, loadLibrary}) {
+    const state = { selectedId: null, explicit: false, detailSeq: 0 };
     const drafts = new Map();
 
-    function openDetail(item) {
+    function showItem(item) {
       state.selectedId = item.memory_id;
-      for (const node of listPane.querySelectorAll('.index-item')) {
-        node.setAttribute('aria-current', String(node.dataset.memId === item.memory_id));
-      }
+      syncSelection(item.memory_id);
       readerPane.replaceChildren();
-      renderMemoryDetail(item, {readerPane, state, drafts, loadLibrary, refreshMemory, openDetail});
-    }
-
-    async function refreshMemory(id) {
-      if (state.selectedId !== id) return;
-      if (state.explicit) await openMemoryById(id);
-      await loadLibrary(id);
-    }
-
-    async function loadLibrary(focusId, resetExplicit = false) {
-      if (resetExplicit) {
-        state.explicit = false;
-        state.detailSeq += 1;
-      }
-      if (focusId && state.selectedId !== focusId) return;
-      const seq = ++state.listSeq;
-      const detailAtStart = state.detailSeq;
-      const qs = new URLSearchParams({
-        q: qInput.value.trim(),
-        status: statusSel.value,
-        kind: kindSel.value,
-        sort: sortSel.value,
-        offset: String(state.offset),
-        limit: String(state.limit),
+      renderMemoryDetail(item, {
+        readerPane,
+        state,
+        drafts,
+        loadLibrary,
+        refreshMemory,
+        openDetail: showItem,
       });
-      const { ok, data } = await reqJson(getReq(), `/api/memory/library?${qs}`);
-      if (seq !== state.listSeq) return;
-      if (!ok || !data) {
-        listPane.replaceChildren(el('p', '', '暂时无法加载全量记忆库。'));
-        return;
-      }
-      state.items = data.items || [];
-      state.filtered = data.filtered || 0;
-      statsLabel.textContent = `总计 ${data.total ?? 0} 条，当前筛选命中 ${state.filtered} 条`;
-      pageStatus.textContent = `第 ${Math.floor(state.offset / state.limit) + 1} 页 · 共 ${Math.max(1, Math.ceil(state.filtered / state.limit))} 页`;
-      prevBtn.disabled = state.offset <= 0;
-      nextBtn.disabled = state.offset + state.limit >= state.filtered;
-
-      const updateReader = detailAtStart === state.detailSeq && !state.explicit;
-      listPane.replaceChildren();
-      if (!state.items.length) {
-        if (updateReader) {
-          state.selectedId = null;
-          readerPane.replaceChildren(renderEmptyState('无匹配记忆', '旧记忆的操作已收起。'));
-        }
-        listPane.append(renderEmptyState('无匹配记忆', '请放宽搜索词或筛选状态。'));
-        return;
-      }
-      if (updateReader && !state.items.some(it => it.memory_id === state.selectedId)) {
-        state.selectedId = state.items[0].memory_id;
-      }
-      for (const item of state.items) {
-        const card = el('button', 'index-item');
-        card.type = 'button';
-        card.dataset.memId = item.memory_id;
-        card.setAttribute('aria-current', String(item.memory_id === state.selectedId));
-        const top = el('div', 'index-item-top');
-        top.append(el('strong', '', item.title), el('small', '', formatTime(item.updated_at).slice(0, 10)));
-        const tags = el('div', 'index-tags');
-        tags.append(pill(labelMemoryType(item.kind)));
-        if (item.pinned) tags.append(pill('置顶', 'gold'));
-        if (item.recalled) tags.append(pill(`召回 ${item.recalled}`));
-        if (item.event?.title) tags.append(pill('关联事件', 'rose'));
-        card.append(top, el('div', 'index-preview', item.body || item.why || ''), tags);
-        card.addEventListener('click', () => { state.detailSeq += 1; state.explicit = false; openDetail(item); });
-        listPane.append(card);
-        if (updateReader && state.selectedId === item.memory_id) openDetail(item);
-      }
     }
 
-    async function openMemoryById(memId) {
+    function selectFromList(item) {
+      state.detailSeq += 1;
+      state.explicit = false;
+      showItem(item);
+    }
+
+    async function openById(memId) {
       if (!memId) return;
       const seq = ++state.detailSeq;
       state.explicit = true;
       state.selectedId = null;
-      for (const node of listPane.querySelectorAll('.index-item')) node.setAttribute('aria-current', 'false');
+      syncSelection(null);
       readerPane.replaceChildren(el('p', 'muted', '正在读取记忆…'));
       const qs = new URLSearchParams({ id: String(memId) });
       const { ok, data } = await reqJson(getReq(), `/api/memory/library?${qs}`);
@@ -1057,23 +949,224 @@ window.createVeilMemoryEditors = function ({
           data?.error || '暂时无法读取这条记忆', '可以重试或在列表选择另一条。'));
         return;
       }
-      openDetail(item);
+      showItem(item);
     }
 
-    refreshBtn.addEventListener('click', () => loadLibrary(undefined, true));
-    for (const ctrl of [statusSel, kindSel, sortSel]) {
-      ctrl.addEventListener('change', () => { state.offset = 0; loadLibrary(undefined, true); });
+    async function refreshMemory(id) {
+      if (state.selectedId !== id) return;
+      if (state.explicit) await openById(id);
+      await loadLibrary(id);
     }
-    qInput.addEventListener('keydown', e => {
-      if (e.key === 'Enter') { state.offset = 0; loadLibrary(undefined, true); }
-    });
-    prevBtn.addEventListener('click', () => { state.offset = Math.max(0, state.offset - state.limit); loadLibrary(undefined, true); });
-    nextBtn.addEventListener('click', () => { state.offset += state.limit; loadLibrary(undefined, true); });
 
-    addon._loadLibrary = loadLibrary;
-    addon._openMemoryById = openMemoryById;
-    if (load) loadLibrary();
+    function clear(title, subtitle) {
+      state.selectedId = null;
+      syncSelection(null);
+      readerPane.replaceChildren(renderEmptyState(title, subtitle));
+    }
+
+    function resetForList() {
+      state.explicit = false;
+      state.detailSeq += 1;
+    }
+
+    function leave() {
+      state.explicit = false;
+      state.detailSeq += 1;
+    }
+
+    return {
+      state,
+      showItem,
+      selectFromList,
+      openById,
+      clear,
+      resetForList,
+      leave,
+    };
   }
 
-  return {renderEventsWorkspace, renderCognitionWorkspace, buildConsolidationPanel, mountMemoryLibraryAddon};
+  function createMemoryLibraryController() {
+    let mounted = false;
+    let active = false;
+    let addon = null;
+    let listPane = null;
+    let readerPane = null;
+    let statsLabel = null;
+    let pageStatus = null;
+    let prevBtn = null;
+    let nextBtn = null;
+    let qInput = null;
+    let statusSel = null;
+    let kindSel = null;
+    let sortSel = null;
+    let detail = null;
+    const listState = { offset: 0, limit: 30, items: [], filtered: 0, listSeq: 0 };
+
+    function syncSelection(selectedId) {
+      if (!listPane) return;
+      for (const node of listPane.querySelectorAll('.index-item')) {
+        node.setAttribute('aria-current', String(Boolean(selectedId) && node.dataset.memId === selectedId));
+      }
+    }
+
+    async function loadLibrary(focusId, resetExplicit = false) {
+      if (!mounted || !active) return;
+      if (resetExplicit) detail.resetForList();
+      if (focusId && detail.state.selectedId !== focusId) return;
+      const seq = ++listState.listSeq;
+      const detailAtStart = detail.state.detailSeq;
+      const qs = new URLSearchParams({
+        q: qInput.value.trim(),
+        status: statusSel.value,
+        kind: kindSel.value,
+        sort: sortSel.value,
+        offset: String(listState.offset),
+        limit: String(listState.limit),
+      });
+      const { ok, data } = await reqJson(getReq(), `/api/memory/library?${qs}`);
+      if (seq !== listState.listSeq || !active) return;
+      if (!ok || !data) {
+        listPane.replaceChildren(el('p', '', '暂时无法加载全量记忆库。'));
+        return;
+      }
+      listState.items = data.items || [];
+      listState.filtered = data.filtered || 0;
+      statsLabel.textContent = `总计 ${data.total ?? 0} 条，当前筛选命中 ${listState.filtered} 条`;
+      pageStatus.textContent = `第 ${Math.floor(listState.offset / listState.limit) + 1} 页 · 共 ${Math.max(1, Math.ceil(listState.filtered / listState.limit))} 页`;
+      prevBtn.disabled = listState.offset <= 0;
+      nextBtn.disabled = listState.offset + listState.limit >= listState.filtered;
+
+      const updateReader = detailAtStart === detail.state.detailSeq && !detail.state.explicit;
+      listPane.replaceChildren();
+      if (!listState.items.length) {
+        if (updateReader) detail.clear('无匹配记忆', '旧记忆的操作已收起。');
+        listPane.append(renderEmptyState('无匹配记忆', '请放宽搜索词或筛选状态。'));
+        return;
+      }
+      if (updateReader && !listState.items.some(it => it.memory_id === detail.state.selectedId)) {
+        detail.state.selectedId = listState.items[0].memory_id;
+      }
+      for (const item of listState.items) {
+        const card = el('button', 'index-item');
+        card.type = 'button';
+        card.dataset.memId = item.memory_id;
+        card.setAttribute('aria-current', String(item.memory_id === detail.state.selectedId));
+        const top = el('div', 'index-item-top');
+        top.append(el('strong', '', item.title), el('small', '', formatTime(item.updated_at).slice(0, 10)));
+        const tags = el('div', 'index-tags');
+        tags.append(pill(labelMemoryType(item.kind)));
+        if (item.pinned) tags.append(pill('置顶', 'gold'));
+        if (item.recalled) tags.append(pill(`召回 ${item.recalled}`));
+        if (item.event?.title) tags.append(pill('关联事件', 'rose'));
+        card.append(top, el('div', 'index-preview', item.body || item.why || ''), tags);
+        card.addEventListener('click', () => detail.selectFromList(item));
+        listPane.append(card);
+        if (updateReader && detail.state.selectedId === item.memory_id) detail.showItem(item);
+      }
+    }
+
+    function mount(req, load = true) {
+      setReq(req);
+      const view = document.getElementById('memory-view');
+      if (!view) return;
+      if (mounted) {
+        const reentering = !active;
+        active = true;
+        if (reentering && load) loadLibrary(undefined, true);
+        return;
+      }
+      mounted = true;
+      active = true;
+
+      addon = el('section', 'brain-library-shell');
+      addon.id = 'brain-library-addon';
+
+      const head = el('div', 'veil-card-head');
+      const titleWrap = el('div');
+      titleWrap.append(el('h3', '', '记忆档案库'));
+      statsLabel = el('small', '', '支持关键词检索、状态筛选、历史版本对比与安全编辑');
+      titleWrap.append(statsLabel);
+      const refreshBtn = btn('刷新全库', 'sm primary');
+      head.append(titleWrap, refreshBtn);
+
+      const filterBar = el('div', 'filter-bar');
+      qInput = document.createElement('input');
+      qInput.type = 'search';
+      qInput.placeholder = '搜索标题、正文、为什么记住或 ID…';
+      qInput.style.minWidth = '210px';
+      qInput.style.flex = '1';
+
+      const mkSelect = (opts) => {
+        const sel = document.createElement('select');
+        for (const [val, label] of opts) {
+          const opt = el('option', '', label);
+          opt.value = val;
+          sel.append(opt);
+        }
+        return sel;
+      };
+      statusSel = mkSelect([['active', '状态: 活跃'], ['archived', '状态: 已归档'], ['locked', '状态: 已锁定'], ['pending_vector', '状态: 待补向量'], ['all', '状态: 全部']]);
+      kindSel = mkSelect([['all', '类型: 全部'], ['pinned', '仅置顶'], ['event_link', '关联事件'], ['fragment', '短碎片'], ['proposal', '有待重评建议']]);
+      sortSel = mkSelect([['updated', '排序: 最近更新'], ['recalled', '排序: 召回频次'], ['importance', '排序: 重要度'], ['created', '排序: 创建时间']]);
+      filterBar.append(qInput, statusSel, kindSel, sortSel);
+
+      const split = el('div', 'split-reader');
+      listPane = el('div', 'index-pane');
+      readerPane = el('div', 'veil-card reader-pane');
+      readerPane.append(renderEmptyState('在左侧选择一条记忆', '可查看为什么记住、来源事件、版本 Diff，或进行安全编辑与归档。'));
+
+      const pager = el('div', 'workspace-links');
+      prevBtn = btn('上一页', 'sm');
+      nextBtn = btn('下一页', 'sm');
+      pageStatus = el('small', '', '');
+      pager.append(prevBtn, pageStatus, nextBtn);
+
+      split.append(listPane, readerPane);
+      addon.append(head, filterBar, split, pager);
+      view.append(addon);
+
+      detail = createMemoryDetailController({ readerPane, syncSelection, loadLibrary });
+
+      refreshBtn.addEventListener('click', () => loadLibrary(undefined, true));
+      for (const ctrl of [statusSel, kindSel, sortSel]) {
+        ctrl.addEventListener('change', () => { listState.offset = 0; loadLibrary(undefined, true); });
+      }
+      qInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { listState.offset = 0; loadLibrary(undefined, true); }
+      });
+      prevBtn.addEventListener('click', () => { listState.offset = Math.max(0, listState.offset - listState.limit); loadLibrary(undefined, true); });
+      nextBtn.addEventListener('click', () => { listState.offset += listState.limit; loadLibrary(undefined, true); });
+
+      addon._loadLibrary = loadLibrary;
+      addon._openMemoryById = memId => detail.openById(memId);
+      if (load) loadLibrary();
+    }
+
+    function openMemoryById(memId, req) {
+      mount(req, false);
+      if (!mounted || !detail) return;
+      addon?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      detail.openById(memId);
+    }
+
+    function leave() {
+      if (!mounted) return;
+      active = false;
+      listState.listSeq += 1;
+      detail?.leave();
+    }
+
+    return { mount, openMemoryById, leave };
+  }
+
+  const memoryLibrary = createMemoryLibraryController();
+
+  return {
+    renderEventsWorkspace,
+    leaveEventsWorkspace,
+    renderCognitionWorkspace,
+    buildConsolidationPanel,
+    memoryLibrary,
+    mountMemoryLibraryAddon: (req, load = true) => memoryLibrary.mount(req, load),
+  };
 };
