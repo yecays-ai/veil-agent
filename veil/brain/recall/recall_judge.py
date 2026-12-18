@@ -156,7 +156,6 @@ class RecallJudge:
         self._keeper = None
         self._keeper_stop = threading.Event()
         self._keeper_lock = threading.Lock()
-        self._warm_lock = threading.Lock()
         self._warming = None
         self._closed = False
 
@@ -302,7 +301,7 @@ class RecallJudge:
 
     def _warm_model_async(self):
         """Open the judge connection off the recall pool: a blocked listing must not delay a query."""
-        with self._warm_lock:
+        with self._keeper_lock:
             if self._closed or (self._warming is not None and self._warming.is_alive()):
                 return
             self._warming = threading.Thread(target=self._warm_model, name='recall-warm', daemon=True)
@@ -329,8 +328,7 @@ class RecallJudge:
             (getattr(getattr(self.memory, 'cfg', None), 'memory', {}) or {}).get('retrieval'))
         return brain_retrieval.get_index(authority.db_path, settings)
 
-    def _vector_candidates(self, query_vector, taken):
-        self._vector_note = {'skipped_dim': 0, 'skipped_model': False}
+    def _vector_candidates(self, query_vector, taken, *, diagnostics=None):
         index = self._index()
         if index is None:
             return []
@@ -338,7 +336,7 @@ class RecallJudge:
                              getattr(self.memory.cfg, 'memory', {}) or {}).get('model') or '').strip()
         return index.vector_candidates(
             query_vector, model=current_model, limit=self.settings['vector_candidates'],
-            excluded=taken, diagnostics=self._vector_note,
+            excluded=taken, diagnostics=diagnostics,
         )
 
     def _ask(self, messages):
@@ -348,12 +346,12 @@ class RecallJudge:
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
             json_output=True, thinking='disabled', request_timeout=self.settings['timeout_seconds'])
         cached_tokens = getattr(cached_tokens, 'tokens', cached_tokens)
-        self._last_usage = {
+        usage = {
             'prompt_tokens': int(prompt_tokens or 0) if type(prompt_tokens) is int else 0,
             'completion_tokens': int(completion_tokens or 0) if type(completion_tokens) is int else 0,
             'cached_tokens': int(cached_tokens or 0) if type(cached_tokens) is int else 0,
         }
-        return output
+        return output, usage
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
                recent=None, excluded=(), embedding_wait_expired=False):
@@ -365,8 +363,7 @@ class RecallJudge:
         # (the timeout parameter itself is unchanged and still waiting for the S4 experiment).
         embed_deadline = started + self.settings['timeout_seconds'] + 0.5
         timings = {'embedding_seconds': 0.0, 'model_seconds': 0.0}
-        candidates, picked = [], []
-        self._last_usage = {}
+        candidates, picked, usage = [], [], {}
         self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
                             'context_mode': 'wake' if wake else 'chat',
                             'hybrid_limit': (self.settings['ombre_candidates']
@@ -387,10 +384,10 @@ class RecallJudge:
                 raise
             except Exception as exc:
                 raise JudgeFailed('embedding_error', type(exc).__name__) from exc
+            vector_note = {'skipped_dim': 0, 'skipped_model': False}
             try:
-                extra = self._vector_candidates(query_vector, {key for key, _ in pool}.union(excluded))
-            except JudgeFailed:
-                raise
+                extra = self._vector_candidates(
+                    query_vector, {key for key, _ in pool}.union(excluded), diagnostics=vector_note)
             except Exception as exc:
                 raise JudgeFailed('vectors_unreadable', type(exc).__name__) from exc
             candidates = pool + extra
@@ -398,7 +395,7 @@ class RecallJudge:
             self.last_choice.update({'candidates': len(candidates),
                                      'hybrid_candidates': len(pool),
                                      'vector': vector_keys,
-                                     'vector_note': dict(getattr(self, '_vector_note', {}) or {})})
+                                     'vector_note': vector_note})
             if not candidates:
                 self.last_choice.update({'status': 'empty', 'outcome': 'no_candidates', **timings})
                 self._record('empty', started, candidates=0, picked=0, outcome='no_candidates', **timings)
@@ -422,19 +419,16 @@ class RecallJudge:
             model_started = self.clock()
             model_deadline = model_started + self.settings['timeout_seconds'] + 0.5
             try:
-                text = future.result(timeout=max(0.05, model_deadline - self.clock()))
+                text, usage = future.result(timeout=max(0.05, model_deadline - self.clock()))
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
             except FutureTimeout as exc:
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
                 raise JudgeFailed('timeout', 'model') from exc
-            except JudgeFailed:
-                raise
             except Exception as exc:
                 raise JudgeFailed('request_error', type(exc).__name__) from exc
             keys = parse_choice(text, letters, max_picks=max_picks)
             bodies = dict(candidates)
             picked = [(key, bodies[key]) for key in keys]
-            usage = dict(getattr(self, '_last_usage', {}) or {})
             outcome = 'chosen' if picked else 'normal_empty'
             self.last_choice.update({'status': 'chosen' if picked else 'empty', 'outcome': outcome,
                                      'usage': usage, **timings,
@@ -445,8 +439,7 @@ class RecallJudge:
         with self._lock:
             self.failures = 0
         self._record('ok' if picked else 'empty', started, candidates=len(candidates),
-                     picked=len(picked), outcome='chosen' if picked else 'normal_empty',
-                     usage=dict(getattr(self, '_last_usage', {}) or {}), **timings)
+                     picked=len(picked), outcome=outcome, usage=usage, **timings)
         return picked
 
     # --- bookkeeping --------------------------------------------------------------------------------------

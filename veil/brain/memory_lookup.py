@@ -149,16 +149,20 @@ class MemoryLookup:
 
     def history(self, args, result_limit):
         memory_id = args.get('memory_id')
-        # Do not authorize historical text from an older cached visibility result.
-        # The current record is the authority, the same as automatic recall.
-        if (not isinstance(memory_id, str) or not self.memory.refresh_visibility(memory_id)
-                or not self.memory.visible([(memory_id, '')])):
+        if not isinstance(memory_id, str) or not memory_id:
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', str(memory_id or 'memory_history')
-        entry = self.memory._brain_read(lambda reader: reader.memory(memory_id))
+        # Do not authorize historical text from an older cached visibility result.
+        # Read the current record and its versions in one BrainRead snapshot.
+        def _read_history(reader):
+            entry = reader.memory(memory_id)
+            if not self._public_memory(entry):
+                return entry, []
+            return entry, list(reversed(reader.versions(memory_id)))
+        entry, rows = self.memory._brain_read(_read_history, default=(None, []))
+        self.memory._visible_rows({memory_id}, {memory_id: entry} if entry is not None else {})
         if not self._public_memory(entry):
             return 'This memory is archived, deleted, or unavailable.', '被拒绝', memory_id
         summary = entry.get('title') or entry.get('name') or memory_id
-        rows = list(reversed(self.memory._brain_read(lambda reader: reader.versions(memory_id), default=[])))
         if not rows:
             return 'This memory has no earlier versions edited by you.', '成功', f'历史：{summary}'
         rendered = '\n\n---\n\n'.join(
@@ -182,12 +186,20 @@ class MemoryCandidateMixin:
             self.last_recall_debug = {}
         settings = dict(getattr(self, 'retrieval_settings', None) or {'backend': 'brain'})
         brain_db = self.store.root / self.cfg.id / 'brain.db'
-        cfg = getattr(self, 'cfg', None)
-        model = str(((getattr(cfg, 'memory', None) or {}).get('model')) or '').strip()
+        model = str(((getattr(self.cfg, 'memory', None) or {}).get('model')) or '').strip()
         if not brain_db.is_file():
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': 'FileNotFoundError'}
             return []
+
+        def record_diag(code, exc):
+            try:
+                self.store.append(self.diagnostics, {
+                    'time': self.budget.clock() if getattr(self, 'budget', None) else '',
+                    'code': code, 'error_type': type(exc).__name__})
+            except Exception:
+                pass
+
         shared_error = ''
         embedding_wait_ms = None
         try:
@@ -198,7 +210,7 @@ class MemoryCandidateMixin:
                     shared_vector = prefetched.result(timeout=wait)
                 except Exception as exc:
                     shared_error = type(exc).__name__
-                    raise RuntimeError('prefetched_embedding_failed') from exc
+                    raise
                 finally:
                     embedding_wait_ms = round((time.monotonic() - wait_started) * 1000, 1)
                 if shared_vector is not None:
@@ -233,13 +245,7 @@ class MemoryCandidateMixin:
                 self.last_recall_debug['retrieval']['embedding_wait_ms'] = embedding_wait_ms
                 self.last_recall_debug['retrieval']['embedding_failure'] = shared_error
                 self.last_recall_debug['retrieval']['shared_embedding'] = 'failed'
-            try:
-                self.store.append(self.diagnostics, {
-                    'time': self.budget.clock() if getattr(self, 'budget', None) else '',
-                    'code': 'brain_retrieval_fallback',
-                    'error_type': type(exc).__name__})
-            except Exception:
-                pass
+            record_diag('brain_retrieval_fallback', exc)
         # Vector side unavailable: fall back to the local BM25 channel and record diagnostics.
         try:
             rows, meta = brain_retrieval_search(
@@ -251,13 +257,7 @@ class MemoryCandidateMixin:
         except Exception as exc:
             self.last_recall_debug['retrieval'] = {'backend': 'brain',
                                                    'failed': type(exc).__name__}
-            try:
-                self.store.append(self.diagnostics, {
-                    'time': self.budget.clock() if getattr(self, 'budget', None) else '',
-                    'code': 'brain_retrieval_unavailable',
-                    'error_type': type(exc).__name__})
-            except Exception:
-                pass
+            record_diag('brain_retrieval_unavailable', exc)
             return []
 
     def _merge_embedding_wait(self, debug, judge):
@@ -272,10 +272,8 @@ class MemoryCandidateMixin:
         if wait_ms is None:
             return
         debug['judge']['embedding_wait_ms'] = wait_ms
-        try:
+        if isinstance(getattr(judge, 'last_choice', None), dict):
             judge.last_choice['embedding_wait_ms'] = wait_ms
-        except Exception:
-            pass
 
     @staticmethod
     def _recall_metadata(rows):

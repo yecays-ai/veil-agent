@@ -896,6 +896,56 @@ class EventMemoryTests(unittest.TestCase):
 
 
 
+    def test_move_last_stage_archives_atomically_and_rolls_back_on_archive_failure(self):
+        from veil.brain.storage import brain_writer
+        self.save('First part of the lantern walk.', 'Lantern walk')
+        self.save('Second part of the lantern walk.', 'Lantern walk')
+        event_id = next(iter(self.native.events.events()))
+        old_key = self.native.events.events()[event_id]['memory_id']
+        stages = self.native.events.stages(event_id)
+        new_id = self.native.events.split_event(event_id, [stages[0]['stage_id']], 'Lantern start')
+        self.assertIsNotNone(new_id)
+
+        # If archiving the emptied memory fails, the whole move transaction must roll back:
+        # neither closing the source event nor leaving the old memory recallable under a closed event.
+        with patch.object(brain_writer, 'apply_set_state', side_effect=RuntimeError('archive boom')):
+            with self.assertRaisesRegex(RuntimeError, 'archive boom'):
+                self.native.events.move_stage(stages[1]['stage_id'], new_id)
+        self.assertEqual(self.native.events.events()[event_id]['status'], 'open')
+        self.assertEqual(len(self.native.events.stages(event_id)), 1)
+        self.assertTrue(self.memory.refresh_visibility(old_key))
+
+        # On normal completion, the emptied event closes and the old memory is archived and unrecallable.
+        self.assertTrue(self.native.events.move_stage(stages[1]['stage_id'], new_id))
+        old_event = self.native.events.events()[event_id]
+        self.assertEqual(old_event['status'], 'closed')
+        self.assertEqual(old_event['closed_reason'], 'emptied')
+        self.assertFalse(self.memory.refresh_visibility(old_key))
+        self.assertTrue(self.memory.is_archived(old_key))
+        hits = self.memory.search_candidates('lantern walk', 8)
+        self.assertNotIn(old_key, [row['id'] for row in hits])
+
+    def test_record_succeeds_locally_when_embedder_fails_and_cache_error_does_not_mask_commit(self):
+        self.memory.embedder = Mock(side_effect=RuntimeError('embedding service down'))
+        receipt = self.native.events.record(
+            'We tested the rooftop telescope in the rain.', 'Rooftop telescope',
+            at='2026-11-22T20:00:00+08:00')
+        self.assertFalse(receipt.get('pending', False))
+        self.assertTrue(receipt.get('index_pending'))
+        memory_id = receipt['memory_id']
+        self.assertIn('rooftop telescope', self.memory.content_for(memory_id, refresh=True).lower())
+        hits = self.memory.search_candidates('telescope rain', 8)
+        self.assertIn(memory_id, [row['id'] for row in hits])
+
+        # Non-critical cache hook failure after commit must not turn a committed record into pending.
+        with patch.object(self.memory, 'record_native_update', side_effect=RuntimeError('cache glitch')):
+            second = self.native.events.record(
+                'Later the clouds cleared and we saw Jupiter.', 'Rooftop telescope',
+                event_id=receipt['event_id'], at='2026-11-22T21:00:00+08:00')
+        self.assertFalse(second.get('pending', False))
+        self.assertEqual(second['event_id'], receipt['event_id'])
+        self.assertIn('Jupiter', self.memory.content_for(memory_id, refresh=True))
+
 if __name__ == '__main__':
     unittest.main()
 

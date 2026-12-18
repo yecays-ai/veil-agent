@@ -483,5 +483,17 @@ class RecallJudgeTests(unittest.TestCase):
 
 
 
+    def test_diagnostic_append_failure_does_not_fail_successful_judge_choice(self):
+        memory = self.memory()
+        real_append = memory.store.append
+        def fail_diag(path, row):
+            if path == memory.diagnostics:
+                raise OSError('disk full')
+            return real_append(path, row)
+        memory.store.append = fail_diag
+        refs, _ = self.recall(memory)
+        self.assertEqual(['cactus'], refs)
+        self.assertEqual('chosen', memory.last_recall_debug['judge']['status'])
+
 if __name__ == '__main__':
     unittest.main()

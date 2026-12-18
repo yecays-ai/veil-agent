@@ -208,5 +208,52 @@ class AuthorityTests(unittest.TestCase):
         self.assertIn('"to": "%s"' % target['memory_id'], raw)
 
 
+    def test_trace_content_and_archive_commits_or_rolls_back_atomically(self):
+        from unittest.mock import patch
+        connection = sqlite3.connect(self.db)
+        try:
+            created = brain_writer.create_memory(connection, {'body': 'original body'}, embedder=None)
+        finally:
+            connection.close()
+        memory_id = created['memory_id']
+        with patch.object(brain_writer, 'apply_set_state', side_effect=RuntimeError('state boom')):
+            with self.assertRaisesRegex(RuntimeError, 'state boom'):
+                self.authority.call('trace', {'bucket_id': memory_id, 'content': 'updated body', 'archive': True})
+        connection = sqlite3.connect(self.db)
+        try:
+            row = connection.execute('SELECT body, bucket, type FROM memories WHERE id=?', (memory_id,)).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(row, ('original body', 'dynamic', 'dynamic'))
+
+        self.authority.call('trace', {'bucket_id': memory_id, 'content': 'updated body', 'archive': True})
+        connection = sqlite3.connect(self.db)
+        try:
+            row = connection.execute('SELECT body, bucket, type FROM memories WHERE id=?', (memory_id,)).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(row, ('updated body', 'archive', 'archived'))
+
+    def test_commit_event_bundle_does_not_swallow_lock_check_failure(self):
+        connection = sqlite3.connect(self.db)
+        try:
+            created = brain_writer.create_memory(connection, {'body': 'protected body'}, embedder=None)
+            connection.execute('DROP TABLE sidecar_state')
+            brain_writer.refresh_digest(connection)
+        finally:
+            connection.close()
+        memory_id = created['memory_id']
+        with self.assertRaises(sqlite3.OperationalError):
+            self.authority.commit_event_bundle(
+                event={'event_id': 'e-lock-err', 'memory_id': memory_id, 'story': 'overwrite', 'status': 'open'},
+                projection='overwrite',
+            )
+        connection = sqlite3.connect(self.db)
+        try:
+            body = connection.execute('SELECT body FROM memories WHERE id=?', (memory_id,)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(body, 'protected body')
+
 if __name__ == '__main__':
     unittest.main()
