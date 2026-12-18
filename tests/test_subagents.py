@@ -465,6 +465,7 @@ class ParallelSubagentTests(unittest.TestCase):
 
         chat = Chat(cfg, store, budget, model, tools=files, output=lambda *_: None)
         subs = chat.user_notices.subagents
+        self.addCleanup(_wait, lambda: not subs.active_count())
         chat.expand_capability('{"groups":["lab"]}')
         chat.send('Start subagent with missing key.')
         _wait(lambda: subs.snapshot() and subs.snapshot()[0]['status'] == 'failed')

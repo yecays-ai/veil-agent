@@ -533,7 +533,7 @@ class PausedTasks:
 
     def save_paused_task(self, chat, *, role, autonomy, request_id, goal, input_text,
                          completed_results, failure_reason, failed_candidates=(),
-                         cost_cny='0', task_id=''):
+                         cost_cny='0', task_id='', reply_route=None, reply_origin=None):
         with self.store.mutex:
             state = read_routing_state(self.path)
             pending = self._records(state)
@@ -568,6 +568,7 @@ class PausedTasks:
                     if autonomy and getattr(chat, 'autonomy_run_budget', None) is not None else None
                 ),
                 'request_id': str(request_id or ''),
+                'reply_route': reply_route, 'reply_origin': reply_origin,
                 'task_id': str(task_id or ''),
                 'goal': str(goal or '')[:500],
                 'input_text': str(input_text or '')[:1000],
@@ -723,7 +724,8 @@ class PausedTasks:
             return
         text = task.get('input_text') or task.get('goal') or 'continue'
         send = {'persist_user': False, 'retry_of_request_id': task.get('request_id') or None,
-                'paused_task_id': task_id, 'extra_context': self.resume_context(task)}
+                'paused_task_id': task_id, 'extra_context': self.resume_context(task),
+                'reply_route': task.get('reply_route'), 'reply_origin': task.get('reply_origin')}
         try:
             if autonomous:
                 self._resume_wake(chat, task, text, send, output, runner)
@@ -809,6 +811,7 @@ def record_paused_task(chat, exc, *, request_id, text, autonomy, retry_of_reques
         input_text=text, completed_results=list(getattr(chat, 'last_tool_summaries', None) or ()),
         failure_reason=str(exc), failed_candidates=getattr(exc, 'failed_candidates', ()),
         cost_cny=format_cny(cost), task_id=task_id,
+        reply_route=getattr(chat, 'reply_route', None), reply_origin=getattr(chat, 'reply_origin', None),
     )
     if not autonomy:
         chat._capture_work_checkpoint(False)

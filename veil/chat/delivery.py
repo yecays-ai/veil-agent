@@ -10,43 +10,7 @@ from threading import current_thread, main_thread
 import uuid
 
 from veil.chat.bubble_split import split_bubbles
-from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now, user_name
-
-
-def read_receipts(chat):
-    receipts = {}
-    for row in chat.store.read_incremental(f'{chat.cfg.id}/message-processing.jsonl'):
-        for message_id in row.get('viewed_message_ids', ()):
-            receipts.setdefault(message_id, row['time'])
-    return receipts
-
-
-def project_open_read_receipts(chat, history, events):
-    """A new human reply closes the earlier run of outgoing messages."""
-    from veil.life.life_state import local_time_label
-    receipts = read_receipts(chat) if events else {}
-    reader = user_name(chat.cfg)
-    for event, message in reversed(list(zip(events, history))):
-        if event.get('recalled'):
-            continue
-        if event.get('role') == 'user' or message.get('role') == 'user':
-            break
-        if (event.get('role') == message.get('role') == 'assistant' and event.get('origin') == 'reply'
-                and isinstance(message.get('content'), str)):
-            seen = receipts.get(event.get('message_id'))
-            status = f'Read by {reader} at {local_time_label(seen)}' if seen else f'Unread by {reader}'
-            message['content'] += f'\n[{status}]'
-
-
-def record_read_receipts(chat, message_ids):
-    if (not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
-            or any(not isinstance(mid, str) or not 1 <= len(mid) <= 100 for mid in message_ids)):
-        raise UserError('无效的已读消息。')
-    visible = {row.get('message_id') for row in chat.history_events
-               if row.get('role') == 'assistant' and row.get('origin') == 'reply' and not row.get('recalled')}
-    new = (set(message_ids) & visible) - read_receipts(chat).keys()
-    if new:
-        chat.store.append(f'{chat.cfg.id}/message-processing.jsonl', {'viewed_message_ids': sorted(new)})
+from veil.core.agent_types import identity_text, RequestFailed, TooLong, BudgetExceeded, ChatOutput, EmptyReplyError, UserError, now, user_name, external_chat_source
 
 
 @contextmanager
@@ -291,12 +255,24 @@ class MessageDelivery:
         if event.get('attachments') and callable(self.attachment_discarder):
             self.attachment_discarder(event['attachments'][0])
 
+    def append_reply(self, event):
+        if channel := self.reply_channel():
+            channel.deliver_reply(event, self.reply_origin)
+            return True  # remote acceptance already projected this bubble
+        self.store.append(self.path, event)
+        return False
+
     def _save_prepared_message(self, event, output, *, track=True):
         with saving():
+            projected = False
             try:
-                self.store.append(self.path, event)
+                if track:
+                    projected = self.append_reply(event)
+                else:
+                    self.store.append(self.path, event)
             except BaseException:
-                self._discard_prepared_message(event)
+                if not external_chat_source(event.get('source')):  # external receipt owns recovery assets
+                    self._discard_prepared_message(event)
                 raise
             if track:
                 self.delivered_heart = event.get('heart_note')
@@ -305,9 +281,11 @@ class MessageDelivery:
                 self.sent_message_ids.append(event['message_id'])
             if 'autonomy_run_id' in event or 'virtual_card' in event:
                 self.history, self.rounds = self.recent()
+            if projected:
+                return
             output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
                               event['message_id'], event['request_id'], event.get('memory_refs'),
-                              event.get('attachments'), reply_to=event.get('reply_to'),
+                              event.get('attachments'), reply_to=event.get('reply_to'), source=event.get('source'),
                               virtual_card=event.get('virtual_card')))
 
     def note_context_read_failure(self, label, exc):
@@ -364,6 +342,8 @@ class MessageDelivery:
 
     def accept_steer(self, item, request_id, *, commit=True):
         events = self._steer_events(item)
+        if events:
+            self.set_reply_route(self.reply_route_for_user(events[-1]))
         if commit:
             self.commit_steer(item, request_id)
         context = self._user_content(str(item), getattr(item, 'media', None), events)
@@ -434,7 +414,7 @@ class MessageDelivery:
                         **memory_ref_fields(self), **self._heart_fields()}
                     if self.regeneration_parent_message_id:
                         event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
-                    self.store.append(self.path, event)
+                    self.append_reply(event)
                     self.last_reply_bubbles.append((part, msg_id))
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
@@ -499,12 +479,12 @@ class MessageDelivery:
 
     def emit_reply_bubbles(self, output, reply):
         """Emit each saved natural bubble for an ordinary assistant reply."""
-        if self.reply_displayed:
+        if self.reply_displayed or external_chat_source(getattr(self, 'reply_source', None)):
             return
         bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
         for part, msg_id in bubbles:
             output(ChatOutput(f'{self.cfg.name}: {part}', message_id=msg_id,
-                              request_id=self.last_reply_request_id,
+                              request_id=self.last_reply_request_id, source=getattr(self,'reply_source',None),
                               memory_refs=self.turn_memory_refs))
 
     def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
@@ -780,6 +760,8 @@ class MessageDelivery:
                 if pending and key in pending:
                     return queued
             voice_requested = args.get('voice') is True
+            if voice_requested and not autonomy and external_chat_source(getattr(self, 'reply_source', None)):
+                return f'{self.reply_source.upper()} voice is unavailable. Use text or an image.', '被拒绝', 'send_message'
             attachment_snapshot = None
             if 'file' in args:
                 try:
@@ -945,7 +927,9 @@ class MessageDelivery:
         if deferrals >= max_deferrals:
             return f'The same message batch may be postponed at most {max_deferrals} times.', '被拒绝', 'reply_later'
         rows.append({'id': uuid.uuid4().hex, 'batch_id': batch, 'due': due.isoformat(),
-                     'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending'})
+                     'note': args['note'].strip(), 'created_at': current.isoformat(), 'state': 'pending',
+                     'reply_route': getattr(self, 'reply_route', [None]),
+                     'reply_origin': getattr(self, 'reply_origin', None)})
         self.store.replace(path, {'pending': rows, 'wake_log': saved.get('wake_log', [])})
         self.reply_later_called = True
         if not self.autonomy_mode:
@@ -965,19 +949,22 @@ class MessageDelivery:
         return 'Staying silent. Your turn ends here.', '成功', 'stay_silent'
 
     def pending_reply_later_context(self, cancel=False):
+        return self.pending_reply_later_choice(cancel)[0]
+
+    def pending_reply_later_choice(self, cancel=False):
         try:
             saved = read_reply_later(self)
         except UserError:
-            return None  # The scheduler surfaces the read failure; ordinary chat can continue.
+            return None, None  # The scheduler surfaces the read failure; ordinary chat can continue.
         pending = [x for x in saved.get('pending', []) if isinstance(x, dict) and x.get('state') == 'pending']
         if not pending:
-            return None
+            return None, None
         if cancel:
             for row in pending:
                 row['state'] = 'cancelled_by_request_reply'
             self.store.replace(f'{self.cfg.id}/reply-later.json', saved)
         lines = [f"- due {row.get('due')}: {row.get('note')}" for row in pending]
-        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines)
+        return 'Pending reply_later choices from earlier turns:\n' + '\n'.join(lines), pending[-1]
 
 
 PROCESSING_LOG = 'message-processing.jsonl'
@@ -1150,7 +1137,7 @@ def request_reply(chat, queued, output):
     if 'last_reply' in queued and latest_reply_message_id(chat) != queued['last_reply']:
         return
     try:
-        pending_later = chat.pending_reply_later_context(cancel=True)
+        pending_later, deferred = chat.pending_reply_later_choice(cancel=True)
         current_request = latest_user_request(chat)
         failed_batch = failed_chat_batch(chat, current_request)
         checkpoint = chat.investigation.read()
@@ -1159,6 +1146,9 @@ def request_reply(chat, queued, output):
         reply = chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True, allow_auto_resume=False,
+            reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else
+                        chat.reply_route_for_request(current_request),
+            reply_origin=deferred.get('reply_origin') if deferred else current_request,
             retry_of_request_id=failed_batch.get('request_id') if failed_batch else current_request if resume else None,
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
@@ -1174,6 +1164,7 @@ def reply_later_due(chat, due, output):
         later = chat.pending_reply_later_context()
         reply = chat.send(
             'A reply_later reminder became due.', persist_user=False, reply_later_batch=batch_id,
+            reply_route=due.get('reply_route', [due.get('reply_source')]), reply_origin=due.get('reply_origin'),
             extra_context=f"Your reply_later reminder is due now. Your note: {due.get('note')}\n" + (later or ''))
     except (TooLong, RequestFailed, UserError) as exc:
         reply = None

@@ -1,5 +1,32 @@
 # HANDOFF
 
+## QQ #653 小号联调（未部署、未签收）
+
+只使用已有、获准使用的 OneBot 本机协议服务。首次联调先用独立角色资料目录，不覆盖正式 Peter；两边都用测试账号。协议服务的 HTTP 和 WebSocket 必须可从 VEIL 所在电脑通过回环地址访问，并已开启令牌认证。在该角色的 `data/<role>/qq-account.json` 填写下例（账号、地址、端口和令牌都是占位，不提交此文件）：
+
+```json
+{
+  "account": "10001",
+  "owner": "10002",
+  "http": "http://127.0.0.1:3100",
+  "ws": "ws://127.0.0.1:3101",
+  "http_token": "HTTP_ACCESS_TOKEN",
+  "ws_token": "WS_ACCESS_TOKEN"
+}
+```
+
+`account` 是 Peter 的小号，`owner` 是 Lan 发消息用的另一个号。端口和路径以现有服务为准；不要把令牌放到 URL。如两种协议使用同一令牌，两项填同一值。首次加文件或改绑定后重启该测试实例；在现有 MCP 服务列表打开 QQ。先核对连接和登录身份，再做 [实机验收](docs/ACCEPTANCE.md#qq--三端与自主社交)。最后关闭 QQ MCP，确认不再收取新事件、QQ 工具不再可用，桌面和手机仍可聊天。
+
+[SnowLuma 好友申请接口](https://snowluma.github.io/zh/docs/api/request/set_friend_add_request) 公布的是既有服务的协议契约，不是这台电脑上的实测结论。它公开的好友请求示例是处理收到的申请；未找到可核实的主动发申请入口。先保留为未交付项，不用猜测接口或把「接受」标成「主动发起」。
+
+QQ 适配逻辑集中在 `veil/integrations/qq_*.py`；主聊天通过既有 MCP 适配器注册取得投递入口。联调慢空间请求时开启 `veil.integrations.qq_protocol` 的 DEBUG 日志，逐操作查看耗时（不记录参数/私聊正文）；不要把增大超时算成提速。
+
+### 关闭、解绑与删除 QQ
+
+关闭当角色的 QQ MCP 只停 VEIL 的 QQ 收发，不退出 QQ，也不删除聊天或备份。想彻底解绑时，关掉该角色实例后移走该角色的 `qq-account.json`，并仅移除 `mcp-services.json` 中对应的内置 QQ 条目，保留其他服务。配置恢复时恢复同一份账号与开关，不能把它当另一个角色的绑定。回到还不认识 QQ 内置项的旧 VEIL 前，先从副本移除该 QQ 条目或恢复升级前 MCP 配置，避免旧版拒绝整份配置。
+
+`qq-social.jsonl` 是 QQ 专属原文与回执；`qq-pending/` 是未完成回执的临时投影数据。确实要清除时，先核对未完成投递，再用备份留好要保留的部分；不是卸载 SnowLuma 的动作。QQ 主号的消息、图片和 Peter 已保存进 Brain 的经历是共用的聊天与记忆，关闭或解绑不会删掉它们；如果删掉 QQ 专属原文，写在 Brain 中的 QQ 引用就不再能回查。冷备也会保留绑定配置、开关和当时的数据，不会随解绑自动改写；如果凭据不再需要，另行轮换原协议令牌。不要为了清 QQ 扫整个共享媒体目录、聊天或 Brain。
+
 P7 代码与架构收尾全部集中在 `#649`（`p7/final-closeout`，基于 `#648`）：全仓 15 个原巨型生产文件 + `model_settings.py` 已全部归位到既有模块并降到 1,200 行以下（≥1,200 行生产文件为 0），Brain 首页/列表/详情生命周期已拆开，请求组装改按候选能力取值，原生 Electron `smoke.cjs`、Node 90/90 与受影响 Python 单测通过。正式源码仍是 `#647`，本 PR 未部署。逐项状态和条件边界只看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 顶部。剩余仅条件删除正式库只读核查、部署与现场/P6 F 签收。
 
 P7-03：实际存储入口看 BrainRead、brain_writer 和 brain_events；页面区间查询由 brain_growth 负责，Dream 通过 dream_profile 返回明确的写入结果。复验使用一份合成的旧库和冷备，核对原文换行、锁、版本、历史证据及删除恢复；保留历史反馈读取只供冷恢复，真实冷恢复不依赖已退役热备。正式库不直接试跑迁移，付费和 P6 F 另验。
@@ -16,6 +43,8 @@ P6 工具收口待复验：看实际请求而非注册总数；普通聊天和�
 - **P6 v7 D 已合入 #632**：新增并行子 Agent 能力（[subagents.py](veil/tools/subagents.py) + 在 Lab 分组按需展开的 `subagent` 工具），复用 A/B 的宿主命令、真实文件、联网/MCP、后台任务、单次完成通知与共享预算；旧只读 `delegate_agent.py`、`delegate` 工具与 `build` 分组已彻底删除（保留模型页可选 `delegate` 槽位，空值跟随聊天模型）。已在隔离数据 + 真实 `web_agent` HTTP + 真实 `deepseek-chat` 验证并行派单、中途闲聊、单停查资料、另一子 Agent 修复真实 Windows 项目并自动回传测试结果及权限不扩权。
 
 ## 当前接手
+
+- QQ 候选以使用者获准使用的协议服务为边界。隔离跑测不使用正式 Peter、QQ 客户端注入或真实账号，不代表小号已接入。腾讯官方机器人使用另行注册的 AppID/AppSecret，不能替代 Peter 的个人小号。见 [官方接入说明](https://bot.q.qq.com/wiki/develop/api-v2/) 与 [验收边界](docs/ACCEPTANCE.md)。 如果要回到不认识 QQ 内置项的旧版，先备份新版配置、用升级前留下的 MCP 配置；不要在旧版打开的空设置页保存覆盖原文件。
 
 - **从哪起步**：先看 [STATUS.md](STATUS.md) 的正式运行基线，再看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 的待验行为。主线、正式服务和真机体验分别记录。更新版本时，核对正式源码提交、服务重新启动和健康结果；只更新代码或 CI 通过，不记为正式已运行。
 - **P6 平台 v7 · A → B → C1 → C2 → D 交接**：通用宿主命令与进程树原语在 [host_execution.py](veil/tools/host_execution.py)，真实路径文件与 `read_image` 视觉读图在 [host_files.py](veil/tools/host_files.py)，后台任务与完成通知在 [host_jobs.py](veil/tools/host_jobs.py)，并行子 Agent 在 [subagents.py](veil/tools/subagents.py)。旧工作台/Lab/maintenance（C1）、旧 `windows_files`/固定清单审批链（C2）和旧只读 `delegate`（D）均已清退；E 所需工具注册与热加载基础保持完整。

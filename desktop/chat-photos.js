@@ -285,3 +285,12 @@ async function chooseImages(files){
 }
 
 function fileAsDataUrl(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(file)})}
+
+function renderChatAlbum(node,media,text,group){
+  renderChatPhoto(node,media,text,group);
+  node.querySelectorAll('.album-photo').forEach(child=>child.remove());
+  for(const pic of media.album||[]){
+    const child=document.createElement('span');child.className='album-photo';node.appendChild(child);
+    renderChatPhoto(child,pic,'',group);
+  }
+}

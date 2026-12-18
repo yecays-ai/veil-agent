@@ -63,6 +63,22 @@ class BackupFixture:
 
 
 class ColdBackupTests(BackupFixture, unittest.TestCase):
+    def test_qq_local_receipts_and_disabled_switch_survive_a_cold_restore(self):
+        role = self.source / "data" / "fixture"
+        samples = {
+            "qq-account.json": b'{"account":"1001","owner":"1200","ws_token":"fiction"}',
+            "mcp-services.json": b'{"enabled":true,"services":[{"id":"qq","builtin":true,"enabled":false}]}',
+            "qq-social.jsonl": b'{"key":"qq-fixture","account":"1001","state":"unknown"}\n',
+            "media/postcard.png": b'fictional image bytes',
+        }
+        for name, value in samples.items():
+            dest = role / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(value)
+        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
+        for name, value in samples.items():
+            self.assertEqual((self.target / "data" / "fixture" / name).read_bytes(), value)
+
     def test_create_manifest_covers_local_state_and_omits_only_runtime_files(self):
         backup, count = backup_restore.create_backup(self.source, self.backups)
         manifest = backup_restore.verify_backup(backup)
