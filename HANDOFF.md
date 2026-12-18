@@ -15,9 +15,9 @@
 }
 ```
 
-`account` 是 Peter 的小号号，`owner` 是 Lan 发消息用的另一个号。端口和路径以现有服务为准；不要把令牌放到 URL。如两种协议使用同一令牌，两项填同一值。首次加文件或改绑定后重启该测试实例；在现有 MCP 服务列表打开 QQ。先核对连接和登录身份，再做 [实机验收](docs/ACCEPTANCE.md#qq--三端与自主社交)。最后关闭 QQ MCP，确认不再收取新事件、QQ 工具不再可用，桌面和手机仍可聊天。
+`account` 是 Peter 的小号，`owner` 是 Lan 发消息用的另一个号。端口和路径以现有服务为准；不要把令牌放到 URL。如两种协议使用同一令牌，两项填同一值。首次加文件或改绑定后重启该测试实例；在现有 MCP 服务列表打开 QQ。先核对连接和登录身份，再做 [实机验收](docs/ACCEPTANCE.md#qq--三端与自主社交)。最后关闭 QQ MCP，确认不再收取新事件、QQ 工具不再可用，桌面和手机仍可聊天。
 
-[SnowLuma SDK](https://github.com/SnowLuma/SnowLuma/blob/main/packages/sdk/README.md) 公布的是既有服务的协议契约，不是这台电脑上的实测结论。它公开的好友请求示例是处理收到的申请；未找到可核实的主动发申请入口。先保留为未交付项，不用猜测接口或把「接受」标成「主动发起」。
+[SnowLuma 好友申请接口](https://snowluma.github.io/zh/docs/api/request/set_friend_add_request) 公布的是既有服务的协议契约，不是这台电脑上的实测结论。它公开的好友请求示例是处理收到的申请；未找到可核实的主动发申请入口。先保留为未交付项，不用猜测接口或把「接受」标成「主动发起」。
 
 P7 代码与架构收尾全部集中在 `#649`（`p7/final-closeout`，基于 `#648`）：全仓 15 个原巨型生产文件 + `model_settings.py` 已全部归位到既有模块并降到 1,200 行以下（≥1,200 行生产文件为 0），Brain 首页/列表/详情生命周期已拆开，请求组装改按候选能力取值，原生 Electron `smoke.cjs`、Node 90/90 与受影响 Python 单测通过。正式源码仍是 `#647`，本 PR 未部署。逐项状态和条件边界只看 [ACCEPTANCE.md](docs/ACCEPTANCE.md) 顶部。剩余仅条件删除正式库只读核查、部署与现场/P6 F 签收。
 
