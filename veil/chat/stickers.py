@@ -223,9 +223,48 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _read_image(response, max_bytes, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise StickerError('download took too long')
+
+    # urllib returns an HTTPResponse backed by a socket file. read1 avoids filling a
+    # whole buffer, but chunk metadata can still block internally; shut down only
+    # this response's socket when its remaining wall-clock budget expires.
+    sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
+    timer = None
+    if sock is not None:
+        def stop_reading():
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # The response may already have closed its socket.
+        timer = threading.Timer(remaining, stop_reading)
+        timer.daemon = True
+        timer.start()
+
+    try:
+        raw = bytearray()
+        while len(raw) <= max_bytes:
+            chunk = response.read1(min(65536, max_bytes + 1 - len(raw)))
+            if time.monotonic() >= deadline:
+                raise StickerError('download took too long')
+            if not chunk:
+                break
+            raw.extend(chunk)
+        return bytes(raw)
+    except (OSError, http.client.HTTPException) as exc:
+        if time.monotonic() >= deadline:
+            raise StickerError('download took too long') from exc
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
+
+
 def download_image(url, *, max_bytes=MAX_IMAGE_BYTES):
     """One public http(s) picture: pinned to a validated address, redirects re-checked, no cookies,
-    size-capped and under a total time limit. Raises StickerError."""
+    size-capped with a wall-clock deadline on reading the body. Raises StickerError."""
     proxied = bool(urllib.request.getproxies())
     if proxied:
         # Behind a proxy the proxy resolves names (local DNS may even be a fake-IP range), so the connection
@@ -253,20 +292,18 @@ def download_image(url, *, max_bytes=MAX_IMAGE_BYTES):
         request = urllib.request.Request(current, headers={
             'User-Agent': 'Mozilla/5.0', 'Accept': 'image/png,image/jpeg,image/gif,image/webp,*/*;q=0.5'})
         try:
-            with opener.open(request, timeout=DOWNLOAD_TIMEOUT) as response:
-                raw = b''
-                while len(raw) <= max_bytes:
-                    if time.monotonic() > deadline:
-                        raise StickerError('download took too long')
-                    chunk = response.read(65536)
-                    if not chunk:
-                        break
-                    raw += chunk
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise StickerError('download took too long')
+            with opener.open(request, timeout=min(DOWNLOAD_TIMEOUT, remaining)) as response:
+                raw = _read_image(response, max_bytes, deadline)
         except urllib.error.HTTPError as exc:
             if exc.code in (301, 302, 303, 307, 308) and exc.headers.get('Location'):
                 current = urllib.parse.urljoin(current, exc.headers['Location'])
                 continue
             raise StickerError(f'HTTP {exc.code}') from exc
+        except StickerError:
+            raise
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException) as exc:
             raise StickerError('download failed') from exc
         if not raw or len(raw) > max_bytes:

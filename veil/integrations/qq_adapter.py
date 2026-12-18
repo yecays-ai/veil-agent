@@ -87,6 +87,9 @@ class QQAdapter(Social):
     def reply_route(self, message_id):
         return ['qq', *(self.history.reply_route(message_id) or ())]
 
+    def command_binding_matches(self, message_id):
+        return self.history.reply_route(message_id) == (self.protocol.account, self.protocol.owner)
+
     def check_reply(self, route, request_id):
         binding = tuple(route[1:])
         if binding != (self.protocol.account, self.protocol.owner):
@@ -104,21 +107,18 @@ class QQAdapter(Social):
                     self.status('', receiver)
 
     def _drain(self, receiver):
-        for row in self.history.pending():
+        for row in self.history.pending(self.protocol.owner):
             if not self.active() or (receiver is not None and self.receiver is not receiver):
                 return
             if row['kind'] == 'sent':
                 self.project(row)
                 continue
-            if row['kind'] != 'message' or row['peer'] != self.protocol.owner:
-                continue
             recovered = {}
             if row['state'] == 'submitting':
                 chat = self.hub.chat
-                if any(
-                    r.get('message_id') == row['key']
-                    for r in chat.store.read_incremental(f'{chat.cfg.id}/incoming-submissions.jsonl')
-                ):
+                latest = next((r for r in reversed(chat.store.read_incremental(
+                    f'{chat.cfg.id}/incoming-submissions.jsonl')) if r.get('message_id') == row['key']), None)
+                if latest and (latest.get('state'), latest.get('reason')) != ('failed', 'stopped'):
                     self.history.state(row['key'], 'admitted')
                     continue
                 with self.hub.media.lock:

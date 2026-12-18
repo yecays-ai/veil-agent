@@ -193,6 +193,46 @@ class QQSpaceTest(QQFixture):
         self.assertEqual(again['posts'][0]['pictures'], 1)
         self.assertEqual(again['posts'][0]['ref'], ref)
 
+    def test_old_provider_timeline_fallback_pages_to_the_matching_tid(self):
+        def timeline(params):
+            self.assertEqual(params['target_uin'], 2002)
+            offset = params['pos']
+            if offset == 10:
+                return {'total': 12, 'msglist': [
+                    {'tid': POST, 'uin': 2002, 'images': [{'url': IMAGE}]},
+                ]}
+            self.assertEqual(offset, 0)
+            return {'total': 12, 'msglist': [
+                {'tid': f'unrelated-{idx}', 'uin': 2002,
+                 'images': [{'url': 'https://example.invalid/wrong.png'}]}
+                for idx in range(10)
+            ]}
+        self.endpoint.responses.update({
+            'get_qzone_feed_detail': lambda _: web.Response(status=404),
+            'get_qzone_msg_list': timeline,
+        })
+        ref = json.loads(self.call_space('space', {'action': 'feeds'}))['posts'][0]['ref']
+        with patch('veil.integrations.qq_social.download_image', return_value=PNG) as download:
+            self.call_space('picture', {'ref': ref})
+        download.assert_called_once_with(IMAGE, max_bytes=MAX_PHOTO_BYTES)
+        positions = [args['pos'] for op, args in self.endpoint.calls if op == 'get_qzone_msg_list']
+        self.assertEqual(positions, [0, 10])
+
+    def test_old_provider_timeline_fallback_stops_at_its_page_budget(self):
+        self.endpoint.responses.update({
+            'get_qzone_feed_detail': lambda _: web.Response(status=404),
+            'get_qzone_msg_list': lambda args: {'total': 500, 'msglist': [
+                {'tid': f"other-{args['pos'] + idx}", 'uin': 2002} for idx in range(10)
+            ]},
+        })
+        ref = json.loads(self.call_space('space', {'action': 'feeds'}))['posts'][0]['ref']
+        with patch('veil.integrations.qq_social.download_image') as download:
+            result, state, _ = invoke_mcp(self.chat, 'mcp__qq__picture', {'ref': ref}, 'fixture', 'pages', True)
+        self.assertEqual(state, '出错', result)
+        download.assert_not_called()
+        positions = [args['pos'] for op, args in self.endpoint.calls if op == 'get_qzone_msg_list']
+        self.assertEqual(positions, [0, 10, 20])
+
     def test_internal_feed_id_does_not_create_an_interactive_post_reference(self):
         self.endpoint.responses['get_qzone_feeds'] = lambda _: {
             'feeds': [

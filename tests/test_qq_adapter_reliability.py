@@ -62,6 +62,40 @@ class QQAdapterReliabilityTest(QQFixture):
         self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
                               if row.get('message_id') == key]), 1)
 
+    def test_pre_upgrade_stopped_submission_is_recovered_once(self):
+        key = event_key('1001', '1200', 'message', 807)
+        self.hub.request_stop()
+        self.worker.join(10)
+        self.assertFalse(self.worker.is_alive())
+        self.qq.history.add(key, '1200', 'message', 807, 1800000000, '', [
+            {'type': 'text', 'data': {'text': 'Saved but not queued.'}}], 'submitting')
+        self.chat.persist_incoming('Saved but not queued.', key, source='qq')
+        self.chat.fail_incoming([key], reason='stopped')
+        self.restart_product()
+        eventually(lambda: self.qq.history.by_key(key)['state'] == 'admitted')
+        eventually(lambda: any(op == 'send_private_msg' for op, _ in self.endpoint.calls))
+        self.restart_product()
+        self.assertEqual(sum(r.get('message_id') == key for r in self.store.read(self.chat.path)), 1)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_saving_mcp_while_qq_waits_for_chat_does_not_deadlock(self):
+        entered_submit = threading.Event()
+        submit = self.hub.submit
+
+        def signal_submit(*args, **kwargs):
+            entered_submit.set()
+            return submit(*args, **kwargs)
+
+        with patch.object(self.hub, 'submit', side_effect=signal_submit), ThreadPoolExecutor() as pool:
+            with self.hub.cond:
+                self.endpoint.emit(1200, 808, 'Chat and settings at the same time.')
+                self.assertTrue(entered_submit.wait(5))
+                config = {'enabled': True, 'services': [{'id': 'qq', 'builtin': True, 'enabled': True}]}
+                # This is the lock boundary of an MCP activation approval.
+                pool.submit(self.chat.mcp_services.save, config).result(timeout=3)
+            eventually(lambda: len(self.requests) == 1)
+        self.assertTrue(self.qq.active())
+
     def test_slow_space_read_does_not_hold_the_qq_switch(self):
         started, release = threading.Event(), threading.Event()
         qq = self.qq

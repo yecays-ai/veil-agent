@@ -317,6 +317,10 @@ class Hub(ScreenPopMixin):
                     self.chat.cancel_incoming([row[3]], reason=f'{source}_disabled')
                     self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row[3])
                     continue
+                if self._is_command(row) and not channel.command_binding_matches(row[3]):
+                    self.chat.cancel_incoming([row[3]], reason=f'{source}_binding_changed')
+                    self.push('error', f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=row[3])
+                    continue
             allowed.append(row)
         rows = allowed
         converted = [self._chat_input(row) for row in rows]

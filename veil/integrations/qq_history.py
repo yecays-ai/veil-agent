@@ -83,13 +83,13 @@ class QQHistory:
                 },
             )
 
-    def pending(self):
+    def pending(self, owner):
         with self.store.mutex:
             rows = self._index()
-            if rows is self.rows:
-                return [rows[key] for key in islice(self.pending_keys, 20)]
-            return list(islice((r for r in rows.values() if r['account'] == self.account
-                                and r['state'] in ('pending', 'submitting')), 20))
+            candidates = (rows[key] for key in self.pending_keys) if rows is self.rows else rows.values()
+            return list(islice((r for r in candidates if r['account'] == self.account
+                                and r['state'] in ('pending', 'submitting')
+                                and (r['kind'] == 'sent' or r['peer'] == owner)), 20))
 
     def browse(self, *, peer=None, unread=False, before=None, limit=30, owner):
         with self.store.mutex:

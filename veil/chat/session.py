@@ -118,6 +118,11 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                     chat.cancel_incoming([message_id], reason=f'{source}_disabled')
                     output(ChatOutput(f'{source.upper()} 已关闭，这条排队命令未执行。', request_id=message_id, is_error=True))
                     continue
+                if not channel.command_binding_matches(message_id):
+                    chat.cancel_incoming([message_id], reason=f'{source}_binding_changed')
+                    output(ChatOutput(f'{source.upper()} 原绑定已变更，这条排队命令未执行。',
+                                      request_id=message_id, is_error=True))
+                    continue
                 # The existing intake ledger reconciles a crash before execution or marks a started
                 # command uncertain. Never re-execute an operation whose outcome is unknown.
                 chat.mark_incoming_processing([message_id])

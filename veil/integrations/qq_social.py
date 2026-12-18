@@ -384,13 +384,21 @@ class Social:
                 urls = compact_parts(self.history.by_key(row['key'])['parts'])[1]
                 if index < len(urls):
                     return urls
-        timeline = self.read('get_qzone_msg_list', {'target_uin': int(row['peer']), 'pos': 0, 'num': 10})
-        posts = timeline.get('msglist') if isinstance(timeline, dict) else None
-        if not isinstance(posts, list):
-            raise ProtocolError('QQ Space returned no recognizable timeline.')
-        for raw in posts:
-            if isinstance(raw, dict) and str(raw.get('tid')) == row['remote']:
-                self.remember_space_match(raw, row)
+        page_size, offset = 10, 0
+        for _ in range(3):  # Bounded compatibility lookup, not an exhaustive profile scan.
+            timeline = self.read('get_qzone_msg_list',
+                                 {'target_uin': int(row['peer']), 'pos': offset, 'num': page_size})
+            posts = timeline.get('msglist') if isinstance(timeline, dict) else None
+            if not isinstance(posts, list):
+                raise ProtocolError('QQ Space returned no recognizable timeline.')
+            match = next((post for post in posts if isinstance(post, dict)
+                          and str(post.get('tid')) == row['remote']), None)
+            if match is not None:
+                self.remember_space_match(match, row)
+                break
+            offset += len(posts)
+            total = timeline.get('total')
+            if not posts or (offset >= total if type(total) is int else len(posts) < page_size):
                 break
         return compact_parts(self.history.by_key(row['key'])['parts'])[1]
 

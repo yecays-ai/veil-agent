@@ -88,6 +88,47 @@ class StickerTests(unittest.TestCase):
             with self.assertRaises(StickerError):
                 stickers.download_image(url)
 
+    def test_download_deadline_interrupts_a_trickling_http_body(self):
+        import http.client
+        import socket
+        import threading
+        import time
+
+        for framing in (b'Content-Length: 65536', b'Transfer-Encoding: chunked'):
+            with self.subTest(framing=framing):
+                reader, writer = socket.socketpair()
+                stop = threading.Event()
+
+                def trickle():
+                    try:
+                        writer.sendall(b'HTTP/1.1 200 OK\r\n' + framing + b'\r\n\r\n')
+                        until = time.monotonic() + 2
+                        while time.monotonic() < until and not stop.wait(.025):
+                            writer.sendall(b'f')
+                    except OSError:
+                        pass
+                    finally:
+                        writer.close()
+
+                thread = threading.Thread(target=trickle, daemon=True)
+                thread.start()
+                try:
+                    response = http.client.HTTPResponse(reader)
+                    response.begin()
+                    with patch.object(stickers, 'DOWNLOAD_DEADLINE', .2), \
+                            patch.object(stickers, '_public_addresses'), \
+                            patch.object(stickers.urllib.request, 'getproxies', return_value={}), \
+                            patch.object(stickers.urllib.request, 'build_opener') as opener:
+                        opener.return_value.open.return_value = response
+                        started = time.monotonic()
+                        with self.assertRaisesRegex(StickerError, 'download took too long'):
+                            stickers.download_image('https://example.invalid/trickling.png')
+                    self.assertLess(time.monotonic() - started, 1)
+                finally:
+                    stop.set()
+                    reader.close()
+                    thread.join(3)
+
     def test_svg_with_crlf_or_immediate_close_is_accepted_and_bad_links_are_skipped(self):
         self.library.add_pack('p')
         self.library.add_bytes('p', 'a', b'<svg>\r\n<rect width="4" height="4"/></svg>')

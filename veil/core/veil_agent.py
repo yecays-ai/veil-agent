@@ -543,7 +543,13 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 continue
             if row.get('state') == 'received' and 'content' in row:
                 definitions[mid] = row
-            states[mid] = row.get('state')
+            state = row.get('state')
+            if state == 'failed' and row.get('reason') == 'stopped' and external_chat_source(
+                definitions.get(mid, {}).get('source')
+            ):
+                # Older builds marked a durable QQ submission as stopped before it could enter the queue.
+                state = 'received'
+            states[mid] = state
 
         for mid in committed_in_chat:
             states[mid] = 'committed'

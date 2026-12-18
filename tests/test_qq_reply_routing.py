@@ -9,6 +9,7 @@ from tests.qq_fixture import QQFixture, eventually
 from tests.test_free_reply import _tool_message
 from veil.chat.delivery import reply_later_due, request_reply, resume_problem, resume_receipt
 from veil.core.agent_types import RequestFailed
+from veil.integrations.qq_history import event_key
 
 
 class QQReplyRoutingTest(QQFixture):
@@ -41,6 +42,26 @@ class QQReplyRoutingTest(QQFixture):
             self.assertEqual(claimed['id'], task['id'])
             paused.resume(self.chat, claimed, self.hub.output, None, resume_problem, resume_receipt)
         return paused.paused_task(task['id'])
+
+    def test_rebind_skips_old_backlog_and_never_runs_its_queued_command(self):
+        self.hub.request_stop()
+        self.worker.join(10)
+        self.assertFalse(self.worker.is_alive())
+        old_history = self.qq.history
+        for remote in range(900, 920):
+            key = event_key('1001', '1200', 'message', remote)
+            old_history.add(key, '1200', 'message', remote, 1800000000, '', [], 'pending')
+        command = event_key('1001', '1200', 'message', 920)
+        old_history.add(command, '1200', 'message', 920, 1800000000, '', [], 'admitted')
+        self.chat.persist_incoming('/quit', command, source='qq')
+        self.rebind()
+        eventually(lambda: any(r.get('message_id') == command and r.get('reason') == 'qq_binding_changed'
+                               for r in self.store.read('test/incoming-submissions.jsonl')))
+        self.endpoint.emit(1201, 921, 'This reaches the new owner chat.')
+        eventually(self.sent)
+        self.assertEqual([p['user_id'] for p in self.sent()], [1201])
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.qq.history.pending('1200')), 20)
 
     def test_due_and_immediate_paths_do_not_send_old_reply_to_new_owner(self):
         path, saved = self.delay()
