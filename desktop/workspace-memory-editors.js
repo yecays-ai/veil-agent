@@ -750,6 +750,10 @@ window.createVeilMemoryEditors = function ({
       write.message = message;
       write.paint();
     };
+    const post = (action, fields = {}) => reqJson(req(), '/api/memory/' + action, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: item.memory_id, ...fields }),
+    });
     async function runWrite(fn) {
       if (write.pending) return;
       writes.set(item.memory_id, write);
@@ -771,42 +775,24 @@ window.createVeilMemoryEditors = function ({
         report('没有需要保存的修改。');
         return;
       }
-      report('正在校验 SHA-256 并保存…');
-      try {
-        const res = await reqJson(req(), '/api/memory/edit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: item.memory_id,
-            changes,
-            expected_sha256: submittedDraft.base,
-          }),
-        });
-        if (res.status === 409) {
-          report('并发冲突 (409)：后台已更新过此记忆。你的草稿仍保留，点击“刷新全库”可对照服务器最新版本后再决定。');
-          return;
-        }
-        if (!res.ok) {
-          report(res.data?.error || '保存失败。');
-          return;
-        }
-        // If the user kept typing while the request was in flight, that newer draft is theirs.
-        if (drafts.get(item.memory_id) === submittedDraft) drafts.delete(item.memory_id);
-        report('保存成功！');
-        await refreshMemory(item.memory_id);
-      } catch (err) {
-        report(err?.message || '保存失败，草稿仍保留。');
+      const res = await post('edit', { changes, expected_sha256: submittedDraft.base });
+      if (res.status === 409) {
+        report('版本冲突 (409)：后台已更新了记忆。你的草稿仍保留，点「刷新全库」可对照服务器新版本再决定。');
+        return;
       }
+      if (!res.ok) {
+        report(res.data?.error || '保存失败。');
+        return;
+      }
+      if (drafts.get(item.memory_id) === submittedDraft) drafts.delete(item.memory_id);
+      report('保存成功。');
+      await refreshMemory(item.memory_id);
     }));
 
     verBtn.addEventListener('click', async () => {
       verBtn.disabled = true;
       try {
-        const res = await reqJson(req(), '/api/memory/versions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.memory_id }),
-        });
+        const res = await post('versions');
         extraArea.replaceChildren();
         if (!res.ok) {
           extraArea.append(el('p', '', res.data?.error || '版本读取失败。'));
@@ -825,11 +811,7 @@ window.createVeilMemoryEditors = function ({
           mutators.push(restore);
           write.paint();
           restore.addEventListener('click', () => runWrite(async () => {
-            const result = await reqJson(req(), '/api/memory/restore-version', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.memory_id, index: v.index,
-                                     expected_sha256: item.edit_revision || item.sha256 || '' }),
-            });
+            const result = await post('restore-version', { index: v.index, expected_sha256: revision });
             if (result.ok) { report(''); await refreshMemory(item.memory_id); }
             else report(result.data?.error || '恢复失败，请稍后重试。');
           }));
@@ -845,30 +827,14 @@ window.createVeilMemoryEditors = function ({
     });
 
     archBtn.addEventListener('click', () => runWrite(async () => {
-      try {
-        const res = await reqJson(req(), item.archived ? '/api/memory/unarchive' : '/api/memory/archive', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.memory_id }),
-        });
-        if (!res.ok) {
-          report(res.data?.error || '归档状态切换失败。');
-          return;
-        }
-        report(res.data?.message || '');
-        await refreshMemory(item.memory_id);
-      } catch (err) {
-        report(err?.message || '归档状态切换失败。');
-      }
+      const res = await post(item.archived ? 'unarchive' : 'archive');
+      report(res.ok ? res.data?.message || '' : res.data?.error || '归档状态切换失败。');
+      if (res.ok) await refreshMemory(item.memory_id);
     }));
 
     delBtn.addEventListener('click', () => runWrite(async () => {
       if (!window.confirm(`确定要删除记忆「${item.title}」吗？（删除前会自动保留版本备份）`)) return;
-      const res = await reqJson(req(), '/api/memory/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: item.memory_id }),
-      });
+      const res = await post('delete');
       if (res.ok) {
         if (state.selectedId === item.memory_id) {
           state.detailSeq += 1;
@@ -885,10 +851,7 @@ window.createVeilMemoryEditors = function ({
     actions.append(saveBtn, verBtn, archBtn, delBtn);
     const lockBtn = btn(item.locked ? '解锁' : '锁定（他不能改）', 'sm');
     lockBtn.addEventListener('click', () => runWrite(async () => {
-      const result = await reqJson(req(), '/api/memory/lock', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: item.memory_id, locked: !item.locked }),
-      });
+      const result = await post('lock', { locked: !item.locked });
       if (result.ok) { report(''); await refreshMemory(item.memory_id); }
       else report(result.data?.error || '锁定状态未保存，请重试。');
     }));
@@ -897,10 +860,7 @@ window.createVeilMemoryEditors = function ({
     if (item.peter_after_lan) {
       const seenBtn = btn('他又改了你改过的内容 · 知道了', 'sm');
       seenBtn.addEventListener('click', () => runWrite(async () => {
-        const result = await reqJson(req(), '/api/memory/seen', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: item.memory_id }),
-        });
+        const result = await post('seen');
         if (result.ok) { report(''); await refreshMemory(item.memory_id); }
         else report(result.data?.error || '确认未保存，请重试。');
       }));
