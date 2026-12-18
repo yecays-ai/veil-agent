@@ -917,23 +917,6 @@ ipcMain.handle('chat:open-nowhere', async (event, address) => {
   if (!service) return false;
   await shell.openExternal(url.href); return true;
 });
-ipcMain.handle('chat:open-maintenance', async (event, id) => {
-  // Ticket 432 review: the renderer may only name an entry, never a URL. The
-  // destination comes from the service's own configured list, so a page cannot
-  // open an arbitrary local port or path.
-  if (!fromChatPage(event) || typeof id !== 'string' || !/^[a-z_]{1,24}$/.test(id)) return false;
-  const state = await endpointRequest('/api/diagnostics/links');
-  const item = (state.items || []).find(entry => entry && entry.id === id &&
-    entry.state === 'ready' && typeof entry.url === 'string');
-  if (!item) return false;
-  let url;
-  try { url = new URL(item.url); } catch { return false; }
-  if (!['http:', 'https:'].includes(url.protocol)) return false;
-  if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') return false;
-  if (url.username || url.password) return false;
-  await shell.openExternal(url.href);
-  return true;
-});
 ipcMain.handle('view:detach', async (event, view, point) => {
   if (!fromChatPage(event) || !VIEW_NAMES.has(view) || !point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false;
   return createDetachedWindow(view, point);

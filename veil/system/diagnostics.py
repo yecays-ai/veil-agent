@@ -999,9 +999,7 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
     now = _now()
     data = (overview(root, role, hub=hub, inventory=inventory, hours=hours, issue_limit=ISSUE_LIMIT if issue_id else 60)
             if hub is not None else _offline_report_data(root, role, hours))
-    cfg = getattr(getattr(hub, 'chat', None), 'cfg', None) if hub is not None else None
-    return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id,
-                         maintenance_links=lambda: links(root, role, cfg))
+    return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)
 
 
 def write_snapshot(root, role, data):

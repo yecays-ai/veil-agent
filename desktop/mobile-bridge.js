@@ -199,7 +199,7 @@ if (!window.veilDesktop) {
     getVisualTheme: async () => ({visualTheme: localStorage.getItem('veil-mobile-visual-theme')}),
     saveTheme: async visualTheme => localStorage.setItem('veil-mobile-visual-theme', visualTheme),
     getAvatar: () => Promise.resolve(''), saveAvatar: no, clearAvatar: no,
-    openNowhere: no, openMaintenance: no,
+    openNowhere: no,
     openAttachment: async (id, filename) => {
       if (!/^[0-9a-f]{32}$/.test(id) || filename !== id + '.html')
         throw new Error('无效的网页附件');

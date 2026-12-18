@@ -514,17 +514,7 @@
     addShortcut('Brain 健康巡检', '执行只读记忆库健康检查', function () { window.veilWorkspace.go('brain-health'); }, false);
 
     links.forEach(function (item) {
-      if (item.state === 'ready' && item.url) {
-        addShortcut(item.name, item.hint || '', function () {
-          if (window.veilDesktop && window.veilDesktop.openMaintenance) {
-            window.veilDesktop.openMaintenance(item.id).then(function (ok) {
-              if (!ok) notify('打不开这个地址。', 'error');
-            });
-          } else {
-            notify('这个版本还不支持打开外部维护页。', 'error');
-          }
-        }, false);
-      } else if (item.state === 'command' || item.state === 'not_ready') {
+      if (item.state === 'command') {
         host.appendChild(node('p', 'muted', item.name + ' · ' + item.hint));
       } else if (item.state === 'page' && item.page !== 'workspace-budget' && item.page !== 'brain-health') {
         addShortcut(item.name, item.hint || '', function () { window.veilWorkspace.go(item.page); }, false);

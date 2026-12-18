@@ -947,11 +947,11 @@ class ApiRoutes:
     def _get_diagnostics_links(self):
         if not self._header_guard():
             return
-        chat, role, _inventory = self._diagnostic_context()
+        chat, _, _ = self._diagnostic_context()
         if chat is None:
             self._send(503, {'error': '服务还没准备好。'})
             return
-        self._send(200, {'items': diagnostics.links(self.hub.data_root, role, chat.cfg)})
+        self._send(200, {'items': diagnostics.links()})
 
     def _post_brain(self, url, body):
         path = url.path

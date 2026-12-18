@@ -98,7 +98,7 @@ def _issue_line(issue):
     return line
 
 
-def format_report(data, now, *, online, hours, issue_id, maintenance_links):
+def format_report(data, now, *, online, hours, issue_id):
     service = data['service']
     blocks = [_report_header(service, now, online=online)]
     if not online and data.get('snapshot_at'):
@@ -164,8 +164,7 @@ def format_report(data, now, *, online, hours, issue_id, maintenance_links):
                                           if others else '  没有记录'))
 
     blocks.append('\n[7] 维护入口\n' + '\n'.join(
-        f"  {item['name']}：{item.get('url') or item.get('hint') or ''}"
-        for item in maintenance_links()))
+        f"  {item['name']}：{item['hint']}" for item in links()))
 
     rec = data['recovery']
     auto_lines = [f"  - [自动恢复] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
@@ -732,18 +731,10 @@ def service_info(root, role, hub=None):
     return news
 
 
-def links(root, role, cfg=None):
-    """Where maintenance lives. Memory owns its own page; this only links to it."""
-    memory_cfg = getattr(cfg, 'memory', None) if cfg is not None else None
-    url = ''
-    if isinstance(memory_cfg, dict):
-        url = _text(memory_cfg.get('maintenance_url'))
-    usable = url.startswith(('http://127.0.0.1', 'http://localhost'))
+def links():
     return [
-        {'id': 'memory', 'name': '记忆维护（VEIL Brain）',
-         'state': 'ready' if usable else 'not_ready', 'url': url if usable else '',
-         'hint': '' if usable else '记忆组提供维护页后自动出现在这里；现在可以用 '
-                                  'python -m veil.brain.storage.veil_brain inspect --db <brain.db> --id <记忆 id> 查。'},
+        {'id': 'memory', 'name': '记忆维护（VEIL Brain）', 'state': 'page', 'page': 'memory',
+         'hint': '打开统一记忆库，查找和编辑记忆。'},
         {'id': 'brain_health', 'name': 'Brain 健康巡检（P5）', 'state': 'page', 'page': 'brain-health',
          'hint': '运行 9 项只读巡检、导出脱敏报告与查看定时巡检状态。'},
         {'id': 'brain_recall', 'name': '召回与注入诊断', 'state': 'page', 'page': 'brain-recall',
