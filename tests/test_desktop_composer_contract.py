@@ -77,9 +77,8 @@ class DesktopComposerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, (result.stdout or '') + (result.stderr or ''))
 
     @unittest.skipUnless(shutil.which('node'), 'offline renderer test requires Node.js')
-    def test_photo_send_keeps_the_first_payload_and_skips_cancelled_photos(self):
-        # P2-1: a retry resends the exact first payload, and a photo she cancels while the batch is
-        # sending is never uploaded; the caption still goes with the last photo actually sent.
+    def test_photo_send_clears_abandoned_uploads_and_skips_cancelled_photos(self):
+        # Unconfirmed or rejected sends must not leave a photo in the next draft.
         js = r"""
         const fs = require('node:fs');
         const vm = require('node:vm');
@@ -88,7 +87,7 @@ class DesktopComposerContract(unittest.TestCase):
         const start = script.indexOf('async function send(text)');
         const end = script.indexOf("$('new-chat').onclick=", start);
         assert.ok(start >= 0 && end > start, 'send()');
-        const posts = [], receipts = [], errors = [], errorIds = [], responses = [], origins = [];
+        const posts = [], receipts = [], errors = [], notices = [], responses = [], origins = [];
         let uuid = 0;
         const photo = key => ({file: {}, url: '', media: null, mime: 'image/jpeg', key});
         const ctx = vm.createContext({
@@ -119,10 +118,10 @@ class DesktopComposerContract(unittest.TestCase):
           scrollIfFollowing: action => action(),
           renderBubbleWithMotion: (_event, render) => render(),
           add: (kind, message, _a, _b, _c, _d, id) => {
-            if (kind === 'error') { errors.push(message); errorIds.push(id); }
+            if (kind === 'error') errors.push(message);
             return {remove() {}};
           },
-          resizeBox() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
+          notify: message => notices.push(message), resizeBox() {}, clearQuote() {}, renderImagePreviews() {}, syncComposing() {},
           window: {}, draftActive: false,
           imageFile: {value: ''}, imagePreview: {hidden: false}, composer: {classList: {remove() {}}},
           log: {scrollTop: 0, scrollHeight: 0},
@@ -151,17 +150,15 @@ class DesktopComposerContract(unittest.TestCase):
           await vm.runInContext('send()', ctx);
           assert.equal(posts.length, 1, 'the network-lost attempt only posted once');
           assert.deepEqual(receipts, [posts[0].body.request_id], 'look up the exact admitted photo');
-          assert.equal(ctx.selectedImages.length, 1, 'the photo stays in the tray for a retry');
-          assert.equal(first.status, '等待收回执');
+          assert.equal(ctx.selectedImages.length, 0, 'the photo must leave the tray');
+          assert.equal(ctx.pendingTextBubbles.size, 0, 'no unconfirmed photo blocks new timeline entries');
+          assert.equal(ctx.box.value, '', 'the matching caption is discarded');
           assert.deepEqual(errors, [], 'an unconfirmed receipt must not show a red send error');
-          responses.push({ok: true});
           await vm.runInContext('send()', ctx);
-          assert.equal(posts.length, 2, 'the retry submitted the photo');
-          assert.deepEqual(posts[1].body, posts[0].body, 'network retry must resend the first full payload');
+          assert.equal(posts.length, 1, 'pressing send again must not send the old photo');
           assert.equal(posts[0].body.text, 'look at this');
           assert.match(posts[0].body.request_id, /^photo-[a-z0-9-]+_[a-z0-9-]+$/);
           assert.deepEqual(origins, posts.map(post => ({id: post.body.request_id, source: ctx.box})));
-          assert.equal(ctx.selectedImages.length, 0, 'the photo left the tray after it was accepted');
 
           posts.length = 0; errors.length = 0; responses.length = 0;
           const rejected = photo('r1');
@@ -169,13 +166,13 @@ class DesktopComposerContract(unittest.TestCase):
           ctx.box.value = 'old caption';
           responses.push({error: 'media_storage', status: 500, message: '（磁盘满了）'});
           await vm.runInContext('send()', ctx);
-          assert.ok(errors.some(message => message.includes('消息没存上') && message.includes('磁盘满了')));
-          assert.deepEqual(errorIds, [posts[0].body.request_id], 'real failures retain their photo request ID');
+          assert.ok(notices.some(message => message.includes('磁盘满了')));
+          assert.equal(ctx.selectedImages.length, 0, 'failed photo cannot enter the next draft');
           const extra = photo('r2');
           ctx.selectedImages.push(extra);
           ctx.box.value = 'new caption';
           await vm.runInContext('send()', ctx);
-          assert.deepEqual(posts.slice(1).map(item => item.body.text), ['[图片]', 'new caption']);
+          assert.deepEqual(posts.slice(1).map(item => item.body.text), ['new caption']);
 
           posts.length = 0; errors.length = 0; responses.length = 0;
           const one = photo('b'), two = photo('c'), three = photo('d');

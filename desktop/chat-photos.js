@@ -123,16 +123,12 @@ async function uploadImage(image){
 }
 async function sendOneImage(image,caption){
   if(image.cancel)image.cancel.disabled=true;
-  // The first attempt fixes the request id and caption. A retry after an unconfirmed network failure
-  // sends the same full payload for the same id; if the server explicitly rejected the request before
-  // committing it, clear the locked payload so the user can edit the caption or add/remove photos.
-  if(!image.requestPayload)image.requestPayload={requestId:image.photoRequestId,caption};
-  const {requestId,caption:lockedCaption}=image.requestPayload;
+  const requestId=image.photoRequestId;
   let submitted=false;
   try{
     const media=await uploadImage(image);
     submitted=true;
-    const r=await api('/api/send',{text:lockedCaption,request_id:requestId,media:{id:media.id}});
+    const r=await api('/api/send',{text:caption,request_id:requestId,media:{id:media.id}});
     let result={};try{result=await r.json()}catch(e){}
     if(!r.ok)throw Object.assign(new Error(result.error||'send'),{result,status:r.status});
     return result;
@@ -140,17 +136,18 @@ async function sendOneImage(image,caption){
     if(findMessageBubble(requestId))return {};
     const detail=e.result?.error;
     const rejected=['invalid image','image storage failed','invalid media','storage','media_storage'].includes(detail);
-    const uncertain=!rejected&&(!e.status||[502,503,504].includes(e.status));
-    if(uncertain&&submitted){
+    let uncertain=submitted&&!rejected&&(!e.status||[502,503,504].includes(e.status));
+    if(uncertain){
       try{
         const r=await api('/api/events?photo_receipt='+encodeURIComponent(requestId),undefined,3500);
-        if(r.ok&&(await r.json()).photo_receipt==='committed')return {};
+        const state=r.ok?(await r.json()).photo_receipt:null;
+        if(state==='committed')return {};
+        if(state==='failed'||state==='cancelled')uncertain=false;
       }catch(_){/* the ordinary event poll can still confirm this exact ID */}
       if(findMessageBubble(requestId))return {};
     }
     if(detail==='invalid media')image.media=null;
-    if((e.status===409&&detail==='busy')||rejected||!submitted)image.requestPayload=null;
-    throw Object.assign(e,{requestId,uncertain,upload:!submitted});
+    throw Object.assign(e,{requestId,uncertain});
   }
 }
 
@@ -161,51 +158,64 @@ function clearSentPhotoDraft(draftText,quote,fromBox,revision){
   }
 }
 
-function confirmLatePhoto(requestId){
-  const images=selectedImages.filter(image=>image.photoRequestId===requestId&&image.awaitingReceipt);
-  if(!images.length)return;
-  for(const image of images)image.onLateReceipt?.();
-  selectedImages=selectedImages.filter(image=>!images.includes(image));
-  renderImagePreviews();
-  syncComposing();
+function dropUncommittedPhoto(requestId){
+  const node=takePendingText(requestId),image=node?.photoDraft;
+  if(!image)return;
+  node.remove();detachPhotoBubble(node);syncMessageReceipt();
+  image.uncommitted=true;
+  image.discardDraft();
+  removeImage(image);
 }
 
 async function sendPhotoGroup(images,text,quote,fromBox){
   const draftValue=box.value,revision=photoDraftRevision;
   const group=photosSendGroup(images);
   const admitted=new Set();
+  const discardDraft=()=>{
+    if(!selectedImages.some(image=>!images.includes(image)))clearSentPhotoDraft(draftValue,quote,fromBox,revision);
+  };
+  const discardUnsent=()=>{
+    discardDraft();
+    for(const image of images)if(selectedImages.includes(image))removeImage(image);
+  };
   imageUploading=true;syncComposing();
   try{
     flushRevealQueue();
     scrollIfFollowing(()=>images.forEach((image,index)=>{
       const id=image.photoRequestId;
       if(findMessageBubble(id)||pendingTextBubbles.has(id))return;
-      const caption=image.requestPayload?.caption||(index===images.length-1&&text)||'[图片]';
+      const caption=(index===images.length-1&&text)||'[图片]';
       const put=()=>add('user',caption,null,new Date().toISOString(),
         {kind:'image',id,localUrl:image.url,name:image.file.name},null,id,false,[],null,null,true);
       if(!index)rememberBubbleOrigin(id,image.cancel?.previousElementSibling||box);
-      pendingTextBubbles.set(id,index?put():renderBubbleWithMotion({kind:'user',request_id:id},put,true));
+      const preview=index?put():renderBubbleWithMotion({kind:'user',request_id:id},put,true);
+      preview.photoDraft=image;
+      image.discardDraft=discardDraft;
+      pendingTextBubbles.set(id,preview);
     }));
     for(const image of images){
       if(!selectedImages.includes(image))continue;
       const last=images.filter(item=>selectedImages.includes(item)).at(-1)===image;
-      image.awaitingReceipt=false;
-      if(!image.requestPayload)image.onLateReceipt=last?()=>clearSentPhotoDraft(draftValue,quote,fromBox,revision):null;
+      image.uncommitted=false;
       let result;
       try{result=await sendOneImage(image,(last&&text)||'[图片]')}
       catch(error){
-        if(error.uncertain){
-          image.awaitingReceipt=!error.upload;
-          image.status=error.upload?'上传未确认，可重试':'等待收回执';
-          renderImagePreviews();
+        discardUnsent();
+        if(!error.uncertain&&!image.uncommitted){
+          const kind=error.result?.error;
+          const reason=['storage','media_storage'].includes(kind)?error.result.message:
+            kind==='busy'?'正在处理上一条消息':kind==='image storage failed'?'电脑没能保存图片':
+            ['invalid image','invalid media'].includes(kind)?'图片读不了':'图片没发送';
+          notify(reason||'图片没发送','error');
         }
         throw error;
       }
+      if(image.uncommitted){discardUnsent();break}
       admitted.add(image);
       if(result.duplicate&&findMessageBubble(image.photoRequestId))takePendingText(image.photoRequestId)?.remove();
       selectedImages=selectedImages.filter(item=>item!==image);
       renderImagePreviews();
-      image.onLateReceipt?.();
+      if(last)clearSentPhotoDraft(draftValue,quote,fromBox,revision);
     }
     if(!selectedImages.length){imageFile.value='';composer.classList.remove('image-drop-active')}
   }finally{
@@ -282,13 +292,6 @@ function renderImagePreviews(){
     cancel.onclick=()=>removeImage(image);
     image.cancel=cancel;
     slot.appendChild(cancel);
-    if(image.status){
-      const note=document.createElement('span');
-      note.className='image-send-status';
-      note.setAttribute('role','status');
-      note.textContent=image.status;
-      slot.appendChild(note);
-    }
     imagePreview.appendChild(slot);
   });
   imagePreview.hidden=!selectedImages.length;setBusy(busy);

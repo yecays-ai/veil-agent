@@ -152,6 +152,7 @@ function showEvent(e,motion=false){
     }
     return;
   }
+  if(e.kind==='photo_uncommitted'){dropUncommittedPhoto(e.request_id);return}
   if(e.kind==='message_removed'){
     removeMessageBubble(e.message_id);refreshMessageQuotes(e.message_id,null);
     return;
@@ -256,11 +257,11 @@ function showEvent(e,motion=false){
   }
   const pending=e.kind==='user'&&takePendingText(e.request_id||e.message_id);
   if(pending){
+    delete pending.photoDraft;
     scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,pending,e));
   }else{
     renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
   }
-  if(e.kind==='user'&&e.media?.kind!=='voice'&&e.media?.id)confirmLatePhoto(e.message_id||e.request_id);
   if(e.kind==='approval'&&e.id!==pendingApproval)finishApproval(e.id);
   else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
 }
@@ -286,7 +287,7 @@ function flushRevealQueue(){
 function receiveEvent(e,initial){
   if(e.id&&displayedEventIds.has(e.id))return;
   if(e.kind==='error'&&e.request_id&&displayedErrorRequests.has(e.request_id))return;
-  if(e.kind==='message_read'||e.kind==='message_processing'){showEvent(e);return}
+  if(['message_read','message_processing','photo_uncommitted'].includes(e.kind)){showEvent(e);return}
   if(initial||e.history){
     if(e.kind==='user'){roundStartedAt=Date.parse(e.time)||Date.now();roundHasReply=false}
     if(e.kind==='assistant')roundHasReply=true;
@@ -606,17 +607,8 @@ async function send(text){
     }
   }catch(e){
     if(restore())return;
-    if(attached.length&&(e.uncertain||attached.every(image=>!selectedImages.includes(image))))return;
-    const errMsg = attached.length
-      ?(e.status===409&&e.result?.error==='busy'
-        ?'正在处理上一条消息，没发送'
-        :((e.result?.error==='storage'||e.result?.error==='media_storage')&&e.result?.message
-          ?'消息没存上，输入已保留'+e.result.message
-          :(['invalid media','invalid image'].includes(e.result?.error)?'图片读不了，未发送'
-            :e.result?.error==='image storage failed'?'电脑没能保存图片，图片保留在发送区'
-            :'图片提交未完成，请检查发送区')))
-      :'结果未确认，输入已保留';
-    add('error',errMsg,null,null,null,null,e.requestId||requestId);
+    if(attached.length)return;
+    add('error','结果未确认，输入已保留',null,null,null,null,requestId);
   }
   finally{sending=false;setBusy(busy)}
 }

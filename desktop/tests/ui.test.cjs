@@ -223,7 +223,7 @@ test('a saved voice deleted on restart gets a re-record prompt instead of a fals
   assert.equal(button.removed, true);
 });
 
-test('a confirmed timeline receipt wins over a late photo HTTP failure; an unconfirmed send remains retryable', async () => {
+test('a confirmed timeline receipt wins over a late photo HTTP failure', async () => {
   const vm = require('node:vm');
   const script = await read('chat-photos.js');
   const confirmed = new Set();
@@ -238,7 +238,6 @@ test('a confirmed timeline receipt wins over a late photo HTTP failure; an uncon
   const pending = {photoRequestId:'pending-photo',media:{id:'uploaded-photo'}};
   response = {ok:false,status:503,json:async () => ({error:'storage'})};
   await assert.rejects(ctx.sendOneImage(pending,'first caption'), /storage/);
-  assert.equal(pending.requestPayload, null);
   response = {ok:true,json:async () => ({})};
   await ctx.sendOneImage(pending,'edited retry');
   assert.equal(requests[1].request_id, requests[0].request_id);
@@ -253,7 +252,7 @@ test('a confirmed timeline receipt wins over a late photo HTTP failure; an uncon
   confirmed.add('received-photo');
   release({error:'storage'});
   await send;
-  assert.equal(delivered.requestPayload.caption, 'keep this caption');
+  assert.equal(requests.at(-1).text, 'keep this caption');
 });
 
 
@@ -275,18 +274,18 @@ test('an accepted photo with a lost send reply reconciles the durable receipt wi
   vm.runInNewContext(script.slice(script.indexOf('async function sendOneImage('), script.indexOf('function clearSentPhotoDraft(')), ctx);
   const image = {photoRequestId:'local-photo'};
   await assert.rejects(ctx.sendOneImage(image, 'One caption'), {uncertain:true});
-  const original = image.requestPayload;
+  receipt = 'failed';
+  await assert.rejects(ctx.sendOneImage(image, 'One caption'), {uncertain:false});
   receipt = 'processing';
   await assert.rejects(ctx.sendOneImage(image, 'Do not change an uncertain request'), {uncertain:true});
   receipt = 'committed';
   await ctx.sendOneImage(image, 'Still the original caption');
-  assert.equal(image.requestPayload, original);
-  assert.deepEqual(calls.map(([url])=>url), Array(3).fill(['/api/send', '/api/events?photo_receipt=local-photo']).flat());
+  assert.deepEqual(calls.map(([url])=>url), Array(4).fill(['/api/send', '/api/events?photo_receipt=local-photo']).flat());
   assert.equal(calls[0][1].request_id, 'local-photo');
-  assert.equal(image.requestPayload.caption, 'One caption');
+  assert.equal(calls[0][1].text, 'One caption');
 });
 
-test('late photo confirmation removes the photo without clearing a newer identical draft', async () => {
+test('a terminal photo refusal removes the transient bubble without clearing a newer identical draft', async () => {
   const vm = require('node:vm');
   const script = await read('chat-photos.js');
   const box = {value:'same'};
@@ -300,11 +299,19 @@ test('late photo confirmation removes the photo without clearing a newer identic
   };
   vm.runInNewContext(script.slice(script.indexOf('function clearSentPhotoDraft('),
     script.indexOf('async function sendPhotoGroup(')), context);
-  const image = {photoRequestId:'old', awaitingReceipt:true,
-    onLateReceipt:() => context.clearSentPhotoDraft('same', quote, true, 1)};
-  context.selectedImages = [image];
-  context.confirmLatePhoto('old');
-  assert.equal(context.selectedImages.length, 0);
+  const image = {photoRequestId:'old',
+    discardDraft:() => context.clearSentPhotoDraft('same', quote, true, 1)};
+  let removed = 0, removedImage;
+  let bubble = {photoDraft:image, remove(){removed++}};
+  context.takePendingText = id => { assert.equal(id, 'old'); const node=bubble; bubble=null; return node; };
+  context.detachPhotoBubble = () => {};
+  context.syncMessageReceipt = () => {};
+  context.removeImage = item => { removedImage=item; };
+  context.dropUncommittedPhoto('old');
+  context.dropUncommittedPhoto('old');
+  assert.equal(removed,1);
+  assert.equal(removedImage,image);
+  assert.equal(image.uncommitted,true);
   assert.equal(box.value, 'same');
   assert.equal(clearCount, 0);
   context.clearSentPhotoDraft('same', quote, true, 2);
