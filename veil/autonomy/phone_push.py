@@ -104,7 +104,7 @@ def record_phone_view(hub, value, after):
     binding, _, receipt = value.partition(':')
     generation, _, receipt = receipt.partition(':')
     view, _, ids = receipt.partition(':')
-    if view not in {'chat', 'other'} or not re.fullmatch('[0-9a-f]{64}', binding):
+    if view not in {'live', 'chat', 'other'} or not re.fullmatch('[0-9a-f]{64}', binding):
         return
     try:
         if float(generation) != hub.started_at:
@@ -115,19 +115,19 @@ def record_phone_view(hub, value, after):
         limit = min(after, hub.last_event_id)
         rendered = {int(item) for item in ids.split(',')[:32]
                     if re.fullmatch('[0-9]{1,16}', item) and int(item) <= limit}
-        hub.phone_view = (binding, view == 'chat', rendered, time.monotonic())
+        hub.phone_view = (binding, view, rendered, time.monotonic(), limit)
         hub.cond.notify_all()
 
 
 def _phone_saw_message(hub, event_id, binding):
-    # The app may still be opening or catching up. Only a fresh receipt for this event
-    # can suppress its push; a foreground flag on its own never does.
+    # The live edge can already have the event queued for its reveal animation.
+    # Otherwise require that the actual message is visible in the viewport.
     def decision():
-        seen, visible, rendered, stamp = getattr(hub, 'phone_view', (None, False, 0, 0))
+        seen, mode, rendered, stamp, cursor = getattr(hub, 'phone_view', (None, 'other', (), 0, 0))
         if seen == binding and time.monotonic() - stamp < 2:
-            if not visible:
+            if mode == 'other':
                 return False
-            if event_id in rendered:
+            if event_id in rendered or (mode == 'live' and event_id <= cursor):
                 return True
         return None
 

@@ -670,9 +670,10 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await chat.webContents.executeJavaScript(`(async()=>{const canvas=document.createElement('canvas');canvas.width=1800;canvas.height=1800;const ctx=canvas.getContext('2d');const pixels=ctx.createImageData(1800,1800);let n=0x13579bdf;for(let i=0;i<pixels.data.length;i+=4){n^=n<<13;n^=n>>>17;n^=n<<5;pixels.data[i]=n&255;pixels.data[i+1]=(n>>>8)&255;pixels.data[i+2]=(n>>>16)&255;pixels.data[i+3]=255}ctx.putImageData(pixels,0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(blob.size<=5*1024*1024)throw new Error('fixture must exceed 5 MB');const file=new File([blob],'fictional.png',{type:'image/png'});const input=document.querySelector('#image-file');Object.defineProperty(input,'files',{configurable:true,value:[file]});return input.onchange()})()`);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden'), `image preview missing: ${JSON.stringify(await chat.webContents.executeJavaScript('(()=>({errors:[...document.querySelectorAll(".error")].map(e=>e.textContent),input:document.querySelector("#image-file").files?.[0]&&{name:document.querySelector("#image-file").files[0].name,type:document.querySelector("#image-file").files[0].type,size:document.querySelector("#image-file").files[0].size},preview:document.querySelector("#image-preview").textContent,hidden:document.querySelector("#image-preview").hidden}))()'))}`);
   const instantPhoto=await chat.webContents.executeJavaScript('(()=>{document.querySelector("#box").value="fictional image caption";document.querySelector("#send").click();return document.querySelector("#log .msg.user:not([data-message-id]) .msg-image")?.src||""})()');
-  assert.equal(instantPhoto,'','photo must not render before the server commits its chat event');
+  assert.match(instantPhoto,/^blob:/,'clicking send shows the photo immediately before the server confirms');
   await wait(() => images === 1, 'image was not uploaded');
   await wait(() => imageSendAttempts === 1 && chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && document.querySelector("#box").value === ""'), 'budget-blocked image send did not clear its draft');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#log .msg.user:not([data-message-id]) .msg-image")'), 'a rejected photo remained in the timeline');
   await chat.webContents.executeJavaScript('document.querySelector("#send").click()');
   assert.equal(imageSendAttempts,1,'send button must not retry the photo');
   // A second send needs a deliberately selected new file.
@@ -680,7 +681,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#image-preview").hidden && !document.querySelector("#send").disabled'), 'new deliberate photo did not finish preparing');
   await chat.webContents.executeJavaScript('document.querySelector("#box").value="new photo caption";document.querySelector("#send").click()');
   await wait(() => imageSendAttempts === 2 && sends === 2, 'deliberately selected photo did not complete');
-  await wait(() => chat.webContents.executeJavaScript('!!document.querySelector(".msg-image")'), 'uploaded image message missing');
+  await wait(() => chat.webContents.executeJavaScript('document.querySelectorAll("#log .msg.user .msg-image").length===1 && !!document.querySelector("#log .msg.user[data-message-id] .msg-image")'), 'the successful image must replace its preview exactly once');
 
   const voiceBase64=voiceFixture.toString('base64');
   await chat.webContents.executeJavaScript(`(()=>{

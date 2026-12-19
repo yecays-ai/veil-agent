@@ -72,7 +72,8 @@ function renderChatPhoto(node,media,text,group){
   const image=button.firstElementChild;
   image.alt=media.name||'图片';
   button.setAttribute('aria-label','查看图片：'+image.alt);
-  if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{
+  if(media.localUrl)image.src=media.localUrl;
+  else if(canLoadChatMedia)window.veilDesktop.mediaUrl(media.filename).then(url=>{
     image.src=url;refreshPhotoStack(group);
   }).catch(()=>{image.alt='图片读不了'});
   node.querySelector('.msg-photo-caption')?.remove();
@@ -132,14 +133,25 @@ function clearSentPhotoDraft(draftText,quote,fromBox,revision){
 
 async function sendPhotoGroup(images,text,quote,fromBox){
   const draftValue=box.value,revision=photoDraftRevision;
-  photosSendGroup(images);
+  const group=photosSendGroup(images),accepted=new Set();
   imageUploading=true;syncComposing();
   try{
+    flushRevealQueue();
+    scrollIfFollowing(()=>images.forEach((image,index)=>{
+      const id=image.photoRequestId,url=URL.createObjectURL(image.file);
+      const put=()=>add('user',(index===images.length-1&&text)||'[图片]',null,new Date().toISOString(),
+        {id,localUrl:url,name:image.file.name},null,id,false,[],null,null,true);
+      if(!index)rememberBubbleOrigin(id,image.cancel?.previousElementSibling||box);
+      const node=index?put():renderBubbleWithMotion({kind:'user',request_id:id},put,true);
+      node.releasePhotoPreview=()=>URL.revokeObjectURL(url);
+      pendingTextBubbles.set(id,node);
+    }));
     for(const image of images){
       if(!selectedImages.includes(image))continue;
       const last=images.filter(item=>selectedImages.includes(item)).at(-1)===image;
       if(image.cancel)image.cancel.disabled=true;
       await sendOneImage(image,(last&&text)||'[图片]');
+      accepted.add(image);
       removeImage(image);
     }
   }catch(error){
@@ -149,8 +161,11 @@ async function sendPhotoGroup(images,text,quote,fromBox){
     }
   }finally{
     if(!selectedImages.some(image=>!images.includes(image)))clearSentPhotoDraft(draftValue,quote,fromBox,revision);
-    for(const image of images)if(selectedImages.includes(image))removeImage(image);
-    imageUploading=false;syncComposing();
+    for(const image of images){
+      if(!accepted.has(image))takePendingText(image.photoRequestId)?.remove();
+      if(selectedImages.includes(image))removeImage(image);
+    }
+    refreshPhotoStack(group);imageUploading=false;syncComposing();
   }
 }
 function photosSendGroup(images){

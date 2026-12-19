@@ -2094,14 +2094,14 @@ output_cny_per_million = "8"
                 with self.subTest(key=key):
                     if stale:
                         with self.hub.cond:
-                            seen, visible, after, stamp = self.hub.phone_view
-                            self.hub.phone_view = seen, visible, after, stamp - 3
+                            seen, mode, rendered, stamp, cursor = self.hub.phone_view
+                            self.hub.phone_view = seen, mode, rendered, stamp - 3, cursor
                     completed.clear()
                     self.hub.output(ChatOutput(f'Test: {key}', message_id=key))
                     self.assertFalse(completed.wait(0.2), 'allow the app to confirm delivery')
                     events = poll(port, current, 'chat', binding)['events']
                     current = next(row['id'] for row in events if row.get('message_id') == key)
-                    poll(port, current, f'chat:{current}', binding)
+                    poll(port, current, 'live' if stale else f'chat:{current}', binding)
                     self.assertTrue(completed.wait(3))
                     send.assert_not_called()
 

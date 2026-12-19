@@ -123,7 +123,16 @@ test('two different requests with the same error text both stay visible, and a r
     stickerBubble: () => false, previousMessage: null, window: {} };
   vm.createContext(ctx);
   vm.runInContext(script.slice(start, end), ctx);
+  let removed = 0;
+  const failedPhoto = {releasePhotoPreview() {}, remove() {removed++}};
+  ctx.pendingTextBubbles.set('request-a', failedPhoto);
+  ctx.pendingTextBubbles.set('unrelated-photo', failedPhoto);
+  ctx.takePendingText = id => {const node = ctx.pendingTextBubbles.get(id); ctx.pendingTextBubbles.delete(id); return node};
+  ctx.refreshPhotoStack = () => {};
+  ctx.photoRequestGroup = () => null;
   assert.ok(ctx.add('error', '同样的错误', 11, null, null, null, 'request-a'));
+  assert.equal(removed, 1, 'the late budget error clears only its photo preview');
+  assert.equal(ctx.pendingTextBubbles.has('unrelated-photo'), true);
   assert.ok(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'),
     'different requests with the same text must both render');
   assert.equal(ctx.add('error', '同样的错误', 12, null, null, null, 'request-b'), undefined,
