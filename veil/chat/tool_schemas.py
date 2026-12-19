@@ -415,7 +415,7 @@ class ChatToolsMixin:
         from veil.tools.tool_access import capability_policy_label
         from veil.tools.tools_agent import tool_policy
         if schemas is None:
-            schemas = (self._active_capability_schemas if self._capability_request_active
+            schemas = (self._active_capability_schemas if self._active_capability_schemas is not None
                        else self.current_request_tool_schemas())
         # The attached schemas already carry names and instructions; repeat only live state here.
         groups = {}
@@ -549,7 +549,7 @@ class ChatToolsMixin:
         raise tool_failures.ArgumentError('invalid tool arguments')
 
     def _execute_tool_call(self, call, request_id, tool_call_id, autonomy,
-                           offered=_UNSET_TOOL_SCHEMAS):
+                           offered=_UNSET_TOOL_SCHEMAS, *, messages=None):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from types import SimpleNamespace
         model_name = call.function.name
@@ -605,8 +605,9 @@ class ChatToolsMixin:
             elif call.function.name in ('mcp_status', 'mcp_local'):
                 result, state, summary = connection_tool(self, call.function, autonomy)
             elif call.function.name == 'model_routing':
-                ctx = getattr(self.model_router.turn, 'tool_request', {})
-                result, state, summary = self.model_router.invoke_tool(self, json_arguments(), role='glance' if self.glance_mode else 'autonomy' if autonomy else 'peter', messages=ctx.get('messages'), tools=ctx.get('tools'))
+                role = 'glance' if self.glance_mode else 'autonomy' if autonomy else 'peter'
+                result, state, summary = self.model_router.invoke_tool(
+                    self, json_arguments(), role=role, messages=messages, tools=offered)
             elif call.function.name == 'capability_history':
                 result = self.capability_history_record or 'No capability changes are recorded yet.'
                 state, summary = '成功', 'capability_history'
@@ -683,17 +684,15 @@ class ChatToolsMixin:
                                                                     self.approval, files=self.tools, owner=not autonomy and self.host_turn.owner_job_controls())
                     checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
-                    summary = (self.tools.preview_summary(call.function.name, args)
-                               if hasattr(self.tools, 'preview_summary') else call.function.name)
-                    should_stop = lambda: (self.user_stop.is_set() or bool(autonomy and self.autonomy_should_yield and self.autonomy_should_yield()))
-                    if call.function.name in WINDOWS_DESKTOP_TOOL_NAMES or call.function.name in ('browser', 'preview_lab_page', 'run_lab_python'):
-                        result, state, summary = self.tools.invoke(call.function.name, args, self.approval, should_stop=should_stop)
+                    visual = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name in (
+                        'browser', 'preview_lab_page', 'run_lab_python')
+                    kwargs = {'should_stop': lambda: self.user_stop.is_set() or bool(
+                        autonomy and self.autonomy_should_yield and self.autonomy_should_yield())}
+                    if not visual and getattr(self.tools, 'host_execution_enabled', False) is True:
+                        kwargs['owner_host_turn'] = not autonomy and self.host_turn.host_access()
+                    result, state, summary = self.tools.invoke(canonical_name, args, self.approval, **kwargs)
+                    if visual:
                         activity_detail = getattr(result, 'activity_detail', None)
-                    else:
-                        kwargs = {'should_stop': should_stop}
-                        if getattr(self.tools, 'host_execution_enabled', False) is True:
-                            kwargs['owner_host_turn'] = (not autonomy and self.host_turn.host_access())
-                        result, state, summary = self.tools.invoke(call.function.name, args, self.approval, **kwargs)
                 else:
                     result, state, summary = 'The program rejected this call because the tool is unavailable.', '被拒绝', call.function.name
         except (json.JSONDecodeError, tool_failures.ArgumentError):
@@ -709,14 +708,7 @@ class ChatToolsMixin:
             # BudgetExceeded) keep their own wording and their own handling.
             raise
         except Exception as exc:
-            # this used to be reported as "the arguments are not a valid
-            # JSON object" (409's leftover), which disguised program failures as
-            # Peter's mistake.  Catching every ordinary exception gives all tools -
-            # including ones added later - the same safe backstop instead of letting
-            # an unexpected error escape with no explanation.  The exception text may
-            # hold local paths or file contents, so only the type name and a
-            # trackable id leave this block; the traceback goes to the local-only
-            # tool-errors.jsonl.
+            # Keep private arguments and tracebacks in the local error log.
             result, activity_detail, error_id = tool_failures.internal_failure(
                 call.function.name, exc)
             state, summary = '出错', call.function.name

@@ -18,6 +18,7 @@ from veil.chat.chat_search import record_tool_activity
 from veil.chat.request_context import (
     copy_reasoning, request_byte_size, model_tool_result, reasoning_field_for,
 )
+from veil.core.model_client import call_model
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_output import truncate_utf8_middle
@@ -155,35 +156,6 @@ def _trim_messages_to_fit(messages, tools, cfg, budget):
         del messages[2:next_turn]
         size = budget.input_tokens(cfg, messages, tools)
     return size
-
-
-def _call_model_cancellable(model_fn, messages, *, tools, max_tokens, provider, purpose, stopped, timeout):
-    raw = getattr(model_fn, '__dict__', {}).get('raw')
-    fn = raw or model_fn
-    kwargs = {'tools': tools, 'message_output': True, 'detail': True, 'max_tokens': max_tokens}
-    if raw is not None:
-        kwargs['_provider'] = dict(provider)
-        kwargs['_purpose'] = purpose
-        kwargs['request_timeout'] = timeout
-    box, done = {}, threading.Event()
-
-    def _worker():
-        try:
-            if stopped():
-                raise RequestNotSent('Stopped before the model request was sent.')
-            box['result'] = fn(messages, **kwargs)
-        except BaseException as exc:
-            box['error'] = exc
-        finally:
-            done.set()
-
-    threading.Thread(target=_worker, name='veil-subagent-model', daemon=True).start()
-    while not done.wait(0.25):
-        if stopped():
-            return None
-    if 'error' in box:
-        raise box['error']
-    return box['result']
 
 
 class Subagents:
@@ -419,12 +391,10 @@ class Subagents:
                         return 'stopped', '', 'Stopped.'
                     budget.mark_dispatched(reservation)
                 started = time.monotonic()
-                response = _call_model_cancellable(
-                    deps['model'], messages, tools=step_tools,
-                    max_tokens=request_cfg.max_output_tokens, provider=request_cfg.provider,
-                    purpose=deps.get('purpose', 'delegate'), stopped=stopped,
-                    timeout=MODEL_REQUEST_TIMEOUT,
-                )
+                response = call_model(
+                    deps['model'], messages, request_cfg, deps.get('purpose', 'delegate'),
+                    stopped=stopped, request_timeout=MODEL_REQUEST_TIMEOUT, tools=step_tools,
+                    message_output=True, detail=True, max_tokens=tokens)
             except RequestNotSent as exc:
                 budget.release_not_sent(reservation)
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])

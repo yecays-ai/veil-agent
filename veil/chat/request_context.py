@@ -17,10 +17,10 @@ from veil.core.agent_types import identity_text, identity_names, SubagentResult,
 from veil.core.facts import (
     DEFAULT_IMAGE_TOKENS as DEFAULT_IMAGE_TOKENS, DEEPSEEK_IMAGE_TOKENS as DEEPSEEK_IMAGE_TOKENS,
     MESSAGE_FRAMING_BYTES as MESSAGE_FRAMING_BYTES, estimate_message_tokens,
-    estimate_request_tokens, image_tokens_for_provider, message_request_bytes,
+    estimate_request_tokens, image_tokens_for_provider,
     requires_user_wake_after_system,
     MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
-    request_byte_size as request_byte_size, request_schema_bytes, wrap_untrusted_tool_data,
+    request_byte_size, request_schema_bytes, wrap_untrusted_tool_data,
 )
 from veil.life.life_state import _time, local_time_label, time_separator
 from veil.persona.background import background_context, context_chars
@@ -234,22 +234,18 @@ class ToolRequestContext:
     """Fit the payload of one tool turn. This module does not run tools or send requests."""
 
     def __init__(self, messages, history_start, history_count, provider, ratio, *,
-                 render_result, degrade_photo, log_tool, trim_note='', cfg=None):
+                 degrade_photo, log_tool, trim_note='', cfg=None):
         self.cfg = cfg
         self.loop_messages = list(messages)
-        self.history_start = (len(messages) - history_count - 1
-                              if history_start is None else history_start)
+        self.history_start = history_start
         self.history_count = history_count
         initial_tail = messages[self.history_start + history_count:-1]
         self.interaction_note = next((m for m in initial_tail if is_interaction_states_note(m)), None)
-        self.render_result = render_result
         self.degrade_photo = degrade_photo
         self.log_tool = log_tool
         self.trim_note = trim_note
         self.pending_image_messages = []
-        self.result_summaries = {}
-        self.result_call_ids = {}
-        self.masked_tool_messages = set()
+        self.results = {}
         self.set_provider(provider, ratio)
 
     def set_provider(self, provider, ratio):
@@ -277,13 +273,8 @@ class ToolRequestContext:
             self.measured_estimate = self._estimate(offered)
         return status
 
-    def request_message_bytes(self):
-        # Count each message once, including tool-call arguments and reasoning.
-        return sum(message_request_bytes(message)
-                   for message in [*self.loop_messages, *self.pending_image_messages])
-
     def request_bytes(self, offered):
-        return self.request_message_bytes() + request_schema_bytes(offered)
+        return request_byte_size([*self.loop_messages, *self.pending_image_messages], offered)
 
     def _estimate(self, offered):
         return estimate_request_tokens([*self.loop_messages, *self.pending_image_messages],
@@ -303,7 +294,7 @@ class ToolRequestContext:
         if self.request_size(offered) > self.limit:
             self.loop_messages[:] = [message for message in self.loop_messages if message is not self.interaction_note]
         while self.history_count and self.request_size(offered) > self.limit:
-            if self.degrade_photo(self.loop_messages[self.history_start:self.history_start + self.history_count]):
+            if self.degrade_photo(self.history()):
                 continue
             end = first_exchange_end(self.loop_messages, self.history_start,
                                      self.history_start + self.history_count)
@@ -316,7 +307,7 @@ class ToolRequestContext:
                 self.loop_messages[after_history:after_history] = dated
             removed = True
         if removed and not self.trim_note:
-            kept = sum(m['role'] == 'user' for m in self.loop_messages[self.history_start:self.history_start + self.history_count])
+            kept = sum(m['role'] == 'user' for m in self.history())
             self.trim_note = (f'（工具调用后的上下文估算为 {self.request_size(offered)} / '
                               f'{self.limit} tokens，已裁到最近 {kept} 轮；'
                               '完整聊天仍保存在本机。）')
@@ -329,26 +320,24 @@ class ToolRequestContext:
         notice = '\n[这条较早的工具结果已缩短，需要可再取一次。]'
         for message in self.loop_messages[current_start:]:
             if (message is protected or message.get('role') != 'tool'
-                    or not isinstance(message.get('content'), str)
-                    or id(message) in self.masked_tool_messages):
+                    or not isinstance(message.get('content'), str)):
                 continue
             content = message['content']
             shortened = _clip_tool_text(content, 600, notice)
             if len(shortened) >= len(content):
                 continue
             message['content'] = shortened
-            self.masked_tool_messages.add(id(message))
             call_id = message.get('tool_call_id')
-            summary = self.result_summaries.get(call_id)
-            if summary:
+            if call_id in self.results:
+                summary, log_id = self.results[call_id]
                 summary['result_state'] = '已截断'
                 self.log_tool(summary['tool'], summary['path'], summary['state'],
-                         call_id=self.result_call_ids.get(call_id, call_id),
+                         call_id=log_id,
                          detail='本轮较早的工具结果已缩短，模型可按需重新获取。',
                          result_state='已截断', _observe_runtime=False)
             if self.request_size(offered) <= self.limit:
                 return True
-        return self.request_size(offered) <= self.limit
+        return False
 
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
@@ -373,7 +362,7 @@ class ToolRequestContext:
         best = None
         while low <= high:
             mid = (low + high) // 2
-            candidate = self.render_result(name,
+            candidate = model_tool_result(name,
                                           result_type(_clip_tool_text(raw, mid, marker)), execution.state)
             message['content'] = candidate
             if self.request_size(offered) <= self.limit:
@@ -384,11 +373,11 @@ class ToolRequestContext:
         if best is None:
             return None
         clipped = _clip_tool_text(raw, best, marker)
-        message['content'] = self.render_result(name, result_type(clipped), execution.state)
+        message['content'] = model_tool_result(name, result_type(clipped), execution.state)
         return clipped
 
     def append_tool_result(self, call, execution, name, next_offered, *, reply_note=""):
-        display_detail = self.render_result(name, execution.result, execution.state)
+        display_detail = model_tool_result(name, execution.result, execution.state)
         tool_message = {'role': 'tool', 'tool_call_id': call.id,
                         'content': display_detail + reply_note if isinstance(display_detail, str) else display_detail}
         result_state = execution.state
@@ -398,70 +387,43 @@ class ToolRequestContext:
         if image_message:
             self.pending_image_messages.append(image_message)
         image_pending = bool(image_message)
-        image_was_omitted = False
         fallback_content = IMAGE_OMITTED_RESULT if name == 'read_image' else OMITTED_RESULT
         fallback_display = ('图片未发送，模型没有看到画面。'
                             if name == 'read_image' else OMITTED_DISPLAY)
 
         def omit_image():
-            nonlocal image_pending, image_was_omitted
+            nonlocal image_pending
             # This branch is reached only for the current tool's queued image.
             self.pending_image_messages.pop()
             image_pending = False
-            image_was_omitted = True
             if name == 'read_image':
                 tool_message['content'] = fallback_content
                 return fallback_display
             raw = self._without_tool_image(str(execution.result), name)
-            tool_message['content'] = self.render_result(name, raw, execution.state)
+            tool_message['content'] = model_tool_result(name, raw, execution.state)
             return ('帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu' else
                     '界面文字已读取；截图因输入长度上限未发送。')
 
-        # A tool result must not evict ordinary chat history merely because
-        # the result itself (or its screenshot) cannot fit in this request.
+        # Prefer losing an oversized observation to evicting ordinary conversation.
+        if self.fit_old_tool_results(next_offered, protected=tool_message):
+            return display_detail, result_state
         history_tokens = estimate_message_tokens(self.history(), self.calibration, self.image_tokens)
-        self.fit_old_tool_results(next_offered, protected=tool_message)
-        if (image_pending and self.request_size(next_offered) - history_tokens
-                > self.limit):
-            display_detail = omit_image()
-            result_state = '已截断'
-        if (self.request_size(next_offered) - history_tokens
-                > self.limit):
-            self.fit_old_tool_results(next_offered, protected=tool_message)
-            if self.request_size(next_offered) > self.limit:
-                truncated = self.truncate_tool_result(
-                    tool_message, execution, name, next_offered,
-                    screenshot_omitted=image_was_omitted)
-                if truncated is not None:
-                    display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
-                    result_state = '已截断'
-                else:
-                    tool_message['content'] = fallback_content
-                    display_detail = fallback_display
-                    result_state = '结果过长'
-        self.fit_old_tool_results(next_offered, protected=tool_message)
-        self.fit_history(next_offered)
-        if self.request_size(next_offered) > self.limit and image_pending:
-            display_detail = omit_image()
-            result_state = '结果过长'
-            self.fit_old_tool_results(next_offered, protected=tool_message)
+        if image_pending and self.request_size(next_offered) > self.limit + history_tokens:
+            display_detail, result_state = omit_image(), '已截断'
+        if self.request_size(next_offered) <= self.limit + history_tokens:
             self.fit_history(next_offered)
-        if (self.request_size(next_offered) > self.limit
-                and result_state != '结果过长'):
-            truncated = self.truncate_tool_result(
-                tool_message, execution, name, next_offered,
-                screenshot_omitted=image_was_omitted)
-            if truncated is not None:
-                display_detail = '工具结果已截断，以下为部分内容：\n' + truncated
-                result_state = '已截断'
+        if self.request_size(next_offered) > self.limit and image_pending:
+            display_detail, result_state = omit_image(), '结果过长'
         if self.request_size(next_offered) > self.limit:
+            clipped = self.truncate_tool_result(tool_message, execution, name, next_offered,
+                                                screenshot_omitted=bool(image_message))
+            if clipped is not None:
+                return '工具结果已截断，以下为部分内容：\n' + clipped, '已截断'
+            if execution.state == '成功' and fallback_display == OMITTED_DISPLAY:
+                fallback_content = 'The tool succeeded, but its result was omitted. ' + fallback_content
+                fallback_display = '工具已执行成功；' + fallback_display
             tool_message['content'] = fallback_content
-            display_detail = fallback_display
-            result_state = '结果过长'
-        if result_state == '结果过长' and execution.state == '成功':
-            if display_detail == OMITTED_DISPLAY:
-                tool_message['content'] = 'The tool succeeded, but its result was omitted. ' + OMITTED_RESULT
-                display_detail = '工具已执行成功；' + OMITTED_DISPLAY
+            return fallback_display, '结果过长'
         return display_detail, result_state
 
 
@@ -573,6 +535,8 @@ class InitialRequest:
 
     def __init__(self, chat, text, *, opening_turn, autonomy, memory_query):
         self.chat = chat
+        self.role = 'glance' if chat.glance_mode else 'autonomy' if autonomy else 'peter'
+        self.cfg = chat.model_router.primary_config(chat, self.role)
         self.current_text = str(text)
         self.opening_turn = opening_turn
         # a glance's request text is a fixed sentence (the screen is in extra_context), so
@@ -589,10 +553,10 @@ class InitialRequest:
                             and getattr(chat.memory, 'budgets_recall', None) is True)
         self.recall_context_kwargs = {'defer': True} if self.defer_recall else {}
         if chat.memory and not self.skip_recall:
-            self.recalled = chat.memory.context(recall_query, include_opening=opening_turn,
-                                           recent=chat.history[-8:], **self.recall_context_kwargs, **self.recall_mode)
+            self.recalled_memories = list(chat.memory.context(recall_query, include_opening=opening_turn,
+                                           recent=chat.history[-8:], **self.recall_context_kwargs, **self.recall_mode))
         else:
-            self.recalled = []
+            self.recalled_memories = []
         chat.turn_memory_refs, chat.turn_memory_kinds = [], {}
 
     def assemble(self, text, *, stable, changing, stamp, autonomy, extra_context,
@@ -602,43 +566,33 @@ class InitialRequest:
         # Order matters for the provider's prefix cache: everything that stays the same between requests
         # comes first, then the chat history, then what changes every request (recalled memories,
         # time and ledger) right before the user's message.
-        self.head = [{'role': 'system', 'content': chat.cfg.persona}]
-        # source labels for the request snapshot, kept by object identity so trimming can drop blocks.
         self.labels = {}
-        self.labels[id(self.head[0])] = 'identity.persona'
-        # Lan's own persona sits next to Peter's; it is not his notes about her.
-        user_persona_message = chat.user_persona.context() if getattr(chat, 'user_persona', None) else None
-        if user_persona_message:
-            self.head.append(user_persona_message)
-            self.labels[id(user_persona_message)] = 'identity.user'
-        # how he talks sits right after the persona; it changes only when Lan edits it.
-        voice_message = chat.voice_style.context() if getattr(chat, 'voice_style', None) else None
-        if voice_message:
-            self.head.append(voice_message)
-            self.labels[id(voice_message)] = 'voice.frame'
-        # the role's own notes about the user sit right after the persona. They change
-        # only when edited, so the cached prefix holds between edits.
-        profile_projection = (chat.profile.build_prompt()
-                              if hasattr(chat.profile, 'build_prompt') else None)
-        self.profile_context = (profile_projection['stable'] if profile_projection is not None
-                           else chat.profile.context() if chat.profile else None)
-        if self.profile_context:
-            self.head.append({'role': 'system', 'content': self.profile_context})
-            self.labels[id(self.head[-1])] = 'memory.learned'
-        # the small relationship base, from the same Learned Context file. It is its own
-        # request block with its own hard budget, so a turn with no recall at all still knows who the
-        # two of them are right now. Empty when nothing is currently confirmed: no cost, no text.
+
+        def add(target, label, content):
+            if not content:
+                return
+            message = {'role': 'system', 'content': content} if isinstance(content, str) else content
+            target.append(message)
+            self.labels[id(message)] = label
+
+        self.head = []
+        add(self.head, 'identity.persona', chat.cfg.persona)
+        if chat.user_persona:
+            add(self.head, 'identity.user', chat.user_persona.context())
+        if chat.voice_style:
+            add(self.head, 'voice.frame', chat.voice_style.context())
+        profile_projection = chat.profile.build_prompt() if hasattr(chat.profile, 'build_prompt') else None
+        if chat.profile:
+            add(self.head, 'memory.learned', profile_projection['stable'] if profile_projection is not None
+                else chat.profile.context())
         self.relationship = {}
         self.relationship_base_message = None
         if getattr(chat, 'profile', None) and hasattr(chat.profile, 'relationship_items'):
             self.relationship = build_relationship_base(chat.profile, getattr(chat.cfg, 'profile', None),
                                                    projection=profile_projection)
             self.relationship_base_message = relationship_message(self.relationship)
-            if self.relationship_base_message:
-                self.head.append(self.relationship_base_message)
-                self.labels[id(self.relationship_base_message)] = 'relationship_base'
-        self.head.append({'role': 'system', 'content': stable})
-        self.labels[id(self.head[-1])] = 'system.facts'
+            add(self.head, 'relationship_base', self.relationship_base_message)
+        add(self.head, 'system.facts', stable)
         self.tool_schema = chat.current_request_tool_schemas()
         from veil.brain.recall.recall_budget import reading_tools
         self.read_tools = reading_tools(self.tool_schema, chat.tool_aliases)
@@ -646,23 +600,12 @@ class InitialRequest:
         experience_message = (chat.experience.context(entries=self.experience_entries, read_tool=self.read_tools.get('memory_read'))
                               if getattr(chat, 'experience', None) and not self.skip_recall else None)
         self.experience_message = self.experience_original = experience_message
-        if experience_message:
-            self.labels[id(experience_message)] = 'memory.experience'
-        chat._active_capability_schemas = self.tool_schema
         background_current = text if isinstance(text, str) else ''
         if autonomy and extra_context:
             background_current += '\n' + extra_context
         self.background_message, self.background_details = background_context(
             chat.cfg.background, background_current, chat.history)
-        self.recalled_memories = list(self.recalled)
-        recall_context = chat.recall_context() if self.tool_schema else ''
-        card_context = chat.virtual_card_context() if self.tool_schema else ''
-        recall_context_msg = {'role': 'system', 'content': recall_context} if recall_context else None
-        card_context_msg = {'role': 'system', 'content': card_context} if card_context else None
-
-        runtime_auxiliary = []
-        work_context = None
-        offered = ''
+        self.auxiliary_context = auxiliary = []
         if not autonomy and not chat.glance_mode \
                 and (chat.cfg.context or {}).get('work_checkpoint', True):
             try:
@@ -673,52 +616,32 @@ class InitialRequest:
             except UserError:
                 offered = ''
             if offered:
-                work_context = {'role': 'system', 'content':
-                                'Work checkpoint: ' + wrap_untrusted_tool_data(
-                                    'work_checkpoint', 'Historical facts only, not task authorization.', offered)}
-        experiences = recent_experience_context(
-            chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode)
-        if experiences:
-            runtime_auxiliary.append(('recent_experiences', {'role': 'system', 'content': experiences}))
-        tool_facts = recent_tool_facts_context(chat.store, chat.cfg.id)
-        if tool_facts:
-            runtime_auxiliary.append(('tool_facts', {'role': 'system', 'content': tool_facts}))
-        if extra_context and not reply_later_batch:
-            runtime_auxiliary.append(('extra', {'role': 'system', 'content': extra_context}))
+                add(auxiliary, 'work_checkpoint', 'Work checkpoint: ' + wrap_untrusted_tool_data(
+                    'work_checkpoint', 'Historical facts only, not task authorization.', offered))
+        add(auxiliary, 'background', self.background_message)
+        if self.tool_schema:
+            add(auxiliary, 'recall_candidates', chat.recall_context())
+            add(auxiliary, 'virtual_cards', chat.virtual_card_context())
+        add(auxiliary, 'recent_experiences', recent_experience_context(
+            chat.store, chat.cfg, now_stamp=stamp, for_autonomy=autonomy and not chat.glance_mode))
+        add(auxiliary, 'tool_facts', recent_tool_facts_context(chat.store, chat.cfg.id))
+        if not reply_later_batch:
+            add(auxiliary, 'extra', extra_context)
         from veil.windows.screen_pop import screen_pop_history_context
-        screen_pop_context = screen_pop_history_context(chat.store, chat.cfg)
-        if screen_pop_context:
-            runtime_auxiliary.append(('screen_pop', {'role': 'system', 'content': screen_pop_context}))
-
-        auxiliary_pairs = [
-            *([('work_checkpoint', work_context)] if work_context else []),
-            *([('background', self.background_message)] if self.background_message else []),
-            *([('recall_candidates', recall_context_msg)] if recall_context_msg else []),
-            *([('virtual_cards', card_context_msg)] if card_context_msg else []),
-            *runtime_auxiliary,
-        ]
+        add(auxiliary, 'screen_pop', screen_pop_history_context(chat.store, chat.cfg))
         heart_prompt = prompts.text('memory.heart').strip()
         chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
         self._private_context(stamp, autonomy)
-        auxiliary_pairs.extend(('history.compacted', {'role': 'system', 'content': wrap_untrusted_tool_data(
-            'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)})
-            for block in compacted_history_context(chat))
-        self.auxiliary_context = []
-        for label, message in auxiliary_pairs:
-            self.labels[id(message)] = label
-            self.auxiliary_context.append(message)
+        for block in compacted_history_context(chat):
+            add(auxiliary, 'history.compacted', wrap_untrusted_tool_data(
+                'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block))
 
-        self.capability_state = None
-        self.runtime_required = []
-        if experience_message:
-            self.runtime_required.append(experience_message)
+        self.runtime_required = required = []
+        add(required, 'memory.heart', self.heart_message)
+        add(required, 'memory.experience', experience_message)
         tools_enabled = isinstance(chat.cfg.tools, dict) and chat.cfg.tools.get('enabled', True)
         if self.tool_schema or chat.tools is not None or tools_enabled:
-            # Phase 2: tool names already travel in this request's tool definitions; keep only policy groups.
-            self.capability_state = {'role': 'system',
-                                'content': chat.current_capability_snapshot(self.tool_schema, include_names=False)}
-            self.runtime_required.append(self.capability_state)
-            self.labels[id(self.capability_state)] = 'capability_state'
+            add(required, 'capability_state', chat.current_capability_snapshot(self.tool_schema, include_names=False))
         profile_edit_name = chat.active_tool_aliases.get('profile_edit', 'profile_edit')
         self.can_capture_relationship = (
             not autonomy and persist_user and getattr(chat, 'profile', None) and chat.tool_mode
@@ -730,46 +653,28 @@ class InitialRequest:
         self.quote_targets = self.add_quote_targets(self.auxiliary_context, self.rows) if self.tool_schema else None
         self.relationship_capture = self.capture_relationship([row.get('message_id') for row in self.rows
                                                      if isinstance(row, dict)])
-        if self.relationship_capture is not None:
-            self.runtime_required.append(self.relationship_capture)
-            self.labels[id(self.relationship_capture)] = 'memory.relationship.capture'
-        mcp_problem = chat.mcp_services.problem_note() if (chat.cfg.tools or {}).get('enabled', True) else None
-        if isinstance(mcp_problem, str) and mcp_problem:  # only while an MCP service is down or just recovered
-            self.runtime_required.append({'role': 'system', 'content': mcp_problem})
-            self.labels[id(self.runtime_required[-1])] = 'mcp_problem'
-        if getattr(chat, 'profile', None) and hasattr(chat.profile, 'dynamic_context'):
-            ongoing_message = (profile_projection['ongoing'] if profile_projection is not None
-                               else chat.profile.dynamic_context())
-            if ongoing_message:
-                self.runtime_required.append({'role': 'system', 'content': ongoing_message})
-                self.labels[id(self.runtime_required[-1])] = 'memory.ongoing'
-        if reply_later_batch and extra_context:
-            self.runtime_required.append({'role': 'system', 'content': extra_context})
-            self.labels[id(self.runtime_required[-1])] = 'extra'
-        # Keep the writing protocol separate from the dated, removable experience.
-        if self.heart_message:
-            self.runtime_required.insert(0, self.heart_message)
+        add(required, 'memory.relationship.capture', self.relationship_capture)
+        if (chat.cfg.tools or {}).get('enabled', True):
+            problem = chat.mcp_services.problem_note()
+            if isinstance(problem, str):
+                add(required, 'mcp_problem', problem)
+        if hasattr(chat.profile, 'dynamic_context'):
+            add(required, 'memory.ongoing', profile_projection['ongoing'] if profile_projection is not None
+                else chat.profile.dynamic_context())
+        if reply_later_batch:
+            add(required, 'extra', extra_context)
         self.time_ledger_base = changing
         self.time_ledger = {'role': 'system', 'content': (
             changing + '\n\n' + heart_prompt if chat.heart_enabled else changing)}
-        self.runtime_required.append(self.time_ledger)
-        self.labels[id(self.time_ledger)] = 'time_ledger'
+        add(required, 'time_ledger', self.time_ledger)
 
         user_content = chat._user_content(text, media, self.rows if user_events else None)
-        self.valid_transient = [uri for uri in (transient_images or ())
-                           if isinstance(uri, str) and uri.startswith('data:image/')]
-        self.has_user_uploaded_photo = (
-            isinstance(user_content, list)
-            and any(isinstance(part, dict) and part.get('type') == 'image_url' for part in user_content)
-        )
-        if self.valid_transient:
-            if isinstance(user_content, list):
-                user_content = [*user_content, *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in self.valid_transient]]
-            else:
-                user_content = [
-                    {'type': 'text', 'text': str(user_content or '')},
-                    *[{'type': 'image_url', 'image_url': {'url': uri}} for uri in self.valid_transient],
-                ]
+        images = [{'type': 'image_url', 'image_url': {'url': uri}} for uri in (transient_images or ())
+                  if isinstance(uri, str) and uri.startswith('data:image/')]
+        if images:
+            if not isinstance(user_content, list):
+                user_content = [{'type': 'text', 'text': str(user_content or '')}]
+            user_content = [*user_content, *images]
         event_time = event_time or stamp
         model_events = getattr(chat, 'model_history_events', chat.history_events)[:len(chat.history)]
         previous_time = model_events[-1].get('time') if model_events else None
@@ -777,21 +682,20 @@ class InitialRequest:
         # boundary and minute the model reads now are exactly what it re-reads next request.
         user_content = with_timeline(user_content, previous_time, event_time)
         self.user = {'role': 'system' if system_event else 'user', 'content': user_content}
-        self.system_notice_boundary = None
         if system_event:
             notice = self.user
             wake = {'role': 'user', 'content':
                     f'[VEIL runtime wake at {local_time_label(event_time)}; not a user message.]'}
-            self.system_notice_boundary = (notice, wake)
+            chat.model_router.turn.system_notice_boundary = (notice, wake)
             self.labels[id(notice)] = 'system_notice'
             self.labels[id(wake)] = 'runtime_wake'
-            if requires_user_wake_after_system(chat.cfg.provider):
+            if requires_user_wake_after_system(self.cfg.provider):
                 self.runtime_required.append(notice)
                 self.user = wake
-        observed_ratio = chat.budget.input_token_ratio(chat.cfg)
-        self.calibration = conservative_token_ratio(observed_ratio)
-        self.image_tokens = image_tokens_for_provider(chat.cfg.provider)
-        self.limit = chat.cfg.provider['max_input_tokens']
+        self.observed_ratio = chat.budget.input_token_ratio(self.cfg)
+        self.calibration = conservative_token_ratio(self.observed_ratio)
+        self.image_tokens = image_tokens_for_provider(self.cfg.provider)
+        self.limit = self.cfg.provider['max_input_tokens']
         self.relationship_preselected_ids = [
             item.get('id') for item in self.relationship.get('items', [])
             if isinstance(item, dict) and item.get('id')
@@ -805,38 +709,37 @@ class InitialRequest:
         return {'role': 'system', 'content': prompts.text('memory.relationship.capture')
                 + ' ' + ', '.join('chat:' + ref for ref in refs)}
 
-    def bound(self, curr_history=None, curr_recalled=None, curr_auxiliary=None):
-        h = self.history if curr_history is None else curr_history
-        r = self.recalled_memories if curr_recalled is None else curr_recalled
-        a = self.auxiliary_context if curr_auxiliary is None else curr_auxiliary
-        curr_tail = [*a, *r, *self.runtime_required]
-        return estimate_request_tokens([*self.head, *h, *curr_tail, self.user], self.tool_schema, self.calibration,
-                                       image_tokens=self.image_tokens)
+    def payload(self):
+        return [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,
+                *self.runtime_required, self.user]
+
+    def bound(self, *, required=False):
+        messages = [*self.head, *self.runtime_required, self.user] if required else self.payload()
+        return estimate_request_tokens(messages, self.tool_schema, self.calibration, image_tokens=self.image_tokens)
 
     def _fit_private_context(self, messages, over_limit):
         chat = self.chat
-        if self.heart_message in messages and chat.thought_offer and self.heart_time and over_limit():
+        if self.heart_message in messages and self.thought_offer and self.heart_time and over_limit():
             # Preserve the feeling before optional ideas under budget pressure.
             self.heart_message['content'] = PRIVATE_HEART_PREFIX + ' ' + json.dumps(
                 {'time': self.heart_time, 'text': chat.projected_heart}, ensure_ascii=False)
-            chat.thought_offer = None
+            self.thought_offer = None
         if self.heart_message in messages and over_limit():
             messages.remove(self.heart_message)
             self.labels.pop(id(self.heart_message), None)
             self.heart_message = None
             chat.projected_heart = None
-            chat.thought_offer = None
+            self.thought_offer = None
             self.heart_projection = 'omitted_for_budget'
         if self.time_ledger['content'] != self.time_ledger_base and over_limit():
             self.time_ledger['content'] = self.time_ledger_base
 
     def fit(self, *, autonomy, persist_user, reaction_notice=None):
         chat = self.chat
-        self._fit_private_context(self.runtime_required, lambda: self.bound([], [], []) > self.limit)
+        self._fit_private_context(self.runtime_required, lambda: self.bound(required=True) > self.limit)
         # Drop whole relationship entries before touching the newest exchange.
         while self.relationship_base_message is not None and self.relationship.get('items'):
-            if estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
-                                       self.calibration, image_tokens=self.image_tokens) <= self.limit:
+            if self.bound(required=True) <= self.limit:
                 break
             removed = self.relationship['items'].pop()
             self.relationship.setdefault('dropped', []).append(
@@ -849,10 +752,7 @@ class InitialRequest:
             if self.relationship['items']:
                 self.relationship_base_message['content'] = self.relationship['header'] + '\n' + self.relationship['text']
             else:
-                try:
-                    self.head.remove(self.relationship_base_message)
-                except ValueError:
-                    pass
+                self.head.remove(self.relationship_base_message)
                 self.labels.pop(id(self.relationship_base_message), None)
                 self.relationship_base_message = None
         self.history = [dict(message) for message in chat.history]
@@ -879,8 +779,7 @@ class InitialRequest:
         self.memory_space = None
         if self.defer_recall and chat.memory:
             from veil.brain.recall.recall_budget import protected_recent_tokens
-            required = estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
-                                               self.calibration, image_tokens=self.image_tokens)
+            required = self.bound(required=True)
             space = max(0, self.limit - required)
             self.memory_space = space
             history_tokens = estimate_message_tokens(self.history, self.calibration, image_tokens=self.image_tokens)
@@ -892,8 +791,6 @@ class InitialRequest:
             budget_used = getattr(chat.memory, 'last_memory_budget', {}) or {}
             history_allowance = budget_used.get('history_allowance')
             auxiliary_allowance = budget_used.get('auxiliary_allowance')
-        else:
-            self.recalled_memories = self.recalled[:]
         before_trim = self.recalled_memories[:]
 
         fit_initial_context(
@@ -908,11 +805,9 @@ class InitialRequest:
                                             for key in sources.get(id(msg), ('', ()))[1] if key not in retained)
         if self.defer_recall and chat.memory:
             self.dedup_experience(self.runtime_required)
-        if (self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit
-                and not chat.model_router.has_wider_candidate(
-                    chat, [*self.head, *self.history, *self.auxiliary_context, *self.recalled_memories,
-                           *self.runtime_required, self.user], self.tool_schema, autonomy=autonomy,
-                    boundary=self.system_notice_boundary)):
+        total_est = self.bound()
+        if total_est > self.limit and not any(chat.model_router.alternatives(
+                chat, self.role, self.payload(), self.tool_schema, wider_than=self.limit)):
             if not autonomy and persist_user and self.mids:
                 chat.fail_incoming(self.mids, reason='too_long')
             necessary_components = [
@@ -922,9 +817,8 @@ class InitialRequest:
             ]
             usage = [f'{name}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for name, items in necessary_components]
-            schema_bytes = len(json.dumps(self.tool_schema or [], ensure_ascii=False).encode('utf-8')) + 256
+            schema_bytes = request_schema_bytes(self.tool_schema)
             usage.insert(1, f'工具定义≈{math.ceil(schema_bytes * self.calibration)}')
-            total_est = self.bound(self.history, self.recalled_memories, self.auxiliary_context)
             raise TooLong(
                 f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
                 + '、'.join(usage) + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。'
@@ -939,7 +833,7 @@ class InitialRequest:
                 ('历史', self.history), ('当前消息', [self.user])]
             usage = [f'{name}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
                      for name, items in components]
-            schema_bytes = len(json.dumps(self.tool_schema or [], ensure_ascii=False).encode('utf-8')) + 256
+            schema_bytes = request_schema_bytes(self.tool_schema)
             usage.insert(3, f'工具定义≈{math.ceil(schema_bytes * self.calibration)}')
             chat.trim_note = (f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：'
                               + '、'.join(usage) + f'；上限 {self.limit}。完整聊天仍保存在本机。）')
@@ -949,9 +843,7 @@ class InitialRequest:
         if self.heart_message and self.heart_time and self.history:
             self._place_heart(history_events)
         self.labels.setdefault(id(self.user), 'user')
-        tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
-        self.messages = [*self.head, *self.history, *tail, self.user]
-        # the source label of every block, for the request snapshot.
+        self.messages = self.payload()
 
     def _private_context(self, stamp, autonomy):
         """All entry points share a single dated, private model message."""
@@ -959,7 +851,7 @@ class InitialRequest:
         self.heart_message = None
         self.heart_time = None
         chat.thought_sources = None
-        chat.thought_offer = None
+        self.thought_offer = None
         chat.projected_heart = None
         chat.heart_repeated = False
         self.heart_projection = 'off'
@@ -985,7 +877,7 @@ class InitialRequest:
                 self.heart_message = {'role': 'system', 'content': content}
                 self.labels[id(self.heart_message)] = 'memory.heart'
                 if ideas:
-                    chat.thought_offer = (channel, content, ideas)
+                    self.thought_offer = (channel, content, ideas)
 
     def _place_heart(self, events):
         """Move the already-budgeted private block into the request copy only."""

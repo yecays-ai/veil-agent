@@ -820,7 +820,6 @@ class G202ModelRoutingTests(unittest.TestCase):
         })
         cfg, _, _, chat, _ = self._make_chat(harness, authorized=['builtin:backup'], daily=Decimal('1'))
         cfg.models.use('peter', 'builtin:expensive')
-        chat._apply_pending_model(('expensive', cfg.models.chosen('peter')[2]))
 
         with patch('openai.OpenAI', side_effect=harness.openai_factory):
             reply = chat.send('Stay under 1 CNY')

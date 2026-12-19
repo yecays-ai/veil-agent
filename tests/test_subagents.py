@@ -471,11 +471,16 @@ class ParallelSubagentTests(unittest.TestCase):
         image = self.root / 'sample.png'
         Image.new('RGB', (12, 10), 'blue').save(image)
         seen = []
+        refreshed = threading.Event()
+        (self.root / '.env').write_text('FAKE_KEY=fake\n', encoding='utf-8')
 
         def model(messages, **kwargs):
             if 'background subagent' in messages[0].get('content', ''):
                 if not any(msg.get('role') == 'tool' for msg in messages):
+                    self.assertTrue(refreshed.wait(10))
                     return _tool_msg([_call('read_image', {'path': str(image)})]), 40, 10, 0
+                from veil.core.model_settings import read_request_key
+                self.assertEqual(read_request_key(self.root, cfg.models, kwargs['_provider']), 'fake')
                 seen.extend(part['image_url']['url'] for msg in messages
                             if isinstance(msg.get('content'), list) for part in msg['content']
                             if part.get('type') == 'image_url')
@@ -484,10 +489,13 @@ class ParallelSubagentTests(unittest.TestCase):
                 return _tool_msg([_call('subagent', {'action': 'start', 'task': 'Check the image'})]), 40, 10, 0
             return _text_msg('Started.'), 40, 10, 0
 
+        model.raw = model
         chat = Chat(cfg, store, Budget(store), model, tools=FilesystemTools(self.root, cfg, store),
                     output=lambda *_: None)
         chat.expand_capability('{"groups":["lab"]}')
         chat.send('Have a subagent check sample.png.')
+        cfg.models.reload()  # Reopening the window refreshes settings between delegate steps.
+        refreshed.set()
         subs = chat.user_notices.subagents
         _wait(lambda: not subs.active)  # Notification writes finish after the terminal status is saved.
         self.assertEqual(subs.snapshot()[0]['status'], 'done')
