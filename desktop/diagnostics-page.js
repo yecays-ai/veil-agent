@@ -24,6 +24,7 @@
   }
   function renderFailure(message) {
     $('diag-state').textContent = '读取失败';
+    $('diag-version').textContent = '';
     $('diag-issues-summary').textContent = '';
     $('diag-recovery').replaceChildren();
     $('diag-issues').replaceChildren();

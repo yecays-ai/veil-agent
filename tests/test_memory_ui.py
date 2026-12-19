@@ -476,7 +476,11 @@ window.veilDesktop = new Proxy({
         self.assertEqual(load_health_settings(root, role)['schedule'], 'every_6h')
         self.assertFalse(health.evaluate('(el) => el.scrollWidth > el.clientWidth'))
 
+        diagnostic_unavailable = False
+
         def desk_rpc(path, body=None):
+            if path == '/api/diagnostics/overview' and diagnostic_unavailable:
+                return {'ok': False, 'status': 503, 'data': {'error': 'Fictional diagnostics outage'}}
             if not path.startswith('/api/diagnostics/'):
                 return {'ok': True, 'status': 200, 'data': {}}
             request = urllib.request.Request(
@@ -509,6 +513,11 @@ window.veilDesktop = new Proxy({
         controls.get_by_role('button', name='确认未执行', exact=True).click()
         expect(controls.get_by_role('textbox', name='核实依据')).to_have_count(0)
         self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[-1]['state'], '已核实未执行')
+        expect(desktop.locator('#diag-version')).not_to_be_empty()
+        diagnostic_unavailable = True
+        desktop.locator('#diag-refresh').click()
+        expect(desktop.locator('#diag-state')).to_have_text('读取失败')
+        expect(desktop.locator('#diag-version')).to_be_empty()
 
     def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
         browser = self.start_browser()
