@@ -47,7 +47,19 @@ def recall_visible(row):
 RAW_MARKDOWN_SQL = "CASE WHEN typeof(raw_markdown)='blob' THEN CAST(raw_markdown AS TEXT) || body ELSE raw_markdown END"
 
 
-def raw_markdown(body, stored):
+def native_header(key, title, kind, created, importance, pinned, why):
+    fields = [('id', key), ('title', title), ('type', kind), ('created', created),
+              ('importance', importance), ('pinned', 'true' if pinned else ''),
+              ('why_remembered', why)]
+    return '---\n' + ''.join(f'{k}: {v}\n' for k, v in fields if v not in (None, '')) + '---\n'
+
+
+def raw_markdown(row):
+    """Render native fields on demand; imported cards retain their original bytes."""
+    stored, body = row['raw_markdown'], row['body']
+    if stored == b'':
+        return native_header(*(row[k] for k in ('id', 'title', 'type', 'created', 'importance',
+                                                 'pinned', 'why_remembered'))) + body
     return stored.decode('utf-8') + body if isinstance(stored, bytes) else stored
 
 
@@ -157,12 +169,13 @@ class BrainRead:
         item['delete_pending'] = self.is_pending_delete(memory_id)
         return item
 
-    def memories(self, ids):
+    def memories(self, ids, *, visibility_only=False):
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
         marks = ','.join('?' for _ in ids)
-        query = ("SELECT m.*, EXISTS(SELECT 1 FROM delete_requests d "
+        fields = 'm.id,m.is_deleted,m.is_tombstone,m.bucket,m.type' if visibility_only else 'm.*'
+        query = (f"SELECT {fields}, EXISTS(SELECT 1 FROM delete_requests d "
                  "WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
                  f"FROM memories m WHERE m.id IN ({marks})")
         return {row['id']: dict(row) for row in self.connection.execute(query, ids)}
@@ -199,13 +212,15 @@ class BrainRead:
 
     def experience_candidates(self, keys, *, events):
         values = ','.join('?' for _ in keys)
-        event = ("(SELECT payload_json FROM events e WHERE e.memory_id=m.id AND e.status IS NOT 'merged' "
-                 "ORDER BY e.last_at DESC,e.event_id LIMIT 1)" if events else 'NULL')
+        event_join = ("LEFT JOIN events e ON e.event_id=(SELECT e2.event_id FROM events e2 "
+                      "WHERE e2.memory_id=m.id AND e2.status IS NOT 'merged' "
+                      "ORDER BY e2.last_at DESC,e2.event_id LIMIT 1)") if events else ''
+        event = 'e.payload_json AS event_json,e.story AS event_story' if events else 'NULL AS event_json,NULL AS event_story'
         return {row['id']: dict(row) for row in self.connection.execute(
             "SELECT m.id,m.title,m.name,m.body,m.bucket,m.type,m.is_deleted,m.is_tombstone,"
-            "s.locked,s.lan_edited,(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions,"
+            "s.lan_edited,(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions,"
             "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending,"
-            f"{event} AS event_json FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id "
+            f"{event} FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id {event_join} "
             f"WHERE m.id IN ({values})", keys)}
 
     def content(self, memory_id):
@@ -214,7 +229,7 @@ class BrainRead:
 
     def raw(self, memory_id):
         row = self.memory(memory_id)
-        return raw_markdown(row['body'], row['raw_markdown']) if row else None
+        return raw_markdown(row) if row else None
 
     def title(self, memory_id):
         row = self.memory(memory_id)
@@ -233,19 +248,20 @@ class BrainRead:
         return {row['memory_id']: self._sidecar(row) for row in self.connection.execute(
             'SELECT * FROM sidecar_state')}
 
-    def experience_adjacency(self):
-        rows = self.connection.execute('SELECT memory_id,links_json,merged_into FROM sidecar_state').fetchall()
-        merged = {key for key, _, merge in rows if merge}
-        adjacency = {}
-        for key, links, _ in rows:
-            if key in merged:
+    def experience_graph(self):
+        rows = self.connection.execute('SELECT memory_id,links_json,merged_into,locked FROM sidecar_state').fetchall()
+        merged = {key for key, _, merge, _ in rows if merge}
+        locked = {key for key, _, _, lock in rows if lock}
+        graph = {}
+        for key, raw, _, _ in rows:
+            if not key or key in merged:
                 continue
-            for target in _json(links, []):
-                if target in merged:
-                    continue
-                adjacency.setdefault(key, set()).add(target)
-                adjacency.setdefault(target, set()).add(key)
-        return adjacency
+            links = _json(raw, [])
+            for target in links if isinstance(links, list) else ():
+                if isinstance(target, str) and target and target != key and target not in merged:
+                    graph.setdefault(key, set()).add(target)
+                    graph.setdefault(target, set()).add(key)
+        return graph, locked
 
     def state(self, memory_id):
         return self._sidecar(self.connection.execute(
@@ -268,9 +284,12 @@ class BrainRead:
             'SELECT id FROM memories WHERE pinned=1 AND is_deleted=0 AND is_tombstone=0')]
 
     def catalog_snapshot(self):
+        self.connection.create_function('native_header', 7, native_header, deterministic=True)
         records = {key: (title or key, created, size) for key, title, created, size in self.connection.execute(
             "SELECT m.id,COALESCE(NULLIF(m.title,''),m.name),m.created,"
-            "LENGTH(CAST(raw_markdown AS BLOB)) + CASE WHEN typeof(raw_markdown)='blob' "
+            "CASE WHEN raw_markdown=x'' THEN LENGTH(CAST(native_header(id,title,type,created,importance,"
+            "pinned,why_remembered) AS BLOB)) ELSE LENGTH(CAST(raw_markdown AS BLOB)) END "
+            "+ CASE WHEN typeof(raw_markdown)='blob' "
             "THEN LENGTH(CAST(body AS BLOB)) ELSE 0 END "
             "FROM memories m WHERE m.bucket IN ('dynamic','permanent') AND NOT m.is_hidden "
             "AND NOT m.is_deleted AND NOT m.is_tombstone "
@@ -405,8 +424,8 @@ def read_dream_memories(db, memory_id=None):
 
     if db is None or not db.is_file():
         return []
-    conn = connect_readonly(db)
-    try:
+    with BrainRead(db) as reader:
+        conn = reader.connection
         conn.execute('BEGIN')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if 'memories' not in tables:
@@ -423,7 +442,13 @@ def read_dream_memories(db, memory_id=None):
             target).fetchall()
         if not rows:
             return []
-        locked_mems, sidecar_links_by_mem = _dream_sidecar(conn, tables, target)
+        links, locked = {}, set()
+        if 'sidecar_state' in tables:
+            if target:
+                if reader.state(memory_id)['locked']:
+                    locked.add(memory_id)
+            else:
+                links, locked = reader.experience_graph()
 
         events_by_mem = {}
         stage_counts = {}
@@ -496,8 +521,8 @@ def read_dream_memories(db, memory_id=None):
                 'bucket': str(row['bucket'] or ''),
                 'importance': int(row['importance'] or 5),
                 'pinned': bool(row['pinned']),
-                'locked': mid in locked_mems,
-                'links': sorted(sidecar_links_by_mem.get(mid) or ()),
+                'locked': mid in locked,
+                'links': sorted(links.get(mid, ())),
                 'meaning': str(row['meaning'] or ''),
                 'why_remembered': str(row['why_remembered'] or ''),
                 'event_id': ev_id,
@@ -515,30 +540,6 @@ def read_dream_memories(db, memory_id=None):
                 'fingerprint': fp,
             })
         return memories
-    finally:
-        conn.close()
-
-def _dream_sidecar(db, tables, target):
-    if 'sidecar_state' not in tables:
-        return set(), {}
-    # A direct validation read needs the selected lock only; graph expansion happens for batch selection.
-    if target:
-        locked = {row[0] for row in db.execute(
-            'SELECT memory_id FROM sidecar_state WHERE memory_id=? AND locked', target)}
-        return locked, {}
-    states = list(db.execute('SELECT memory_id,locked,merged_into,links_json FROM sidecar_state'))
-    locked = {row['memory_id'] for row in states if row['locked']}
-    merged = {row['memory_id'] for row in states if row['merged_into']}
-    links = {}
-    for memory, _, _, raw in states:
-        if not memory or memory in merged:
-            continue
-        targets = _json(raw, [])
-        for other in targets if isinstance(targets, list) else ():
-            if isinstance(other, str) and other and other != memory and other not in merged:
-                links.setdefault(memory, set()).add(other)
-                links.setdefault(other, set()).add(memory)
-    return locked, links
 
 
 def _dream_chat_evidence(db, tables, *, memory_id=None, event_id=None):

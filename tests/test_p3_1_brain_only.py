@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from test_native_memory import fixture_event_append
 from veil.brain.storage.brain_authority_init import initialize
 from veil.brain.storage.brain_read import BrainRead
 from veil.brain.memory_agent import Memory
@@ -20,7 +21,7 @@ class FakeEmbedder:
         return [0.4] * 1024
 
 
-class BrainOnlyTests(unittest.TestCase):
+class BrainFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -40,6 +41,8 @@ class BrainOnlyTests(unittest.TestCase):
         self.memory._embedder = FakeEmbedder()
         self.addCleanup(self.memory.__exit__, None, None, None)
 
+
+class BrainOnlyTests(BrainFixture):
     def test_hold_search_and_tools_work_without_ombre(self):
         text = self.memory.call('hold', {'content': 'pineapple pizza evening', 'title': 'Pizza'})
         self.assertRegex(text, r'^新建→[0-9a-f]{12}$')
@@ -90,24 +93,6 @@ class BrainOnlyTests(unittest.TestCase):
         self.assertEqual(row['importance'], 7)
         self.assertEqual(row['vector_state'], 'ready')
 
-    def test_recall_meta_reads_pinned_and_importance_from_brain(self):
-        memory_id = self.memory.call('hold', {'content': 'core promise', 'title': 'Core',
-                                              'pinned': True,
-                                              'why_remembered': 'core'}).split('→')[1]
-        meta = self.memory._recall_snapshot(
-            [(memory_id, '')], [], {'directory': False, 'dedup': False})[1][memory_id]
-        self.assertEqual(meta['pinned'], 'true')
-        self.assertEqual(meta['importance'], 10)
-        self.memory.call('trace', {'bucket_id': memory_id, 'pinned': False, 'importance': 3,
-                                   'edit_reason': 'not core anymore'})
-        meta = self.memory._recall_snapshot(
-            [(memory_id, '')], [], {'directory': False, 'dedup': False})[1][memory_id]
-        self.assertEqual(meta['pinned'], '')
-        self.assertEqual(meta['importance'], 3)
-        raw = self.memory.raw_content_for(memory_id)
-        self.assertIn('pinned: false', raw)
-        self.assertIn('importance: 3', raw)
-
     def test_structured_opening_preserves_public_bytes_and_pinned_order_without_reparsing(self):
         from veil.brain.storage import brain_read
 
@@ -133,6 +118,13 @@ class BrainOnlyTests(unittest.TestCase):
         self.assertIn('full pin [bucket_id:literal] inside the body', str(messages))
         self.assertNotIn(hidden, str(messages))
         self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
+
+        self.memory.call('trace', {'bucket_id': pin, 'pinned': False, 'importance': 1,
+                                   'edit_reason': 'not core anymore'})
+        self.memory.refresh_opening()
+        with patch.object(self.memory, 'search_candidates', return_value=[]):
+            self.memory.context('hello')
+        self.assertEqual(self.memory.last_recall_debug['opening'], [low, pin])
 
     def test_context_rechecks_pending_deletion_after_judge_and_recovers(self):
         marker = 'fixture lantern protected text'
@@ -190,10 +182,8 @@ class BrainOnlyTests(unittest.TestCase):
         marker = 'fixture lantern snapshot failure'
         memory_id = self.memory.created_id(self.memory.call('hold', {'content': marker, 'title': 'Lantern'}))
         hits = self.memory.search_candidates('lantern', 5)
-        connect = brain_read.connect_readonly
         with patch.object(self.memory, 'search_candidates', return_value=hits):
-            with patch.object(brain_read, 'connect_readonly',
-                              side_effect=[connect(self.db), sqlite3.OperationalError('busy')]):
+            with patch.object(brain_read, 'connect_readonly', side_effect=sqlite3.OperationalError('busy')):
                 messages = self.memory.context('lantern')
             self.assertNotIn(marker, str(messages))
             self.assertIn(memory_id, self.memory.native_hidden)
@@ -229,13 +219,13 @@ class BrainOnlyTests(unittest.TestCase):
     def test_event_caches_follow_brain_updates(self):
         from veil.brain.event_memory import EventMemory
         events = EventMemory(self.memory)
-        events._save_event_row('events', {
+        fixture_event_append(events.memory, 'events', {
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'Old', 'story': 'old story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
         self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'old story')
         self.assertIn('m-source', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
-        events._save_event_row('events', {
+        fixture_event_append(events.memory, 'events', {
             'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})

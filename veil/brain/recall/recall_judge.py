@@ -17,6 +17,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from decimal import Decimal
 
 from veil import prompts
+from veil.brain.recall.brain_retrieval import RecallVector
 from veil.brain.storage.brain_authority import settle_vector_billing, start_vector_billing
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
 from veil.core.model_settings import request_config
@@ -197,29 +198,32 @@ class RecallJudge:
         from veil.brain.recall.brain_retrieval import QueryEmbedder
         return QueryEmbedder.configured(self.memory.cfg, timeout=self.settings['timeout_seconds'])
 
+    def _embedding_client(self):
+        with self._lock:
+            if self._embedder is None:
+                self._embedder = self.make_embedder()
+            return self._embedder
+
     def _embed(self, text):
-        """One embedding request, booked like every other vector request (estimate first, settled with the reported usage), so
-        a paid embedding model could not slip past the daily ceiling. A refusal by the budget is a failure of the judge only."""
-        if self._embedder is None:
-            self._embedder = self.make_embedder()   # kept: its connection is reused on the next turn
+        """Reserve and settle the actual query's embedding, never the prewarm."""
         text = text[:QUERY_CHARS]
         budget = self.memory.budget
         reservation, meter, rate = start_vector_billing(
-            budget, self.memory.cfg, self._embedder, max(512, len(text.encode('utf-8'))))
+            budget, self.memory.cfg, self._embedding_client(), max(512, len(text.encode('utf-8'))))
         try:
-            return meter.embed(text)
+            vector = meter.embed(text)
+            return RecallVector(vector) if vector else vector
         finally:
             settle_vector_billing(budget, reservation, meter, rate)
 
     def warm(self):
-        """Build the embedder and open both recall connections in the background right after start,
-        so the first message of a session does not pay a handshake."""
-        def build():
+        """Open both recall connections without sending a paid embedding."""
+        def prewarm():
             try:
-                self._embed('hello')
+                self._embedding_client().ping()
             except Exception:
                 pass
-        self._pool.submit(build)
+        self._pool.submit(prewarm)
         self._warm_model_async()
 
     def prefetch(self, query):

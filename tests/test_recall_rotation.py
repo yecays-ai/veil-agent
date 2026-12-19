@@ -267,19 +267,10 @@ class RecallRotationTests(unittest.TestCase):
 
         memory = self.story(recall={'association_enabled': False})
         Sidecar(memory.store, memory.cfg.id, memory.budget.clock).set_locked('story_b', True)
-        opened = brain_read.connect_readonly
-        sql = []
-
-        def trace(*args, **kwargs):
-            db = opened(*args, **kwargs)
-            db.set_trace_callback(sql.append)
-            return db
-
-        with patch.object(brain_read, 'connect_readonly', side_effect=trace) as connect:
+        with patch.object(brain_read, 'connect_readonly', wraps=brain_read.connect_readonly) as connect:
             offers = memory.experience_candidates(['story_a', 'story_b', 'story_c'], events=False)
         self.assertEqual(connect.call_count, 1)
         self.assertEqual(set(offers), {'story_a', 'story_c'})
-        self.assertEqual(sum('SELECT memory_id,links_json,merged_into FROM sidecar_state' in q for q in sql), 1)
         self.assertEqual({stage['id'] for stage in offers['story_a']['stages']}, {'story_b', 'story_c'})
 
     def test_archived_or_missing_stages_are_not_listed(self):

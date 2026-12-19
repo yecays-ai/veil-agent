@@ -1,36 +1,13 @@
 import json
 import sqlite3
-from decimal import Decimal
-from pathlib import Path
-from types import SimpleNamespace
-import tempfile
 import unittest
-from unittest.mock import Mock
 
-from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import PINNED_LIMIT, NativeMemoryTools, ToolSet
 from test_memory import seed_brain_memory
-from veil.core.veil_agent import Budget, Character, Store
+from test_memory_363 import Fixture
+from veil.brain.memory_native import PINNED_LIMIT
 
 
-class Base(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
-            {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
-            {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
-        self.memory.embedder = lambda: None
-        self.addCleanup(self.memory.__exit__, None, None, None)
-        files = SimpleNamespace(tools=[], capability_event=None, description='files ',
-            consume_capability_event=lambda: None, announce_autonomy=lambda: None,
-            invoke=lambda n, a, ap: ('denied', '被拒绝', n), preview_summary=lambda n, a: n)
-        self.tools = ToolSet(files, NativeMemoryTools(self.memory, 8192))
-        self.native = self.tools.native
+class Base(Fixture):
 
     def write(self, key, created='', folder='dynamic', pinned=False, dont_surface=False):
         seed_brain_memory(

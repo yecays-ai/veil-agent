@@ -2,6 +2,23 @@
 
 
 class RecallDelivery:
+    def _prepare_recall_delivery(self, request_id):
+        """Stage this request's exact visibility and rotation receipt for confirm or rollback."""
+        newly_surfaced = [key for key in self.last_context_refs if key not in self.surfaced_ids]
+        self.mark_surfaced(self.last_context_refs)
+        req_id = str(request_id or getattr(self, '_pending_recall_request_id', '') or '').strip()
+        with self.mutex:
+            # Ticket 379: remember what each mark replaced, so a turn that delivers nothing can take it back.
+            recall_marks = {key: self.rotation.last.get(key) for key in self.last_context_refs}
+            self.last_recall_marks = recall_marks
+            self.rotation.mark(self.last_context_refs)
+            self._last_newly_surfaced = list(newly_surfaced)
+            self._pending_recall_request_id = req_id
+            pending_map = self._pending_deliveries
+            pending_map[req_id] = {'recall_marks': recall_marks, 'newly_surfaced': newly_surfaced}
+            while len(pending_map) > 32:
+                pending_map.pop(next(iter(pending_map)))
+
     def release_recall(self, keys):
         """Ticket 379: these memories count as not shown lately (a regenerated turn, or ones that never reached
         the model), so the next recall may bring them back. Nothing is rewritten."""
@@ -14,77 +31,45 @@ class RecallDelivery:
         if changed:
             self._save_rotation()
 
-    def rollback_recall(self, request_id=''):
-        """Ticket 379: the last recall's cooldown marks are undone, because that turn delivered no reply.
+    def _record_lifecycle(self, **fields):
+        debug = getattr(self, 'last_recall_debug', None)
+        lifecycle = debug.get('lifecycle') if isinstance(debug, dict) else None
+        if isinstance(lifecycle, dict):
+            lifecycle.update(fields)
 
-        Ticket 419: a failed/retried turn keeps the last *successfully injected* context available,
-        so an immediate follow-up or a retry can still use it.
-        P6-S5: verifies request_id ownership per concurrent request, clears pending delivery state,
-        removes newly surfaced IDs so undelivered memories never retain edit permission, and always
-        restores association state even when the prior association state was None/empty (first-time
-        association failure).
-        """
+    def rollback_recall(self, request_id=''):
+        """Undo only this undelivered turn's rotation marks and permissions."""
         req_id = str(request_id or '').strip()
-        need_save = False
         with self.mutex:
             pending_map = self._pending_deliveries
-            pending_entry = None
-            if req_id:
-                if req_id in pending_map:
-                    pending_entry = pending_map.pop(req_id)
-                elif pending_map:
-                    debug = getattr(self, 'last_recall_debug', None)
-                    if isinstance(debug, dict):
-                        lifecycle = debug.get('lifecycle')
-                        if isinstance(lifecycle, dict):
-                            lifecycle['rollback_mismatch'] = {
-                                'expected': list(pending_map.keys())[-1], 'got': req_id}
-                    return False
-                else:
-                    bound_req = str(getattr(self, '_pending_recall_request_id', '') or '').strip()
-                    if bound_req and req_id != bound_req:
-                        debug = getattr(self, 'last_recall_debug', None)
-                        if isinstance(debug, dict):
-                            lifecycle = debug.get('lifecycle')
-                            if isinstance(lifecycle, dict):
-                                lifecycle['rollback_mismatch'] = {'expected': bound_req, 'got': req_id}
-                        return False
-            else:
-                if '' in pending_map:
-                    pending_entry = pending_map.pop('')
-                elif pending_map:
-                    last_key = list(pending_map.keys())[-1]
-                    pending_entry = pending_map.pop(last_key)
+            bound = self._pending_recall_request_id
+            last_key = next(reversed(pending_map), '')
+            if req_id and req_id not in pending_map and (pending_map or (bound and req_id != bound)):
+                self._record_lifecycle(rollback_mismatch={'expected': last_key if pending_map else bound,
+                                                          'got': req_id})
+                return False
+            key = req_id or ('' if '' in pending_map else last_key)
+            pending_entry = pending_map.pop(key, None)
 
             if isinstance(pending_entry, dict):
                 marks = pending_entry.get('recall_marks')
                 newly_surfaced = list(pending_entry.get('newly_surfaced') or [])
                 was_persisted = False
-                if str(getattr(self, '_pending_recall_request_id', '') or '').strip() == req_id:
+                if bound == req_id:
                     self._pending_recall_request_id = ''
                 self.last_recall_marks = None
             else:
                 marks, self.last_recall_marks = self.last_recall_marks, None
-                newly_surfaced = list(getattr(self, '_last_newly_surfaced', []) or [])
+                newly_surfaced = self._last_newly_surfaced
                 was_persisted = True
                 self._pending_recall_request_id = ''
             self._last_newly_surfaced = []
 
-            # Remove edit permission for memories that were only surfaced by this undelivered turn.
-            if newly_surfaced and hasattr(self, 'surfaced_ids'):
-                if isinstance(self.surfaced_ids, dict):
-                    for mid in newly_surfaced:
-                        self.surfaced_ids.pop(mid, None)
-                elif isinstance(self.surfaced_ids, list):
-                    remove_set = set(newly_surfaced)
-                    self.surfaced_ids = [mid for mid in self.surfaced_ids if mid not in remove_set]
+            # Undo edit permission for memories only surfaced by this turn.
+            for mid in newly_surfaced:
+                self.surfaced_ids.pop(mid, None)
 
-            debug = getattr(self, 'last_recall_debug', None)
-            if isinstance(debug, dict):
-                lifecycle = debug.get('lifecycle')
-                if isinstance(lifecycle, dict):
-                    lifecycle['delivered'] = False
-                    lifecycle['rolled_back'] = True
+            self._record_lifecycle(delivered=False, rolled_back=True)
             if marks:
                 for key, previous in marks.items():
                     if previous is None:
@@ -98,11 +83,7 @@ class RecallDelivery:
         return True
 
     def confirm_delivery(self, request_id=''):
-        """P6-S5: mark the matching finish_recall() payload as actually delivered to the user.
-
-        Verifies request_id ownership per concurrent request, persists rotation state
-        only after confirmed delivery.
-        """
+        """Persist this turn's rotation marks only when delivery is confirmed."""
         req_id = str(request_id or '').strip()
         with self.mutex:
             pending_map = self._pending_deliveries
@@ -111,22 +92,15 @@ class RecallDelivery:
                 key = next(reversed(pending_map))
             pending = pending_map.pop(key, None)
             if pending is None:
-                lifecycle = getattr(self, 'last_recall_debug', {}).get('lifecycle')
-                if req_id and pending_map and isinstance(lifecycle, dict):
-                    lifecycle['delivery_mismatch'] = {'expected': next(reversed(pending_map)), 'got': req_id}
+                if req_id and pending_map:
+                    self._record_lifecycle(delivery_mismatch={'expected': next(reversed(pending_map)), 'got': req_id})
                 return
             if self._pending_recall_request_id in (req_id, key):
                 self._pending_recall_request_id = ''
             # Keep last-turn rollback marks for explicit post-delivery regenerate/undo compatibility.
             self.last_recall_marks = pending.get('recall_marks')
             self._last_newly_surfaced = list(pending.get('newly_surfaced') or [])
-            debug = getattr(self, 'last_recall_debug', None)
-            if isinstance(debug, dict):
-                lifecycle = debug.get('lifecycle')
-                if isinstance(lifecycle, dict):
-                    lifecycle['delivered'] = True
-                    lifecycle['rolled_back'] = False
-        # Persist rotation only after confirmed delivery.
+            self._record_lifecycle(delivered=True, rolled_back=False)
         self._save_rotation()
 
     def _save_rotation(self):

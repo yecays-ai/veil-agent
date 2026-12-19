@@ -121,30 +121,45 @@ DIGEST_TABLES = ('memories', 'versions', 'sidecar_events', 'sidecar_state', 'rel
                  'delete_requests', 'experience_recoveries')
 
 
-def _digest_rows(connection, table):
-    columns = [row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)]
-    if not columns:
-        return None
-    rows = [tuple(row) for row in connection.execute(
-        'SELECT * FROM %s ORDER BY %s' % (table, ', '.join(columns)))]
-    return [table, columns, rows]
+def _digest_table(connection, table, columns, update):
+    # Preserve the historical JSON bytes, field order and complete row coverage.
+    encode = json.JSONEncoder(ensure_ascii=False, default=_json_default, separators=(',', ':')).encode
+    update(encode([table, columns]).encode('utf-8')[:-1] + b',[')
+    rows = connection.execute('SELECT * FROM %s ORDER BY %s' % (table, ', '.join(columns)))
+    separator = b''
+    for row in rows:
+        update(separator + encode(tuple(row)).encode('utf-8'))
+        separator = b','
+    update(b']]')
 
 
-def _fingerprint(value):
-    blob = json.dumps(value, ensure_ascii=False, default=_json_default,
-                      separators=(',', ':')).encode('utf-8')
-    return sha256_bytes(blob)
+def _digest_columns(connection, table):
+    return [row[1] for row in connection.execute('PRAGMA table_info(%s)' % table)]
 
 
 def canonical_digest(connection):
     """Legacy single fingerprint, checked before migrating its trusted baseline."""
-    return _fingerprint([row for table in DIGEST_TABLES
-                         if (row := _digest_rows(connection, table)) is not None])
+    digest = hashlib.sha256(b'[')
+    separator = b''
+    for table in DIGEST_TABLES:
+        if columns := _digest_columns(connection, table):
+            digest.update(separator)
+            _digest_table(connection, table, columns, digest.update)
+            separator = b','
+    digest.update(b']')
+    return digest.hexdigest()
 
 
 def table_fingerprints(connection, tables=DIGEST_TABLES):
-    """Independent fingerprints let a small transaction update only its changed tables."""
-    return {table: _fingerprint(_digest_rows(connection, table)) for table in tables}
+    fingerprints = {}
+    for table in tables:
+        digest = hashlib.sha256()
+        if columns := _digest_columns(connection, table):
+            _digest_table(connection, table, columns, digest.update)
+        else:
+            digest.update(b'null')
+        fingerprints[table] = digest.hexdigest()
+    return fingerprints
 
 
 def _json_default(value):

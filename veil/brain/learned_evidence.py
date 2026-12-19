@@ -136,7 +136,7 @@ class LearnedEvidence:
     def _chat_path(self):
         return self.root / 'chat.jsonl'
 
-    def _chat_user_index(self, budget=None):
+    def _chat_user_index(self, budget=None, *, ids=None):
         """One read-only scan of complete lines in chat.jsonl for a verification pass.
 
         None means the log could not be read or the shared deadline expired before the scan
@@ -158,14 +158,8 @@ class LearnedEvidence:
                     chunk = handle.read(CHAT_SCAN_CHUNK)
                     if not chunk:
                         break
-                    carry += chunk
-                    start = 0
-                    while True:
-                        newline = carry.find(b'\n', start)
-                        if newline < 0:
-                            break
-                        line = carry[start:newline]
-                        start = newline + 1
+                    *lines, carry = (carry + chunk).split(b'\n')
+                    for line in lines:
                         if not line.strip():
                             continue
                         seq += 1
@@ -180,7 +174,7 @@ class LearnedEvidence:
                         mid = row.get('message_id') or row.get('id')
                         if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}'):
                             continue
-                        if mid in dups:
+                        if (ids is not None and mid not in ids) or mid in dups:
                             continue
                         if mid in seen:
                             seen.pop(mid, None)
@@ -196,7 +190,6 @@ class LearnedEvidence:
                             seen[mid] = {'role': 'user', 'text': text, 'time': when, 'seq': seq}
                         else:
                             seen[mid] = None
-                    carry = carry[start:]
         except OSError:
             return None
         if budget is not None and budget.expired():
@@ -208,7 +201,7 @@ class LearnedEvidence:
         if not isinstance(mid, str) or not mid:
             return None, 'missing'
         if chat_index is None:
-            chat_index = self._chat_user_index(budget)
+            chat_index = self._chat_user_index(budget, ids={mid})
         if chat_index is None:
             return None, 'unavailable'
         info = chat_index.get(mid)

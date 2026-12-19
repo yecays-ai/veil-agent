@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
+from test_native_memory import fixture_event_append
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_sidecar import Sidecar
 from test_p6_s2_review_fixes import _brain_memory
@@ -137,8 +138,7 @@ class TestLockedReviseRecheck(LockRecheckFixture):
             ok = self.events.revise(self.event_id,
                                     'we walked to the old harbour and saw the ferry timetable',
                                     'Old harbour', seen=body_before)
-        self.assertFalse(ok)
-        self.assertEqual(self.events.last_revise_status, 'locked')
+        self.assertEqual(ok, 'locked')
         self.assertEqual(self.memory.content_for(self.memory_id, refresh=True), body_before)
         self.assertEqual(self.events.events()[self.event_id].get('story'),
                          event_before.get('story'))
@@ -155,7 +155,7 @@ class TestLockedRetryPending(LockRecheckFixture):
             'at_known': True, 'text': 'then we talked about the ferry timetable',
             'entities': [], 'facts': {'dates': [], 'numbers': [], 'files': []}, 'why': '',
         }
-        self.events._save_event_row('event-stages',
+        fixture_event_append(self.events.memory, 'event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event})
         return stage
 
@@ -245,7 +245,7 @@ class TestLockedRetryPendingBatch(LockRecheckFixture):
             'at_known': True, 'text': text, 'entities': [],
             'facts': {'dates': [], 'numbers': [], 'files': []}, 'why': '',
         }
-        self.events._save_event_row('event-stages',
+        fixture_event_append(self.events.memory, 'event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event_row})
 
     def test_locked_pending_stages_do_not_starve_an_unlocked_one(self):

@@ -10,13 +10,10 @@ import re
 import threading
 import uuid
 
-from veil import prompts
-
 from veil.brain.memory_lookup import MemoryCandidateMixin
 from veil.brain.recall.recall_delivery import RecallDelivery
 from veil.core.agent_types import UserError
-from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS, format_hit, load_settings as retrieval_settings
-from veil.brain.recall.recall_judge import JudgeFailed
+from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings
 from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
                                                 settle_vector_billing)
 
@@ -101,6 +98,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         self.rng = random.Random()
         self.last_context_kinds = {}
         self.last_recall_marks = None
+        self._last_newly_surfaced = []
         # Ticket 419: the memories the previous turn actually injected (for an immediate follow-up)
         # and the budget report of the last finished recall.
         self.last_memory_budget = None
@@ -401,7 +399,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         ids = set(ids)
         if not ids:
             return set()
-        rows = self._brain_read(lambda reader: reader.memories(ids), on_error=error)
+        rows = self._brain_read(lambda reader: reader.memories(ids, visibility_only=True), on_error=error)
         return self._visible_rows(ids, rows)
 
     def _visible_rows(self, ids, rows):
@@ -628,8 +626,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         space the required blocks leave. Without it this call finishes at once with no budget,
         which is what tests and the readiness probe want.
         """
-        from veil.brain.recall.brain_retrieval import cosine
-        from veil.brain.recall.recall_rotation import rotate as rotated, same_event
+        from veil.brain.recall.recall_rotation import select_blocks
         self._turn_notice_local.seen = set()
         self.last_context_refs = []
         self.last_context_sources = {}
@@ -648,199 +645,29 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             'association': {}, 'carried': [], 'retrieval': {}, 'degraded': '',
             'lifecycle': {}}
         recall_cfg = self.effective_recall_settings()
-        ret_cfg = getattr(self, 'retrieval_settings', None) or {}
         widen = (rotate or wake) and recall_cfg['rotation_candidates'] > 3
         with self.mutex:
             self.rotation.turn += 1
-        normal = []
-        pool = []
-        # Association lets the judge consider both search hits and the bounded opening pool.
-        judge = (self.judge if self.judge is not None and (wake or not rotate and not widen)
-                 and query.strip() else None)
-        prefetched = None
-        prefetched_timeout = None
-        if judge is not None and judge.active():
-            prefetched = judge.prefetch(query)
-            prefetched_timeout = float(judge.settings['timeout_seconds']) + 1.0
-        association_enabled = recall_cfg.get('association_enabled') and prefetched is not None
-        breath_blocks = [(row['id'], format_hit(row)) for row in self.opening]
-        try:
-            candidate_k = int(ret_cfg.get('candidate_k', 8) or 8)
-            asked = recall_cfg['rotation_candidates'] if widen else max(candidate_k, 3 + SEARCH_SPARE_HITS)
-            hits = self.search_candidates(query, asked, prefetched=prefetched,
-                                          prefetched_timeout=prefetched_timeout)
-            normal = [(row['id'], format_hit(row)) for row in hits]
-        except Exception as exc:
-            self.last_recall_debug['failure'] = 'breath_search'
-            self.last_recall_debug['degraded'] = {'stage': 'retrieval',
-                                                  'error': type(exc).__name__}
-            self.retrieval_failure('breath_search', exc)
-
-        pool, breath_blocks, cold, visible = self._recall_pool(normal, breath_blocks, association_enabled)
-        normal = pool
-        # Association is candidate expansion, not a second semantic governor. The same judge sees
-        # search hits and the bounded importance/opening pool and may choose any or none.
-        association_added = 0
-        if association_enabled and breath_blocks:
-            seen = {key for key, _body in pool}
-            association = self.visible([(key, body) for key, body in breath_blocks
-                                        if key in visible and key not in seen])
-            # Ticket 422 review: these come after the ordinary search hits, so a judge capped at
-            # the plain candidate limit dropped them whenever search filled the pool first. Raise
-            # the cap by their count; the model still decides whether any of them are shown.
-            association_added = len(association)
-            pool = pool + association
-        if prefetched is not None:
-            try:
-                # "None fits" is an answer: nothing is filled back. Only a technical failure
-                # (JudgeFailed) keeps the fallback pool for this turn.
-                judge_limit = (max(3, recall_cfg['rotation_candidates']) if wake
-                               else max(int(ret_cfg.get('candidate_k', 8) or 8),
-                                        int(judge.settings.get('ombre_candidates', 8))))
-                normal = judge.choose(
-                    query, pool, prefetched, wake=wake, candidate_limit=judge_limit + association_added,
-                    recent=recent, excluded=cold, embedding_wait_expired=(
-                        self.last_recall_debug['retrieval'].get('embedding_failure') == 'TimeoutError'),
-                )
-                self.last_recall_debug['judge'] = dict(getattr(judge, 'last_choice', {}) or {})
-                self._merge_embedding_wait(self.last_recall_debug, judge)
-                self.last_recall_debug['vector'] = list(self.last_recall_debug['judge'].get('vector') or [])
-                # Review fix: "nothing relevant to her sentence" is an answer about related recall only.
-                # It no longer vetoes a memory that surfaces on its own; the two paths are deduped below.
-            except JudgeFailed as failure:
-                # P6-S1 G-A12: keep the failing stage and both timings in the turn diagnostics so P4/P5
-                # can tell normal-empty / embedding-timeout / model-timeout / degraded-recall apart.
-                # Keep the real candidate count from last_choice: 0 would hide how many cards the
-                # failed request actually carried.
-                self.last_recall_debug['judge'] = dict(getattr(judge, 'last_choice', {}) or {})
-                self.last_recall_debug['judge'].update({
-                    'status': 'failed', 'reason': failure.reason, 'detail': failure.detail,
-                    'picked': []})
-                self._merge_embedding_wait(self.last_recall_debug, judge)
-                self.last_recall_debug['degraded'] = {
-                    'stage': 'judge', 'reason': failure.reason, 'detail': failure.detail,
-                    'fallback': 'pool' if wake else 'today_pool'}
-                if wake:
-                    normal = list(pool)
-            except Exception as exc:
-                self.last_recall_debug['judge'] = dict(getattr(judge, 'last_choice', {}) or {})
-                self.last_recall_debug['judge'].update({
-                    'status': 'failed', 'picked': [],
-                    'reason': 'unexpected', 'detail': type(exc).__name__})
-                self._merge_embedding_wait(self.last_recall_debug, judge)
-                self.last_recall_debug['degraded'] = {
-                    'stage': 'judge', 'reason': 'unexpected', 'detail': type(exc).__name__,
-                    'fallback': 'pool' if wake else 'today_pool'}
-                self.retrieval_failure('recall_judge', exc)
-                if wake:
-                    normal = list(pool)
-        kinds = {key: 'search' for key, _ in normal}
+        normal, breath_blocks, pool, judged = self._find_recall_candidates(
+            query, recent, recall_cfg, rotate=rotate, widen=widen, wake=wake)
         opening_candidates = breath_blocks if include_opening else []
-        eligible, metas, vectors, adjacency, ledger, stories = self._recall_snapshot(
-            normal, opening_candidates, recall_cfg)
-        combined = self.visible([(key, body) for key, body in normal if key in eligible])
-        opening_visible = self.visible([(key, body) for key, body in opening_candidates if key in eligible])
-        candidates = list(dict(combined).items())
-        if widen and not wake:
-            candidates = rotated(candidates, metas, self.rotation.last)
-        threshold = recall_cfg['dedup_similarity']
-        event_of, owners, own_ids = ledger['unique'], ledger['owners'], ledger['own']
-
-        def duplicate(key, kept):
-            # Ticket 407: one event is one recalled thing even if several of its stages are still separate memories.
-            # Ticket 419: the stage count is no longer capped; a different stage of the same experience is a
-            # different memory and the budget decides how many fit. Event-level folding only happens when the
-            # event actually has a complete story to replace the stages; without one, every stage stays readable.
-            # Ticket 424: an old source only folds into an event through a shared owner whose reviewed import
-            # story covers it — one owner's story never hides another owner's stage, and a later model-composed
-            # story never replaces a fragment (it could be shorter in qualitative detail).
-            if not recall_cfg['dedup']:
-                return None
-            if key in own_ids:
-                event_id = event_of.get(key) or ''
-                if (stories.get(event_id) or {}).get('story') and any(
-                        other in own_ids and event_of.get(other) == event_id for other, _ in kept):
-                    return 'same_event'
-            mine = owners.get(key) or frozenset()
-            for other, _ in kept:
-                shared = mine & (owners.get(other) or frozenset())
-                if shared and any((stories.get(owner_id) or {}).get('authoritative')
-                                  for owner_id in shared):
-                    return 'same_event'
-            if any(same_event(key, other, vectors, threshold, cosine) for other, _ in kept):
-                return 'same_event'
-            return None
-
-        kept = []
-        sources = {}
-        for key, body in candidates:
-            reason = duplicate(key, kept)
-            if reason:
-                self.last_recall_debug['dropped'].append({'id': key, 'reason': reason})
-                continue
-            kept.append((key, body))
-            sources[key] = 'relevant' if wake else ('rotation' if widen else 'search')
-            if wake:
-                kinds[key] = 'relevant'
-            elif widen:
-                kinds[key] = 'rotation'
-        self.last_recall_debug['association'] = {
-            'mode': 'judge', 'candidates': len(pool),
-            'picked': [key for key, _body in normal],
+        eligible, metas, vectors, chains, ledger, stories, unjudged_pool = self._recall_snapshot(
+            normal, opening_candidates, recall_cfg, unjudged=not judged)
+        if unjudged_pool is not None:
+            pool = normal = unjudged_pool
+        debug = self.last_recall_debug
+        debug['association'] = {
+            'mode': 'judge', 'candidates': len(pool), 'picked': [key for key, _ in normal],
             'reason': 'judge_selected' if normal else 'judge_selected_none',
         }
-
-        pinned_keys = {key for key, body in kept + opening_visible if '核心准则' in body.split('\n', 1)[0]
-                       or str(metas.get(key, {}).get('pinned', '')).lower() == 'true'}
-        if opening_visible:
-            pinned = [item for item in opening_visible if item[0] in pinned_keys]
-            # Ordinary opening memories already had their chance in the relevance pool.
-            judged_chat = not wake and self.last_recall_debug['judge'].get('status') in ('chosen', 'empty')
-            rest = [] if judged_chat else [item for item in opening_visible if item not in pinned]
-            recalled_keys = {other for other, _ in kept}
-            opening_shown = []
-            for key, body in pinned + rotated(rest, metas, self.rotation.last):
-                # A memory also recalled this turn is shown once, as the (fresher) recall.
-                if key not in recalled_keys and not duplicate(key, kept + opening_shown):
-                    opening_shown.append((key, body))
-        else:
-            opening_shown = []
-        for key, _ in opening_shown:
-            kinds[key] = 'opening'
-        directories = (self._experience_directories(kept, metas, adjacency, recall_cfg['directory_members'])
-                       if recall_cfg['directory'] else {})
-        limit = recall_cfg['excerpt_chars']
-
-        def resolved(key, body):
-            event_id = event_of.get(key) or ''
-            meta = metas[key]
-            text = (f'[bucket_id:{key}]\n{meta["body"].strip()}' if body.startswith(f'[bucket_id:{key}]\n')
-                    else format_hit(meta))
-            if event_id:
-                story_row = stories.get(event_id) or {}
-                story = story_row.get('story') or ''
-                # Ticket 419 review: the event's current authoritative story wins whenever it exists.
-                # Completeness is not a length comparison: a merged story can be shorter and still
-                # contain a later correction the old fragment does not have.
-                # Ticket 424: for an old source that is true only of the reviewed import story, and only
-                # when exactly one event owns it — a shared fragment keeps its own text.
-                if story and (key in own_ids or story_row.get('authoritative')):
-                    text = f'[bucket_id:{key}]\n{story}'
-                    return text, event_id, story.split() == meta['body'].split()
-            return text, event_id, True
-
-        blocks_out = []
-        for group, entries in (('recall', kept), ('opening', opening_shown)):
-            for index, (key, body) in enumerate(entries):
-                text, event_id, covers_current = resolved(key, body)
-                directory = directories.get(key, '')
-                source = sources.get(key, 'search') if group == 'recall' else 'opening'
-                priority = (0 if key in pinned_keys else 500 + index) if group == 'opening' else 10 + index
-                blocks_out.append({'id': key, 'group': group, 'text': text,
-                                   'priority': priority, 'source': source, 'event_id': event_id,
-                                   'limit': limit,
-                                   'directory': directory, 'pinned': key in pinned_keys, 'covers_current': covers_current,
-                                   'kind': kinds.get(key, group)})
+        blocks_out, dropped = select_blocks(
+            self.visible([(key, body) for key, body in normal if key in eligible]),
+            self.visible([(key, body) for key, body in opening_candidates if key in eligible]),
+            metas, vectors, ledger, stories, recall_cfg, rotation=self.rotation.last,
+            judge_status=debug['judge'].get('status'), widen=widen, wake=wake,
+            make_directories=lambda kept: self._experience_directories(
+                kept, metas, chains, recall_cfg['directory_members']))
+        debug['dropped'].extend(dropped)
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:
             return []
@@ -863,116 +690,17 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         blocks_out = pending.get('blocks') or []
         include_opening = pending.get('include_opening', True)
         debug = self.last_recall_debug
-        recall_head = prompts.text('memory.recall.head')
-        opening_head = prompts.text('memory.opening.head')
-        recall_empty = prompts.text('memory.recall.empty')
-        opening_empty = prompts.text('memory.opening.empty')
-
-        emit_empty = True
-
-        def messages_for(recall, opening):
-            groups = [(recall_head, recall, recall_empty)]
-            if include_opening:
-                groups.insert(0, (opening_head, opening, opening_empty))
-            return [{'role': 'system', 'content': head + '\n' + ('\n'.join(items) or empty)}
-                    for head, items, empty in groups if items or emit_empty]
-
-        overhead = recall_budget.tokens_for_messages(messages_for([], []), calibration)
-        if space is not None and space < protected_tokens + overhead:
-            # An empty memory notice must not displace the latest conversation.
-            emit_empty = False
-            overhead = 0
         if read_tools is None:
             read_tools = {'memory_read': 'memory_read', 'memory_timeline': 'memory_timeline'}
         debug['read_tools'] = list(read_tools.values())
-        blocks_out = recall_budget.project_blocks(blocks_out, space, read_tools)
-        if space is None:
-            selected = [dict(block, tokens=recall_budget.tokens_for(block.get('text') or '', calibration),
-                             complete=not block.get('partial')) for block in blocks_out]
-            dropped = []
-            plan = {'reason': 'unbudgeted'}
-            memory_allowance = None
-            history_allowance = None
-            auxiliary_allowance = None
-        else:
-            full_messages = messages_for(
-                [item['text'] for item in blocks_out if item.get('group') == 'recall'],
-                [item['text'] for item in blocks_out if item.get('group') == 'opening'])
-            full_need = recall_budget.tokens_for_messages(full_messages, calibration)
-            # Reserve empty notices only when they fit alongside the protected exchange.
-            # Nonempty messages are measured separately, since they can be cheaper than a notice.
-            memory_need = max(0, full_need - overhead)
-            plan = recall_budget.split(max(0, space - overhead), history_tokens, memory_need,
-                                       protected_tokens, auxiliary_tokens)
-            plan['space'] = space
-            plan['memory_need'] = memory_need + overhead
-            plan['memory'] += overhead
-            plan['fixed_overhead'] = overhead
-            floor = min(memory_need, max(0, space - overhead - protected_tokens),
-                        recall_budget.recall_preview_cost(blocks_out, calibration))
-            increase = max(0, overhead + floor - plan['memory'])
-            from_history = min(increase, max(0, plan['history'] - protected_tokens))
-            plan['history'] -= from_history
-            plan['auxiliary'] -= increase - from_history
-            memory_allowance = plan['memory'] = plan['memory'] + increase
-            fit_allowance = max(0, memory_allowance - overhead)
-            if full_need <= memory_allowance:
-                selected = [dict(block, tokens=recall_budget.tokens_for(block['text'], calibration),
-                                 complete=not block.get('partial')) for block in blocks_out]
-                dropped = []
-            else:
-                selected, dropped = recall_budget.fit(blocks_out, fit_allowance, calibration)
-            # Measure the real messages and refit until the measured size fits the memory share.
-            for _ in range(3):
-                recall_items = [item for item in selected if item.get('group') == 'recall']
-                opening_items = [item for item in selected if item.get('group') == 'opening']
-                messages = messages_for([item['text'] for item in recall_items],
-                                        [item['text'] for item in opening_items])
-                actual = recall_budget.tokens_for_messages(messages, calibration)
-                if actual <= memory_allowance:
-                    break
-                fit_allowance = max(0, fit_allowance - (actual - memory_allowance) - 1)
-                selected, dropped = recall_budget.fit(blocks_out, fit_allowance, calibration)
-            # Last resort: every optional block obeys the same final budget.
-            while actual > memory_allowance and selected:
-                dropped_item = max(selected, key=lambda item: item.get('priority', 0))
-                selected = [item for item in selected if item is not dropped_item]
-                dropped = list(dropped) + [{'id': dropped_item['id'], 'reason': 'budget',
-                                            'tokens': dropped_item.get('tokens')}]
-                messages = messages_for(
-                    [item['text'] for item in selected if item.get('group') == 'recall'],
-                    [item['text'] for item in selected if item.get('group') == 'opening'])
-                actual = recall_budget.tokens_for_messages(messages, calibration)
-            auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'],
-                                      max(0, space - actual - protected_tokens))
-            history_allowance = max(0, int(space) - actual - auxiliary_allowance)
-        recall_items = [item for item in selected if item.get('group') == 'recall']
-        opening_items = [item for item in selected if item.get('group') == 'opening']
-        for item in selected:
-            if item.get('event_id'):
-                item['story'] = True
-        messages = messages_for([item['text'] for item in recall_items],
-                                [item['text'] for item in opening_items])
+        messages, opening_items, recall_items, dropped, plan, emit_empty = recall_budget.assemble(
+            blocks_out, include_opening, space=space, history_tokens=history_tokens,
+            protected_tokens=protected_tokens, auxiliary_tokens=auxiliary_tokens,
+            calibration=calibration, read_tools=read_tools)
         pending['selected'] = opening_items + recall_items
-        memory_used = recall_budget.tokens_for_messages(messages, calibration)
         self.last_context_sources, self.last_context_refs, self.last_context_kinds = recall_budget.label_context(
             messages, opening_items, recall_items, include_opening, emit_empty)
-        existing_surfaced = set(getattr(self, 'surfaced_ids', []) or [])
-        newly_surfaced = [k for k in self.last_context_refs
-                          if isinstance(k, str) and k and k not in existing_surfaced]
-        self.mark_surfaced(self.last_context_refs)
-        req_id = str(request_id or getattr(self, '_pending_recall_request_id', '') or '').strip()
-        with self.mutex:
-            # Ticket 379: remember what each mark replaced, so a turn that delivers nothing can take it back.
-            recall_marks = {key: self.rotation.last.get(key) for key in self.last_context_refs}
-            self.last_recall_marks = recall_marks
-            self.rotation.mark(self.last_context_refs)
-            self._last_newly_surfaced = list(newly_surfaced)
-            self._pending_recall_request_id = req_id
-            pending_map = self._pending_deliveries
-            pending_map[req_id] = {'recall_marks': recall_marks, 'newly_surfaced': newly_surfaced}
-            while len(pending_map) > 32:
-                pending_map.pop(next(iter(pending_map)))
+        self._prepare_recall_delivery(request_id)
         debug['injected'] = [item['id'] for item in recall_items]
         debug['opening'] = [item['id'] for item in opening_items]
         debug['dropped'] = list(debug.get('dropped') or []) + dropped
@@ -995,9 +723,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             'delivered': False,
             'rolled_back': False,
         }
-        debug['budget'] = {**plan, 'memory_allowance': memory_allowance,
-                           'memory_used': memory_used, 'history_allowance': history_allowance,
-                           'auxiliary_allowance': auxiliary_allowance}
+        debug['budget'] = plan
         self.last_memory_budget = dict(debug['budget'])
         return messages
 

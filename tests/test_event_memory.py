@@ -84,7 +84,7 @@ class EventMemoryTests(unittest.TestCase):
         later = events.record('Lantern exhibition downtown', 'Evening exhibition', at='2026-10-15')
         self.assertNotEqual(earlier['event_id'], later['event_id'])
         row = events.events()[later['event_id']]
-        events._save_event_row('events', {**row, 'related_to': [earlier['event_id']]})
+        fixture_event_append(events.memory, 'events', {**row, 'related_to': [earlier['event_id']]})
         events.record('Went back for the catalogue', 'Evening exhibition',
                       event_id=later['event_id'], at='2026-10-16')
 
@@ -272,18 +272,17 @@ class EventMemoryTests(unittest.TestCase):
         events = self.native.events
         new = {'event_id': 'e-fixture', 'title': 'Lantern', 'status': 'open'}
         for stage_id, when in (('s-old', '2026-01-01'), ('s-latest', '2026-01-02')):
-            events._save_event_row('event-stages', {
+            fixture_event_append(events.memory, 'event-stages', {
                 'stage_id': stage_id, 'event_id': new['event_id'], 'state': 'pending',
                 'text': stage_id, 'source_key': 'retry-key', 'saved_at': when, 'event_row': new})
 
-        upsert = brain_events.upsert_stage
+        retire = brain_events.retire_pending
 
-        def fail_retirement(db, row, **kwargs):
-            if row['state'] == 'superseded':
-                raise OSError('interrupted while retiring old journal')
-            return upsert(db, row, **kwargs)
+        def fail_retirement(db, stage_ids):
+            retire(db, stage_ids)
+            raise OSError('interrupted while retiring old journal')
 
-        with patch.object(brain_events, 'upsert_stage', side_effect=fail_retirement):
+        with patch.object(brain_events, 'retire_pending', side_effect=fail_retirement):
             with self.assertRaisesRegex(OSError, 'interrupted'):
                 events.record('rewritten lantern', 'Lantern', source_key='retry-key')
         self.assertEqual({row['stage_id']: row['text'] for row in events.pending_stages()},
@@ -303,7 +302,7 @@ class EventMemoryTests(unittest.TestCase):
         reopened = events.record('lit the lantern again', 'Lantern', event_id=eid, at='2026-01-02')
         self.assertEqual(reopened['memory_id'], first['memory_id'])
         self.assertEqual(events._event(eid)['status'], 'open')
-        events._save_event_row('events', {**events._event(eid), 'status': 'merged'})
+        fixture_event_append(events.memory, 'events', {**events._event(eid), 'status': 'merged'})
         with self.assertRaisesRegex(ValueError, 'unknown event'):
             events.record('not another stage', 'Lantern', event_id=eid, source_key='new')
         self.assertEqual(events.pending_stages(), [])
@@ -317,7 +316,7 @@ class EventMemoryTests(unittest.TestCase):
             'state': 'begin', 'event_id': event_id, 'revision_id': 'old-draft',
             'story': 'An old draft that was never committed.', 'at': '2026-01-01T00:00:00+00:00',
         })
-        self.assertTrue(events.revise(event_id, 'The newer story that was actually saved.'))
+        self.assertEqual(events.revise(event_id, 'The newer story that was actually saved.'), 'revised')
         events.retry_dirty()
         self.assertEqual(events.events()[event_id]['story'], 'The newer story that was actually saved.')
         self.assertEqual(self.rows()[event['memory_id']]['content'], 'The newer story that was actually saved.')
@@ -334,10 +333,45 @@ class EventMemoryTests(unittest.TestCase):
             'state': 'begin', 'event_id': event_id, 'revision_id': 'legacy-written',
             'story': story, 'at': datetime.now().astimezone().isoformat(),
         })
-        events.retry_dirty()
+        events.dream_pass('tidy')
         self.assertEqual(events.events()[event_id]['story'], story)
         self.assertEqual(self.rows()[memory_id]['content'], story)
         self.assertEqual(events._read_ledger('event-revision')[-1]['state'], 'done')
+        self.assertEqual(events.dream_pass('tidy'), 0)
+        self.assertEqual(len(events._read_ledger('event-dream-report')), 1)
+
+    def test_story_and_stage_text_round_trip_without_a_duplicate_json_copy(self):
+        import sqlite3
+        from contextlib import closing
+        from veil.brain.storage import brain_events, veil_brain
+
+        from veil.brain.brain_growth import memory_changes
+
+        day = '2026-01-01'
+        event = {'event_id': 'event', 'story': 'A complete story. 另一句。', 'status': 'open', 'first_at': day}
+        stage = {'stage_id': 'stage', 'event_id': 'event', 'state': 'committed',
+                 'text': 'A dated fragment.\nSecond line.', 'facts': {'people': ['A']}}
+        auth = self.memory.brain_authority
+        receipt = auth.commit_event_bundle(event=event, stage=stage, projection=event['story'], seen_event=None)
+        key = receipt['memory_id']
+        with closing(sqlite3.connect(auth.db_path)) as db:
+            story, raw_event = db.execute('SELECT story,payload_json FROM events WHERE event_id=?',
+                                          ('event',)).fetchone()
+            text, raw_stage = db.execute('SELECT text,payload_json FROM event_stages WHERE stage_id=?',
+                                          ('stage',)).fetchone()
+            self.assertEqual(story, event['story'])
+            self.assertEqual(text, stage['text'])
+            self.assertNotIn('story', json.loads(raw_event))
+            self.assertTrue({'text', 'facts'}.isdisjoint(json.loads(raw_stage)))
+            full = brain_events.read_event(db, 'event')
+            self.assertEqual(full['payload']['story'], event['story'])
+            self.assertEqual(full['stages'][0]['facts'], stage['facts'])
+        self.assertEqual(self.memory.experience_candidates([key], events=True)[key]['text'], event['story'])
+        changes, _ = memory_changes(auth.db_path, day, day)
+        self.assertEqual([row['content'] for row in changes if row['kind'] == 'event_created'], [event['story']])
+        self.assertEqual(self.native.events.revise('event', 'A revised story.'), 'revised')
+        self.assertEqual(self.native.events.events()['event']['story'], 'A revised story.')
+        self.assertTrue(veil_brain.check_db(auth.db_path)['digest_ok'])
 
     def test_stale_recovery_cannot_replace_event_or_create_a_second_memory(self):
         from veil.brain.storage.brain_authority import ProjectionConflict
@@ -422,8 +456,7 @@ class EventMemoryTests(unittest.TestCase):
         self.use_brain()
         from veil.brain.event_memory import EventMemory
         restarted = EventMemory(self.memory, {'enabled': True}, model=StubModel(), sidecar=self.native.sidecar)
-        restarted.retry_pending()
-        restarted.retry_dirty()
+        restarted.dream_pass('startup')
         events = restarted.events()
         self.assertEqual(len(events), 1)
         event_id = next(iter(events))
@@ -436,6 +469,24 @@ class EventMemoryTests(unittest.TestCase):
         before = self.rows()[key]['content']
         restarted.record('A fourth part arrives after Lan fixed the story.', 'The charcoal note')
         self.assertEqual(self.rows()[key]['content'], before)
+
+    def test_startup_repairs_duplicate_events_without_touching_unrelated_history(self):
+        events = self.native.events
+        first = events.record('The lantern started glowing.', 'Lantern')
+        unrelated = events.record('Quantum conference in Oslo.', 'Conference')
+        original = events._event(first['event_id'])
+        fixture_event_append(events.memory, 'events', {**original, 'event_id': 'z-duplicate', 'stage_count': 0})
+        fixture_event_append(self.memory, 'event-stages', {
+            'event_id': 'z-duplicate', 'stage_id': 's-duplicate', 'state': 'committed',
+            'at': '2026-01-01T00:00:00+00:00', 'text': 'The lantern warmed my hand.',
+        })
+        self.assertEqual(events.dream_pass('tidy'), 0)
+        self.assertEqual(events._event('z-duplicate')['status'], original['status'])
+        self.assertEqual(events.dream_pass('startup'), 1)
+        self.assertEqual(events._event('z-duplicate')['status'], 'merged')
+        self.assertEqual(len(events.stages(first['event_id'])), 2)
+        self.assertEqual(len(events.stages(unrelated['event_id'])), 1)
+        self.assertEqual(events.dream_pass('startup'), 0)
 
     def test_retry_pending_never_overwrites_a_newer_index(self):
         first = self.native.events.record('She wrote meh on the charcoal note after the file list.',
@@ -505,7 +556,7 @@ class EventMemoryTests(unittest.TestCase):
                                                        'title': 'The charcoal note', 'link_to': key})
         self.assertEqual(state, '成功', result)
         self.assertEqual(len(self.native.events.events()), 1)
-        self.assertEqual(len(self.native.events.event_map()), 1)
+        self.assertEqual(len(self.native.events.event_map(self.rows())), 1)
         self.assertEqual(len(self.native.events.stages(event_id)), 2)
 
     def test_target_id_allows_omitting_old_details_and_keeps_history(self):
@@ -540,7 +591,7 @@ class EventMemoryTests(unittest.TestCase):
         self.assertGreater(day, 0)
 
     def test_event_facts_do_not_treat_version_components_as_counts(self):
-        from veil.brain.event_memory import facts
+        from veil.brain.event_story import facts
         self.assertEqual(facts('Version 1.2.3.')['numbers'], [])
         self.assertEqual(facts('id 11-250')['dates'], [])
         self.assertIn('11月25日', facts('11月25日一起喝了咖啡')['dates'])
@@ -550,6 +601,12 @@ class EventMemoryTests(unittest.TestCase):
         text = 'She wrote meh on the charcoal note.'
         first = self.native.events.record(text, 'The charcoal note', at=when)
         self.assertFalse(first.get('duplicate'))
+        from veil.brain.storage import brain_events
+        with patch.object(brain_events, 'upsert_event', side_effect=OSError('disk interrupted')):
+            with self.assertRaisesRegex(OSError, 'disk interrupted'):
+                self.native.events.record(text, 'The charcoal note', at=when,
+                                          interpretation='I thought she was angry.')
+        self.assertIsNone(self.native.events.stages(first['event_id'])[0].get('interpretation'))
         again = self.native.events.record(text, 'The charcoal note', at='2026-11-20T10:05:00+08:00',
                                           interpretation='I thought she was angry.')
         self.assertTrue(again.get('duplicate'))
@@ -584,7 +641,7 @@ class EventMemoryTests(unittest.TestCase):
         event_id = next(iter(self.native.events.events()))
         key = self.native.events.events()[event_id]['memory_id']
         self.assertEqual(len(self.native.events.stages(event_id)), 3)
-        self.assertEqual(len(self.native.events.event_map()), 1)
+        self.assertEqual(len(self.native.events.event_map(self.rows())), 1)
 
         # Background tidy revises the narrative without adding a stage.
         from veil.brain.experience_memory import ExperienceMemory
@@ -600,7 +657,7 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(self.native.events.events()[event_id]['story'], '整理后的完整故事：争执、meh、第二天那张纸。')
         self.assertTrue(self.native.events.detail(event_id)['versions'])
         self.assertEqual(len(self.native.events.stages(event_id)), 3)
-        self.assertEqual(len(self.native.events.event_map()), 1)
+        self.assertEqual(len(self.native.events.event_map(self.rows())), 1)
         self.native.events.model = StoryModel()
 
         # Split and move rebuild both stories and belief history; an emptied event stops surfacing.
@@ -613,7 +670,7 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.native.events.stages(new_id)), 2)
         self.assertEqual(len(self.native.events.stages(event_id)), 1)
         self.assertTrue(fixture_event_read(self.memory, 'event-op'))
-        self.assertEqual(len(self.native.events.event_map()), 2)   # one memory per event after the split
+        self.assertEqual(len(self.native.events.event_map(self.rows())), 2)   # one memory per event after the split
 
         # Lan's own edit wins over later automatic rewrites.
         self.save_sidecar(
@@ -627,7 +684,7 @@ class EventMemoryTests(unittest.TestCase):
         self.use_brain()
         restarted = self.native
         self.assertGreaterEqual(len(restarted.events.events()), 1)
-        self.assertEqual(len(self.native.events.event_map()), 2)
+        self.assertEqual(len(self.native.events.event_map(self.rows())), 2)
         detail = restarted.events.detail(new_id)
         self.assertTrue(detail['story'])
 
@@ -695,6 +752,26 @@ class EventMemoryTests(unittest.TestCase):
 
 
 
+    def test_split_only_moves_committed_stages_and_rolls_back_as_one_change(self):
+        events = self.native.events
+        first = events.record('The lantern started glowing.', 'Lantern')
+        event_id = first['event_id']
+        second = events.record('The lantern warmed my hand.', 'Lantern', event_id=event_id)
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('offline')):
+            pending = events.record('Another lantern stage is unfinished.', 'Lantern', event_id=event_id)
+        self.assertTrue(pending['pending'])
+        pending_id = events.pending_stages()[0]['stage_id']
+        self.assertIsNone(events.split_event(event_id, [first['stage_id'], pending_id]))
+        self.assertIsNone(events.split_event(event_id, [first['stage_id'], second['stage_id']]))
+        from veil.brain.storage import brain_events
+        with patch.object(brain_events, 'append_ledger', side_effect=OSError('audit write interrupted')):
+            with self.assertRaisesRegex(OSError, 'audit write interrupted'):
+                events.split_event(event_id, [second['stage_id']])
+        self.assertEqual(set(events.events()), {event_id})
+        self.assertEqual({row['stage_id'] for row in events.stages(event_id)},
+                         {first['stage_id'], second['stage_id']})
+        self.assertEqual([row['stage_id'] for row in events.pending_stages()], [pending_id])
+
     def test_move_last_stage_archives_atomically_and_rolls_back_on_archive_failure(self):
         from veil.brain.storage import brain_writer
         self.save('First part of the lantern walk.', 'Lantern walk')
@@ -711,6 +788,12 @@ class EventMemoryTests(unittest.TestCase):
             with patch.object(self.native.events, 'locked', return_value=False):
                 self.assertFalse(self.native.events.move_stage(stages[1]['stage_id'], new_id))
             self.native.sidecar.set_locked(key, False)
+
+        # The panel can edit the memory after the caller checks it but before starting the transaction.
+        self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2099-01-01T00:00:00+00:00'})
+        with patch.object(self.native.events, '_lan_edited', return_value=False):
+            self.assertFalse(self.native.events.move_stage(stages[1]['stage_id'], new_id))
+        self.save_sidecar({'kind': 'lan_edit', 'memory_id': old_key, 'time': '2000-01-01T00:00:00+00:00'})
 
         # If archiving the emptied memory fails, the whole move transaction must roll back:
         # neither closing the source event nor leaving the old memory recallable under a closed event.

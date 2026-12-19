@@ -10,7 +10,7 @@ from decimal import Decimal
 import time
 
 from veil.brain.consolidation_state import (
-    DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha, inputs_summary_for,
+    DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha, inputs_summary_for, record_failure,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.learned_evidence import SOURCE_REF, _EvidenceBudget, _norm_text
@@ -89,18 +89,14 @@ def expand_sources(refs, mem_by_id, *, section):
 
 
 class DreamApplyMixin:
-    def _apply_outputs(self, parsed, batch, state, values, run_id):
+    def _apply_outputs(self, parsed, batch, state):
         batch_refs = batch['batch_refs']
         mem_by_id = batch['mem_by_id']
         existing = self._existing_cognition_snapshot()
 
-        existing_corpus = []
-        for sec_text in (existing['facts'], existing['growth']):
-            for para in sec_text.split('\n\n'):
-                if para.strip():
-                    existing_corpus.append(para.strip())
-        for item in existing['relationship_items']:
-            existing_corpus.append(item['text'])
+        batch_seen_texts = [para.strip() for section in ('facts', 'growth')
+                            for para in existing[section].split('\n\n') if para.strip()]
+        batch_seen_texts.extend(item['text'] for item in existing['relationship_items'])
 
         summary = {
             'cognition_updates': [],
@@ -127,7 +123,6 @@ class DreamApplyMixin:
 
         # 1. Cognition updates use the existing profile store.
         # Apply space-freeing revisions before new additions so tight sections can compact first.
-        batch_seen_texts = list(existing_corpus)
         ordered_updates = sorted(
             parsed['cognition_updates'],
             key=lambda item: 0 if item.get('kind') in ('revision', 'rewrite') else 1,
@@ -205,22 +200,16 @@ class DreamApplyMixin:
                     entry['effective_status'] = 'effective_learned'
             elif self.profile is not None:
                 code = detail.get('code')
+                outcome = code if code in ('blocked_sovereignty', 'rejected_budget') else 'rejected'
+                entry['governance_outcome'] = entry['effective_status'] = outcome
                 if code == 'blocked_sovereignty':
-                    entry['governance_outcome'] = 'blocked_sovereignty'
-                    entry['effective_status'] = 'blocked_sovereignty'
                     state['totals']['cognition_blocked'] += 1
                 elif code == 'rejected_budget':
-                    entry['governance_outcome'] = 'rejected_budget'
-                    entry['effective_status'] = 'rejected_budget'
                     retryable_refs.update(valid_refs)
-                else:
-                    entry['governance_outcome'] = 'rejected'
-                    entry['effective_status'] = 'rejected'
-                    if kind == 'rewrite' and code == 'conflict_stale':
-                        # Keep the sent material for the next normal Dream. A rewrite can
-                        # cite an event, chat, or anchor instead of a new memory's own ref.
-                        retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
-                        retryable_refs.update(auto['id'] for auto in batch['autonomy_items'])
+                elif kind == 'rewrite' and code == 'conflict_stale':
+                    # The stale rewrite may cite an anchor rather than the new material itself.
+                    retryable_refs.update('memory:' + mem['id'] for mem in batch['new_memories'])
+                    retryable_refs.update(auto['id'] for auto in batch['autonomy_items'])
             summary['cognition_updates'].append(entry)
 
         return summary, retryable_refs
@@ -395,7 +384,7 @@ class DreamApplyMixin:
             'existing_cognition': {**dict(raw.get('existing_cognition') or {}), 'relationship_items': []},
         }
 
-    def _commit_pending(self, values, *, resumed=False, stopped=lambda: False):
+    def _commit_pending(self, *, resumed=False):
         """Apply a persisted `pending_commit` checkpoint without re-calling the consolidation model."""
         start_mono = time.monotonic()
         with self.mutex:
@@ -426,32 +415,28 @@ class DreamApplyMixin:
                 self._append_run(abandoned)
                 return {'ok': False, **abandoned}
             pending['attempts'] = attempts + 1
-            state['pending_commit'] = pending
             self._save_state(state)
             parsed = pending.get('parsed') or {'cognition_updates': []}
             sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
             run_id = str(pending.get('run_id') or 'cons-resume')
-            started_at = str(pending.get('started_at') or self._now())
-            trigger = str(pending.get('trigger') or 'manual')
-            inputs_summary = dict(sent_batch.get('inputs_summary') or inputs_summary_for(sent_batch))
             orig_cost = round(float(pending.get('cost_cny') or 0.0), 6)
-            prompt_tok = pending.get('prompt_tokens')
-            completion_tok = pending.get('completion_tokens')
-            cached_tok = pending.get('cached_tokens')
-            cache_status = pending.get('cache_status')
+            receipt = dict(
+                run_id=run_id, started_at=str(pending.get('started_at') or self._now()),
+                trigger=str(pending.get('trigger') or 'manual'), batch_key=sent_batch['batch_key'],
+                inputs=dict(sent_batch.get('inputs_summary') or inputs_summary_for(sent_batch)),
+                cost_cny=0.0 if resumed else orig_cost, original_cost_cny=orig_cost,
+                resumed_from_pending_commit=resumed,
+                **{k: pending.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')},
+            )
 
         with self.mutex:
             state = self._load_state()
             finished_at = self._now()
-            duration_ms = int((time.monotonic() - start_mono) * 1000)
+            receipt.update(finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
             try:
-                applied, retryable_refs = self._apply_outputs(
-                    parsed, sent_batch, state, values, run_id,
-                )
+                applied, retryable_refs = self._apply_outputs(parsed, sent_batch, state)
             except Exception as exc:
                 # Preserve pending_commit so the next run resumes committing at ¥0!
-                if isinstance(state.get('pending_commit'), dict):
-                    state['pending_commit']['last_error'] = type(exc).__name__
                 state['in_flight'] = None
                 state['last_run_at'] = finished_at
                 state['last_run_id'] = run_id
@@ -459,23 +444,8 @@ class DreamApplyMixin:
                 state['last_reason'] = type(exc).__name__
                 state['totals']['runs'] += 1
                 state['totals']['failed'] += 1
-                failures = int(state.get('consecutive_failures') or 0) + 1
-                state['consecutive_failures'] = failures
-                backoff_min = min(120, 15 * (2 ** min(failures - 1, 3)))
-                now_dt = _parse_dt(finished_at)
-                if now_dt is not None:
-                    state['cooldown_until'] = (
-                        now_dt + timedelta(minutes=backoff_min)
-                    ).isoformat(timespec='seconds')
-                fail_rec = self._build_run_record(
-                    run_id=run_id, started_at=started_at, finished_at=finished_at,
-                    trigger=trigger, status='apply_failed', reason=type(exc).__name__,
-                    batch_key=sent_batch['batch_key'], inputs=inputs_summary,
-                    cost_cny=0.0 if resumed else orig_cost, original_cost_cny=orig_cost,
-                    resumed_from_pending_commit=resumed,
-                    prompt_tokens=prompt_tok, completion_tokens=completion_tok,
-                    cached_tokens=cached_tok, cache_status=cache_status, duration_ms=duration_ms,
-                )
+                record_failure(state, 'consecutive_failures', finished_at)
+                fail_rec = self._build_run_record(**receipt, status='apply_failed', reason=type(exc).__name__)
                 self._save_state(state, lock=False)
                 self._append_run(fail_rec)
                 return {'ok': False, **fail_rec}
@@ -501,15 +471,7 @@ class DreamApplyMixin:
             state['budget_exhausted_snapshot'] = None
             state['totals']['runs'] += 1
             state['totals']['completed'] += 1
-            run_record = self._build_run_record(
-                run_id=run_id, started_at=started_at, finished_at=finished_at,
-                trigger=trigger, status='completed', reason='',
-                batch_key=sent_batch['batch_key'], inputs=inputs_summary, results=applied,
-                cost_cny=0.0 if resumed else orig_cost, original_cost_cny=orig_cost,
-                resumed_from_pending_commit=resumed,
-                prompt_tokens=prompt_tok, completion_tokens=completion_tok,
-                cached_tokens=cached_tok, cache_status=cache_status, duration_ms=duration_ms,
-            )
+            run_record = self._build_run_record(**receipt, status='completed', reason='', results=applied)
             self._save_state(
                 state,
                 active_memory_ids=sent_batch.get('active_memory_ids'),

@@ -103,6 +103,11 @@ def tokenize(text, *, stopwords_enabled=False):
     return tokens
 
 
+class RecallVector(tuple):
+    """One prefetched embedding; its hybrid and judge passes may share scores for one row snapshot."""
+    scored = None
+
+
 class BrainIndex:
     """Read-only index over brain.db. Rebuilt when the file changes; never writes to it."""
 
@@ -181,13 +186,20 @@ class BrainIndex:
                 self.signature = signature
         return self
 
-    def _vector_scores(self, query_vector, visible_ids, diag):
-        scores = {}
+    @staticmethod
+    def _vector_scores(query_vector, rows, vectors, model, diag):
         if not query_vector:
-            return scores
+            return {}
+        shared = isinstance(query_vector, RecallVector)
+        previous = query_vector.scored if shared else None
+        if previous and previous[0] is rows and previous[1] == model:
+            diag['skipped_dim'] = previous[3]
+            return previous[2]
+        scores = {}
         expected = len(query_vector)
-        for memory_id in visible_ids:
-            vector = self.vectors.get(memory_id)
+        for row in rows:
+            memory_id = row[0]
+            vector = vectors.get(memory_id)
             if not vector:
                 continue
             if len(vector) != expected:
@@ -197,6 +209,8 @@ class BrainIndex:
                 scores[memory_id] = max(0.0, cosine(query_vector, vector))
             except (TypeError, ValueError):
                 continue
+        if shared:
+            query_vector.scored = rows, model, scores, diag['skipped_dim']
         return scores
 
     def _keyword_scores(self, bm25, rows, query):
@@ -237,7 +251,7 @@ class BrainIndex:
             raise ValueError('date_from is later than date_to')
         self.refresh()
         with self.lock:
-            all_rows = list(self.rows)
+            all_rows, vectors = self.rows, self.vectors
             embedding_model = self.embedding_model
             bm25 = self.bm25
         diag = diagnostics if isinstance(diagnostics, dict) else {}
@@ -276,12 +290,8 @@ class BrainIndex:
             # query vector; the keyword channel stays usable and the diagnostic records the cause.
             diag['model_mismatch'] = True
             query_vector = None
-        visible_ids = [row[0] for row in rows]
-        vector_scores = self._vector_scores(query_vector, visible_ids, diag)
-        if diag.get('model_mismatch'):
-            query_vector = None
-        vector_top = max((vector_scores.get(memory_id, 0.0) for memory_id in visible_ids), default=0.0)
-        vector_top = vector_top or 1.0
+        vector_scores = self._vector_scores(query_vector, rows, vectors, model, diag)
+        vector_top = max(vector_scores.values(), default=0.0) or 1.0
         keyword_top = max(keyword_scores.values(), default=0.0) or 1.0
         # A keyword-only call has no query vector. If the operator set weight_keyword=0 for the
         # normal vector search, still give the only available channel a real weight; otherwise
@@ -320,7 +330,7 @@ class BrainIndex:
         with self.lock:
             if self._vectors_error is not None:
                 raise self._vectors_error
-            rows = list(self.rows)
+            rows, vectors = self.rows, self.vectors
             embedding_model = self.embedding_model
         if not rows:
             return []
@@ -329,7 +339,7 @@ class BrainIndex:
                          'current_model': str(model).strip()})
             return []
         by_id = {row[0]: row for row in rows}
-        scores = self._vector_scores(query_vector, by_id, diag)
+        scores = self._vector_scores(query_vector, rows, vectors, model, diag)
         ranked = sorted(((score, mid) for mid, score in scores.items()), reverse=True)
         taken = set(excluded)
         found, checked = [], 0

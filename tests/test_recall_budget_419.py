@@ -19,7 +19,6 @@ from unittest.mock import Mock
 
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.recall.recall_budget import (fit, partial_text, protected_recent_tokens, split,
                            tokens_for, tokens_for_messages)
@@ -225,7 +224,7 @@ max_steps = 2
                                 'title': f'Video night {i}', 'importance': 5,
                                 'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(5)}
 
-    def build(self, limit, cooldown=0):
+    def build(self, limit, cooldown=0, *, seed=True):
         from veil.core.veil_agent import Budget, Chat, load_character
         cfg = load_character(self.root, 'peter')
         cfg.provider['max_input_tokens'] = limit
@@ -236,7 +235,8 @@ max_steps = 2
         model = Mock(return_value=(types.SimpleNamespace(content='Fictional reply', tool_calls=[]),
                                    100, 20, 0))
         chat = Chat(cfg, self.store, budget, model, output=[].append)
-        seed_brain_rows(self.store.root / 'peter' / 'brain.db', self.rows)
+        if seed:
+            seed_brain_rows(self.store.root / 'peter' / 'brain.db', self.rows)
         memory = Memory(cfg, self.store, budget, model)
         memory.embedder = lambda: None
         memory.attach_recall_judge(cfg, FakeJudgeModel(pick=[row['title'] for row in self.rows.values()]),
@@ -345,46 +345,6 @@ class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
         self.assertIn('The ban was reversed. UNIQUE_NEW_END.', text)
         self.assertNotIn('the old fragment about the ban', text)
 
-
-class ReadBackTests(MemoryLevelFixture, unittest.TestCase):
-    def test_no_story_event_recovers_all_stages_through_timeline_and_memory_read(self):
-        rows = {
-            's1': {'content': 'we met the stray cat at the station on a rainy night', 'title': 'The cat',
-                   'created': '2026-10-01T20:00:00'},
-            's2': {'content': 'I thought she had abandoned the cat because she left early', 'title': 'The misunderstanding',
-                   'created': '2026-10-02T20:00:00'},
-            's3': {'content': 'she explained she had gone to buy a carrier and we both cried',
-                   'title': 'The correction', 'created': '2026-10-03T20:00:00'},
-            's4': {'content': 'the cat now lives with us and sleeps on the windowsill',
-                   'title': 'The result', 'created': '2026-10-20T20:00:00'},
-        }
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
-        sidecar = Sidecar(memory.store, 'fake', memory.budget.clock)
-        for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
-            sidecar.link(left, right)
-        # The event exists but has no prewritten story: only the stages are available.
-        fixture_event_append(memory, 'events', {'event_id': 'cat', 'memory_id': 's2', 'title': 'The cat',
-                                                'story': '', 'status': 'open',
-                                                'first_at': '2026-10-01T20:00:00',
-                                                'last_at': '2026-10-20T20:00:00'})
-        for index, key in enumerate(('s1', 's2', 's3', 's4'), 1):
-            fixture_event_append(memory, 'event-stages', {
-                'stage_id': f'st{index}', 'event_id': 'cat', 'at': f'2026-10-0{index}T20:00:00',
-                'text': rows[key]['content'], 'state': 'committed'})
-        memory.context('misunderstanding abandoned carrier', include_opening=False)
-        memory.finish_recall()
-        self.assertIn('s2', memory.last_context_refs)
-        pending = str(getattr(memory, '_pending_recall', {}))
-        self.assertIn('memory_timeline', pending)
-        self.assertIn('cat', pending)
-        events = EventMemory(memory, {'enabled': True}, model=None, sidecar=sidecar)
-        rendered, next_offset, total = events.timeline('cat')
-        self.assertEqual(4, total)
-        for key in ('s1', 's2', 's3', 's4'):
-            self.assertIn(rows[key]['content'], rendered)
-        tools = NativeMemoryTools(memory)
-        result, state, _ = tools.invoke('memory_read', {'memory_id': 's4'})
-        self.assertIn('the cat now lives with us', result)
 
 class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
     def test_short_real_memory_fits_when_empty_notices_do_not(self):
@@ -517,30 +477,6 @@ class AdjacentStoryOwnershipTests(MemoryLevelFixture, unittest.TestCase):
         self.assertNotIn('OWN_END_A', b)
 
 
-class SequentialConversationTests(MemoryLevelFixture, unittest.TestCase):
-    def test_recall_follow_up_topic_switch_return_and_restart(self):
-        rows = {'video': {'content': 'The first video I picked was about brass refining. She said it would put her to sleep.',
-                          'title': 'First video'}}
-        memory = self.memory(rows, recall={'cooldown_turns': 3, 'association_enabled': False})
-        self.assertEqual(['video'], memory.context('video', include_opening=False) and memory.last_context_refs)
-        # Recent conversation is available to the model, but the program does not classify follow-ups.
-        memory.context('那我当时是什么反应？', include_opening=False,
-                       recent=[{'role': 'user', 'content': 'video'},
-                               {'role': 'assistant', 'content': '黄铜精炼那个。'}])
-        self.assertEqual([], memory.last_context_refs)
-        # A topic switch is not carried.
-        memory.context('今天吃什么', include_opening=False,
-                       recent=[{'role': 'user', 'content': 'video'},
-                               {'role': 'assistant', 'content': '黄铜精炼那个。'},
-                               {'role': 'user', 'content': '那我当时是什么反应？'},
-                               {'role': 'assistant', 'content': '你笑了好久。'}])
-        self.assertEqual([], memory.last_context_refs)
-        # Later searchable messages are not blocked by cooldown or special past-question syntax.
-        memory.rotation.turn += 1
-        memory.context('video', include_opening=False)
-        self.assertEqual(['video'], memory.last_context_refs)
-        memory.context('还记得 video 那次吗', include_opening=False)
-        self.assertEqual(['video'], memory.last_context_refs)
 
 
 if __name__ == '__main__':

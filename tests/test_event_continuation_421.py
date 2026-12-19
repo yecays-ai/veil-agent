@@ -738,6 +738,7 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(self.rows()[shown['id']]['content'], 'I saw a lantern reflection.')
         revisions = fixture_event_read(self.memory, 'event-revision')
         self.assertEqual(revisions[-1]['source']['message_ids'], ['m0'])
+        self.assertNotIn('story', revisions[-1])
         self.assertEqual(len(self.rows()), 3)
         for word, other in [('garden', 'ocean'), ('ocean', 'garden')]:
             found, status, _ = self.native.invoke('breath_search', {'query': word})
@@ -764,7 +765,7 @@ class BackgroundFlowTests(Fixture):
         stage, = feature.events.stages(saved['event_id'])
         entry = feature._events()[-1]
         self.assertEqual(entry['memory_id'], saved['memory_id'])
-        self.assertEqual(entry['text'], stage['text'])
+        self.assertEqual(entry['stage_id'], stage['stage_id'])
         self.assertEqual(stage['source']['message_ids'], ['garden-source'])
         self.assertEqual(entry['source'], stage['source'])
         self.assertIsNone(entry['continues'])
@@ -855,7 +856,9 @@ class BackgroundFlowTests(Fixture):
         entries = [row for row in self.store.read('fake/experience-memory.jsonl')
                    if row.get('kind') == 'entry']
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]['text'], original_text)
+        self.assertEqual(entries[0]['stage_id'], stages[0]['stage_id'])
+        self.assertEqual(entries[0]['source'], stages[0].get('source'))
+        self.assertNotIn('text', entries[0])
 
 
     def test_a_pending_stage_from_an_interrupted_batch_is_resumed_on_retry(self):
@@ -883,13 +886,14 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0]['stage_id'], identity)
         # The startup/tidy recovery may commit the journaled wording before the model rewords it; either
-        # way there is exactly one stage, it keeps its identity, and the ledger records that same text.
+        # way there is exactly one stage, and the ledger points to that same stage.
         self.assertEqual(stages[0]['text'], 'The first wording of the lamp story.')
         self.assertEqual(self.events.pending_stages(), [])
         entries = [row for row in self.store.read('fake/experience-memory.jsonl')
                    if row.get('kind') == 'entry']
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]['text'], stages[0]['text'])
+        self.assertEqual(entries[0]['stage_id'], identity)
+        self.assertNotIn('text', entries[0])
 
 
     def test_a_chunked_chat_message_reports_one_source_message(self):

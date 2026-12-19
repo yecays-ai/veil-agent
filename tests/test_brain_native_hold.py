@@ -1,48 +1,17 @@
 """P2-A: a real native hold behind the authority adapter writes Brain."""
 import sqlite3
 from contextlib import closing
-import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
 
-from veil.brain.storage import brain_writer
-from veil.brain.storage.brain_authority_init import initialize
-from veil.brain.memory_agent import Memory
+from test_p3_1_brain_only import BrainFixture
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Budget, Character, Store
 
 
-class FakeEmbedder:
-    usage_tokens = None
-
-    def embed(self, _text):
-        return [0.5] * 1024
-
-
-class NativeHoldAuthorityTests(unittest.TestCase):
+class NativeHoldAuthorityTests(BrainFixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(self.temp.name + '/data')
-        self.db = self.store.root / 'fake' / 'brain.db'
-        self.db.parent.mkdir(parents=True)
-        initialize(self.db)
-        connection = sqlite3.connect(str(self.db))
-        self.target = brain_writer.create_memory(connection, {'body': 'target', 'title': 'T'},
-                                                 embedder=lambda _: [0.5] * 1024)['memory_id']
-        connection.close()
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': 1,
-                    'output_cny_per_million': 2, 'cached_input_cny_per_million': 1}
-        settings = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                    'base_url': 'https://example.invalid/v1',
-                    'brain': {'write_authority': True, 'shadow': False},
-                    'retrieval': {'backend': 'brain'}}
-        cfg = Character('fake', 'Example', 'persona', 20, 1024, provider, 'fake', settings)
-        self.memory = Memory(cfg, self.store, Budget(self.store), Mock())
-        self.memory._embedder = FakeEmbedder()
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        super().setUp()
         self.tools = NativeMemoryTools(self.memory)
 
     def test_event_record_writes_brain_story_and_projection(self):

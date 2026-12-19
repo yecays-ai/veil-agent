@@ -21,13 +21,13 @@ from unittest import mock
 from veil.brain.recall import recall_judge
 from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, RecallJudge
 from veil.brain.recall.brain_retrieval import QueryEmbedder
-from veil.core.veil_agent import make_model
+from veil.core.veil_agent import Budget, Store, make_model
 
 
 class LoopbackProvider:
     """An OpenAI-shaped server on 127.0.0.1 that records every request and its connection."""
 
-    def __init__(self, embedding=(0.25, 0.75)):
+    def __init__(self, embedding=(0.25, 0.75), *, get_status=200):
         self.requests = []
         self.connections = []
         self.embedding = list(embedding)
@@ -44,9 +44,9 @@ class LoopbackProvider:
                 if not owner.connections or owner.connections[-1] is not self.connection:
                     owner.connections.append(self.connection)
 
-            def _reply(self, payload):
+            def _reply(self, payload, status=200):
                 body = json.dumps(payload).encode('utf-8')
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -54,7 +54,7 @@ class LoopbackProvider:
 
             def do_GET(self):
                 self._track('GET')
-                self._reply({'object': 'list', 'data': []})
+                self._reply({'object': 'list', 'data': []}, get_status)
 
             def do_POST(self):
                 self._track('POST')
@@ -72,29 +72,6 @@ class LoopbackProvider:
     def close(self):
         self.server.shutdown()
         self.server.server_close()
-
-
-class EmbedderConnectionTests(unittest.TestCase):
-    def setUp(self):
-        self.provider = LoopbackProvider()
-        self.addCleanup(self.provider.close)
-        self.embedder = QueryEmbedder(self.provider.base_url, 'loopback-embedding', 'test-key')
-        self.addCleanup(self.embedder.close)
-
-    def test_two_turns_and_the_free_warm_up_share_one_socket(self):
-        self.assertEqual(self.embedder.embed('first message'), [0.25, 0.75])
-        self.assertEqual(self.embedder.usage_tokens, 3)
-        self.embedder.ping()
-        self.assertEqual(self.embedder.embed('second message'), [0.25, 0.75])
-        methods = [method for method, _path in self.provider.requests]
-        self.assertEqual(methods, ['POST', 'GET', 'POST'])
-        self.assertTrue(self.provider.requests[1][1].endswith('/models'))
-        # The warm-up never sends an embedding: only the two real calls may be billed.
-        self.assertEqual(sum(1 for method in methods if method == 'POST'), 2)
-        self.assertEqual(len(self.provider.connections), 1,
-                         'the ping and the next turn must reuse the same socket')
-        self.assertGreaterEqual(self.embedder.keepalive_seconds, 60,
-                                'the pool must outlive the default five-second idle window')
 
 
 class _CountingEmbedder:
@@ -158,15 +135,44 @@ class KeeperTests(unittest.TestCase):
         time.sleep(0.05)
         self.assertEqual(embedder.pings, stopped, 'a closed judge must not keep pinging')
 
-    def test_start_up_opens_the_judge_socket_too(self):
-        judge = self.make_judge()
-        judge.warm()
-        deadline = time.monotonic() + 2.0
-        while judge.model.warms == 0 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        self.assertEqual(judge.model.warms, 1)
-        self.assertEqual(judge.model.last_timeout, recall_judge.CONNECTION_WARM_TIMEOUT_SECONDS,
-                         'the free warm-up must stay far below the chat timeout')
+    def test_start_up_warms_without_embedding_and_a_real_query_still_works(self):
+        for get_status in (200, 401):
+            with self.subTest(get_status=get_status):
+                provider = LoopbackProvider(get_status=get_status)
+                self.addCleanup(provider.close)
+                judge = self.make_judge()
+                judge._embedder = QueryEmbedder(provider.base_url, 'loopback-embedding', 'test-key')
+                self.addCleanup(judge._embedder.close)
+                judge.memory.cfg.memory = {'model': 'loopback-embedding', 'input_cny_per_million': '1'}
+                judge.memory.budget = Budget(Store(judge.memory.store.root))
+                ping_finished = threading.Event()
+                ping = judge._embedder.ping
+
+                def tracked_ping():
+                    try:
+                        ping()
+                    finally:
+                        ping_finished.set()
+
+                with mock.patch.object(judge._embedder, 'ping', side_effect=tracked_ping):
+                    judge.warm()
+                    self.assertTrue(ping_finished.wait(2))
+                self.assertEqual(provider.requests, [('GET', '/v1/models')])
+                costs = judge.memory.store.root / 'costs.jsonl'
+                self.assertFalse(costs.exists())
+                self.assertEqual(tuple(judge.prefetch('real query').result(timeout=2)), (0.25, 0.75))
+                self.assertEqual(provider.requests, [('GET', '/v1/models'), ('POST', '/v1/embeddings')])
+                events = [json.loads(line) for line in costs.read_text(encoding='utf-8').splitlines()]
+                self.assertEqual(sum(event['type'] == 'reserve' for event in events), 1)
+                judge._ping_connections()
+                self.assertEqual(tuple(judge.prefetch('next query').result(timeout=2)), (0.25, 0.75))
+                self.assertEqual([method for method, _ in provider.requests], ['GET', 'POST', 'GET', 'POST'])
+                self.assertEqual(len(provider.connections), 1)
+                self.assertGreaterEqual(judge._embedder.keepalive_seconds, 60)
+                deadline = time.monotonic() + 2
+                while judge.model.last_timeout is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(judge.model.last_timeout, recall_judge.CONNECTION_WARM_TIMEOUT_SECONDS)
 
     def test_prefetch_after_close_returns_a_failed_future_instead_of_raising(self):
         judge = self.make_judge()

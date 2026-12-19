@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import unittest
 
+from tests.test_free_reply import _text_message, _tool_message
 from test_recall_budget_419 import ChatAssemblyFixture
 
 
@@ -15,15 +16,8 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)
-        tool_call = SimpleNamespace(id='call-1', function=SimpleNamespace(
-            name='lab_file_digest', arguments='{"path":"lab/x.txt"}'))
-        first = SimpleNamespace(content=None, tool_calls=[tool_call],
-            model_dump=lambda exclude_none=True: {'role': 'assistant', 'content': None,
-                'tool_calls': [{'id': 'call-1', 'type': 'function', 'function': {
-                    'name': 'lab_file_digest', 'arguments': '{"path":"lab/x.txt"}'}}]})
-        final = SimpleNamespace(content='Done with the fictional file.', tool_calls=[],
-            model_dump=lambda exclude_none=True: {'role': 'assistant',
-                                                  'content': 'Done with the fictional file.'})
+        first = _tool_message(('call-1', 'lab_file_digest', {'path': 'lab/x.txt'}))
+        final = _text_message('Done with the fictional file.')
         model.side_effect = [(first, 100, 20, 0), (final, 120, 5, 0)]
         files = SimpleNamespace(
             tools=[SimpleNamespace(name='lab_file_digest', description='Read one lab file.',
@@ -56,7 +50,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
 """Ticket 419 second review: Chat tool-loop read-through and real Chat restart."""
 
 from veil.brain.memory_native import NativeMemoryTools
-from veil.core.veil_agent import Chat, Store, load_character
+from veil.core.veil_agent import Store
 
 
 class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
@@ -110,28 +104,13 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
                 }, index, commit=False, ensure=False)
             brain_writer.apply_digest(db)
         # Only the middle stage is a search hit. The ending must arrive through the tool.
+        memory.judge.close()
         memory.judge = None
-        original_call = memory.call
-
-        def search_middle(name, args):
-            if name == 'breath_search':
-                return '[bucket_id:s2]\n' + self.rows['s2']['content']
-            return original_call(name, args)
-
-        memory.call = search_middle
         memory.cfg.memory['events'] = {'enabled': True}
         memory.cfg.memory.setdefault('recall', {})['association_enabled'] = False
         native = NativeMemoryTools(memory)
-        tool_call = SimpleNamespace(id='timeline-1', function=SimpleNamespace(
-            name='memory_timeline', arguments='{"event_id": "cat"}'))
-        first = SimpleNamespace(content=None, tool_calls=[tool_call],
-            model_dump=lambda exclude_none=True: {'role': 'assistant', 'content': None,
-                'tool_calls': [{'id': 'timeline-1', 'type': 'function', 'function': {
-                    'name': 'memory_timeline', 'arguments': '{"event_id": "cat"}'}}]})
-        final = SimpleNamespace(content='It ended with the cat living with us.',
-            tool_calls=[],
-            model_dump=lambda exclude_none=True: {'role': 'assistant',
-                                                  'content': 'It ended with the cat living with us.'})
+        first = _tool_message(('timeline-1', 'memory_timeline', {'event_id': 'cat'}))
+        final = _text_message('It ended with the cat living with us.')
         requests = []
 
         def reply(messages, **kwargs):
@@ -147,16 +126,13 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
             tools=native.tools, invoke=Mock(wraps=native.invoke), description='Native memory tools.',
             capability_event=None, capability_event_model=None, capability_record=None,
             consume_capability_event=Mock())
-        from unittest.mock import patch
-        only_s2 = ([{'id': 's2', 'title': 'The misunderstanding', 'body': self.rows['s2']['content']}],
-                   {'channel': 'fake', 'candidate_count': 1})
-        with patch('veil.brain.memory_lookup.brain_retrieval_search', return_value=only_s2):
-            chat.send('I thought she had abandoned the cat', message_id='read-through')
+        chat.send('misunderstanding', message_id='read-through')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         first_request = '\n'.join(
             message.get('content') if isinstance(message.get('content'), str) else ''
             for message in requests[0])
         self.assertIn('memory_timeline', first_request)
+        self.assertIn('[bucket_id:s2]', first_request)
         self.assertIn('cat', first_request)
         self.assertNotIn(self.rows['s4']['content'], first_request)
         chat.tools.invoke.assert_called_once()
@@ -171,39 +147,46 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
             for message in requests[-1])
         self.assertIn('the cat now lives with us and sleeps on the windowsill', second_request)
         self.assertIn('she explained she had gone to buy a carrier', second_request)
+        self.assertEqual(memory.last_context_refs, ['s2'])
+        ref = memory.last_context_refs[0]
+        exact, state, _ = native.invoke('memory_read', {'memory_id': ref})
+        self.assertEqual(state, '成功', exact)
+        self.assertIn(self.rows[ref]['content'], exact)
 
 
 class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
     def test_topic_switch_history_trim_return_and_new_chat_memory(self):
-        self.rows = {f'ev{i}': {'content': f'Video night {i}. We watched a brass lamp film. '
-                                           'Then we talked for hours.',
-                                'title': f'Video night {i}',
-                                'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(5)}
         self.seed_history(rounds=20)
-        chat, model, memory = self.build(9000, cooldown=3)
+        chat, _, memory = self.build(9000, cooldown=3)
         first = chat.send('video night brass lamp', message_id='seq-1')
         self.assertTrue(first)
         self.assertTrue(memory.last_context_refs)
         self.assertTrue(chat.trim_note, 'the long conversation must actually trim history')
-        chat.send('今天吃什么', message_id='seq-2')
-        # A new Chat/Memory over the same data (the real restart path).
-        cfg = load_character(self.root, 'peter')
-        cfg.provider['max_input_tokens'] = 9000
-        cfg.memory['recall'] = {'cooldown_turns': 3, 'association_enabled': False}
-        cfg.memory.update({'model': 'fake-embedding', 'input_cny_per_million': '0',
-                           'mode': 'native', 'base_url': 'https://example.invalid/v1'})
-        from veil.core.veil_agent import Budget
-        from veil.brain.memory_agent import Memory
-        from test_recall_rotation import seed_brain_rows
-        store = Store(self.root / 'data')
-        budget = Budget(store)
-        model2 = Mock(return_value=(SimpleNamespace(content='Fictional reply', tool_calls=[]), 100, 20, 0))
-        chat2 = Chat(cfg, store, budget, model2, output=[].append)
-        seed_brain_rows(store.root / 'peter' / 'brain.db', self.rows)
-        memory2 = Memory(cfg, store, budget, model2)
-        memory2.embedder = lambda: None
-        chat2.memory = memory2
-        chat2.opening_pending = False
-        chat2.send('还记得 video night 那次吗', message_id='seq-3')
+
+        body = 'The silverleaf film was about brass refining. Its ending was a paper compass.'
+        saved, state, _ = NativeMemoryTools(memory).invoke('hold', {'title': 'Silverleaf film', 'content': body})
+        self.assertEqual(state, '成功', saved)
+        memory_id = saved.split('memory_id: ')[1].split()[0]
+        for index, unrelated in enumerate(('那我当时是什么反应？', '今天吃什么'), 2):
+            chat.send(unrelated, message_id=f'seq-{index}')
+            self.assertEqual(memory.last_context_refs, [])
+        chat.send('video night brass lamp', message_id='seq-4')
+        self.assertTrue(memory.last_context_refs)
+        chat.mcp_services.close()
+        memory.__exit__(None, None, None)
+
+        # Reopen the store without repopulating it. Search and exact read must find Peter's own write.
+        self.store = Store(self.root / 'data')
+        chat2, _, memory2 = self.build(9000, cooldown=3, seed=False)
+        self.addCleanup(memory2.__exit__, None, None, None)
+        self.addCleanup(chat2.mcp_services.close)
+        native = NativeMemoryTools(memory2)
+        found, state, _ = native.invoke('breath_search', {'query': 'silverleaf'})
+        self.assertEqual(state, '成功', found)
+        self.assertIn(f'[Memory ID: {memory_id} |', found)
+        exact, state, _ = native.invoke('memory_read', {'memory_id': memory_id})
+        self.assertEqual(state, '成功', exact)
+        self.assertIn(body, exact)
+        chat2.send('还记得 video night 那次吗', message_id='seq-5')
         self.assertTrue(memory2.last_context_refs)
         self.assertIsNotNone(memory2.last_memory_budget)

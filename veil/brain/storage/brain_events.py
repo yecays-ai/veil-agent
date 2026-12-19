@@ -150,6 +150,9 @@ def upsert_event(connection, row, *, commit=True, ensure=True):
     if not event_id:
         return
     sources = row.get('sources') or []
+    payload = dict(row)
+    if isinstance(payload.get('story'), str):
+        payload.pop('story')  # The story is already stored in its own SQLite column.
     connection.execute(
         'INSERT INTO events(event_id, memory_id, source_count) VALUES(?,?,?) '
         'ON CONFLICT(event_id) DO UPDATE SET memory_id=excluded.memory_id, '
@@ -164,7 +167,7 @@ def upsert_event(connection, row, *, commit=True, ensure=True):
          row.get('last_at'), row.get('story_source'), row.get('confidence'),
          int(bool(row.get('approved'))), row.get('created_at'), row.get('updated_at'),
          _as_json(row.get('related_events')), _as_json(row.get('previous_events')),
-         _as_json(row.get('source_parts')), _as_json(sources), _as_json(row),
+         _as_json(row.get('source_parts')), _as_json(sources), _as_json(payload),
          int(bool(row.get('import_baseline'))), row.get('import_signature'), event_id))
     if commit:
         connection.commit()
@@ -192,12 +195,42 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
         'at=excluded.at, state=excluded.state, text=excluded.text, '
         'facts_json=excluded.facts_json, ord=excluded.ord, payload_json=excluded.payload_json',
         (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
-         _as_json(row.get('facts')), index, _as_json(dict(row))))
+         _as_json(row.get('facts')), index, _as_json({k: v for k, v in row.items() if k not in ('text', 'facts')})))
     if commit:
         connection.commit()
 
 
-def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=None):
+def relocate_stages(connection, source, target, stage_ids=None):
+    """Change ownership without reading or rewriting stage text, facts or order."""
+    selected = "" if stage_ids is None else " AND stage_id IN (SELECT value FROM json_each(?))"
+    args = (target, target, source)
+    if stage_ids is not None:
+        args += (_as_json(stage_ids),)
+    return connection.execute(
+        "UPDATE event_stages SET event_id=?, payload_json=json_set(payload_json, '$.event_id', ?) "
+        "WHERE event_id=? AND state='committed'" + selected, args).rowcount
+
+
+def event_payload(raw, story):
+    # Rebuild the full event row without replacing an older embedded story.
+    payload = json.loads(raw) if raw else {}
+    if isinstance(payload, dict) and story is not None:
+        payload.setdefault('story', story)
+    return payload
+
+
+_DIRTY_EVENTS = "json_extract(payload_json, '$.dirty') NOT IN (0, '', '[]', '{}')"
+_UNFINISHED_STAGES = "state IS NOT 'committed' AND state IS NOT 'superseded'"
+_DUPLICATE_MEMORY_IDS = """
+    SELECT json_extract(payload_json, '$.memory_id') FROM events
+    WHERE json_type(payload_json, '$.memory_id')='text'
+      AND json_extract(payload_json, '$.status') IS NOT 'merged'
+    GROUP BY 1 HAVING COUNT(*) > 1
+"""
+
+
+def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=None,
+              stage_scope=None, event_scope=None, event_ids=None):
     """JSONL-shaped rows, merging the lossless payload with the extracted columns."""
     rows = []
     where = ' WHERE event_id=?' if event_id is not None else ''
@@ -206,10 +239,22 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
         if memory_id is not None:
             where = " WHERE memory_id=? AND status IS NOT 'merged'"
             args = (memory_id,)
-        for item in connection.execute('SELECT payload_json FROM events' + where + ' ORDER BY event_id', args):
-            payload = json.loads(item[0]) if item[0] else {}
-            rows.append(payload)
+        elif event_ids is not None:
+            where = " WHERE event_id IN (SELECT value FROM json_each(?))"
+            args = (_as_json(event_ids),)
+        elif event_scope == 'dirty':
+            where = ' WHERE ' + _DIRTY_EVENTS
+        elif event_scope == 'duplicates':
+            where = (" WHERE json_extract(payload_json, '$.status') IS NOT 'merged'"
+                     " AND json_extract(payload_json, '$.memory_id') IN (" + _DUPLICATE_MEMORY_IDS + ")")
+        fields = "json_remove(payload_json, '$.story'), NULL" if event_scope == 'headers' else 'payload_json,story'
+        for item in connection.execute('SELECT ' + fields + ' FROM events' + where + ' ORDER BY event_id', args):
+            rows.append(event_payload(*item))
     elif table == 'event-stages':
+        if stage_scope == 'committed':
+            where += (' AND ' if where else ' WHERE ') + "state='committed'"
+        elif stage_scope == 'unfinished':
+            where += (' AND ' if where else ' WHERE ') + _UNFINISHED_STAGES
         if record_stage is not None:
             stage_id, source_key = record_stage
             where = ' WHERE stage_id=?'
@@ -227,15 +272,22 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
     return rows
 
 
+def retire_pending(connection, stage_ids):
+    connection.execute(
+        "UPDATE event_stages SET state='superseded', "
+        "payload_json=json_set(json_remove(payload_json, '$.event_row'), '$.state', 'superseded') "
+        "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
+        (_as_json(list(stage_ids)),))
+
+
 def journal_stage(connection, stage, event, *, supersede):
     # The replacement and retirement of older retries are one recoverable journal write.
     upsert_stage(connection, {**stage, 'state': 'pending', 'event_row': event}, commit=False, ensure=False)
     if supersede:
-        rows = read_rows(connection, 'event-stages', record_stage=(stage['stage_id'], stage['source_key']))
-        for row in rows:
-            if row['state'] == 'pending' and row['stage_id'] != stage['stage_id']:
-                row.pop('event_row', None)
-                upsert_stage(connection, {**row, 'state': 'superseded'}, commit=False, ensure=False)
+        retire_pending(connection, (row[0] for row in connection.execute(
+            "SELECT stage_id FROM event_stages WHERE state='pending' AND stage_id!=? "
+            "AND json_extract(payload_json, '$.source_key')=?",
+            (stage['stage_id'], stage['source_key']))))
 
 
 def read_event(connection, event_id):
@@ -251,17 +303,10 @@ def read_event(connection, event_id):
             'last_at', 'story_source', 'confidence', 'approved', 'created_at', 'updated_at',
             'related_events', 'previous_events', 'source_parts', 'sources', 'payload')
     item = dict(zip(keys, row))
-    for key in ('related_events', 'previous_events', 'source_parts', 'sources', 'payload'):
+    item['payload'] = event_payload(item['payload'], item['story']) if item['payload'] is not None else None
+    for key in ('related_events', 'previous_events', 'source_parts', 'sources'):
         item[key] = json.loads(item[key]) if isinstance(item[key], str) else item[key]
-    item['stages'] = []
-    for stage in connection.execute(
-            'SELECT stage_id, event_id, at, state, text, facts_json, payload_json '
-            'FROM event_stages WHERE event_id=? ORDER BY ord, stage_id', (event_id,)):
-        payload = json.loads(stage[6]) if stage[6] else {}
-        payload.update({'stage_id': stage[0], 'event_id': stage[1], 'at': stage[2],
-                        'state': stage[3], 'text': stage[4],
-                        'facts': json.loads(stage[5]) if stage[5] else None})
-        item['stages'].append(payload)
+    item['stages'] = read_rows(connection, 'event-stages', event_id)
     return item
 
 
@@ -278,16 +323,35 @@ def belief_history(stages):
     return history
 
 
-def has_pending_recovery(pending_stages, events, revisions, *, check_duplicates=False):
-    if pending_stages or any(e.get('dirty') for e in events.values()):
+def pending_revisions(connection):
+    return [json.loads(row[0]) for row in connection.execute("""
+        WITH revisions AS MATERIALIZED (
+            SELECT id, json_extract(payload_json, '$.revision_id') AS revision_id,
+                   json_extract(payload_json, '$.state') AS state
+            FROM event_ledger WHERE kind='event-revision'
+        )
+        SELECT entry.payload_json
+        FROM revisions AS begin JOIN event_ledger AS entry ON entry.id=begin.id
+        WHERE begin.state='begin' AND NOT EXISTS (
+            SELECT 1 FROM revisions AS receipt WHERE receipt.revision_id IS begin.revision_id
+              AND receipt.state IN ('done', 'superseded')
+        )
+        ORDER BY entry.ledger_seq, entry.id
+    """)]
+
+
+def has_pending_recovery(connection, *, check_duplicates=False):
+    if connection.execute(f"""
+        SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES}
+        UNION ALL
+        SELECT 1 FROM events WHERE {_DIRTY_EVENTS}
+        LIMIT 1
+    """).fetchone():
         return True
     try:
-        rows = [r for r in revisions() if isinstance(r, dict)]
-    except Exception:
-        rows = []
-    done = {r.get('revision_id') for r in rows if r.get('state') in ('done', 'superseded')}
-    if any(r.get('state') == 'begin' and r.get('revision_id') not in done for r in rows):
-        return True
-    mids = [e.get('memory_id') for e in events.values()
-            if e.get('status') != 'merged' and isinstance(e.get('memory_id'), str)]
-    return check_duplicates and len(mids) != len(set(mids))
+        if pending_revisions(connection):
+            return True
+    except sqlite3.OperationalError as exc:
+        if str(exc) != 'malformed JSON':
+            raise
+    return check_duplicates and connection.execute(_DUPLICATE_MEMORY_IDS).fetchone() is not None

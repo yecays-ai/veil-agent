@@ -174,6 +174,26 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_native_card_is_rendered_from_sqlite_only_at_the_read_and_version_boundary(self):
+        from contextlib import closing
+        from unittest.mock import patch
+        from veil.brain.storage.brain_read import BrainRead
+
+        with closing(self.connect()) as db:
+            with patch.object(brain_writer, '_with_metadata', side_effect=AssertionError('parsed native card')), \
+                 patch.object(brain_writer, 'card_storage', side_effect=AssertionError('stored native card')):
+                brain_writer.create_memory(db, {'id': 'native', 'body': 'first', 'title': 'One'})
+                brain_writer.update_memory(db, 'native', {'body': 'second', 'title': 'Two'})
+                with BrainRead(self.db) as reader:
+                    before = reader.raw('native')
+                brain_writer.update_memory(db, 'native', {'title': 'Three'}, archive_raw=True)
+            self.assertEqual(db.execute('SELECT raw_markdown,raw_sha256 FROM memories').fetchone(), (b'', ''))
+            with BrainRead(self.db) as reader:
+                self.assertEqual(reader.versions('native')[0]['old_content'], before)
+                self.assertEqual(reader.raw('native'), before.replace('title: Two', 'title: Three'))
+                self.assertTrue(before.endswith('---\nsecond'))
+            self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+
     def test_compaction_preserves_bytes_history_and_exceptional_legacy_cards(self):
         from contextlib import closing
         from veil.brain.storage import brain_events

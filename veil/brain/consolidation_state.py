@@ -60,13 +60,7 @@ def _validate_value(key, value):
 
 
 def settings_from(overrides):
-    values = dict(DEFAULTS)
-    for key, value in (overrides or {}).items():
-        if key in DEFAULTS:
-            validated = _validate_value(key, value)
-            if validated is not None:
-                values[key] = validated
-    return values
+    return {**DEFAULTS, **_stored_settings(overrides or {})}
 
 
 def _load_json_dict(path):
@@ -117,25 +111,25 @@ def update_settings(store, role, values, expected_revision):
 def load_state(path):
     raw = _load_json_dict(path)
     state = _empty_state()
-    for key in state:
-        if key not in raw:
-            continue
-        if key == 'totals' and isinstance(raw['totals'], dict):
-            merged = dict(state['totals'])
-            for tk in merged:
-                val = raw['totals'].get(tk)
-                if type(val) is int and val >= 0:
-                    merged[tk] = val
-            state['totals'] = merged
-        elif isinstance(state[key], dict) and isinstance(raw[key], dict):
-            state[key] = dict(raw[key])
-        elif isinstance(state[key], list) and isinstance(raw[key], list):
-            state[key] = list(raw[key])
-        elif state[key] is None and (raw[key] is None or isinstance(raw[key], dict)):
-            state[key] = dict(raw[key]) if isinstance(raw[key], dict) else None
-        elif type(raw[key]) is type(state[key]):
-            state[key] = raw[key]
+    for key, default in state.items():
+        value = raw.get(key)
+        if key == 'totals' and isinstance(value, dict):
+            default.update({k: n for k, n in value.items() if k in default and type(n) is int and n >= 0})
+        elif type(value) is type(default) or (default is None and isinstance(value, dict)):
+            state[key] = value
     return state
+
+
+def count_dispatch(state, day):
+    count = int(state['runs_today'] or 0) if state['day'] == day else 0
+    state.update(day=day, runs_today=count + 1)
+
+
+def record_failure(state, streak, stamp, *, backoff=True):
+    state[streak] = int(state.get(streak) or 0) + 1
+    if backoff and (now := _parse_dt(stamp)) is not None:
+        minutes = 15 * 2 ** min(state[streak] - 1, 3)
+        state['cooldown_until'] = (now + timedelta(minutes=minutes)).isoformat(timespec='seconds')
 
 
 DREAM_WINDOW = timedelta(hours=8)
