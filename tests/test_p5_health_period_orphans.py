@@ -95,6 +95,22 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_event_timeline_timeout_keeps_completed_link_findings(self):
+        from veil.brain import health_checks
+        checks = []
+
+        def timeout_at_timeline(_deadline):
+            if checks:
+                raise health_checks._ScanTimeout
+
+        row = {'event_id': 'event-1', 'title': 'Fictional', 'memory_id': 'missing',
+               'first_at': '', 'last_at': '', 'payload_json': '{}'}
+        with mock.patch.object(health_checks, '_guard', side_effect=timeout_at_timeline):
+            with self.assertRaises(health_checks._ScanTimeout):
+                health_checks._check_events(None, set(), checks, set(), [row], 1, False, 0)
+        self.assertEqual([x['id'] for x in checks], ['H-4'])
+        self.assertEqual(checks[0]['evidences'][0]['eventId'], 'event-1')
+
     def test_isolated_records_are_distinct_from_dangling_refs_and_linked_sources(self):
         for memory, body in (
             ('m_iso', '一条没有事件、来源与引述的记忆。'), ('m_link', '一条带事件的记忆。'),
@@ -196,6 +212,9 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertTrue(period['requested'])
         self.assertEqual('available', period['status'])
         self.assertEqual(4, period['growth']['memories_created'])
+        self.assertEqual(1, period['coverage']['events_checked'])
+        self.assertEqual(1, self.check(report, 'H-4')['period']['dangling'])
+        self.assertEqual(600, self.check(report, 'H-8')['retention']['context']['limit'])
         self.assertEqual(1, period['growth']['events_created'])
         self.assertEqual(1, period['growth']['versions'])
         self.assertEqual(1, period['growth']['learned_context_changes'])
@@ -237,6 +256,14 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertIn('缓存用量已报告 2 次（1500/2100 tokens）', impact)
         self.assertIn('省略空记忆提示 1 块', impact)
         self.assertIn('P7 槽位注入 1 次', impact)
+
+    def test_snapshot_tail_counts_valid_records_even_across_long_or_broken_lines(self):
+        path = self.role / 'health-reports' / 'health-snapshots.jsonl'
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b'{"day":1}\r\n' + b'x' * 600000 + b'\n{"day":2}\n[]\nbad\n{"day":3}')
+        for limit in (2, 3):
+            rows = brain_health.load_snapshots(self.root, 'peter', limit)
+            self.assertEqual([row['day'] for row in rows], [1, 2, 3][-limit:])
 
     def test_health_range_reads_context_records_beyond_the_latest_600(self):
         rows = [{'time': '2026-11-10T10:00:00+08:00', 'request_id': 'old',

@@ -2044,6 +2044,24 @@ output_cny_per_million = "8"
             self.assertEqual(full['live_context']['turns'][0]['recall']['injected'], ['changed'])
             self.assertEqual(recall_reads(), 2)
 
+    def test_diagnostics_trace_uses_snapshot_reader_for_legacy_and_numbered_steps(self):
+        from veil.system import request_snapshots
+        self.hub.chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.data_root = self.store.root
+        folder = request_snapshots.folder(self.store.root, self.cfg.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, row in [('request.v1.json', {'step': 1, 'blocks': []}),
+                          ('request.v1.0002.json', {'step': 2, 'sent': False, 'blocks': [{}]}),
+                          ('request.v1.other.03.json', {'step': 3, 'blocks': []})]:
+            (folder / name).write_text(json.dumps({**row, 'raw': 'not part of the summary'}), encoding='utf-8')
+        status, data = self.call('/api/diagnostics/trace?request_id=request.v1')
+        self.assertEqual(status, 200)
+        self.assertTrue(data['chain']['confirmed'])
+        missing = self.call('/api/diagnostics/trace?request_id=request.missing')[1]
+        self.assertFalse(missing['chain']['confirmed'])
+        self.assertEqual([(row['step'], row['blocks']) for row in data['snapshots']], [(1, 0), (2, 1)])
+        self.assertTrue(all('raw' not in row for row in data['snapshots']))
+
     def test_phone_push_suppresses_only_a_message_the_paired_foreground_chat_received(self):
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription

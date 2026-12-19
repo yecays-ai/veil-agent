@@ -12,6 +12,7 @@ claiming a byte-for-byte copy.
 import hashlib
 import json
 import os
+import re
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -379,11 +380,14 @@ def _steps(root, role, request_id):
     if not directory.is_dir() or not request_id:
         return []
     safe = str(request_id)
-    if any(char in safe for char in '/\\.*?[]:'):
+    if any(char in safe for char in '/\\*?[]'):
         return []
+    filename = re.compile(re.escape(safe) + r'(?:\.[0-9]+)?\.json')
     rows = []
-    # Ticket 403 used a single <request_id>.json before numbered steps.
-    for path in [directory / (safe + '.json'), *sorted(directory.glob(safe + '.*.json'))]:
+    # Match the complete ID: foo.1 must not be read as a step of foo if its record says otherwise.
+    for path in directory.iterdir():
+        if not filename.fullmatch(path.name):
+            continue
         record = _read(path)
         if isinstance(record, dict) and record and str(record.get('request_id') or safe) == safe:
             rows.append({**record, 'request_id': safe})
