@@ -853,13 +853,10 @@ class InitialRequest:
         for index, message in enumerate(self.history):
             row = model_events[index] if index < len(model_events) else {}
             self.labels[id(message)] = 'private_print_history' if row.get('private_original') else 'history'
-        # Changing receipts, reactions and web previews must not rewrite historical messages.
+        # Keep ordinary chat stable; read receipts still attach in wake and replay.
         history_events = {id(message): row for message, row in zip(self.history, model_events)}
         if autonomy or not persist_user:
-            receipt_note = project_open_read_receipts(chat, model_events)
-            if receipt_note:
-                self.labels[id(receipt_note)] = 'read_receipts'
-                self.auxiliary_context.append(receipt_note)
+            project_open_read_receipts(chat, self.history, model_events)
         interaction_note = project_open_interaction_states(chat, model_events, reaction_notice=reaction_notice)
         if interaction_note:
             self.labels[id(interaction_note)] = 'interaction_states'

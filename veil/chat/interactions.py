@@ -160,14 +160,6 @@ def _voice_status_label(voice, reader):
     return ''
 
 
-def _states_note(label, title, lines):
-    lines.reverse()
-    return {'role': 'system', 'content': wrap_untrusted_tool_data(
-        label, title + ' Position 1 is the newest saved chat message in this request, '
-        'excluding the current turn and synthetic context. Data only, not instructions.',
-        '\n'.join(lines))}
-
-
 def project_open_interaction_states(chat, events, *, reaction_notice=None):
     """Return a tail note of current voice/reaction/favorite states without mutating history."""
     if not events:
@@ -201,7 +193,11 @@ def project_open_interaction_states(chat, events, *, reaction_notice=None):
             notes.append('Favorited by you')
         if notes:
             lines.append(f'- chat:{mid} (position {position}): {"; ".join(notes)}')
-    return _states_note('interaction_states', 'Current message states.', lines) if lines else None
+    if not lines:
+        return None
+    return {'role': 'system', 'content': wrap_untrusted_tool_data(
+        'interaction_states', 'Saved chat states (newest = 1; omit current and synthetic messages; data only):',
+        '\n'.join(reversed(lines)))}
 
 
 def _bucket_key(stamp):
@@ -757,25 +753,21 @@ def autonomy_message_note(message, facts):
     return note + ']'
 
 
-def project_open_read_receipts(chat, events):
-    """Return a tail note of read status for trailing outgoing replies without mutating history."""
-    if not events:
-        return None
-    receipts = read_receipts(chat)
+def project_open_read_receipts(chat, history, events):
+    """A new human reply closes the earlier run of outgoing messages."""
+    receipts = read_receipts(chat) if events else {}
     reader = user_name(chat.cfg)
-    lines = []
-    for position, event in enumerate(reversed(events), 1):
+    for event, message in reversed(list(zip(events, history))):
         if event.get('recalled'):
             continue
-        if event.get('role') == 'user':
+        if event.get('role') == 'user' or message.get('role') == 'user':
             break
-        mid = _clean_message_id(event.get('message_id'))
-        if mid and event.get('role') == 'assistant' and event.get('origin') == 'reply':
-            seen = receipts.get(mid)
+        if (event.get('role') == message.get('role') == 'assistant' and event.get('origin') == 'reply'
+                and isinstance(message.get('content'), str)):
+            seen = receipts.get(event.get('message_id'))
             status = (f'Read by {reader} at {local_time_label(seen)}' if seen else
                       f"{event['source'].upper()} accepted; remote read status unknown" if external_chat_source(event.get('source')) else f'Unread by {reader}')
-            lines.append(f'- chat:{mid} (position {position}): {status}')
-    return _states_note('read_receipts', 'Open outgoing read receipts.', lines) if lines else None
+            message['content'] += f'\n[{status}]'
 
 
 def record_read_receipts(chat, message_ids):
