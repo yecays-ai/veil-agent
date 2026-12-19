@@ -50,6 +50,7 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual('0.5', data['pending_cny'])
         self.assertFalse(data['ledger_unverified'])
         self.assertIn('fictional-model', data['model_summary'])
+        self.assertTrue(any(row['model'] == 'fictional-model' for row in data['breakdown']))
         categories = {row['id']: row for row in data['categories']}
         self.assertEqual('0.5', categories['glance']['pending_cny'])
         self.assertEqual('1.25', categories['autonomy']['spent_cny'])
@@ -101,6 +102,7 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual(1500, chat_row['prompt_tokens'])
         self.assertEqual(300, chat_row['completion_tokens'])
         self.assertEqual(600, chat_row['cached_tokens'])
+        self.assertEqual(1000, chat_row['cache_reported_input_tokens'])
         self.assertEqual(1, chat_row['cache_reported_calls'])
         self.assertEqual(1, chat_row['cache_unknown_calls'])
 
@@ -109,6 +111,36 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual(2400, emb_row['estimated_tokens'])
         zero_row = rows[(day[:10], 'chat', 'model-z')]
         self.assertEqual(('0', '0'), (zero_row['spent_cny'], zero_row['pending_cny']))
+
+    def test_cache_breakdown_separates_same_model_routes_and_excludes_unreliable_totals(self):
+        store = self.budget.store
+        day = self.budget.clock()
+        for key, route, prompt, hits, usage in (
+            ('a1', 'a', 1000, 600, 'reported'),
+            ('a2', 'a', 2000, 1900, 'unreliable_underreported'),
+            ('b1', 'b', 500, 0, 'reported'),
+        ):
+            store.append('costs.jsonl', {
+                'type': 'reserve', 'id': key, 'category': 'chat', 'amount': '0.5',
+                'character': 'fixture', 'model': 'same-model', 'period': day, 'provider_key': route * 64,
+            })
+            store.append('costs.jsonl', {
+                'type': 'settle', 'id': key, 'amount': '0.1', 'prompt_tokens': prompt, 'completion_tokens': 20,
+                'cached_tokens': hits, 'cache_reported': True, 'usage_status': usage,
+            })
+        self.request.do_GET()
+        status, data = self.request._send.call_args.args
+        self.assertEqual(status, 200)
+        rows = {row['cache_route']: row for row in data['breakdown']}
+        a, b = rows['a' * 12], rows['b' * 12]
+        self.assertEqual((a['prompt_tokens'], a['cache_reported_input_tokens'], a['cached_tokens'],
+                          a['cache_unknown_calls'], a['spent_cny']), (3000, 1000, 600, 1, '0.2'))
+        self.assertEqual((b['cache_reported_input_tokens'], b['cached_tokens'],
+                          b['cache_unknown_calls']), (500, 0, 0))
+        self.assertNotIn('provider_key', a)
+        self.assertNotIn('cancelled_calls', a)
+        self.assertIn('40%', self.budget.cost_lines()[1])
+        self.assertIn('600 / 已报告输入 1500 tokens', self.budget.cost_lines()[1])
 
     def test_summary_marks_active_wake_until_its_allocation_has_settled(self):
         self.hub.autonomy = SimpleNamespace(active=True)

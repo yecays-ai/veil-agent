@@ -9,7 +9,9 @@ from veil.brain.recent_experiences import heart_context, recent_experience_conte
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
 from veil.chat.chat_search import project_search_history, recent_tool_facts_context
 from veil.chat.history_compaction import compacted_history_context
-from veil.chat.interactions import autonomy_message_note, project_open_interaction_states, project_open_read_receipts
+from veil.chat.interactions import (
+    autonomy_message_note, is_interaction_states_note, project_open_interaction_states, project_open_read_receipts,
+)
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import identity_text, identity_names, SubagentResult, TooLong, UserError, now
 from veil.core.facts import (
@@ -212,6 +214,7 @@ def fit_initial_context(history, recalled, auxiliary, search_evidence,
                 return
         if not degrade_photo(history):
             del history[:first_exchange_end(history, 0, len(history))]
+            auxiliary[:] = [message for message in auxiliary if not is_interaction_states_note(message)]
 
     if history_allowance is not None:
         while history and estimate_message_tokens(history, ratio, image_tokens) > history_allowance:
@@ -237,6 +240,8 @@ class ToolRequestContext:
         self.history_start = (len(messages) - history_count - 1
                               if history_start is None else history_start)
         self.history_count = history_count
+        initial_tail = messages[self.history_start + history_count:-1]
+        self.interaction_note = next((m for m in initial_tail if is_interaction_states_note(m)), None)
         self.render_result = render_result
         self.degrade_photo = degrade_photo
         self.log_tool = log_tool
@@ -295,6 +300,8 @@ class ToolRequestContext:
 
     def fit_history(self, offered):
         removed = False
+        if self.request_size(offered) > self.limit:
+            self.loop_messages[:] = [message for message in self.loop_messages if message is not self.interaction_note]
         while self.history_count and self.request_size(offered) > self.limit:
             if self.degrade_photo(self.loop_messages[self.history_start:self.history_start + self.history_count]):
                 continue
@@ -305,7 +312,6 @@ class ToolRequestContext:
             del self.loop_messages[self.history_start:end]
             self.history_count -= end - self.history_start
             if dated:
-                # Keep the already-budgeted note if a tool result displaces its exchange.
                 after_history = self.history_start + self.history_count
                 self.loop_messages[after_history:after_history] = dated
             removed = True
@@ -858,14 +864,17 @@ class InitialRequest:
         for index, message in enumerate(self.history):
             row = model_events[index] if index < len(model_events) else {}
             self.labels[id(message)] = 'private_print_history' if row.get('private_original') else 'history'
-        history_with_search = (project_search_history(
+        # Keep ordinary chat stable; read receipts still attach in wake and replay.
+        history_events = {id(message): row for message, row in zip(self.history, model_events)}
+        search_evidence = project_search_history(
             self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
-            wrap_untrusted_tool_data) if self.history else {})
+            wrap_untrusted_tool_data) if self.history else {}
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)
-        project_open_interaction_states(chat, self.history, model_events, reaction_notice=reaction_notice)
-        # Print proofs insert synthetic image messages, with no matching row in model_events.
-        # Apply row-aligned projections first so they never attach to a neighboring message.
+        interaction_note = project_open_interaction_states(chat, model_events, reaction_notice=reaction_notice)
+        if interaction_note:
+            self.labels[id(interaction_note)] = 'interaction_states'
+            self.auxiliary_context.append(interaction_note)
         project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
@@ -897,7 +906,7 @@ class InitialRequest:
         budgeted_messages = list(self.recalled_memories)
 
         fit_initial_context(
-            self.history, self.recalled_memories, self.auxiliary_context, history_with_search,
+            self.history, self.recalled_memories, self.auxiliary_context, search_evidence,
             history_allowance, auxiliary_allowance, self.calibration, self.image_tokens,
             lambda: self.bound() > self.limit, chat._degrade_oldest_history_photo)
         sources = getattr(chat.memory, 'last_context_sources', None)
@@ -955,7 +964,7 @@ class InitialRequest:
         for message in self.recalled_memories:
             self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]
         if self.heart_message and self.heart_time and self.history:
-            self._place_heart(model_events)
+            self._place_heart(history_events)
         self.labels.setdefault(id(self.user), 'user')
         tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
@@ -1000,11 +1009,12 @@ class InitialRequest:
         from veil.brain.storage.brain_read import aware_record_time
 
         source = aware_record_time(self.heart_time)
-        # Fit only drops a prefix of complete exchanges. A later message is
-        # also an anchor for a quiet, message-less autonomous experience.
-        retained = events[len(events) - len(self.history):]
+        # Print originals have no source row; use the original message identity.
         position = None
-        for index, row in enumerate(retained):
+        for index, message in enumerate(self.history):
+            row = events.get(id(message))
+            if row is None:
+                continue
             followup = row.get('heart_followup') or {}
             if source in (aware_record_time(row.get('heart_note_time')), aware_record_time(followup.get('time'))):
                 position = index + 1
@@ -1015,6 +1025,7 @@ class InitialRequest:
         if position is not None:
             self.runtime_required.remove(self.heart_message)
             self.history.insert(position, self.heart_message)
+
 
     def diagnostic_modules(self, runtime_context, counts):
         result = [{'label': self.labels.get(id(m), ''), 'chars': context_chars([m])}

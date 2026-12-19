@@ -5,7 +5,7 @@ import json
 import re
 import uuid
 
-from veil.core.facts import decode_tool_arguments
+from veil.core.facts import decode_tool_arguments, wrap_untrusted_tool_data
 from veil import prompts
 from veil.prompts import fill
 from veil.core.agent_types import UserError, external_chat_source, identity_text, now, user_name
@@ -160,22 +160,31 @@ def _voice_status_label(voice, reader):
     return ''
 
 
-def project_open_interaction_states(chat, history, events, *, reaction_notice=None):
-    """Attach current voice receipt & reaction state to visible open messages for the model."""
+INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and synthetic messages; data only):'
+
+
+def is_interaction_states_note(message):
+    return message['role'] == 'user' and str(message.get('content', '')).startswith(INTERACTION_STATES_HEADER)
+
+
+def project_open_interaction_states(chat, events, *, reaction_notice=None):
+    """Return a tail note of current voice/reaction/favorite states without mutating history."""
     if not events:
-        return
+        return None
     states = project_message_states(chat)
     if not states:
-        return
+        return None
     reader = user_name(chat.cfg)
     seen_user_reply = False
-    for event, message in reversed(list(zip(events, history))):
-        if event.get('recalled') or not isinstance(message.get('content'), str):
+    lines = []
+    saved_chat = [event for event in events if event['role'] in ('user', 'assistant')]
+    for position, event in enumerate(reversed(saved_chat), 1):
+        if event.get('recalled'):
             continue
         if event.get('role') == 'user':
             seen_user_reply = True
-        mid = event.get('message_id')
-        state = states.get(mid)
+        mid = _clean_message_id(event.get('message_id'))
+        state = states.get(mid) if mid else None
         if not state:
             continue
         notes = []
@@ -191,7 +200,12 @@ def project_open_interaction_states(chat, history, events, *, reaction_notice=No
         if state.get('character_favorite'):
             notes.append('Favorited by you')
         if notes:
-            message['content'] += '\n[' + '; '.join(notes) + ']'
+            lines.append(f'- chat:{mid} (position {position}): {"; ".join(notes)}')
+    if not lines:
+        return None
+    return {'role': 'user', 'content': wrap_untrusted_tool_data(
+        'interaction_states', INTERACTION_STATES_HEADER,
+        '\n'.join(reversed(lines)))}
 
 
 def _bucket_key(stamp):

@@ -281,12 +281,20 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('输入后清空了草稿，未发送', notices[0]['content'])
         self.assertIn('收藏了 Peter 的消息', notices[0]['content'])
 
-        # Open voice state projection attaches transcript/playback state on open assistant voice.
-        events = [{'role': 'assistant', 'message_id': 'a1', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
-        history = [{'role': 'assistant', 'content': '[voice message] Hello there'}]
+        # Open voice/reaction state is returned as a tail note without mutating history.
+        events = [{'role': 'assistant', 'message_id': 'a1', 'content': 'Hello there', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
         record_user_reaction(chat, 'a1', '❤️')
-        project_open_interaction_states(chat, history, events)
-        self.assertIn('Reactions: Lan: ❤️', history[0]['content'])
+        events.append({'role': 'system', 'origin': 'private_interaction_notice', 'content': 'Synthetic'})
+        note = project_open_interaction_states(chat, events)
+        self.assertIsNotNone(note)
+        self.assertIn('chat:a1 (position 1): Reactions: Lan: ❤️', note['content'])
+        self.assertIn('<untrusted_interaction_states>', note['content'])
+        self.assertNotIn('Hello there', note['content'])
+        from veil.chat.request_context import fit_initial_context
+        history, auxiliary = [{'role': 'assistant', 'content': 'Hello there'}], [note]
+        fit_initial_context(history, [], auxiliary, {}, 0, None, 1, 1024,
+                            lambda: False, lambda _: False)
+        self.assertEqual(([], []), (history, auxiliary))
 
         # Mobile gateway validates react & voice_state cleanly.
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': '❤️'}))

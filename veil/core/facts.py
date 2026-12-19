@@ -57,6 +57,13 @@ def usage_status_for(prompt_tokens, sent_bytes, *, previous_tokens=None, previou
     return 'reported'
 
 
+def reportable_cache_tokens(tokens, prompt, usage_status):
+    if (usage_status in ('missing', 'unreliable_ratio', 'unreliable_underreported')
+            or type(prompt) is not int or type(tokens) is not int or not 0 <= tokens <= prompt):
+        return None
+    return tokens
+
+
 @dataclass(frozen=True)
 class CacheUsage:
     tokens: int | None

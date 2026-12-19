@@ -363,7 +363,7 @@ output_cny_per_million = "8"
             self.assertEqual(chat.send('I said I was upset.'), 'I heard you.')
             original_time = chat.history_events[-1]['heart_note_time']
             chat = Chat(cfg, self.store, self.budget, model)
-            chat.send('I painted a sketch.')
+            chat.send('I painted a sketch.', extra_context='Unrelated current fixture context.')
             sent_note, = [i for i, m in enumerate(sent[-1]['messages']) if note in str(m['content'])]
             self.assertEqual(sent[-1]['messages'][sent_note]['role'], 'system')
             self.assertIn(original_time, sent[-1]['messages'][sent_note]['content'])
@@ -1259,6 +1259,29 @@ output_cny_per_million = "8"
         with self.assertRaises(UserError):
             self.store.append('costs.jsonl', {'type': 'reserve'})
         self.assertEqual(path.read_text(encoding='utf-8'), '{}')
+
+    def test_reaction_does_not_rewrite_the_existing_sdk_request_prefix(self):
+        from veil.chat.interactions import record_user_reaction
+
+        answers = [('A lantern reply.', {}), ('A second reply.', {}), ('A third reply.', {})]
+        client, model, requests = _make_local_sdk_model(self.root, self.cfg, answers)
+        with client:
+            chat = Chat(self.cfg, self.store, self.budget, model)
+            chat.send('Tell me about the lantern.')
+            reply_id = chat.history_events[-1]['message_id']
+            chat.send('Tell me something else.')
+            record_user_reaction(chat, reply_id, '✨')
+            chat.send('Back to the lantern.')
+        before, after = [r['messages'] for r in requests[-2:]]
+        end = next(i for i, m in enumerate(before) if m['role'] == 'assistant') + 1
+        self.assertIn('A lantern reply.', before[end - 1]['content'])
+        self.assertEqual(before[:end], after[:end])
+        notes = [m for m in after[end:] if isinstance(m['content'], str)
+                 and 'chat:' + reply_id in m['content'] and 'Reactions:' in m['content']]
+        self.assertEqual([m['role'] for m in notes], ['user'])
+        self.assertIn('<untrusted_interaction_states>', notes[0]['content'])
+        self.assertEqual(after[-1]['role'], 'user')
+        self.assertIn('Back to the lantern.', after[-1]['content'])
 
     def test_real_sdk_serialization_usage_and_no_retry_without_network(self):
         self.cfg.provider['thinking'] = 'disabled'
