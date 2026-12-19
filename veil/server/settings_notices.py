@@ -191,7 +191,7 @@ def start_maintenance(hub):
 
 def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
-    from veil.brain.brain_health import load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
+    from veil.brain.brain_health import health_report_state, load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
     from veil.brain.experience_memory import TICK_SECONDS
     from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
     from veil.system.ledger_recovery import is_unverified
@@ -211,11 +211,11 @@ def publish_maintenance(hub):
             emit('health', '', message)
             emit('recall_health', '', message)
             return
-        report = load_latest_report(root, role) or {}
-        scheduler = load_scheduler_status(root, role) or {}
-        stamp = report.get('scanned_at') or ''
+        report = load_latest_report(root, role)
+        state, scanned_at, _, stale = health_report_state(settings, report, load_scheduler_status(root, role), now)
+        checks = (report or {}).get('checks') or []
         current = runtime_identity()
-        h8 = next((check for check in report.get('checks') or [] if check.get('id') == 'H-8'), {})
+        h8 = next((check for check in checks if check.get('id') == 'H-8'), {})
         if h8.get('runtime') == current and h8.get('scope') == 'current+retained-history':
             if h8.get('severity') in ('error', 'warn'):
                 emit('recall_health', 'warning', '当前进程的运行巡检有提醒。历史窗口与当前进程明细见 Brain 健康页 H-8。')
@@ -223,20 +223,17 @@ def publish_maintenance(hub):
                 emit('recall_health', '', '本次巡检未发现当前进程的运行异常，历史问题的恢复仍以实际回执为准。')
         elif h8.get('runtime') and h8.get('runtime') != current:
             emit('recall_health', '', '当前进程尚无运行巡检结果；以前的巡检保留在 Brain 健康页。')
-        if scheduler.get('status') == 'error' and (scheduler.get('time') or '') >= stamp:
+        if state == 'scheduler_error':
             emit('health', 'error', '定时巡检失败。请在诊断查看失败原因。')
-        elif report.get('incomplete'):
+        elif state == 'incomplete':
             emit('health', 'incomplete', '最近的巡检不完整，部分项目尚未验证。')
-        elif (report.get('summary') or {}).get('error_count'):
+        elif state == 'findings':
             emit('health', 'findings', '巡检发现异常。请打开 Brain 健康页核查。')
-        elif (report.get('summary') or {}).get('warn_count', 0) > sum(
-                check.get('severity') == 'warn' and check.get('id') in ('H-8', 'H-9')
-                for check in report.get('checks') or []):
+        elif state == 'warning' and int(report['summary']['warn_count']) > sum(
+                check.get('severity') == 'warn' and check.get('id') in ('H-8', 'H-9') for check in checks):
             emit('health', 'warning', '巡检发现需要关注的项目。请打开 Brain 健康页查看。')
-        elif stamp:
-            age = now - datetime.fromisoformat(stamp).astimezone()
-            interval = 6 if settings.get('schedule') == 'every_6h' else 24
-            if age > timedelta(hours=interval, minutes=10):
+        elif scanned_at is not None:
+            if stale:
                 emit('health', 'stale', '最近的巡检报告已过期。请在诊断查看。')
             else:
                 emit('health', '', '已有新的完整巡检，未发现完整性错误。')

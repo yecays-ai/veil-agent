@@ -182,38 +182,51 @@ def _now():
     return datetime.now().astimezone()
 
 
-def _rows(path, limit=TAIL_ROWS):
-    """Last rows of an append-only ledger; tolerant of damage."""
-    chunks = []
+def read_observations(path, limit=None, predicate=None, deadline=None, *, tail_bytes=None):
+    """Read dated observations forward or recent ones backward; distinguish I/O failure from absence."""
+    rows = []
     try:
         with Path(path).open('rb') as handle:
-            position = handle.seek(0, os.SEEK_END)
-            remaining = limit
-            for _ in range(128):  # At most 8 MiB, even for a damaged ledger without newlines.
-                if not position or remaining < 0:
-                    break
-                size = min(position, 64 * 1024)
-                position -= size
-                handle.seek(position)
-                chunk = handle.read(size)
-                chunks.append(chunk)
-                remaining -= chunk.count(b'\n')
+            def tail_lines():
+                pos = handle.seek(0, os.SEEK_END)
+                floor = max(0, pos - tail_bytes) if tail_bytes is not None else 0
+                remainder = []
+                while pos > floor:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError
+                    size = min(pos - floor, 64 * 1024)
+                    pos -= size
+                    handle.seek(pos)
+                    head, *lines = handle.read(size).split(b'\n')
+                    if lines:
+                        yield lines.pop() + b''.join(reversed(remainder))
+                        yield from reversed(lines)
+                        remainder.clear()
+                    remainder.append(head)
+                if not floor:
+                    yield b''.join(reversed(remainder))
+
+            for raw in (tail_lines() if limit else handle):
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise TimeoutError
+                try:
+                    row = json.loads(raw.decode('utf-8'))
+                except (ValueError, UnicodeError):
+                    continue
+                if isinstance(row, dict) and (predicate is None or predicate(row)):
+                    rows.append(row)
+                    if limit and len(rows) == limit:
+                        break
+    except FileNotFoundError:
+        return [], False
     except OSError:
-        return []
-    rows = []
-    for raw in reversed(b''.join(reversed(chunks)).split(b'\n')):
-        if not raw.strip():
-            continue
-        try:
-            value = json.loads(raw.decode('utf-8'))
-        except (UnicodeError, ValueError):
-            continue
-        if isinstance(value, dict):
-            rows.append(value)
-            if len(rows) == limit:
-                break
-    rows.reverse()
-    return rows
+        return (rows[::-1] if limit else rows), True
+    return (rows[::-1] if limit else rows), False
+
+
+def _rows(path, limit=TAIL_ROWS):
+    rows, failed = read_observations(path, limit=limit, tail_bytes=8 * 1024 * 1024)
+    return [] if failed else rows
 
 
 def _json(path, default=None):
