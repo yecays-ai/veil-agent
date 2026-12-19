@@ -779,13 +779,13 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   const submitProbe = text => chat.webContents.executeJavaScript(`
     document.querySelector('#box').value = ${JSON.stringify(text)};
     document.querySelector('#send').click();
-    !document.querySelector('.msg.user:not([data-message-id]) .msg-image');
+    document.querySelector('.msg.user:not([data-message-id]) .msg-image')?.src.startsWith('blob:') === true;
   `);
   for (const [mode, error] of [['offline',false], ['storage',true]]) {
     await loadProbePhotos('probe-' + mode);
     assert.equal(await submitProbe('this caption must not remain'), true);
     await wait(() => probePosts.some(row => row.media.id === 'probe-' + mode) &&
-      chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && !document.querySelector("#box").value'),
+      chat.webContents.executeJavaScript('document.querySelector("#image-preview").hidden && !document.querySelector("#box").value && !document.querySelector(".msg.user:not([data-message-id]) .msg-image")'),
       'failed photo must leave the composer');
     assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#toasts").textContent.includes("图片存储磁盘满了")'), error);
     const count = probePosts.length;
