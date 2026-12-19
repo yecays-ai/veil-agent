@@ -197,9 +197,9 @@ def is_private_heart(message):
             and content.startswith((PRIVATE_HEART_PREFIX, 'Private recollection (')))
 
 
-def first_exchange_end(messages, start, stop):
+def first_exchange_end(messages, start, stop, role='user'):
     end = start + 1
-    while end < stop and messages[end]['role'] != 'user':
+    while end < stop and messages[end]['role'] != role:
         end += 1
     return end
 
@@ -408,13 +408,17 @@ class ToolRequestContext:
         if self.fit_old_tool_results(next_offered, protected=tool_message):
             return display_detail, result_state
         history_tokens = estimate_message_tokens(self.history(), self.calibration, self.image_tokens)
-        if image_pending and self.request_size(next_offered) > self.limit + history_tokens:
+        size = self.request_size(next_offered)
+        if image_pending and size > self.limit + history_tokens:
             display_detail, result_state = omit_image(), '已截断'
-        if self.request_size(next_offered) <= self.limit + history_tokens:
+            size = self.request_size(next_offered)
+        if size <= self.limit + history_tokens:
             self.fit_history(next_offered)
-        if self.request_size(next_offered) > self.limit and image_pending:
+            size = self.request_size(next_offered)
+        if size > self.limit and image_pending:
             display_detail, result_state = omit_image(), '结果过长'
-        if self.request_size(next_offered) > self.limit:
+            size = self.request_size(next_offered)
+        if size > self.limit:
             clipped = self.truncate_tool_result(tool_message, execution, name, next_offered,
                                                 screenshot_omitted=bool(image_message))
             if clipped is not None:
@@ -805,38 +809,39 @@ class InitialRequest:
                                             for key in sources.get(id(msg), ('', ()))[1] if key not in retained)
         if self.defer_recall and chat.memory:
             self.dedup_experience(self.runtime_required)
+        def format_usage(components, schema_at):
+            usage = [f'{name}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
+                     for name, items in components]
+            schema_bytes = request_schema_bytes(self.tool_schema)
+            usage.insert(schema_at, f'工具定义≈{math.ceil(schema_bytes * self.calibration)}')
+            return '、'.join(usage)
+
         total_est = self.bound()
         if total_est > self.limit and not any(chat.model_router.alternatives(
                 chat, self.role, self.payload(), self.tool_schema, wider_than=self.limit)):
             if not autonomy and persist_user and self.mids:
                 chat.fail_incoming(self.mids, reason='too_long')
-            necessary_components = [
+            usage_text = format_usage([
                 ('系统人设与身份', self.head),
                 ('状态与权限', self.runtime_required),
                 ('当前消息（含图片）', [self.user]),
-            ]
-            usage = [f'{name}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
-                     for name, items in necessary_components]
-            schema_bytes = request_schema_bytes(self.tool_schema)
-            usage.insert(1, f'工具定义≈{math.ceil(schema_bytes * self.calibration)}')
+            ], 1)
             raise TooLong(
                 f'当前输入及必要上下文太长，超过模型上限（上限 {self.limit} tokens，必要估算≈{total_est} tokens）：'
-                + '、'.join(usage) + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。'
+                + usage_text + '。已裁剪全部历史与记忆，仍无法容纳；请更换更大输入上限的模型或减少启用的工具。'
             )
 
         kept = sum(m['role'] == 'user' for m in self.history)
         chat.trim_note = None
         if (len(self.history) < len(chat.history) or len(self.recalled_memories) < len(before_trim)) and not chat.trim_noted:
             chat.trim_noted = True
-            components = [
-                ('人设/系统', self.head), ('记忆', self.recalled_memories), ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
-                ('历史', self.history), ('当前消息', [self.user])]
-            usage = [f'{name}≈{estimate_message_tokens(items, self.calibration, image_tokens=self.image_tokens)}'
-                     for name, items in components]
-            schema_bytes = request_schema_bytes(self.tool_schema)
-            usage.insert(3, f'工具定义≈{math.ceil(schema_bytes * self.calibration)}')
+            usage_text = format_usage([
+                ('人设/系统', self.head), ('记忆', self.recalled_memories),
+                ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
+                ('历史', self.history), ('当前消息', [self.user]),
+            ], 3)
             chat.trim_note = (f'（长度估算：本轮只带最近 {kept} 轮原文；分项 tokens：'
-                              + '、'.join(usage) + f'；上限 {self.limit}。完整聊天仍保存在本机。）')
+                              + usage_text + f'；上限 {self.limit}。完整聊天仍保存在本机。）')
 
         for message in self.recalled_memories:
             self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]

@@ -4,7 +4,6 @@ import base64
 import json
 import logging
 import math
-import os
 from dataclasses import replace
 import uuid
 import threading
@@ -42,7 +41,8 @@ from veil.chat.tool_turn import ToolTurn
 from veil.tools.tool_aliases import validate_tool_aliases
 from veil.core.model_settings import SettingsError
 from veil.core.model_client import make_model as make_model
-from veil.core.model_routing import ModelRouter
+from veil.core.model_routing import ModelRouter, messages_have_images
+from veil.paths import atomic_write_bytes
 from veil.core.budget import Budget as Budget
 from veil.core.character_config import (
     load_character as load_character,
@@ -73,7 +73,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         self.cfg, self.store, self.budget, self.model, self.background_model = cfg, store, budget, model, background_model
         self.budget.cfg = cfg
         self._autonomy_snapshots = {}
-        self.model_router, self.last_actual_model = ModelRouter(store, cfg.id), None
+        self.model_router = ModelRouter(store, cfg.id)
         self.path = f'{cfg.id}/chat.jsonl'
         self.session_path = store.root / cfg.id / 'chat-session.json'
         from veil.tools.user_notices import UserNotices
@@ -86,7 +86,6 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         self.opening_pending = not any(m.get('role') == 'assistant' and not m.get('autonomy_run_id')
                                        for m in self.history_events)
         self.opening_refresh_needed = False
-        self.last_transient_image_rejected = False
         self.last_self = None
         self.trim_note = None
         self.trim_noted = False
@@ -162,7 +161,6 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         if getattr(cfg, 'user_persona', None) and getattr(cfg, 'persona_path', None):
             from veil.persona.user_persona import UserPersona
             self.user_persona = UserPersona(Path(cfg.persona_path).parent, cfg.user_persona, cfg=cfg)
-        self.persona_lock = threading.RLock()
         self._reset_turn()
         self.autonomy_composing_active = None
         self.autonomy_mode = False
@@ -237,18 +235,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                                  reason='new_conversation')
         # Cursor only: old messages stay on disk.
         start = len(self.store.read(self.path))
-        path = self.session_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix('.tmp')
-        try:
-            with tmp.open('w', encoding='utf-8', newline='\n') as handle:
-                json.dump({'start': start, 'started_at': now()}, handle)
-                handle.write('\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        atomic_write_bytes(self.session_path, (json.dumps({'start': start, 'started_at': now()}) + '\n').encode('utf-8'))
         self.history, self.rounds = self.recent()
         self.opening_pending = True
         self.opening_refresh_needed = True
@@ -301,16 +288,15 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         path = getattr(self.cfg, 'persona_path', None)
         if not path:
             raise UserError('这个角色没有本机人设文件。')
-        with self.persona_lock:
-            try:
-                text = Path(path).read_text(encoding='utf-8-sig').strip()
-            except OSError as exc:
-                raise UserError(f'读不到人设：{exc}') from exc
-            if not text:
-                raise UserError('人设文件为空，没有保存。')
-            persona_versions.snapshot(Path(path))
-            self.cfg.persona = text
-            return len(text)
+        try:
+            text = Path(path).read_text(encoding='utf-8-sig').strip()
+        except OSError as exc:
+            raise UserError(f'读不到人设：{exc}') from exc
+        if not text:
+            raise UserError('人设文件为空，没有保存。')
+        persona_versions.snapshot(Path(path))
+        self.cfg.persona = text
+        return len(text)
 
     def _capture_work_checkpoint(self, autonomy=False):
         """Ordinary chat only; autonomous work keeps its own activity record."""
@@ -387,12 +373,6 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             autonomy_facts=autonomy_message_facts(events[self.session_start:], id_for=self._message_id))
         return model_history, sum(any(m['role'] == 'assistant' for m in g) for g in groups)
 
-    @staticmethod
-    def _message_has_image(message):
-        content = message.get('content') if isinstance(message, dict) else None
-        return isinstance(content, list) and any(
-            isinstance(part, dict) and part.get('type') == 'image_url' for part in content)
-
     def _degrade_message_images(self, message, placeholder=None):
         """Replace image_url parts in a message with text placeholder while preserving original text."""
         placeholder = placeholder or identity_text('[{user_name} sent a photo]', self.cfg)
@@ -416,9 +396,18 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _degrade_oldest_history_photo(self, history):
         """Degrade the oldest history message that still carries an image_url part."""
         for message in history:
-            if self._message_has_image(message):
+            if messages_have_images((message,)):
                 return self._degrade_message_images(message)
         return False
+
+    @staticmethod
+    def _valid_duration(media):
+        duration = media.get('duration') if isinstance(media, dict) else None
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            val = float(duration)
+            if math.isfinite(val) and 0 < val <= 1200:
+                return int(val) if val.is_integer() else round(val, 1)
+        return None
 
     @staticmethod
     def _compact_media(media):
@@ -426,28 +415,15 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                    if isinstance(media.get(key), str)}
         if media.get('album'):
             compact['album'] = [Chat._compact_media(pic) for pic in media['album']]
-        duration = media.get('duration')
-        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-            val = float(duration)
-            if math.isfinite(val) and 0 < val <= 1200:
-                compact['duration'] = int(val) if val.is_integer() else round(val, 1)
+        if (secs := Chat._valid_duration(media)) is not None:
+            compact['duration'] = secs
         return compact
 
     @staticmethod
     def _format_voice_text(text, media):
-        body = str(text or '')
-        if body.startswith('[voice message]'):
-            body = body[len('[voice message]'):].lstrip()
-        duration = media.get('duration') if isinstance(media, dict) else None
-        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-            val = float(duration)
-            if math.isfinite(val) and 0 < val <= 1200:
-                secs = int(val) if val.is_integer() else round(val, 1)
-                prefix = f'[voice message, {secs:g}s]'
-            else:
-                prefix = '[voice message]'
-        else:
-            prefix = '[voice message]'
+        body = str(text or '').removeprefix('[voice message]').lstrip()
+        secs = Chat._valid_duration(media)
+        prefix = f'[voice message, {secs:g}s]' if secs is not None else '[voice message]'
         return f'{prefix} {body}' if body else prefix
 
     def reply_route_for_user(self, event):
@@ -463,9 +439,12 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                     return self.reply_route_for_user(row)
         return [None]
 
+    @property
+    def reply_source(self):
+        return (getattr(self, 'reply_route', None) or [None])[0]
+
     def set_reply_route(self, route):
         self.reply_route = route
-        self.reply_source = route[0]
 
     def reply_channel(self):
         if self.autonomy_mode or not external_chat_source(getattr(self, 'reply_source', None)):
@@ -675,10 +654,9 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         models = self.cfg.models
         with ExitStack() as stack:
             if models is not None:
-                stack.enter_context(models.env_lock)
-                stack.enter_context(models.lock)
                 try:
-                    self.sync_chat_model(models.chosen('peter'))
+                    with models.lock:
+                        self.sync_chat_model(models.chosen('peter'))
                 except SettingsError as exc:
                     raise RequestNotSent(str(exc)) from None
             if self.glance_mode or (not autonomy and not kwargs.get('system_event')):
@@ -690,7 +668,6 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 return self._send(text, autonomy=autonomy, **kwargs)
             finally:
                 self._active_capability_schemas = None
-                self._turn_captures = {}
                 vars(self.model_router.turn).clear()
                 self._finalize_recall_delivery(autonomy)
                 if autonomy:
@@ -878,20 +855,17 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             life_note = self.life_state_context(stamp)
             if life_note:
                 changing += '\n' + life_note
-            notice_text = ''
             notices = getattr(self, 'user_notices', None)
-            if notices is not None:
-                label = identity_text('{user_name}的设置通知', self.cfg)
-                try: notice_text = notices.chat_context()
-                except UserError as exc: self.note_context_read_failure(label, exc)
-                else: self.note_context_read_failure(label, None)
-            if notice_text: changing += '\n' + notice_text
-            approvals_text = ''
-            try: approvals_text = self.pending_approvals.context()
-            except UserError as exc: self.note_context_read_failure('待审批记录', exc)
-            else: self.note_context_read_failure('待审批记录', None)
-            if approvals_text:
-                changing += '\n' + approvals_text
+            sources = ((identity_text('{user_name}的设置通知', self.cfg), notices.chat_context),) if notices is not None else ()
+            for label, reader in (*sources, ('待审批记录', self.pending_approvals.context)):
+                try:
+                    block = reader()
+                except UserError as exc:
+                    self.note_context_read_failure(label, exc)
+                else:
+                    self.note_context_read_failure(label, None)
+                    if block:
+                        changing += '\n' + block
         return stable, changing, stamp, incoming_times
 
     def _commit_send_input(self, request_id, context, incoming_times, stamp, autonomy, persist_user):

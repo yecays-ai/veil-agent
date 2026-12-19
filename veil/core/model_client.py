@@ -29,9 +29,13 @@ def call_model(model, messages, cfg, role, *, stopped=None, **options):
     raw = getattr(model, '__dict__', {}).get('raw')
     if raw is not None:
         provider = dict(cfg.provider)
-        if getattr(cfg, 'models', None) and '_settings_revision' not in provider:
-            provider['_settings_revision'] = cfg.models.revision
-            provider.setdefault('_request_options', cfg.models.data['request_options'].get(role, {}))
+        models = getattr(cfg, 'models', None)
+        if models is not None and '_settings_revision' not in provider:
+            with models.lock:
+                if models.blocked:
+                    raise RequestNotSent('模型设置保存未完成，请重启恢复。')
+                provider['_settings_revision'] = models.revision
+                provider.setdefault('_request_options', models.data['request_options'].get(role, {}))
         options.update(_provider=provider, _purpose=role, max_tokens=cfg.max_output_tokens)
         model = raw
     if stopped is None:

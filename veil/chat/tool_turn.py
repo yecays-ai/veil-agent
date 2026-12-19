@@ -117,6 +117,29 @@ class ToolTurn:
                 receipt = f'{prefix}:{self.request_id}:{call_id}'
             chat.runtime_monitor.observe_tool(canonical, state, receipt=receipt, **metadata)
 
+    def _fit_context(self, offered):
+        if not self.context.fit_old_tool_results(offered):
+            self.context.fit_history(offered)
+        self.sync_trim_note()
+
+    def _call_preview(self, call, canonical_name):
+        chat = self.chat
+        checkpoint_name = canonical_name or call.function.name
+        mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
+                    else call.function.name if call.function.name.startswith('mcp__') else None)
+        mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
+        args = {}
+        try:
+            args = decode_tool_arguments(call.function.arguments) or {}
+            summary = (chat.tools.preview_summary(canonical_name, args)
+                       if chat.tools and canonical_name not in (None, 'send_message')
+                       else call.function.name)
+        except (ValueError, TypeError, AttributeError):
+            summary = call.function.name
+        if not isinstance(summary, str):
+            summary = call.function.name
+        return args, summary, checkpoint_name, mcp_side_effect
+
     def sync_trim_note(self):
         chat = self.chat
         if self.context.trim_note and not chat.trim_noted:
@@ -317,9 +340,7 @@ class ToolTurn:
                 self.loop_messages.append({'role': 'system', 'content': update})
         chat._refresh_request_capabilities(self.loop_messages, self.offered, include_names=False)
         if self.tools_enabled:
-            if not self.context.fit_old_tool_results(self.offered):
-                self.context.fit_history(self.offered)
-            self.sync_trim_note()
+            self._fit_context(self.offered)
         estimated_input_tokens = self.context.request_size(self.offered)
         if self.offered and self.run_cap is not None and chat.autonomy_run_id:
             room = self.run_cap - chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id)
@@ -334,8 +355,15 @@ class ToolTurn:
                 chat._refresh_request_capabilities(self.loop_messages, None, include_names=False)
                 estimated_input_tokens = self.context.request_size(None)
         try:
-            response, step_cfg, sent_bytes, call_latency = chat.model_router.dispatch_step(
-                self, estimated_input_tokens)
+            hold, self.next_reservation = self.next_reservation, None
+            response, step_cfg, sent_bytes, call_latency, model_messages, switched = (
+                chat.model_router.dispatch_step(
+                    chat, role=self.initial.role, messages=self.loop_messages, tools=self.offered,
+                    request_id=self.request_id, autonomy=self.autonomy, tool_turn=self.tools_enabled,
+                    precomputed_tokens=estimated_input_tokens, reservation=hold,
+                    previous_usage=(self.context.measured_tokens, self.context.measured_bytes),
+                    short_receipt=self.autonomy and self.text_only_recovery,
+                    transform_messages=self.model_messages, prepare_step=self.prepare_model_step))
         except TooLong:
             self.log_context_estimate(
                 self.offered, step, estimated_input_tokens,
@@ -359,17 +387,22 @@ class ToolTurn:
             self.final = (self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
                           if self.continuation_prefix and not chat.user_stop.is_set() else self.end_turn_here())
             return None
-        except (KeyboardInterrupt, EOFError):
-            if self.continuation_prefix:
-                self.final = self.report_continuation_failure('回复续接已中断，已保留此前生成的内容。')
-                return None
-            raise
-        except (RequestNotSent, BudgetExceeded, RequestFailed) as exc:
-            if self.continuation_prefix:
-                msg = '回复续接未发送，已保留此前生成的内容。' if isinstance(exc, RequestNotSent) else str(exc)
-                self.final = self.report_continuation_failure(msg)
-                return None
-            raise
+        except (KeyboardInterrupt, EOFError, RequestNotSent, BudgetExceeded, RequestFailed) as exc:
+            if not self.continuation_prefix:
+                raise
+            msg = ('回复续接已中断，已保留此前生成的内容。' if isinstance(exc, (KeyboardInterrupt, EOFError))
+                   else '回复续接未发送，已保留此前生成的内容。' if isinstance(exc, RequestNotSent)
+                   else str(exc))
+            self.final = self.report_continuation_failure(msg)
+            return None
+        if switched:
+            self.model_switched = True
+        if not self.autonomy or (chat.autonomy_run_id and not chat.glance_mode):
+            chat.pending_approvals.confirm_delivery(model_messages)
+            try:
+                chat.user_notices.confirm_delivery(model_messages)
+            except UserError:
+                pass
         receive = getattr(chat.memory, 'receive_recall', None)
         received = receive(self.request_id) if callable(receive) else None
         if isinstance(received, dict):
@@ -640,22 +673,13 @@ class ToolTurn:
             if self.autonomy:
                 chat.autonomy_budget_limited = True
             for call in message.tool_calls:
-                args = {}
-                try:
-                    args = decode_tool_arguments(call.function.arguments) or {}
-                    summary = (chat.tools.preview_summary(call.function.name, args)
-                               if chat.tools and call.function.name != 'send_message' else call.function.name)
-                except (ValueError, TypeError):
-                    summary = call.function.name
+                canonical = chat._resolve_tool_name(call.function.name, self.offered)
+                args, summary, checkpoint_name, mcp_side_effect = self._call_preview(call, canonical)
                 chat._trace(display_call(chat.cfg, call.function.name, summary, '被拒绝', 'Continuing would exceed the spending limit.'), 'tool')
                 self.log_tool(call.function.name, summary, '被拒绝',
                          call_id=f'{self.request_id}:{step}:{getattr(call, "id", None) or "budget"}',
                          detail='Continuing would exceed the spending limit.')
                 if not self.autonomy:
-                    checkpoint_name = chat._resolve_tool_name(call.function.name, self.offered) or call.function.name
-                    mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
-                                else call.function.name if call.function.name.startswith('mcp__') else None)
-                    mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name,
                                               args if isinstance(args, dict) else {}, '被拒绝', summary,
                                               'Continuing would exceed the spending limit.', self.checkpoint_resuming,
@@ -674,9 +698,7 @@ class ToolTurn:
         placeholders = [{'role': 'tool', 'tool_call_id': call.id, 'content': OMITTED_RESULT}
                         for call in message.tool_calls]
         self.loop_messages.extend(placeholders)
-        if not self.context.fit_old_tool_results(next_offered):
-            self.context.fit_history(next_offered)
-        self.sync_trim_note()
+        self._fit_context(next_offered)
         can_report_results = self.context.request_size(next_offered) <= self.context.limit
         del self.loop_messages[-len(placeholders):]
         if not can_report_results:
@@ -713,23 +735,9 @@ class ToolTurn:
             call_id = f'{self.request_id}:{step}:{getattr(call, "id", None) or call_index}'
             if canonical_name != 'send_message':
                 step_all_send_message = False
-            checkpoint_name = canonical_name or call.function.name
-            mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
-                        else call.function.name if call.function.name.startswith('mcp__') else None)
-            classified_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
-            args = {}
-            try:
-                args = decode_tool_arguments(call.function.arguments)
-                if canonical_name == 'send_message' and isinstance(args, dict) and args.get('done') is False:
-                    step_explicit_continue = True
-                preview_name = canonical_name
-                summary = (chat.tools.preview_summary(preview_name, args)
-                           if chat.tools and preview_name not in (None, 'send_message')
-                           else call.function.name)
-            except (ValueError, TypeError, AttributeError):
-                summary = call.function.name
-            if not isinstance(summary, str):
-                summary = call.function.name
+            args, summary, checkpoint_name, classified_side_effect = self._call_preview(call, canonical_name)
+            if canonical_name == 'send_message' and isinstance(args, dict) and args.get('done') is False:
+                step_explicit_continue = True
             individual_receipt = checkpoint_name in {'stickers', 'life_record', 'thought', 'set_next_wake', 'set_wake_rhythm'}
             if checkpoint_name == 'stickers':
                 classified_side_effect = sticker_write_requested(args)

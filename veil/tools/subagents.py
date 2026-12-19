@@ -16,9 +16,9 @@ from uuid import uuid4
 from veil import prompts
 from veil.chat.chat_search import record_tool_activity
 from veil.chat.request_context import (
-    copy_reasoning, request_byte_size, model_tool_result, reasoning_field_for,
+    copy_reasoning, first_exchange_end, request_byte_size, model_tool_result, reasoning_field_for,
 )
-from veil.core.model_client import call_model
+from veil.core.model_routing import settle_model_call
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
 from veil.tools.host_output import truncate_utf8_middle
@@ -150,8 +150,8 @@ def _trim_messages_to_fit(messages, tools, cfg, budget):
     size = budget.input_tokens(cfg, messages, tools)
     while len(messages) > 6 and size > max_input_tokens:
         # Drop a complete exchange, including any images attached to its tool results.
-        next_turn = next((i for i in range(3, len(messages)) if messages[i].get('role') == 'assistant'), None)
-        if next_turn is None:
+        next_turn = first_exchange_end(messages, 2, len(messages), role='assistant')
+        if next_turn <= 2 or next_turn >= len(messages):
             break
         del messages[2:next_turn]
         size = budget.input_tokens(cfg, messages, tools)
@@ -390,30 +390,20 @@ class Subagents:
                         budget.release_not_sent(reservation)
                         return 'stopped', '', 'Stopped.'
                     budget.mark_dispatched(reservation)
-                started = time.monotonic()
-                response = call_model(
-                    deps['model'], messages, request_cfg, deps.get('purpose', 'delegate'),
-                    stopped=stopped, request_timeout=MODEL_REQUEST_TIMEOUT, tools=step_tools,
+                response, _ = settle_model_call(
+                    budget, deps['model'], messages, request_cfg, deps.get('purpose', 'delegate'),
+                    reservation, router=router, route_id=route, source='delegate', stopped=stopped,
+                    input_bytes=request_byte_size(messages, step_tools), accounting='subagent',
+                    unknown_accounting='subagent-usage-unknown',
+                    request_timeout=MODEL_REQUEST_TIMEOUT, tools=step_tools,
                     message_output=True, detail=True, max_tokens=tokens)
             except RequestNotSent as exc:
-                budget.release_not_sent(reservation)
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request not sent: ' + str(exc)[:240])
             except Exception as exc:
-                budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
-                if router:
-                    router.record_provider_error(request_cfg, route, exc, reservation, source='delegate')
                 return ('stopped', '', 'Stopped.') if stopped() else ('failed', '', 'Model request failed: ' + str(exc)[:240])
             if response is None:
-                budget.settle_upper_bound(reservation, accounting='subagent-usage-unknown')
                 return 'stopped', '', 'Stopped.'
-            try:
-                budget.settle_response(reservation, request_cfg, response, accounting='subagent',
-                                       input_bytes=request_byte_size(messages, step_tools))
-                message, finish = response[0], response[4] if len(response) >= 5 else ''
-                if router:
-                    router.record_success(route, time.monotonic() - started)
-            except Exception as exc:
-                return 'failed', '', 'Cost settlement failed: ' + str(exc)[:240]
+            message, finish = response[0], response[4] if len(response) >= 5 else ''
             if stopped():
                 return 'stopped', '', 'Stopped.'
             if finish == 'length':

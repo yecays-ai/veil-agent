@@ -231,6 +231,60 @@ def _pricing_summary(provider):
     }
 
 
+def settle_model_call(budget, model, messages, cfg, role, reservation, *,
+                      router=None, route_id=None, source='chat', run_id='', request_id='',
+                      stopped=None, input_bytes=None, previous_usage=(None, None),
+                      accept_unknown_usage=False, accounting=None,
+                      unknown_accounting='request-usage-unknown', **options):
+    """Execute one reserved model call with uniform billing, error recording, and cooldown."""
+    started = time.monotonic()
+    try:
+        response = call_model(model, messages, cfg, role, stopped=stopped, **options)
+    except RequestNotSent:
+        budget.release_not_sent(reservation)
+        raise
+    except (UserError, KeyboardInterrupt, EOFError):
+        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        raise
+    except Exception as exc:
+        classified = classify_provider_error(exc)
+        if classified[0] != 'invalid_payload' and is_image_input_rejection(exc) and messages_have_images(messages):
+            classified = ('image_unsupported', True, None)
+        kind = classified[0]
+        if kind == 'invalid_payload' and is_deepseek_official(cfg.provider):
+            budget.settle_rejected_payload(reservation)
+        else:
+            reason = (unknown_accounting if unknown_accounting != 'request-usage-unknown'
+                      else 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}')
+            budget.settle_upper_bound(reservation, accounting=reason)
+        if router and route_id:
+            router.record_provider_error(cfg, route_id, exc, request_id or reservation,
+                                         source=source, run_id=run_id, classified=classified)
+        exc._veil_classified = classified
+        raise
+    if response is None:
+        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        return None, round(time.monotonic() - started, 3)
+    try:
+        budget.settle_response(reservation, cfg, response, input_bytes=input_bytes,
+                               previous_usage=previous_usage, accounting=accounting,
+                               accept_unknown_usage=accept_unknown_usage)
+    except (KeyboardInterrupt, EOFError):
+        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        raise
+    except Exception as exc:
+        exc._veil_post_response = True
+        raise
+    latency = round(time.monotonic() - started, 3)
+    try:
+        if router and route_id:
+            router.record_success(route_id, latency)
+    except Exception as exc:
+        exc._veil_post_response = True
+        raise
+    return response, latency
+
+
 class ModelRouter:
     """Durable cooldowns, candidate verification, bounded failover, and paused-task resume."""
 
@@ -653,143 +707,121 @@ class ModelRouter:
                 return True
         return False
 
-    def dispatch_step(self, turn, precomputed_tokens):
+    def dispatch_step(self, chat, *, role, messages, tools, request_id, autonomy,
+                      tool_turn, precomputed_tokens=None, reservation=None,
+                      previous_usage=(None, None), short_receipt=False,
+                      transform_messages=None, prepare_step=None):
         """Dispatch one model step with bounded failover and independent billing."""
-        chat, role = turn.chat, turn.initial.role
-        messages, tools = turn.loop_messages, turn.offered
-        autonomy, tool_turn = turn.autonomy, turn.tools_enabled
-        short_receipt = autonomy and turn.text_only_recovery
         active_candidate_id = getattr(self.turn, 'candidate_id', None)
         previous_id = (chat.last_actual_model or {}).get('id')
-        # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
         chat.budget.totals()
 
         ordered = self._ordered_candidates(chat, role, active_candidate_id=active_candidate_id)
         if short_receipt:
-            ordered = [candidate for candidate in ordered if candidate['id'] == active_candidate_id]
+            ordered = [c for c in ordered if c['id'] == active_candidate_id]
         has_real_models = self._should_check_key(chat)
         total_attempts = 0
-        budget_error = provider_error = None
-        failed_kind = None
+        budget_error = provider_error = failed_kind = None
         failed_reasons = []
-
-        for candidate in ordered:
-            if total_attempts >= MAX_TOTAL_ATTEMPTS:
-                break
-            cand_id = candidate['id']
-            same = cand_id == previous_id if previous_id else candidate.get('is_default')
-            candidate_messages = self._candidate_messages(chat, candidate, messages)
-            attempt_messages = _without_reasoning(candidate_messages) if tool_turn and not same else candidate_messages
-            ok, reason, cand_cfg, tokens = self.verify_candidate(
-                chat, candidate, role=role, messages=attempt_messages, tools=tools,
-                check_key=has_real_models, precomputed_tokens=precomputed_tokens if same and attempt_messages is messages else None,
-                dispatch=True,
-            )
-            if not ok:
-                failed_reasons.append({'id': cand_id, 'reason': reason})
-                continue
-
-            model_messages = turn.model_messages(attempt_messages)
-            if model_messages != attempt_messages:
-                tokens += (chat.budget.input_tokens(cand_cfg, model_messages, tools)
-                           - chat.budget.input_tokens(cand_cfg, attempt_messages, tools))
-                if tokens > cand_cfg.provider['max_input_tokens']:
-                    failed_reasons.append({'id': cand_id, 'reason': 'context_too_long'})
+        hold = reservation
+        try:
+            for candidate in ordered:
+                if total_attempts >= MAX_TOTAL_ATTEMPTS:
+                    break
+                cand_id = candidate['id']
+                same = cand_id == previous_id if previous_id else candidate.get('is_default')
+                candidate_messages = self._candidate_messages(chat, candidate, messages)
+                attempt_messages = _without_reasoning(candidate_messages) if tool_turn and not same else candidate_messages
+                ok, reason, cand_cfg, tokens = self.verify_candidate(
+                    chat, candidate, role=role, messages=attempt_messages, tools=tools,
+                    check_key=has_real_models,
+                    precomputed_tokens=precomputed_tokens if same and attempt_messages is messages else None,
+                    dispatch=True,
+                )
+                if not ok:
+                    failed_reasons.append({'id': cand_id, 'reason': reason})
                     continue
-            paused_id = getattr(self.turn, 'paused_task_id', None)
-            if ((not autonomy or paused_id) and chat.user_stop.is_set()
-                    or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):
-                raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
-            if total_attempts > 0 and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
-                raise ModelStopped('Autonomous activity yielded before retry.')
 
-            # Reserve independently for this specific attempt on cand_cfg.
-            try:
-                hold = turn.next_reservation
-                reserved = chat.budget.matching_hold(hold, cand_cfg)
-                if hold and reserved is None:
-                    chat.budget.release_not_sent(hold)
-                    turn.next_reservation = hold = None
-                cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
-                                                    tool_turn=tool_turn, reserved=reserved, input_tokens=tokens,
-                                                    short_receipt=short_receipt)
-                attempt_res = (chat.budget.ensure_reserve(hold, cand_cfg, estimated_input_tokens=tokens)
-                               if hold else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0])
-                turn.next_reservation = None
-            except BudgetExceeded as exc:
-                failed_reasons.append({'id': cand_id, 'reason': 'budget_insufficient'})
-                budget_error = exc
-                continue
-
-            try:
-                sent_bytes = turn.prepare_model_step(attempt_messages, model_messages, cand_cfg)
-                chat.budget.mark_dispatched(attempt_res)
-            except BaseException:
-                chat.budget.release_not_sent(attempt_res)
-                raise
-            total_attempts += 1
-            started = time.monotonic()
-            try:
-                options = dict(tools=tools, message_output=True, detail=True,
-                               max_tokens=cand_cfg.max_output_tokens) if tool_turn else {}
-                response = call_model(chat.model, model_messages, cand_cfg, role,
-                                      stopped=None if autonomy else chat.user_stop.is_set, **options)
-                if response is None and not autonomy and chat.user_stop.is_set():
+                model_messages = transform_messages(attempt_messages) if transform_messages else attempt_messages
+                if model_messages != attempt_messages:
+                    tokens += (chat.budget.input_tokens(cand_cfg, model_messages, tools)
+                               - chat.budget.input_tokens(cand_cfg, attempt_messages, tools))
+                    if tokens > cand_cfg.provider['max_input_tokens']:
+                        failed_reasons.append({'id': cand_id, 'reason': 'context_too_long'})
+                        continue
+                paused_id = getattr(self.turn, 'paused_task_id', None)
+                if ((not autonomy or paused_id) and chat.user_stop.is_set()
+                        or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
-            except RequestNotSent:
-                chat.budget.release_not_sent(attempt_res)
-                total_attempts -= 1
-                if short_receipt or not has_real_models or len(ordered) == 1:
+                if total_attempts > 0 and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+                    raise ModelStopped('Autonomous activity yielded before retry.')
+
+                try:
+                    reserved = chat.budget.matching_hold(hold, cand_cfg)
+                    if hold and reserved is None:
+                        chat.budget.release_not_sent(hold)
+                        hold = None
+                    cand_cfg = self._fit_attempt_output(chat, cand_cfg, role, model_messages, tools,
+                                                        tool_turn=tool_turn, reserved=reserved, input_tokens=tokens,
+                                                        short_receipt=short_receipt)
+                    attempt_res = (chat.budget.ensure_reserve(hold, cand_cfg, estimated_input_tokens=tokens)
+                                   if hold else chat.budget.reserve(cand_cfg, estimated_input_tokens=tokens)[0])
+                    hold = None
+                except BudgetExceeded as exc:
+                    failed_reasons.append({'id': cand_id, 'reason': 'budget_insufficient'})
+                    budget_error = exc
+                    continue
+
+                try:
+                    sent_bytes = prepare_step(attempt_messages, model_messages, cand_cfg) if prepare_step else 0
+                    chat.budget.mark_dispatched(attempt_res)
+                except BaseException:
+                    chat.budget.release_not_sent(attempt_res)
                     raise
-                failed_reasons.append({'id': cand_id, 'reason': 'not_sent'})
-                continue
-            except (UserError, KeyboardInterrupt, EOFError):
-                chat.budget.settle_upper_bound(attempt_res)
-                raise
-            except Exception as exc:
+                total_attempts += 1
                 run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
                 source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
-                classified = classify_provider_error(exc)
-                if classified[0] != 'invalid_payload' and is_image_input_rejection(exc) and messages_have_images(model_messages):
-                    classified = ('image_unsupported', True, None)
-                kind, allow_failover, _ = classified
-                if kind == 'invalid_payload' and is_deepseek_official(cand_cfg.provider):
-                    chat.budget.settle_rejected_payload(attempt_res)
-                else:
-                    reason = 'image-input-rejected' if kind == 'image_unsupported' else f'failover-{kind}'
-                    chat.budget.settle_upper_bound(attempt_res, accounting=reason)
-                self.record_provider_error(cand_cfg, cand_id, exc, turn.request_id, source=source,
-                                           run_id=run_id, classified=classified)
-                provider_error = request_failed(chat, exc, cand_cfg.provider, kind)
-                failed_kind = kind
-                failed_reasons.append({'id': cand_id, 'reason': kind})
-                if short_receipt or not allow_failover:
-                    break
-            else:
-                if attempt_messages is not messages:
-                    messages[:] = attempt_messages
+                options = dict(tools=tools, message_output=True, detail=True,
+                               max_tokens=cand_cfg.max_output_tokens) if tool_turn else {}
                 try:
-                    chat.budget.settle_response(attempt_res, cand_cfg, response, input_bytes=sent_bytes or None,
-                                                previous_usage=(turn.context.measured_tokens, turn.context.measured_bytes)
-                                                if tool_turn and same else (None, None),
-                                                accept_unknown_usage=not tool_turn)
-                except (KeyboardInterrupt, EOFError):
-                    chat.budget.settle_upper_bound(attempt_res)
+                    response, latency = settle_model_call(
+                        chat.budget, chat.model, model_messages, cand_cfg, role, attempt_res,
+                        router=self, route_id=cand_id, source=source, run_id=run_id, request_id=request_id,
+                        stopped=None if autonomy else chat.user_stop.is_set,
+                        input_bytes=sent_bytes or None,
+                        previous_usage=previous_usage if tool_turn and same else (None, None),
+                        accept_unknown_usage=not tool_turn, **options)
+                    if response is None and not autonomy and chat.user_stop.is_set():
+                        raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
+                except RequestNotSent:
+                    total_attempts -= 1
+                    if short_receipt or not has_real_models or len(ordered) == 1:
+                        raise
+                    failed_reasons.append({'id': cand_id, 'reason': 'not_sent'})
+                    continue
+                except (UserError, KeyboardInterrupt, EOFError):
                     raise
-                latency = round(time.monotonic() - started, 3)
-                if not autonomy or (chat.autonomy_run_id and not chat.glance_mode):
-                    chat.pending_approvals.confirm_delivery(model_messages)
-                    try:
-                        chat.user_notices.confirm_delivery(model_messages)
-                    except UserError:
-                        pass
-                self.record_success(cand_id, latency)
-                chat.last_actual_model = _model_info(candidate)
-                self.turn.candidate_id = cand_id
-                if previous_id and previous_id != cand_id:
-                    turn.model_switched = True
-                return response, cand_cfg, sent_bytes, latency
+                except Exception as exc:
+                    if getattr(exc, '_veil_post_response', False):
+                        raise
+                    kind, allow_failover, _ = getattr(exc, '_veil_classified', classify_provider_error(exc))
+                    provider_error = request_failed(chat, exc, cand_cfg.provider, kind)
+                    failed_kind = kind
+                    failed_reasons.append({'id': cand_id, 'reason': kind})
+                    if short_receipt or not allow_failover:
+                        break
+                else:
+                    if attempt_messages is not messages:
+                        messages[:] = attempt_messages
+                    chat.last_actual_model = _model_info(candidate)
+                    self.turn.candidate_id = cand_id
+                    switched = bool(previous_id and previous_id != cand_id)
+                    return response, cand_cfg, sent_bytes, latency, model_messages, switched
+
+        finally:
+            if hold:
+                chat.budget.release_not_sent(hold)
 
         reasons = {item['reason'] for item in failed_reasons}
         if budget_error and reasons == {'budget_insufficient'}:
