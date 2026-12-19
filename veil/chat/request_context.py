@@ -240,6 +240,8 @@ class ToolRequestContext:
         self.history_start = (len(messages) - history_count - 1
                               if history_start is None else history_start)
         self.history_count = history_count
+        initial_tail = messages[self.history_start + history_count:-1]
+        self.interaction_note = next((m for m in initial_tail if is_interaction_states_note(m)), None)
         self.render_result = render_result
         self.degrade_photo = degrade_photo
         self.log_tool = log_tool
@@ -299,7 +301,7 @@ class ToolRequestContext:
     def fit_history(self, offered):
         removed = False
         if self.request_size(offered) > self.limit:
-            self.loop_messages[:] = [message for message in self.loop_messages if not is_interaction_states_note(message)]
+            self.loop_messages[:] = [message for message in self.loop_messages if message is not self.interaction_note]
         while self.history_count and self.request_size(offered) > self.limit:
             if self.degrade_photo(self.loop_messages[self.history_start:self.history_start + self.history_count]):
                 continue

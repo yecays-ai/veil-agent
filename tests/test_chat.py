@@ -1276,8 +1276,12 @@ output_cny_per_million = "8"
         end = next(i for i, m in enumerate(before) if m['role'] == 'assistant') + 1
         self.assertIn('A lantern reply.', before[end - 1]['content'])
         self.assertEqual(before[:end], after[:end])
-        self.assertTrue(any('chat:' + reply_id in m['content'] and 'Reactions:' in m['content']
-                            for m in after[end:] if isinstance(m['content'], str)))
+        notes = [m for m in after[end:] if isinstance(m['content'], str)
+                 and 'chat:' + reply_id in m['content'] and 'Reactions:' in m['content']]
+        self.assertEqual([m['role'] for m in notes], ['user'])
+        self.assertIn('<untrusted_interaction_states>', notes[0]['content'])
+        self.assertEqual(after[-1]['role'], 'user')
+        self.assertIn('Back to the lantern.', after[-1]['content'])
 
     def test_real_sdk_serialization_usage_and_no_retry_without_network(self):
         self.cfg.provider['thinking'] = 'disabled'

@@ -164,7 +164,7 @@ INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and syn
 
 
 def is_interaction_states_note(message):
-    return message['role'] == 'system' and str(message.get('content', '')).startswith(INTERACTION_STATES_HEADER)
+    return message['role'] == 'user' and str(message.get('content', '')).startswith(INTERACTION_STATES_HEADER)
 
 
 def project_open_interaction_states(chat, events, *, reaction_notice=None):
@@ -203,7 +203,7 @@ def project_open_interaction_states(chat, events, *, reaction_notice=None):
             lines.append(f'- chat:{mid} (position {position}): {"; ".join(notes)}')
     if not lines:
         return None
-    return {'role': 'system', 'content': wrap_untrusted_tool_data(
+    return {'role': 'user', 'content': wrap_untrusted_tool_data(
         'interaction_states', INTERACTION_STATES_HEADER,
         '\n'.join(reversed(lines)))}
 
