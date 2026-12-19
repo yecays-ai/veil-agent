@@ -8,7 +8,6 @@ from decimal import Decimal
 from urllib.parse import parse_qs, urlparse
 
 from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
-from veil.chat import chat_search
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
 from veil.server import settings_notices
