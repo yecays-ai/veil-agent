@@ -243,11 +243,13 @@ class ApiRoutes:
                          'settings': load_health_settings(root, role), 'snapshots': load_snapshots(root, role)})
 
     def _post_brain_health_scan(self, body):
-        from veil.brain.brain_health import run_hub_health_scan
-        from_date = str(body.get('from') or '')
-        to_date = str(body.get('to') or '')
+        from veil.brain.brain_health import run_target_health_scan
+        target = self._health_context()
+        if target[0] is None:
+            return self._send(503, {'error': '服务尚未就绪。'})
         try:
-            report = run_hub_health_scan(self.hub, from_date=from_date, to_date=to_date)
+            report = run_target_health_scan(target, from_date=str(body.get('from') or ''),
+                                            to_date=str(body.get('to') or ''))
         except RuntimeError as exc:
             if str(exc) == 'health_scan_in_progress':
                 self._send(409, {'error': '只读健康检查正在进行中，请稍候。'})
@@ -262,9 +264,6 @@ class ApiRoutes:
             return
         except OSError:
             self._send(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
-            return
-        if report is None:
-            self._send(503, {'error': '服务尚未就绪。'})
             return
         self._send(200, {'schema_version': 1, 'read_only': True, 'report': report})
 
@@ -785,16 +784,9 @@ class ApiRoutes:
                 chain = diagnostics.trace(root, role, **ids)
                 fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
                           'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
-                snapshots = []
-                request_id = chain['request_id']
-                if request_id and diagnostics.valid_id(request_id):
-                    folder = request_snapshots.folder(root, role)
-                    for path in sorted(folder.glob(request_id + '.*.json'))[:8]:
-                        record = request_snapshots._read(path) or {}
-                        if isinstance(record, dict):
-                            summary = {key: record.get(key) for key in fields}
-                            summary['blocks'] = len(record.get('blocks') or [])
-                            snapshots.append(summary)
+                bundle = request_snapshots.for_request(root, role, chain['request_id'], include_unsent=True)
+                snapshots = [{**{key: row.get(key) for key in fields}, 'blocks': len(row.get('blocks') or [])}
+                             for row in (bundle or {}).get('steps', ())[:8]]
                 data = {'chain': chain, 'snapshots': snapshots}
             elif action == 'issues':
                 raw = params.get('limit', '')

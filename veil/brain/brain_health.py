@@ -879,10 +879,7 @@ def health_target(hub):
     return chat, data_root, cfg.id, db_path
 
 
-def run_hub_health_scan(hub, *, from_date='', to_date='', timeout_s=5.0):
-    target = health_target(hub)
-    if target is None:
-        return None
+def run_target_health_scan(target, *, from_date='', to_date=''):
     chat, data_root, role_id, db_path = target
     memory = getattr(chat, 'memory', None)
     experience = getattr(chat, 'experience', None)
@@ -898,7 +895,7 @@ def run_hub_health_scan(hub, *, from_date='', to_date='', timeout_s=5.0):
         data_root, role_id, db_path, from_date=from_date, to_date=to_date,
         experience_status=experience.status() if experience else None,
         judge_status=judge.status() if judge else None,
-        configured_embedding_model=configured_model, timeout_s=timeout_s,
+        configured_embedding_model=configured_model, timeout_s=5.0,
     )
 
 
@@ -929,7 +926,7 @@ def _run_health_scheduler_tick(hub, last_run_at=0.0):
                 return last_run_at, False
         if now_ts - last_run_at < min_gap:
             return last_run_at, False
-        report = run_hub_health_scan(hub, timeout_s=5.0)
+        report = run_target_health_scan(target)
         status = {'status': 'ok', 'incomplete': bool((report or {}).get('incomplete'))}
     except Exception as exc:
         _LOGGER.warning('veil-p5-health scheduler failed: %s: %s', type(exc).__name__, str(exc)[:200])
