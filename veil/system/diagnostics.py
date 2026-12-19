@@ -331,9 +331,9 @@ def _consolidation_snapshot(root, role, hub=None):
     from veil.brain import consolidation_state
     base = _role_dir(root, role)
     settings_path, state_path = base / 'cognitive-consolidation.json', base / CONSOLIDATION_STATE
-    if not settings_path.is_file() and not state_path.is_file():
-        return None
     raw_settings = _json(settings_path, None)
+    if not isinstance(raw_settings, dict) and not isinstance(_json(state_path, None), dict):
+        return None
     settings = consolidation_state.settings_from(raw_settings if isinstance(raw_settings, dict) else {})
     state = consolidation_state.load_state(state_path)
     enabled = bool(settings.get('enabled', False))
@@ -870,7 +870,7 @@ def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
 def write_snapshot(root, role, data):
     try:
         atomic_write_bytes(_role_dir(root, role) / SNAPSHOT_NAME,
-                           json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8'))
+                           json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8'), sync_parent=False)
     except OSError:
         return False
     return True

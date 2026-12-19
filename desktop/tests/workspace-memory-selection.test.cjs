@@ -241,3 +241,23 @@ test('an older A write cannot leave the current B detail stale after both lock',
   button(view, '\u89e3\u9501').listeners.click();
   assert.deepEqual(JSON.parse(calls[5].options.body), {id: 'B', locked: false});
 });
+
+test('a report refresh keeps the health settings form while its save is in flight', async () => {
+  const {view, calls, req, brain} = workspace();
+  const rendered = brain.renderPage('brain-health', view, req);
+  const old = {enabled: true, schedule: 'daily_night'};
+  calls[1].respond({settings: old, report: {}});
+  await rendered;
+  const nodes = node => [node, ...node.children.filter(child => child instanceof Element).flatMap(nodes)];
+  const button = name => nodes(view).find(n => n.tag === 'button' && n.textContent === name);
+  const select = nodes(view).find(n => n.tag === 'select');
+  select.value = 'every_6h';
+  const save = button('保存巡检设置').listeners.click();
+  const scan = button('立即全面检查').listeners.click();
+  calls[3].respond({settings: old, report: {}});
+  await scan;
+  calls[2].respond({settings: {enabled: true, schedule: 'every_6h'}});
+  await save;
+  assert.equal(nodes(view).find(n => n.tag === 'select'), select);
+  assert.equal(select.value, 'every_6h');
+});

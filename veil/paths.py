@@ -5,6 +5,7 @@ import base64
 import os
 from pathlib import Path
 import re
+import tempfile
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,18 +37,19 @@ def sync_directory(path):
         os.close(descriptor)
 
 
-def atomic_write_bytes(path, content, mode=0o600):
+def atomic_write_bytes(path, content, mode=0o600, *, sync_parent=True):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + '.tmp')
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.', suffix='.tmp')
+    tmp = Path(name)
     try:
-        descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
         with os.fdopen(descriptor, 'wb') as stream:
             os.chmod(tmp, mode)
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(tmp, path)
-        sync_directory(path.parent)
+        if sync_parent:
+            sync_directory(path.parent)
     finally:
         tmp.unlink(missing_ok=True)
 

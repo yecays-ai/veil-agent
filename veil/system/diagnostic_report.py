@@ -413,22 +413,28 @@ def trace(root, role, request_id='', run_id='', call_id=''):
             request_id = request_id or _text(matched.get('request_id'))
             run_id = run_id or _text(matched.get('autonomy_run_id'))
 
-    ids = dict.fromkeys([request_id] if request_id else [])
+    ids = dict.fromkeys([request_id] if request_id and not run_id else [])
     if run_id:
         for row in (*tools, *contexts):
             if _text(row.get('autonomy_run_id')) == run_id:
                 rid = _text(row.get('request_id'))
                 if rid:
                     ids[rid] = None
+    conflict = bool(request_id and run_id and request_id not in ids)
+    if conflict:
+        ids.clear()
     request_ids = list(ids)
     if not request_id and request_ids:
         request_id = request_ids[-1]
 
     wake = next((row for row in _rows(base / AUTONOMY_LOG, 200) if _text(row.get('started_at')) == run_id), None) if run_id else None
     chain = {'request_id': request_id, 'request_ids': request_ids, 'run_id': run_id,
-             'call_id': call_id, 'confirmed': True, 'note': '',
+             'call_id': call_id, 'confirmed': False, 'note': '',
              'messages': [], 'context': [], 'recall': None, 'tools': [],
              'model_calls': [], 'autonomy': None}
+
+    if conflict:
+        return {**chain, 'request_id': '', 'note': '请求与这次自主活动没有可确认的关联。'}
 
     def matches(row):
         if ids:
@@ -475,9 +481,10 @@ def trace(root, role, request_id='', run_id='', call_id=''):
         chain['tools'] = [tool_row(row) for row in tools if matches(row)]
     else:
         chain['tools'] = [tool_row(row) for row in tools if _text(row.get('call_id')) == call_id]
-    if not ids and wake is None:
-        chain.update(confirmed=False, note='缺少关联请求和唤醒记录，无法确认属于哪一轮。' if chain['tools'] or chain['context']
-                     else '未找到对应的唤醒或工具调用记录，无法确认属于哪一轮。')
+    chain['confirmed'] = bool(wake or (ids and any(
+        chain.get(key) for key in ('messages', 'context', 'recall', 'tools', 'costs'))))
+    if not chain['confirmed']:
+        chain['note'] = '未找到能确认关联的记录。'
     if wake is not None:
         keys = ('started_at', 'finished_at', 'decision', 'reason', 'result', 'result_reason',
                 'current_focus', 'next_step', 'cost_cny')

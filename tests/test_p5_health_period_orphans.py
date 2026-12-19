@@ -95,6 +95,22 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_event_timeline_timeout_keeps_completed_link_findings(self):
+        from veil.brain import health_checks
+        checks = []
+
+        def timeout_at_timeline(_deadline):
+            if checks:
+                raise health_checks._ScanTimeout
+
+        row = {'event_id': 'event-1', 'title': 'Fictional', 'memory_id': 'missing',
+               'first_at': '', 'last_at': '', 'payload_json': '{}'}
+        with mock.patch.object(health_checks, '_guard', side_effect=timeout_at_timeline):
+            with self.assertRaises(health_checks._ScanTimeout):
+                health_checks._check_events(None, set(), checks, set(), [row], 1, False, 0)
+        self.assertEqual([x['id'] for x in checks], ['H-4'])
+        self.assertEqual(checks[0]['evidences'][0]['eventId'], 'event-1')
+
     def test_isolated_records_are_distinct_from_dangling_refs_and_linked_sources(self):
         for memory, body in (
             ('m_iso', '一条没有事件、来源与引述的记忆。'), ('m_link', '一条带事件的记忆。'),

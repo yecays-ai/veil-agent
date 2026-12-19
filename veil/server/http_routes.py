@@ -787,6 +787,8 @@ class ApiRoutes:
                 bundle = request_snapshots.for_request(root, role, chain['request_id'], include_unsent=True)
                 snapshots = [{**{key: row.get(key) for key in fields}, 'blocks': len(row.get('blocks') or [])}
                              for row in (bundle or {}).get('steps', ())[:8]]
+                if snapshots:
+                    chain.update(confirmed=True, note='')
                 data = {'chain': chain, 'snapshots': snapshots}
             elif action == 'issues':
                 raw = params.get('limit', '')

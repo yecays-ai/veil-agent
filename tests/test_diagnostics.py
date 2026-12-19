@@ -300,6 +300,27 @@ class ReviewFixTests(Base):
         self.assertNotIn('user:pass', text)
         self.assertIn('[已隐藏]', text)
 
+    def test_missing_or_unrelated_ids_do_not_confirm_a_trace(self):
+        write_rows(self.role_root / 'tools.jsonl', [
+            {'request_id': 'req-A', 'autonomy_run_id': 'wake-a', 'tool': 'first'},
+            {'request_id': 'req-B', 'autonomy_run_id': 'wake-b', 'tool': 'second'}])
+        absent = diagnostics.trace(self.root, self.role, request_id='missing')
+        self.assertFalse(absent['confirmed'])
+        mixed = diagnostics.trace(self.root, self.role, request_id='req-B', run_id='wake-a')
+        self.assertFalse(mixed['confirmed'])
+        self.assertEqual(mixed['tools'], [])
+        self.assertEqual(mixed['request_ids'], [])
+
+    def test_corrupt_offline_dream_settings_are_unknown(self):
+        path = self.role_root / 'cognitive-consolidation.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{bad json', encoding='utf-8')
+        def current():
+            return next(x['state'] for x in overview(self.root, self.role)['modules'] if x['id'] == 'consolidation')
+        self.assertEqual(current(), 'unknown')
+        write_json(path, {'enabled': False})
+        self.assertEqual(current(), 'paused')
+
     def test_trace_limits_request_and_bare_call_to_their_own_records(self):
         write_rows((self.role_root / 'tools.jsonl'), [
             {'time': iso(30), 'tool': 'tool-a', 'state': '成功', 'request_id': 'req-A'},

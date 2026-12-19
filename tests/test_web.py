@@ -2050,11 +2050,15 @@ output_cny_per_million = "8"
         self.hub.data_root = self.store.root
         folder = request_snapshots.folder(self.store.root, self.cfg.id)
         folder.mkdir(parents=True, exist_ok=True)
-        for name, row in [('request-1.json', {'step': 1, 'blocks': []}),
-                          ('request-1.0002.json', {'step': 2, 'sent': False, 'blocks': [{}]})]:
+        for name, row in [('request.v1.json', {'step': 1, 'blocks': []}),
+                          ('request.v1.0002.json', {'step': 2, 'sent': False, 'blocks': [{}]}),
+                          ('request.v1.other.03.json', {'step': 3, 'blocks': []})]:
             (folder / name).write_text(json.dumps({**row, 'raw': 'not part of the summary'}), encoding='utf-8')
-        status, data = self.call('/api/diagnostics/trace?request_id=request-1')
+        status, data = self.call('/api/diagnostics/trace?request_id=request.v1')
         self.assertEqual(status, 200)
+        self.assertTrue(data['chain']['confirmed'])
+        missing = self.call('/api/diagnostics/trace?request_id=request.missing')[1]
+        self.assertFalse(missing['chain']['confirmed'])
         self.assertEqual([(row['step'], row['blocks']) for row in data['snapshots']], [(1, 0), (2, 1)])
         self.assertTrue(all('raw' not in row for row in data['snapshots']))
 

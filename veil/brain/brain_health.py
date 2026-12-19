@@ -133,7 +133,8 @@ def _read_json_dict(path):
 
 
 def _write_json(path, payload, *, indent=2):
-    atomic_write_bytes(Path(path), json.dumps(payload, ensure_ascii=False, indent=indent).encode('utf-8'))
+    atomic_write_bytes(Path(path), json.dumps(payload, ensure_ascii=False, indent=indent).encode('utf-8'),
+                       sync_parent=False)
 
 
 def load_scheduler_status(root, role_id):

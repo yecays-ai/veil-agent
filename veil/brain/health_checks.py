@@ -180,14 +180,6 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
         mid = ev['memory_id']
         if mid and mid not in live_ids:
             ev_link_issues.append({'eventId': eid, 'label': title, 'note': f"关联记忆 {mid} 不在有效记忆库中"})
-        fa, la = _parse_dt(ev['first_at']), _parse_dt(ev['last_at'])
-        if fa and la and fa > la:
-            ev_time_issues.append({'eventId': eid, 'label': title, 'note': '事件起止时间逆序 (first_at > last_at)'})
-        payload = _json_load(ev['payload_json'], {})
-        if payload.get('story_pending') or payload.get('dirty'):
-            ev_time_issues.append({'eventId': eid, 'label': title, 'note': '故事待重整或投影脏标记'})
-        if payload.get('pending_review'):
-            ev_time_issues.append({'eventId': eid, 'label': title, 'note': '有待人工审核的冲突更新草稿'})
     stage_total = conn.execute(
         "SELECT COUNT(*) FROM event_ledger WHERE kind='stage-evidence'").fetchone()[0] if 'event_ledger' in tables else 0
     _guard(deadline)
@@ -206,6 +198,19 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
             + f"；stage-evidence 共 {stage_total} 条（chat 证据 {chat_count} 条）。"),
            obj='events.memory_id / event_ledger(stage-evidence)', basis='精确引用集合核对',
            confidence='高可信（精确引用核验）', evidences=ev_link_issues[:15])
+    _guard(deadline)
+    for i, ev in enumerate(event_rows):
+        if i % 500 == 0:
+            _guard(deadline)
+        eid, title = ev['event_id'], _safe_title(ev['title'], ev['event_id'])
+        fa, la = _parse_dt(ev['first_at']), _parse_dt(ev['last_at'])
+        if fa and la and fa > la:
+            ev_time_issues.append({'eventId': eid, 'label': title, 'note': '事件起止时间逆序 (first_at > last_at)'})
+        payload = _json_load(ev['payload_json'], {})
+        if payload.get('story_pending') or payload.get('dirty'):
+            ev_time_issues.append({'eventId': eid, 'label': title, 'note': '故事待重整或投影脏标记'})
+        if payload.get('pending_review'):
+            ev_time_issues.append({'eventId': eid, 'label': title, 'note': '有待人工审核的冲突更新草稿'})
     _check(checks, 'H-5', '事件时间线与待重整状态',
            'warn' if (ev_time_issues or events_sampled) else 'good',
            (f"已核验 {checked} 个事件（未全量）" if events_sampled

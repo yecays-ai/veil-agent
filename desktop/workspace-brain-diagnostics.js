@@ -293,15 +293,65 @@ window.createVeilBrainDiagnostics = function ({
   async function renderHealthWorkspace(host, req) {
     host.replaceChildren(el('p', '', '正在加载只读健康报告与巡检设置…'));
     const healthRes = await reqJson(req, '/api/brain/health');
-    let healthSettings = healthRes.data?.settings;
+    const healthSettings = healthRes.data?.settings;
     if (!healthRes.ok || !validHealthSettings(healthSettings)) {
       host.replaceChildren(renderEmptyState(
         healthRes.ok ? '巡检设置未能加载，已停止显示保存表单' : '暂时无法读取健康巡检数据',
         '为避免用默认值覆盖你的原配置，请检查后端服务后重新打开本页。'));
       return;
     }
-    let healthSaveSeq = 0;
     let filterFrom = '', filterTo = '';
+
+    const schedBar = el('div', 'veil-card');
+    const schedHead = el('div', 'veil-card-head');
+    schedHead.append(el('h3', '', '定期只读巡检设置'), pill('不修改任何记忆'));
+    const controls = el('div', 'filter-bar');
+    const enabledChk = document.createElement('input');
+    enabledChk.type = 'checkbox';
+    enabledChk.setAttribute('role', 'switch');
+    enabledChk.setAttribute('aria-label', '启用定期巡检');
+    const chkLabel = el('label', 'mcp-switch'), track = el('span', 'mcp-switch-track');
+    track.setAttribute('aria-hidden', 'true');
+    chkLabel.append(enabledChk, track);
+    const schedSel = document.createElement('select');
+    for (const [value, text] of SCHEDULE_OPTIONS) {
+      const option = el('option', '', text);
+      option.value = value;
+      schedSel.append(option);
+    }
+    function syncSchedule(enabled, schedule) {
+      const on = Boolean(enabled && schedule !== 'manual_only');
+      enabledChk.checked = on;
+      schedSel.value = on ? (schedule || 'daily_night') : 'manual_only';
+      schedSel.disabled = !on;
+    }
+    syncSchedule(healthSettings.enabled, healthSettings.schedule);
+    enabledChk.addEventListener('change', () => syncSchedule(
+      enabledChk.checked, schedSel.value === 'manual_only' ? 'daily_night' : schedSel.value));
+    schedSel.addEventListener('change', () => syncSchedule(schedSel.value !== 'manual_only', schedSel.value));
+    const saveSchedBtn = btn('保存巡检设置', 'sm');
+    const schedMsg = el('small', '', '');
+    saveSchedBtn.addEventListener('click', async () => {
+      saveSchedBtn.disabled = true;
+      try {
+        const res = await reqJson(req, '/api/brain/health/settings', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: enabledChk.checked, schedule: schedSel.value }),
+        });
+        if (res.ok && validHealthSettings(res.data?.settings)) {
+          syncSchedule(res.data.settings.enabled, res.data.settings.schedule);
+          schedMsg.textContent = '已保存设置';
+        } else {
+          schedMsg.textContent = res.data?.error || '保存失败';
+        }
+      } catch (err) {
+        schedMsg.textContent = err?.message || '保存失败';
+      } finally {
+        saveSchedBtn.disabled = false;
+      }
+    });
+    controls.append(el('span', '', '启用定期巡检'), chkLabel, schedSel, saveSchedBtn, schedMsg);
+    schedBar.append(schedHead, controls);
 
     function drawHealth(report) {
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
@@ -370,59 +420,6 @@ window.createVeilBrainDiagnostics = function ({
         box.append(el('small', '', label), el('strong', '', value));
         kpis.append(box);
       }
-      const schedBar = el('div', 'veil-card');
-      const schedHead = el('div', 'veil-card-head');
-      schedHead.append(el('h3', '', '定期只读巡检设置'), pill('不修改任何记忆'));
-      const controls = el('div', 'filter-bar');
-      const enabledChk = document.createElement('input');
-      enabledChk.type = 'checkbox';
-      enabledChk.setAttribute('role', 'switch');
-      enabledChk.setAttribute('aria-label', '启用定期巡检');
-      const chkLabel = el('label', 'mcp-switch'), track = el('span', 'mcp-switch-track');
-      track.setAttribute('aria-hidden', 'true');
-      chkLabel.append(enabledChk, track);
-      const schedSel = document.createElement('select');
-      for (const [value, text] of SCHEDULE_OPTIONS) {
-        const option = el('option', '', text);
-        option.value = value;
-        schedSel.append(option);
-      }
-      function syncSchedule(enabled, schedule) {
-        const on = Boolean(enabled && schedule !== 'manual_only');
-        enabledChk.checked = on;
-        schedSel.value = on ? (schedule || 'daily_night') : 'manual_only';
-        schedSel.disabled = !on;
-      }
-      syncSchedule(healthSettings.enabled, healthSettings.schedule);
-      enabledChk.addEventListener('change', () => syncSchedule(
-        enabledChk.checked, schedSel.value === 'manual_only' ? 'daily_night' : schedSel.value));
-      schedSel.addEventListener('change', () => syncSchedule(schedSel.value !== 'manual_only', schedSel.value));
-      const saveSchedBtn = btn('保存巡检设置', 'sm');
-      const schedMsg = el('small', '', '');
-      saveSchedBtn.addEventListener('click', async () => {
-        const saveSeq = ++healthSaveSeq;
-        saveSchedBtn.disabled = true;
-        try {
-          const res = await reqJson(req, '/api/brain/health/settings', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled: enabledChk.checked, schedule: schedSel.value }),
-          });
-          if (saveSeq !== healthSaveSeq) return;
-          if (res.ok && validHealthSettings(res.data?.settings)) {
-            healthSettings = res.data.settings;
-            syncSchedule(healthSettings.enabled, healthSettings.schedule);
-            schedMsg.textContent = '已保存设置';
-          } else {
-            schedMsg.textContent = res.data?.error || '保存失败';
-          }
-        } catch (err) {
-          schedMsg.textContent = err?.message || '保存失败';
-        } finally {
-          if (saveSeq === healthSaveSeq) saveSchedBtn.disabled = false;
-        }
-      });
-      controls.append(el('span', '', '启用定期巡检'), chkLabel, schedSel, saveSchedBtn, schedMsg);
-      schedBar.append(schedHead, controls);
       const sorted = [...checks].sort((a, b) => {
         const score = c => (c.severity === 'error' ? 0 : c.severity === 'warn' ? 1 : 2);
         return score(a) - score(b);
