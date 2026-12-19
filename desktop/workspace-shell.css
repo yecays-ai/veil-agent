@@ -760,13 +760,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   padding: 18px 22px !important;
   margin-bottom: 14px;
 }
-#diagnostics-view .diag-system {
-  width: 100%;
-  padding: 0 !important;
-  margin: 0 !important;
-  border: 0 !important;
-  background: transparent !important;
-}
 .diag-block-head {
   display: flex;
   align-items: baseline;

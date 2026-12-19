@@ -254,36 +254,6 @@ window.createVeilBrainDiagnostics = function ({
     await loadTurns();
   }
 
-  function describeHealthPeriod(period) {
-    const lines = [], samples = [];
-    const hist = period.historical_state || {};
-    if (period.state === 'incomplete' || ['incomplete', 'unavailable'].includes(period.status)) {
-      lines.push({ text: '指定期间检查未完成，计数未统计。' });
-      lines.push({ muted: true, text: '历史快照：本轮未完成，不判断有没有快照。' });
-      return { lines, samples };
-    }
-    const growth = period.growth || {};
-    lines.push({ text: `期间新增：记忆 ${growth.memories_created ?? 0} 条 · 事件 ${growth.events_created ?? 0} 个 · 阶段 ${growth.event_stages ?? 0} 个 · 版本 ${growth.versions ?? 0} 条 · 认知版本变更 ${growth.learned_context_changes ?? 0} 条` });
-    lines.push({ text: `期间重复：${period.duplicates?.count ?? 0} 组 · 悬空引用：${period.dangling?.count ?? 0} 处 · 索引异常：${period.index_anomalies?.count ?? 0} 条` });
-    const coverage = period.coverage || {};
-    if (coverage.note) lines.push({ muted: true, text: `证据边界：${coverage.note}` });
-    if (hist.available && hist.delta_known === false) {
-      lines.push({ text: `历史快照：${hist.observations || 0} 次完整记录，变化未知。` });
-      if (hist.limit) lines.push({ muted: true, text: hist.limit });
-    } else if (hist.available) {
-      const delta = hist.delta || {};
-      lines.push({ text: `历史快照：${hist.observations || 0} 次 · 活跃记忆变化 ${delta.active_memories ?? '—'} · 事件变化 ${delta.events_total ?? '—'}` });
-      lines.push({ muted: true, text: hist.limit || '快照只记录每日总量。' });
-      if (hist.coverage === 'partial') lines.push({ muted: true, text: `快照覆盖不完整：${hist.reason || ''}` });
-    } else {
-      lines.push({ muted: true, text: '该时间段没有巡检历史快照；只报告有库内时间字段支持的期间变化，不推断当时整体健康状态。' });
-    }
-    for (const [key, label] of [['duplicates', '重复'], ['dangling', '悬空引用'], ['index_anomalies', '索引异常']]) {
-      for (const ev of (period[key]?.evidences || []).slice(0, 4)) samples.push(`${label}｜${ev.label || ''}：${ev.note || ''}`);
-    }
-    return { lines, samples };
-  }
-
   function validHealthSettings(settings) {
     return Boolean(settings && typeof settings === 'object'
       && typeof settings.enabled === 'boolean'
@@ -345,7 +315,7 @@ window.createVeilBrainDiagnostics = function ({
       schedBar.append(el('p', 'muted', '暂时无法读取巡检设置，原设置未改动。'));
     }
 
-    function drawHealth(report) {
+    function drawHealth(report, periodLines = []) {
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
       const checks = report.checks || [];
       const healthWarnFlag = Boolean(sum.warn_count || sum.error_count);
@@ -390,15 +360,9 @@ window.createVeilBrainDiagnostics = function ({
         const pHead = el('div', 'veil-card-head');
         pHead.append(el('h3', '', '指定期间变化与异常（与全库当前分开）'),
           pill(`${report.from_date || '最早'} 至 ${report.to_date || '最新'}`, 'warn'));
-        const described = describeHealthPeriod(period);
-        const pBody = el('div', 'stack-sm');
-        for (const line of described.lines) pBody.append(el('div', line.muted ? 'muted' : '', line.text));
-        if (described.samples.length) {
-          const ul = el('ul', 'model-list');
-          for (const line of described.samples) ul.append(el('li', '', line));
-          pBody.append(ul);
-        }
-        periodCard.append(pHead, pBody);
+        const list = el('ul', 'model-list');
+        for (const line of periodLines) list.append(el('li', '', line.trimStart().slice(2)));
+        periodCard.append(pHead, list);
       }
       const stats = report.stats || {};
       const details = el('details', 'tech-evidence');
@@ -455,7 +419,7 @@ window.createVeilBrainDiagnostics = function ({
             body: JSON.stringify({ from: filterFrom, to: filterTo }),
           });
           if (!ok || !data?.report) bannerMsg.textContent = data?.error || '巡检失败，请稍后重试。';
-          else drawHealth(data.report);
+          else drawHealth(data.report, data.period_lines);
         } catch (error) {
           bannerMsg.textContent = error?.message || '巡检失败，请稍后重试。';
         } finally {
@@ -488,7 +452,7 @@ window.createVeilBrainDiagnostics = function ({
       host.replaceChildren(wrap);
     }
 
-    drawHealth(healthRes.data.report || {});
+    drawHealth(healthRes.data.report || {}, healthRes.data.period_lines);
   }
 
   return {renderRecallWorkspace, renderHealthWorkspace};

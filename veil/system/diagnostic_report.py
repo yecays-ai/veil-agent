@@ -1,5 +1,4 @@
 """Text projection of diagnostic facts for the clipboard and offline CLI."""
-from collections import Counter
 from datetime import datetime
 from itertools import islice
 import json
@@ -45,22 +44,23 @@ def _report_header(service, now, *, online):
     state = '离线读取，实时状态未知'
     if online:
         state = '已停止' if service.get('stopped') else '运行中' if service.get('ready') else '启动中'
-    crash = (service.get('error_file') or '').splitlines()
     lines = [
         'VEIL 诊断报告',
-        '=' * 32,
         f"时间：{now.isoformat(timespec='seconds')}",
-        # Old offline snapshots only have "role"; keep them readable.
         f"角色：{service.get('character') or service.get('role') or '?'}"
-        f"　｜　代码：{service.get('commit') or '未知'}"
-        f"（{service.get('branch') or '?'}）",
-        f"服务：{state}" + (f"　｜　已运行 {_duration(uptime)}" if uptime else ''),
-        f"系统：{service.get('platform') or '?'}　｜　{service.get('cpu_count') or '?'} 核　｜　内存 {mem}",
+        f"　｜　代码：{service.get('commit') or '未知'}（{service.get('branch') or '?'}）"
+        f"　｜　远端（上次已知）：{service.get('remote_commit') or '未知'}",
+        f"服务：{state}" + (f"　｜　已运行 {_duration(uptime)}" if uptime else '')
+        + (f"　｜　启动 {service['started_at']}" if service.get('started_at') else ''),
+        f"系统：{service.get('platform') or '?'}　｜　{service.get('cpu_count') or '?'} 核　｜　内存 {mem}"
+        f"　｜　Python {service.get('python') or '?'}",
         f"数据：{_gb(service.get('data_bytes'))}"
         + ('（至少；只统计到扫描上限）' if service.get('data_bytes_complete') is False else '')
         + f"　｜　模型：{service.get('model') or '未配置'}",
-        f"上一次崩溃：{crash[0][:160] if crash else '无记录'}",
+        f"上一次崩溃：{(service.get('error_file') or '无记录')[:300]}",
     ]
+    if service.get('traceback'):
+        lines.append('崩溃栈尾：' + service['traceback'][-1200:])
     return '\n'.join(lines)
 
 
@@ -96,72 +96,27 @@ def _issue_line(issue):
 
 
 def format_report(data, now, *, online, hours, issue_id):
-    service = data['service']
-    blocks = [_report_header(service, now, online=online)]
+    blocks = [_report_header(data['service'], now, online=online)]
     if not online and data.get('snapshot_at'):
         blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
 
+    issues = data.get('issues') or []
     if issue_id:
-        issue = next((item for item in data.get('issues') or []
-                      if isinstance(item, dict) and item.get('id') == issue_id), None)
-        if issue is None:
+        issue = next((row for row in issues if row.get('id') == issue_id), None)
+        if not issue:
             return ''
-        blocks.append('\n[问题详情]\n  ' + _issue_line(issue))
-        denial = issue.get('denial')
-        if isinstance(denial, dict):
-            blocks.append(f"  分类：{_text(denial.get('label'))} / {_text(denial.get('subclass_label'))}"
-                          f"（{_text(denial.get('confidence'))}）　证据：{_text(denial.get('evidence'))}")
+        return redact_text('\n'.join([*blocks, '', '问题详情', _issue_line(issue)]))
 
-    blocks.append('\n[1] 版本与系统\n' + '\n'.join([
-        f"  本地提交：{service.get('commit') or '未知'}（{service.get('branch') or '?'}）",
-        f"  远端提交（上次已知）：{service.get('remote_commit') or '未知'}",
-        f"  上一次崩溃：{(service.get('error_file') or '无记录')[:160]}",
-    ]))
-
-    modules = data.get('modules') or []
-    blocks.append('\n[2] 模块状态\n' + ('\n'.join('  - ' + _module_line(module) for module in modules)
-                                       if modules else '  无记录'))
-
-    config = data.get('config') or []
-    blocks.append('\n[3] 配置校验异常\n' + ('\n'.join(
-        f"  [{item.get('level')}] {item.get('title')}：{item.get('detail')}（{item.get('evidence')}）"
-        for item in config if isinstance(item, dict))
-        if config else '  没有发现配置问题（或还没算过，见 [2] 的未知项）'))
-
-    issues = [item for item in (data.get('issues') or []) if isinstance(item, dict)]
-    background = [item for item in issues if item.get('module') in (
-        'autonomy', 'memory_tidy', 'consolidation', 'brain_health', 'mcp', 'memory') and item.get('kind') != 'denial']
-    blocks.append('\n[4] 后台活动失败\n' + ('\n'.join('  ' + _issue_line(item)
-                                                  for item in background[:12])
-                                          if background else f'  最近 {hours} 小时没有记录'))
-
-    denials = [item for item in issues if item.get('kind') == 'denial']
-    if denials:
-        counts = Counter((item.get('denial') or {}).get('label') or '未分类' for item in denials)
-        summary = '　'.join(f'{key} {value}' for key, value in counts.most_common())
-        unknown = [item for item in denials if (item.get('denial') or {}).get('code') == 'unknown'][:3]
-        blocks.append('\n[5] 授权与拒绝分类\n  ' + summary +
-                      ('\n  未分类样例：\n' + '\n'.join('    ' + _issue_line(item)
-                                                     for item in unknown) if unknown else ''))
-    else:
-        blocks.append(f'\n[5] 授权与拒绝分类\n  最近 {hours} 小时没有被拒绝的记录')
-
-    shown = {id(item) for item in background} | {id(item) for item in denials}
-    others = [item for item in issues if id(item) not in shown][:20]
-    blocks.append('\n[6] 最近异常明细\n' + ('\n'.join('  ' + _issue_line(item) for item in others)
-                                          if others else '  没有记录'))
-
-    blocks.append('\n[7] 维护入口\n' + '\n'.join(
-        f"  {item['name']}：{item['hint']}" for item in links()))
-
-    rec = data['recovery']
-    rec_lines = [f"  - [自动恢复] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
-                 for item in (rec.get('auto_recovered') or [])[:10]]
-    rec_lines += [f"  - [待人工] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
-                  for item in (rec.get('manual_actions') or [])[:12]]
-    blocks.append('\n[8] 自动恢复与待人工处理\n' + ('\n'.join(rec_lines) if rec_lines else '  暂无自动恢复或待人工处理项'))
-
-    blocks.append('\n—— 这段可直接发给维护 agent；不含聊天正文、记忆正文和 API Key ——')
+    recovery = data.get('recovery') or {}
+    for title, rows in (
+        ('模块状态', [_module_line(item) for item in data.get('modules') or []]),
+        ('配置检查', [' · '.join(str(item[key]) for key in ('title', 'detail', 'evidence', 'hint') if item.get(key))
+                     for item in data.get('config') or []]),
+        (f'最近 {hours} 小时的异常与拒绝', [_issue_line(item) for item in issues]),
+        ('待人工处理', [item['title'] + '：' + item['detail'] for item in recovery.get('manual_actions') or []]),
+        ('已自动恢复', [item['title'] + '：' + item['detail'] for item in recovery.get('auto_recovered') or []]),
+    ):
+        blocks.extend(['', f'【{title}】', *(rows or ['无记录'])])
     return redact_text('\n'.join(blocks))
 
 
@@ -313,7 +268,7 @@ def _ledger_unverified(root, live):
     return bool(_guard(lambda: is_unverified(root)))
 
 
-def recovery_and_actions(root, issues, config, modules, live, tools, state):
+def recovery_and_actions(root, issues, config, modules, live, state):
     approvals, runtime_row, unconfirmed = state
     auto_recovered = []
     manual_actions = []
@@ -366,25 +321,18 @@ def recovery_and_actions(root, issues, config, modules, live, tools, state):
 
     now = _now()
     pending = [item for item in approvals if _approval_state(item, now) == 'pending']
-    if pending:
-        denied_tools = tools[-400:]
-        for item in pending:
-            expiry = _parse_time(item.get('expires_at'))
-            run_id = _text(item.get('run_id'))
-            tool_name = _text(item.get('tool'))
-            if not tool_name and run_id:
-                matched = next((row for row in reversed(denied_tools)
-                                if _text(row.get('autonomy_run_id')) == run_id and row.get('state') == '被拒绝'), None)
-                tool_name = _text(matched.get('tool')) if matched else ''
-            details = ['状态：待批准']
-            if item.get('created_at'):
-                details.append('发起 ' + _time_text(item.get('created_at')))
-            if expiry is not None:
-                details.append('截止 ' + _time_text(expiry))
-            details.append('原话留在本机审批界面')
-            action('工具批准', 'attention',
-                   f'待你批准：{tool_name}' if tool_name else '有待你批准的工具操作',
-                   ' · '.join(details), _time_text(item.get('created_at')), 'activity')
+    for item in pending:
+        expiry = _parse_time(item.get('expires_at'))
+        tool_name = _text(item.get('tool'))
+        details = ['状态：待批准']
+        if item.get('created_at'):
+            details.append('发起 ' + _time_text(item.get('created_at')))
+        if expiry is not None:
+            details.append('截止 ' + _time_text(expiry))
+        details.append('原话留在本机审批界面')
+        action('工具批准', 'attention',
+               f'待你批准：{tool_name}' if tool_name else '有待你批准的工具操作',
+               ' · '.join(details), _time_text(item.get('created_at')), 'activity')
 
     for item in unconfirmed:
         action('工具副作用', 'attention', f"{item.get('tool')} 副作用结果未确认",

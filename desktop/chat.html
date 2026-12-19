@@ -234,7 +234,7 @@
   <section id="diagnostics-view" class="page" data-page-view="diagnostics" hidden>
     <div class="page-heading">
       <div><h2>系统诊断</h2></div>
-      <div class="diag-actions"><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="veil-btn sm">复制报告</button></div>
+      <div class="diag-actions"><span id="diag-version" class="muted"></span><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="veil-btn sm">查看报告</button></div>
     </div>
     <div class="diag-shell">
       <dialog id="diag-memory-review" class="surface context-block diag-block" aria-labelledby="diag-memory-review-title">
@@ -250,22 +250,6 @@
         <details class="diag-fold"><summary>筛选日志</summary><div id="diag-filters" class="diag-filters"></div></details>
         <div id="diag-issues" class="context-list"></div>
       </section>
-      <details class="surface context-block diag-block diag-fold">
-        <summary>模块状态 <small id="diag-modules-summary" class="muted"></small></summary>
-        <div id="diag-modules" class="context-list"></div>
-      </details>
-      <details class="surface context-block diag-block diag-fold">
-        <summary>配置检查 <small id="diag-config-summary" class="muted"></small></summary>
-        <div id="diag-config" class="context-list"></div>
-      </details>
-      <details class="surface context-block diag-block diag-fold">
-        <summary>版本与系统</summary>
-        <div id="diag-system" class="context-list diag-system"></div>
-      </details>
-      <details id="diag-commands" class="surface context-block diag-block diag-fold" hidden>
-        <summary>本机维护命令</summary>
-        <div id="diag-links" class="context-list"></div>
-      </details>
     </div>
   </section>
   <section id="more-view" class="page" data-page-view="more" data-phone-settings="general" hidden>

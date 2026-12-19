@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
-from veil.system.diagnostics import (classify_denial, config_findings, overview,
+from veil.system.diagnostics import (config_findings, overview,
                          recent_issues, report_text)
 
 
@@ -57,30 +57,21 @@ class Base(unittest.TestCase):
 
 
 class DenialTests(Base):
-    def test_denials_only_match_the_same_pending_wake_and_keep_distinct_causes(self):
-        write_json(self.role_root / 'pending-approvals.json', {
-            'version': 1, 'items': [{'id': 'a1', 'run_id': 'wake-1', 'status': 'pending',
-                                     'prompt': 'may I', 'created_at': iso(5)}],
+    def test_refusal_reports_the_stored_reason_without_attributing_it_to_a_pending_approval(self):
+        write_json(self.role_root / 'pending-approvals.json', {'version': 1, 'items': [
+            {'id': 'a1', 'run_id': 'wake-1', 'tool': 'browser', 'status': 'pending', 'created_at': iso(5)}]})
+        write_rows(self.role_root / 'tools.jsonl', [
+            self.tool_row(autonomy_run_id='wake-1', detail='Permission denied at fixture path.'),
+            self.tool_row(autonomy_run_id='wake-1', tool='write_file', detail=''),
+        ])
+        result = overview(self.root, self.role)
+        denial = {row['title']: row['detail'] for row in result['issues'] if row['kind'] == 'denial'}
+        self.assertEqual(denial, {
+            'peek_screen 被拒绝': 'Permission denied at fixture path.',
+            'write_file 被拒绝': '这条记录没有保留拒绝原因。',
         })
-        approvals = diagnostics._approvals(self.root, self.role)
-        waiting = classify_denial(self.tool_row(autonomy_run_id='wake-1', detail=''), approvals)
-        self.assertEqual((waiting['code'], waiting['subclass'], waiting['confidence']),
-                         ('pending', 'waiting', 'exact'))
-        self.assertIn('run_id 相同', waiting['evidence'])
-        for tool, wake, detail, expected in (
-            ('peek_screen', 'other-wake', '', 'unknown'),
-            ('peek_screen', '', '', 'unknown'),
-            ('write_file', '', 'This side effect was already completed, rejected, stopped, or has an unknown '
-                               'outcome; do not replay it automatically.', 'safety'),
-            ('peek_screen', '', 'The program rejected this call because the arguments '
-                                'are not a valid JSON object.', 'args'),
-        ):
-            with self.subTest(expected=expected, wake=wake):
-                denial = classify_denial(self.tool_row(tool=tool, autonomy_run_id=wake, detail=detail), approvals)
-                self.assertEqual(denial['code'], expected)
-                if expected == 'unknown':
-                    self.assertEqual(denial['confidence'], 'none')
-                    self.assertIn('没有原因文本', denial['evidence'])
+        actions = result['recovery']['manual_actions']
+        self.assertEqual([row['title'] for row in actions if row['module'] == '工具批准'], ['待你批准：browser'])
 
 
 class ConfigTests(Base):
@@ -179,9 +170,8 @@ class ReportTests(Base):
         with redirect_stdout(buffer):
             self.assertEqual(diagnostics.main(['--data-root', str(self.root), '--role', self.role]), 0)
         text = buffer.getvalue()
-        for marker in ('VEIL 诊断报告', '[1] 版本与系统', '[2] 模块状态', '[3] 配置校验异常',
-                       '[4] 后台活动失败', '[5] 授权与拒绝分类', '[6] 最近异常明细', '[7] 维护入口',
-                       'HTTP 503', '参数错误'):
+        for marker in ('VEIL 诊断报告', '【模块状态】', '【配置检查】', '异常与拒绝',
+                       'HTTP 503', '自主活动失败', 'arguments are not a valid JSON object'):
             self.assertIn(marker, text)
         self.assertNotIn('PRIVATE-CHAT-TEXT', text)
 
@@ -267,11 +257,8 @@ class ReviewFixTests(Base):
         write_json((self.role_root / 'pending-approvals.json'), {'version': 1, 'items': [
             {'id': 'a1', 'run_id': 'wake-1', 'status': 'pending', 'prompt': 'x',
              'expires_at': (datetime.now().astimezone() - timedelta(hours=1)).isoformat()}]})
-        result = classify_denial(self.tool_row(autonomy_run_id='wake-1', detail=''),
-                                 diagnostics._approvals(self.root, self.role))
-        self.assertEqual(result['code'], 'expired')
-        self.assertNotIn('等你批准', result['label'])
-        self.assertIn('过期', result['label'])
+        result = overview(self.root, self.role)
+        self.assertFalse(any(item['module'] == '工具批准' for item in result['recovery']['manual_actions']))
 
     def test_run_trace_uses_its_own_requests_and_redacts_details(self):
         write_rows((self.role_root / 'tools.jsonl'), [
@@ -529,7 +516,7 @@ class S2MaintenanceClosureTests(Base):
             self.assertNotIn(private, text)
         self.assertIn('too long', text)
         self.assertIn('[已隐藏]', text)
-        self.assertIn('[8] 自动恢复与待人工处理', text)
+        self.assertIn('【已自动恢复】', text)
         self.assertIn('web_service_traceback.txt', '\n'.join(str(i) for i in issues))
 
     def test_pr512_review_fixes_filtered_copy_approval_privacy_and_manual_actions(self):
@@ -552,7 +539,7 @@ class S2MaintenanceClosureTests(Base):
         ])
         write_json((self.role_root / 'pending-approvals.json'), {
             'version': 1, 'items': [{
-                'id': 'a1', 'run_id': 'wake-appr', 'status': 'pending',
+                'id': 'a1', 'run_id': 'wake-appr', 'tool': 'write_file', 'status': 'pending',
                 'prompt': 'PRIVATE-APPROVAL-PROMPT-TEXT', 'created_at': iso(3),
             }],
         })
@@ -560,7 +547,7 @@ class S2MaintenanceClosureTests(Base):
         issues_168 = diagnostics.recent_issues(self.root, self.role, hours=168)
         old_issue = next(row for row in issues_168 if row['request_id'] == 'req-4days')
         single_168 = report_text(self.root, self.role, hours=168, issue_id=old_issue['id'])
-        self.assertIn('[问题详情]', single_168)
+        self.assertIn('问题详情', single_168)
         self.assertIn('req-4days', single_168)
         self.assertEqual(report_text(self.root, self.role, hours=72, issue_id=old_issue['id']), '')
         self.assertEqual(report_text(self.root, self.role, hours=168, issue_id='nonexistent-id'), '')

@@ -230,7 +230,7 @@ class ApiRoutes:
         chat, root, role, _db = self._health_context()
         if chat is None:
             return self._send(503, {'error': '服务尚未就绪。'})
-        from veil.brain.brain_health import export_report, load_health_settings, load_latest_report
+        from veil.brain.brain_health import export_report, health_period_lines, load_health_settings, load_latest_report
         if export:
             report = load_latest_report(root, role)
             if report is None:
@@ -241,11 +241,13 @@ class ApiRoutes:
             report = load_latest_report(root, role, query.get('from', [''])[0], query.get('to', [''])[0])
         except ValueError:
             return self._send(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
+        period = (report or {}).get('period') or {}
         self._send(200, {'schema_version': 1, 'read_only': True, 'report': report,
+                         'period_lines': health_period_lines(period) if period.get('requested') else [],
                          'settings': load_health_settings(root, role)})
 
     def _post_brain_health_scan(self, body):
-        from veil.brain.brain_health import run_target_health_scan
+        from veil.brain.brain_health import health_period_lines, run_target_health_scan
         target = self._health_context()
         if target[0] is None:
             return self._send(503, {'error': '服务尚未就绪。'})
@@ -267,7 +269,9 @@ class ApiRoutes:
         except OSError:
             self._send(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
             return
-        self._send(200, {'schema_version': 1, 'read_only': True, 'report': report})
+        period = report.get('period') or {}
+        self._send(200, {'schema_version': 1, 'read_only': True, 'report': report,
+                         'period_lines': health_period_lines(period) if period.get('requested') else []})
 
     def _post_brain_health_settings(self, body):
         chat, data_root, role_id, _db = self._health_context()

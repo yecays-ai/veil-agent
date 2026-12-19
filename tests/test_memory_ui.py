@@ -331,6 +331,8 @@ window.veilDesktop = new Proxy({
     def test_phone_and_desktop_maintenance_controls_use_the_existing_routes(self):
         from veil.core.agent_types import now
         from veil.brain.brain_health import load_health_settings, load_latest_report
+        from veil.brain.experience_memory import ExperienceMemory, load_settings
+        from veil.brain.storage.brain_migrate import migrate_role
         from veil.server.mobile_gateway import create_server
         from veil.server.web_agent import start_server
         from veil.tools.user_notices import UserNotices
@@ -343,6 +345,13 @@ window.veilDesktop = new Proxy({
         root, role = fixture.store.root, fixture.cfg.id
         notices = UserNotices(root, role)
         notices.maintenance_transition('fixture', 'warning', 'Fictional receipt needs review.')
+        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
+        fixture.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'fixture-draft',
+            'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
+                                      'draft': 'Fictional review content'}]})
+        migrate_role(fixture.store, role)
+        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
+        notices.maintenance_transition('experience_review', 'review', 'One fictional draft needs review.')
         target = 'Lab/' + 'a' * 150 + '.txt'
         fixture.store.append(f'{role}/tools.jsonl', {
             'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
@@ -356,6 +365,7 @@ window.veilDesktop = new Proxy({
         })
         hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
+                                   experience=worker,
                                    pending_approvals=SimpleNamespace(list=lambda: []), _chat_rows=lambda: [])
         desk = start_server(hub, 'fixture-token', 0)
         self.addCleanup(desk.server_close)
@@ -383,7 +393,6 @@ window.veilDesktop = new Proxy({
         expect(recovery.locator('time')).to_have_count(1)
         expect(status.locator('xpath=../..').locator('input, button')).to_have_count(0)
         expect(recovery.get_by_role('button', name='停止这条提醒')).to_have_count(0)
-        expect(phone.get_by_text('本机维护命令', exact=True)).not_to_be_visible()
         expect(phone.get_by_text('常用维护入口', exact=True)).to_have_count(0)
         expect(phone.get_by_text('查询日志', exact=True)).to_have_count(0)
         self.assertFalse(any('/api/diagnostics/links' in url for _, url in requests), requests)
@@ -401,6 +410,16 @@ window.veilDesktop = new Proxy({
         self.assertFalse(recovery.evaluate('(el) => el.scrollWidth > el.clientWidth'))
         self.assertFalse(any(method == 'POST' and '/api/diagnostics/' in url for method, url in requests), requests)
 
+        phone.get_by_role('button', name='查看待核查草稿').click()
+        draft = phone.locator('#diag-memory-review')
+        expect(draft.get_by_text('Fictional draft', exact=True)).to_be_visible()
+        draft.get_by_text('查看草稿', exact=True).click()
+        expect(draft.get_by_text('Fictional review content', exact=True)).to_be_visible()
+        phone.once('dialog', lambda dialog: dialog.accept())
+        draft.get_by_role('button', name='不采用', exact=True).click()
+        expect(draft.get_by_text('没有待核查的记忆草稿。')).to_be_visible()
+        draft.get_by_role('button', name='关闭', exact=True).click()
+
         phone.evaluate('window.veilWorkspace.go("brain-health")')
         health = phone.locator('#brain-health-view')
         scan = health.get_by_role('button', name='立即全面检查')
@@ -413,8 +432,10 @@ window.veilDesktop = new Proxy({
         with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as period:
             health.get_by_role('button', name='按日期范围巡检').click()
         self.assertTrue(period.value.ok)
+        self.assertTrue(any('期间新增记忆' in line for line in period.value.json()['period_lines']))
         expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_be_visible()
         self.assertEqual(load_latest_report(root, role)['from_date'], '2026-12-15')
+        expect(health.get_by_text('期间新增记忆', exact=False)).to_be_visible()
         with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as full:
             scan.click()
         self.assertTrue(full.value.ok)
@@ -447,10 +468,11 @@ window.veilDesktop = new Proxy({
         desktop.evaluate('window.veilWorkspace.go("diagnostics")')
         controls = desktop.locator('#diag-recovery')
         expect(controls.get_by_role('textbox', name='核实依据')).not_to_be_visible()
-        commands = desktop.locator('#diag-commands')
-        expect(commands.get_by_text('更新代码')).to_have_count(0)
-        commands.get_by_text('本机维护命令').click()
-        expect(commands.get_by_text('更新代码')).to_be_visible()
+        desktop.get_by_role('button', name='查看报告').click()
+        diagnostic_report = desktop.locator('#veil-modal-body pre')
+        expect(diagnostic_report).to_contain_text('Fictional read failure')
+        expect(diagnostic_report).to_contain_text('模块状态')
+        desktop.locator('#veil-modal-close').click()
         controls.get_by_text('维护提醒（1）').click()
         controls.get_by_role('button', name='停止这条提醒').click()
         expect(controls.locator('button').filter(has_text='停止这条提醒')).to_have_count(0)

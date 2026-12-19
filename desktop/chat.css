@@ -680,8 +680,6 @@ body{isolation:isolate}
 .diag-block{flex:none;min-height:0}
 .diag-block .context-list{gap:0}
 /* Each row has one child (.head) holding label+value, so the grid belongs there. */
-#diagnostics-view .diag-system .context-row{display:block}
-#diagnostics-view .diag-system .context-row .head{display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:baseline}
 .diag-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .diag-actions .muted{font-size:11px}
 .diag-actions button{white-space:nowrap}

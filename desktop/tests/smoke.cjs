@@ -848,7 +848,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !!document.querySelector("#brain-health-view input[type=radio]") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("diagnostics")');
   await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#diagnostics-view")?.hidden'), 'diagnostics did not open');
-  assert.equal(await chat.webContents.executeJavaScript('document.querySelectorAll("#diag-links button").length'), 0);
+  assert.equal(await chat.webContents.executeJavaScript('document.querySelector("#diag-copy").textContent'), '查看报告');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("brain-home")');
   const memoryTab = 'document.querySelector("[data-subnav-page=memory]")';
   await wait(() => chat.webContents.executeJavaScript('!!(' + memoryTab + ')'), 'Brain navigation did not offer the memory library');
