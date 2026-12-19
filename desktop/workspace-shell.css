@@ -419,10 +419,6 @@ body:not(.detached-window) .topbar {
 }
 .health-status-icon.good { background: var(--good-soft); }
 .health-status-icon.warn { background: var(--warn-soft); }
-.health-kpis { display: flex; flex-wrap: wrap; gap: 16px; }
-.health-kpi-item { display: grid; gap: 2px; min-width: 72px; }
-.health-kpi-item small { font-size: 11px; color: var(--veil-soft); }
-.health-kpi-item strong { font-size: 17px; }
 .health-item {
   background: var(--glass-card); border: 1px solid var(--veil-rule); border-radius: 15px;
   padding: 14px 18px; margin-bottom: 10px;
@@ -780,7 +776,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   margin-bottom: 10px;
 }
 .diag-block-head h3 { margin: 0; font-size: 15px; font-weight: 650; }
-.diag-links-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .diag-fold {
   margin-top: 8px;
   padding-top: 8px;
@@ -794,17 +789,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   padding: 4px 0;
 }
 .diag-fold > summary:hover { color: var(--veil-accent); }
-.diag-log-pre {
-  margin: 6px 0 0;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--surface-muted);
-  font: 11.5px/1.5 ui-monospace, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 220px;
-  overflow: auto;
-}
 .budget-kpi-grid {
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)) !important;
   margin-bottom: 14px;
@@ -898,7 +882,6 @@ body:not(.detached-window) .page:not([data-page-view="chat"]):not([data-page-vie
   text-wrap: balance;
 }
 .kpi-val,
-.health-kpi-item strong,
 .reader-meta-grid {
   font-variant-numeric: tabular-nums;
 }

@@ -685,9 +685,6 @@ body{isolation:isolate}
 .diag-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .diag-actions .muted{font-size:11px}
 .diag-actions button{white-space:nowrap}
-.diag-copy{border-color:color-mix(in srgb,var(--accent) 55%,var(--line))}
-#diag-detail[hidden]{display:none}
-#diag-detail .context-list{margin:6px 0}
 #diagnostics-view .context-row .head button{font-size:11px;padding:2px 8px}
 .diag-filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 8px}
 .diag-filters select,.diag-filters button{font-size:12px;padding:3px 8px}

@@ -328,7 +328,9 @@ window.veilDesktop = new Proxy({
         self.assertTrue(fixture.memory.is_archived(memory_id))
         self.assertFalse(errors, errors)
 
-    def test_phone_diagnostics_receipts_are_read_only_and_desktop_can_still_verify(self):
+    def test_phone_and_desktop_maintenance_controls_use_the_existing_routes(self):
+        from veil.core.agent_types import now
+        from veil.brain.brain_health import load_health_settings, load_latest_report
         from veil.server.mobile_gateway import create_server
         from veil.server.web_agent import start_server
         from veil.tools.user_notices import UserNotices
@@ -347,6 +349,11 @@ window.veilDesktop = new Proxy({
             'request_id': 'fixture-request', 'call_id': 'fixture-call', 'autonomy_run_id': 'finished-wake',
             'time': '2026-12-19T12:30:00+00:00',
         })
+        fixture.store.append(f'{role}/tools.jsonl', {
+            'tool': 'read_text_file', 'path': 'Lab/read.txt', 'state': '出错',
+            'request_id': 'log-request', 'call_id': 'log-call', 'time': now(),
+            'detail': 'Fictional read failure',
+        })
         hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
                                    pending_approvals=SimpleNamespace(list=lambda: []), _chat_rows=lambda: [])
@@ -364,8 +371,8 @@ window.veilDesktop = new Proxy({
         self.addCleanup(gateway.shutdown)
         phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
         self.addCleanup(phone.close)
-        post_paths = []
-        phone.on('request', lambda req: post_paths.append(req.url) if req.method == 'POST' else None)
+        requests = []
+        phone.on('request', lambda req: requests.append((req.method, req.url)))
         phone.goto(f'http://127.0.0.1:{gateway.server_address[1]}/mobile/?t={phone_token}')
         phone.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
         phone.evaluate('window.veilWorkspace.go("diagnostics")')
@@ -375,11 +382,55 @@ window.veilDesktop = new Proxy({
         expect(recovery.get_by_text(target, exact=True)).to_be_visible()
         expect(recovery.locator('time')).to_have_count(1)
         expect(status.locator('xpath=../..').locator('input, button')).to_have_count(0)
-        expect(recovery.get_by_role('button', name='接管', exact=True)).to_have_count(0)
+        expect(recovery.get_by_role('button', name='停止这条提醒')).to_have_count(0)
+        expect(phone.get_by_text('本机维护命令', exact=True)).not_to_be_visible()
+        expect(phone.get_by_text('常用维护入口', exact=True)).to_have_count(0)
+        expect(phone.get_by_text('查询日志', exact=True)).to_have_count(0)
+        self.assertFalse(any('/api/diagnostics/links' in url for _, url in requests), requests)
+        phone.get_by_text('筛选日志', exact=True).click()
+        phone.get_by_role('button', name='模块筛选').click()
+        with phone.expect_response(lambda res: '/api/diagnostics/issues?' in res.url and 'module=tools' in res.url):
+            phone.get_by_role('option', name='工具执行', exact=True).click()
+        expect(phone.locator('#diag-issues-summary')).not_to_have_text('查询中…')
+        issue = phone.locator('#diag-issues .context-row').filter(has_text='read_text_file').first
+        issue.get_by_text('详情与操作', exact=True).click()
+        issue.get_by_role('button', name='查看这一轮').click()
+        expect(issue.get_by_role('heading', name='这一轮发生了什么')).to_be_visible()
         status.tap()
         self.assertFalse(phone.evaluate("document.activeElement.matches('input, textarea, [contenteditable]')"))
         self.assertFalse(recovery.evaluate('(el) => el.scrollWidth > el.clientWidth'))
-        self.assertFalse(any('/api/diagnostics/' in url for url in post_paths), post_paths)
+        self.assertFalse(any(method == 'POST' and '/api/diagnostics/' in url for method, url in requests), requests)
+
+        phone.evaluate('window.veilWorkspace.go("brain-health")')
+        health = phone.locator('#brain-health-view')
+        scan = health.get_by_role('button', name='立即全面检查')
+        expect(scan).to_be_visible()
+        expect(health.get_by_role('button', name='保存巡检设置')).not_to_be_visible()
+        expect(health.get_by_role('button', name='按日期范围巡检')).not_to_be_visible()
+        health.get_by_text('按日期范围检查', exact=True).click()
+        health.get_by_label('巡检开始日期').fill('2026-12-15')
+        health.get_by_label('巡检结束日期').fill('2026-12-16')
+        with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as period:
+            health.get_by_role('button', name='按日期范围巡检').click()
+        self.assertTrue(period.value.ok)
+        expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_be_visible()
+        self.assertEqual(load_latest_report(root, role)['from_date'], '2026-12-15')
+        with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as full:
+            scan.click()
+        self.assertTrue(full.value.ok)
+        self.assertEqual(full.value.request.post_data_json, {'from': '', 'to': ''})
+        expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_have_count(0)
+        health.get_by_role('button', name='查看巡检报告').click()
+        report = phone.locator('#veil-modal-body')
+        expect(report.locator('pre')).to_contain_text('健康')
+        expect(report.get_by_role('button', name='下载 Markdown')).to_be_visible()
+        phone.locator('#veil-modal-close').click()
+        health.get_by_text('定期检查设置', exact=True).click()
+        health.get_by_role('radio', name='每 6 小时检查').check()
+        health.get_by_role('button', name='保存巡检设置').click()
+        expect(health.get_by_text('已保存', exact=True)).to_be_visible()
+        self.assertEqual(load_health_settings(root, role)['schedule'], 'every_6h')
+        self.assertFalse(health.evaluate('(el) => el.scrollWidth > el.clientWidth'))
 
         def desk_rpc(path, body=None):
             if not path.startswith('/api/diagnostics/'):
@@ -395,7 +446,18 @@ window.veilDesktop = new Proxy({
         self.addCleanup(desktop.close)
         desktop.evaluate('window.veilWorkspace.go("diagnostics")')
         controls = desktop.locator('#diag-recovery')
-        expect(controls.get_by_role('button', name='接管', exact=True)).to_be_visible()
+        expect(controls.get_by_role('textbox', name='核实依据')).not_to_be_visible()
+        commands = desktop.locator('#diag-commands')
+        expect(commands.get_by_text('更新代码')).to_have_count(0)
+        commands.get_by_text('本机维护命令').click()
+        expect(commands.get_by_text('更新代码')).to_be_visible()
+        controls.get_by_text('维护提醒（1）').click()
+        controls.get_by_role('button', name='停止这条提醒').click()
+        expect(controls.locator('button').filter(has_text='停止这条提醒')).to_have_count(0)
+        controls.get_by_text('维护提醒（1）').click()
+        expect(controls.get_by_text('已停止提醒，问题尚未解决。')).to_be_visible()
+        self.assertTrue(notices.maintenance_items()[0]['handled_at'])
+        controls.get_by_text('核实这一项', exact=True).click()
         expect(controls.get_by_role('textbox', name='核实依据')).to_be_visible()
         expect(controls.get_by_role('button', name='确认已执行', exact=True)).to_be_visible()
         controls.get_by_role('textbox', name='核实依据').fill('Fixture shows this operation did not execute.')
