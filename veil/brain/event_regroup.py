@@ -137,7 +137,8 @@ def close_event(service, event_id, why='', *, if_current=None):
                  'closed_at': stamp, 'closed_why': reason}, commit=False, ensure=False)
         brain_events.append_ledger(db, 'event-op', {
             'at': stamp, 'op': 'close', 'event_id': event_id, 'why': reason})
-    service.memory.brain_authority.write_event_rows(apply)
+    if not service.memory.brain_authority.write_event_rows(apply, require_unlocked=(memory_id,)):
+        return 'locked'
     return 'closed'
 
 

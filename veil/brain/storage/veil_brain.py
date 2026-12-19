@@ -45,7 +45,7 @@ def parse_frontmatter(raw):
         if not line[:1].isspace() and not line.startswith('- '):
             key, _, value = line.partition(':')
             key = key.strip()
-            meta[key] = _unquote(value) if value.strip() else []
+            meta[key] = value.strip() or []
         elif key is None:
             continue
         elif line.lstrip().startswith('- ') and isinstance(meta[key], list):

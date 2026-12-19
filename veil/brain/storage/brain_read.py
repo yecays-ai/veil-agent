@@ -51,7 +51,9 @@ def native_header(key, title, kind, created, importance, pinned, why):
     fields = [('id', key), ('title', title), ('type', kind), ('created', created),
               ('importance', importance), ('pinned', 'true' if pinned else ''),
               ('why_remembered', why)]
-    return '---\n' + ''.join(f'{k}: {v}\n' for k, v in fields if v not in (None, '')) + '---\n'
+    return '---\n' + ''.join(
+        f'{k}: {json.dumps(v) if isinstance(v, str) and v.splitlines() != [v] else v}\n'
+        for k, v in fields if v not in (None, '')) + '---\n'
 
 
 def raw_markdown(row):

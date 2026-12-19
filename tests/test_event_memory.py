@@ -759,6 +759,20 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(old.get('story'), '')
         self.assertFalse(self.memory.refresh_visibility(key))
 
+    def test_close_event_respects_lock_acquired_after_precheck(self):
+        events = self.native.events
+        saved = events.record('We heard a bell by the pier.', 'The bell')
+        authority = self.memory.brain_authority
+        write = authority.write_event_rows
+
+        def lock_then_write(*args, **kwargs):
+            self.native.sidecar.set_locked(saved['memory_id'], True)
+            return write(*args, **kwargs)
+
+        with patch.object(authority, 'write_event_rows', side_effect=lock_then_write):
+            self.assertEqual('locked', events.close_event(saved['event_id']))
+        self.assertEqual('open', events.events()[saved['event_id']]['status'])
+
     def test_locked_event_keeps_its_projection(self):
         self.save('She wrote meh on the charcoal note after the file list argument.', 'The charcoal note')
         key = next(iter(self.rows()))
