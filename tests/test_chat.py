@@ -307,7 +307,7 @@ output_cny_per_million = "8"
 
         def no_optional_context(*args):
             # Exercise the real fitter under the same budget pressure as a recalled request.
-            return fit_initial_context(*args[:5], 0, *args[6:])
+            return fit_initial_context(*args[:4], 0, *args[5:])
 
         with patch('veil.chat.request_context.fit_initial_context', side_effect=no_optional_context):
             self.assertEqual(self.chat.send('Where is the package?'), 'The package is by the door.')
@@ -363,7 +363,7 @@ output_cny_per_million = "8"
             self.assertEqual(chat.send('I said I was upset.'), 'I heard you.')
             original_time = chat.history_events[-1]['heart_note_time']
             chat = Chat(cfg, self.store, self.budget, model)
-            chat.send('I painted a sketch.')
+            chat.send('I painted a sketch.', extra_context='Unrelated current fixture context.')
             sent_note, = [i for i, m in enumerate(sent[-1]['messages']) if note in str(m['content'])]
             self.assertEqual(sent[-1]['messages'][sent_note]['role'], 'system')
             self.assertIn(original_time, sent[-1]['messages'][sent_note]['content'])
@@ -1259,6 +1259,25 @@ output_cny_per_million = "8"
         with self.assertRaises(UserError):
             self.store.append('costs.jsonl', {'type': 'reserve'})
         self.assertEqual(path.read_text(encoding='utf-8'), '{}')
+
+    def test_reaction_does_not_rewrite_the_existing_sdk_request_prefix(self):
+        from veil.chat.interactions import record_user_reaction
+
+        answers = [('A lantern reply.', {}), ('A second reply.', {}), ('A third reply.', {})]
+        client, model, requests = _make_local_sdk_model(self.root, self.cfg, answers)
+        with client:
+            chat = Chat(self.cfg, self.store, self.budget, model)
+            chat.send('Tell me about the lantern.')
+            reply_id = chat.history_events[-1]['message_id']
+            chat.send('Tell me something else.')
+            record_user_reaction(chat, reply_id, '✨')
+            chat.send('Back to the lantern.')
+        before, after = [r['messages'] for r in requests[-2:]]
+        end = next(i for i, m in enumerate(before) if m['role'] == 'assistant') + 1
+        self.assertIn('A lantern reply.', before[end - 1]['content'])
+        self.assertEqual(before[:end], after[:end])
+        self.assertTrue(any('chat:' + reply_id in m['content'] and 'Reactions:' in m['content']
+                            for m in after[end:] if isinstance(m['content'], str)))
 
     def test_real_sdk_serialization_usage_and_no_retry_without_network(self):
         self.cfg.provider['thinking'] = 'disabled'

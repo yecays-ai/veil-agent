@@ -7,7 +7,7 @@ import re
 from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
-from veil.chat.chat_search import project_search_history, recent_tool_facts_context
+from veil.chat.chat_search import recent_tool_facts_context, recent_web_search_context
 from veil.chat.history_compaction import compacted_history_context
 from veil.chat.interactions import autonomy_message_note, project_open_interaction_states, project_open_read_receipts
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
@@ -202,14 +202,10 @@ def first_exchange_end(messages, start, stop):
     return end
 
 
-def fit_initial_context(history, recalled, auxiliary, search_evidence,
+def fit_initial_context(history, recalled, auxiliary,
                         history_allowance, auxiliary_allowance, ratio, image_tokens,
                         over_limit, degrade_photo):
     def trim_history():
-        for message in history:
-            if id(message) in search_evidence:
-                message['content'] = search_evidence.pop(id(message))
-                return
         if not degrade_photo(history):
             del history[:first_exchange_end(history, 0, len(history))]
 
@@ -305,7 +301,6 @@ class ToolRequestContext:
             del self.loop_messages[self.history_start:end]
             self.history_count -= end - self.history_start
             if dated:
-                # Keep the already-budgeted note if a tool result displaces its exchange.
                 after_history = self.history_start + self.history_count
                 self.loop_messages[after_history:after_history] = dated
             removed = True
@@ -858,14 +853,23 @@ class InitialRequest:
         for index, message in enumerate(self.history):
             row = model_events[index] if index < len(model_events) else {}
             self.labels[id(message)] = 'private_print_history' if row.get('private_original') else 'history'
-        history_with_search = (project_search_history(
-            self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
-            wrap_untrusted_tool_data) if self.history else {})
+        # Changing receipts, reactions and web previews must not rewrite historical messages.
+        history_events = {id(message): row for message, row in zip(self.history, model_events)}
         if autonomy or not persist_user:
-            project_open_read_receipts(chat, self.history, model_events)
-        project_open_interaction_states(chat, self.history, model_events, reaction_notice=reaction_notice)
-        # Print proofs insert synthetic image messages, with no matching row in model_events.
-        # Apply row-aligned projections first so they never attach to a neighboring message.
+            receipt_note = project_open_read_receipts(chat, model_events)
+            if receipt_note:
+                self.labels[id(receipt_note)] = 'read_receipts'
+                self.auxiliary_context.append(receipt_note)
+        interaction_note = project_open_interaction_states(chat, model_events, reaction_notice=reaction_notice)
+        if interaction_note:
+            self.labels[id(interaction_note)] = 'interaction_states'
+            self.auxiliary_context.append(interaction_note)
+        web_search_note = recent_web_search_context(
+            model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
+            wrap_untrusted_tool_data) if self.history else None
+        if web_search_note:
+            self.labels[id(web_search_note)] = 'web_history'
+            self.auxiliary_context.append(web_search_note)
         project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
@@ -897,7 +901,7 @@ class InitialRequest:
         budgeted_messages = list(self.recalled_memories)
 
         fit_initial_context(
-            self.history, self.recalled_memories, self.auxiliary_context, history_with_search,
+            self.history, self.recalled_memories, self.auxiliary_context,
             history_allowance, auxiliary_allowance, self.calibration, self.image_tokens,
             lambda: self.bound() > self.limit, chat._degrade_oldest_history_photo)
         sources = getattr(chat.memory, 'last_context_sources', None)
@@ -955,7 +959,7 @@ class InitialRequest:
         for message in self.recalled_memories:
             self.labels[id(message)] = sources.get(id(message), ('memory.recalled', ()))[0]
         if self.heart_message and self.heart_time and self.history:
-            self._place_heart(model_events)
+            self._place_heart(history_events)
         self.labels.setdefault(id(self.user), 'user')
         tail = [*self.auxiliary_context, *self.recalled_memories, *self.runtime_required]
         self.messages = [*self.head, *self.history, *tail, self.user]
@@ -1000,11 +1004,12 @@ class InitialRequest:
         from veil.brain.storage.brain_read import aware_record_time
 
         source = aware_record_time(self.heart_time)
-        # Fit only drops a prefix of complete exchanges. A later message is
-        # also an anchor for a quiet, message-less autonomous experience.
-        retained = events[len(events) - len(self.history):]
+        # Print originals have no source row; use the original message identity.
         position = None
-        for index, row in enumerate(retained):
+        for index, message in enumerate(self.history):
+            row = events.get(id(message))
+            if row is None:
+                continue
             followup = row.get('heart_followup') or {}
             if source in (aware_record_time(row.get('heart_note_time')), aware_record_time(followup.get('time'))):
                 position = index + 1
@@ -1015,6 +1020,7 @@ class InitialRequest:
         if position is not None:
             self.runtime_required.remove(self.heart_message)
             self.history.insert(position, self.heart_message)
+
 
     def diagnostic_modules(self, runtime_context, counts):
         result = [{'label': self.labels.get(id(m), ''), 'chars': context_chars([m])}
@@ -1060,7 +1066,7 @@ class InitialRequest:
         def current():
             keep = {id(m) for m in (*history, *auxiliary)}
             return [m for m in messages if id(m) not in eligible or id(m) in keep]
-        fit_initial_context(history, [], auxiliary, {}, None, None, self.calibration, self.image_tokens,
+        fit_initial_context(history, [], auxiliary, None, None, self.calibration, self.image_tokens,
                             lambda: estimate_request_tokens(current(), calibration=self.calibration,
                                 image_tokens=self.image_tokens) > self.limit, self.chat._degrade_oldest_history_photo)
         messages[:] = current()

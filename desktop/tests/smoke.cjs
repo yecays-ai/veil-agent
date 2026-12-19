@@ -215,7 +215,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       json(res, { enabled: activitySwitches[url.pathname] });
     } else if (url.pathname === '/api/budget/summary') {
       const totals = { spent_cny: '0.18', limit_cny: '30', remaining_cny: '29.82' };
-      json(res, { schema_version: 1, day, month: day.slice(0, 7), daily: totals, monthly: { ...totals, limit_cny: '800', remaining_cny: '799.82' }, pending_cny: '0.00', ledger_unverified: false, categories: [{ id: 'autonomy', spent_cny: '0.18', pending_cny: '0.00', limit_cny: '10' }], model_summary: 'Fictional model: ¥0.18' });
+      json(res, { schema_version: 1, day, month: day.slice(0, 7), daily: totals, monthly: { ...totals, limit_cny: '800', remaining_cny: '799.82' }, pending_cny: '0.00', ledger_unverified: false, categories: [{ id: 'autonomy', spent_cny: '0.18', pending_cny: '0.00', limit_cny: '10' }] });
     } else if (url.pathname === '/api/brain/overview') {
       json(res, {
         schema_version: 1, source: 'brain.db',

@@ -53,7 +53,7 @@ function budgetPayload(dailyBase, monthlyBase, dailyLimit, monthlyLimit) {
     schema_version: 1, day: '2026-11-26', month: '2026-11',
     daily: { spent_cny: '1.25', limit_cny: dailyLimit, base_limit_cny: dailyBase, remaining_cny: '9.25' },
     monthly: { spent_cny: '1.25', limit_cny: monthlyLimit, base_limit_cny: monthlyBase, remaining_cny: '24.25' },
-    pending_cny: '0', ledger_unverified: false, categories: [], model_summary: 'fixture',
+    pending_cny: '0', ledger_unverified: false, categories: [],
   };
 }
 
@@ -118,22 +118,29 @@ test('breakdown filters by date, module and model while distinguishing unknown c
     {
       date: '2026-11-26', category: 'chat', model: 'm-chat', calls: 2, pending_calls: 0,
       spent_cny: '0.20', pending_cny: '0', prompt_tokens: 1000, completion_tokens: 200,
-      cached_tokens: 400, cache_reported_calls: 1, cache_unknown_calls: 1, estimated_calls: 0, estimated_tokens: 0,
+      cached_tokens: 400, cache_reported_input_tokens: 500, cache_route: 'aaabbbcccddd',
+      cache_unknown_calls: 1, estimated_calls: 0, estimated_tokens: 0,
     },
     {
       date: '2026-11-25', category: 'autonomy', model: 'm-auto', calls: 1, pending_calls: 0,
       spent_cny: '0.05', pending_cny: '0', prompt_tokens: 300, completion_tokens: 80,
-      cached_tokens: 0, cache_reported_calls: 0, cache_unknown_calls: 1, estimated_calls: 0, estimated_tokens: 0,
+      cached_tokens: 0, cache_unknown_calls: 1, estimated_calls: 0, estimated_tokens: 0,
     },
   ];
   const view = setup(payload);
   await view.render();
+  const details = view.descendants('details');
+  assert.deepEqual(details.slice(0, 2).map(section => section.children[0].textContent),
+    ['用量与缓存明细', '模块限额与频率']);
+  assert.ok(details.every(section => !section.open));
   const selects = view.descendants('select');
   assert.equal(selects.length, 3);
   assert.equal(selects[0].value, '2026-11-26');
   const smallText = () => view.descendants('small').map(n => n.textContent).join(' ');
   assert.match(smallText(), /匹配 1 组/);
   assert.match(smallText(), /1 次未知/);
+  assert.match(smallText(), /缓存命中 80%（400 \/ 500 已核实输入 tokens）/);
+  assert.match(view.descendants('strong').map(n => n.textContent).join(' '), /线路 aaabbbcccddd/);
 
   selects[0].value = '';
   await selects[0].listeners.change();
@@ -142,6 +149,8 @@ test('breakdown filters by date, module and model while distinguishing unknown c
   selects[1].value = 'autonomy';
   await selects[1].listeners.change();
   assert.match(smallText(), /匹配 1 组/);
+  assert.match(smallText(), /缓存命中率暂无/);
+  assert.doesNotMatch(smallText(), /缓存命中 0%/);
 });
 
 test('budget displays small and zero costs without scientific notation', async () => {

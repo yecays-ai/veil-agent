@@ -17,6 +17,7 @@ from pathlib import Path
 
 from veil.brain.storage.brain_read import RAW_MARKDOWN_SQL, connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.paths import atomic_write_bytes
+from veil.core.facts import reportable_cache_tokens
 from veil.brain.health_checks import (
     _ScanTimeout, _check, _check_distribution, _check_duplicates, _check_events,
     _check_integrity, _check_memory_links, _memory_vector_issues,
@@ -338,9 +339,11 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
         return timed_out
 
     sent_context = [row for row in context_rows if row.get('sent') is True]
-    cache_rows = [row for row in sent_context if type(row.get('cached_tokens')) is int]
-    actual_input = sum(int(row.get('actual_input_tokens') or 0) for row in cache_rows)
-    cached_input = sum(int(row.get('cached_tokens') or 0) for row in cache_rows)
+    cache_rows = [(row['actual_input_tokens'], cached) for row in sent_context
+                  if (cached := reportable_cache_tokens(row.get('cached_tokens'),
+                      row.get('actual_input_tokens'), row.get('usage_status'))) is not None]
+    actual_input = sum(prompt for prompt, _ in cache_rows)
+    cached_input = sum(cached for _, cached in cache_rows)
     p7_injected = sum(1 for row in sent_context
                       if (row.get('p7_experience_hints') or {}).get('status') == 'injected')
     omitted_by_request = {}

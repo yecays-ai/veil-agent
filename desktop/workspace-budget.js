@@ -51,11 +51,10 @@
   window.renderWorkspaceBudget = function (host, request) {
     const root = create('div', 'workspace-content budget-workspace');
 
-    // 1. Summary & editable total budget header card
     const summaryCard = create('article', 'veil-card');
     const head = create('div', 'veil-card-head');
     const titleWrap = create('div');
-    const title = create('h3', '', '预算总览与每日/每月上限');
+    const title = create('h3', '', '预算总览');
     const status = create('small', '', '正在读取本机账本…');
     status.setAttribute('role', 'status');
     titleWrap.append(title, status);
@@ -66,7 +65,6 @@
     const kpiGrid = create('div', 'kpi-grid budget-kpi-grid');
 
     const editForm = create('form', 'filter-bar budget-edit-box');
-    const editTitle = create('span', 'budget-form-title', '可修改基础预算上限');
     const dailyLbl = create('label', 'budget-field', '每日消费上限 ¥');
     const dailyInput = document.createElement('input');
     dailyInput.type = 'number';
@@ -89,16 +87,17 @@
     saveBtn.type = 'submit';
     const saveNote = create('small', 'budget-save-note', '');
     saveNote.setAttribute('role', 'status');
-    editForm.append(editTitle, dailyLbl, monthlyLbl, saveBtn, saveNote);
+    editForm.append(dailyLbl, monthlyLbl, saveBtn, saveNote);
     summaryCard.append(head, kpiGrid, editForm);
 
-    // 2. Consolidation budget & cadence card
-    const consCard = create('article', 'veil-card');
+    const moduleSettings = create('details', 'veil-card diag-fold');
+    moduleSettings.append(create('summary', '', '模块限额与频率'));
+    const consCard = create('section');
     consCard.hidden = true;
     let consLoaded = null;
     let consRevision = null;
     const consHead = create('div', 'veil-card-head');
-    const consTitle = create('h3', '', '后台认知巩固 · 当前角色（默认关闭）');
+    const consTitle = create('h3', '', '后台认知巩固 · 当前角色');
     const consBadge = create('span', 'veil-pill', '默认关闭');
     consHead.append(consTitle, consBadge);
     const consCost = create('p', 'budget-subnote');
@@ -134,15 +133,7 @@
     consForm.append(create('span', '', '启用后台巩固'), consEnLabel, consCapLabel, consIntervalLabel, consMaxLabel, consSave, consNote);
     consCard.append(consHead, consCost, consCounts, consForm);
 
-    // 3. Module budget controls + breakdown card
-    const catCard = create('article', 'veil-card');
-    const catHead = create('div', 'veil-card-head');
-    const catTitleWrap = create('div', 'settings-title');
-    catTitleWrap.append(
-      create('h3', '', '各模块预算上限与今日支出明细'),
-      window.veilSettingHelp('各模块预算', '自主活动、瞄一眼、经历整理有独立日上限；其余模块共用总预算。', '自然醒与自主闹钟共用每日次数。剩余额度按剩余次数分给下一次，少花的留给后面；参考金额不是扣费硬上限，收尾可能另有调用；所有请求仍受总预算与预留限制。'),
-    );
-    catHead.append(catTitleWrap);
+    const capHelp = window.veilSettingHelp('限额怎么算', '自主活动、瞄一眼、经历整理有独立日上限；其余模块共用总预算。', '自然醒与自主闹钟共用每日次数。剩余额度按剩余次数分给下一次；参考金额不是单次扣费上限，所有请求仍受总预算与预留限制。');
 
     const capForm = create('form', 'filter-bar budget-edit-box');
     const capInputs = {};
@@ -176,11 +167,11 @@
     expNote.setAttribute('role', 'status');
     expForm.append(expLabel, expSave, expNote);
 
+    const usage = create('details', 'veil-card diag-fold');
     const catBody = create('div', 'workspace-content');
-    // Keep editable forms grouped above the long settlement & token breakdown list.
-    catCard.append(catHead, capForm, autonomyNote, expForm, catBody);
-
-    root.append(summaryCard, consCard, catCard);
+    usage.append(create('summary', '', '用量与缓存明细'), catBody);
+    moduleSettings.append(consCard, capForm, autonomyNote, expForm, capHelp);
+    root.append(summaryCard, usage, moduleSettings);
     host.replaceChildren(root);
 
     async function load() {
@@ -195,7 +186,7 @@
         }
         status.textContent = data.ledger_unverified
           ? '账本存在待核实记录，付费请求已暂停'
-          : '全部角色共用实时账本 · 修改限额后保存即生效并跨重启保留';
+          : '全部角色共用账本';
 
         // limit_cny includes today's approved raise; the editable field must show the base limit,
         // otherwise saving an untouched form folds the raise into the base and inflates the cap.
@@ -208,12 +199,11 @@
 
         kpiGrid.replaceChildren();
         for (const [label, spent, limit, subText] of [
-          [`今日实际支出 (${data.day})`, data.daily.spent_cny, data.daily.limit_cny, dailyCapNote],
-          [`本月实际支出 (${data.month})`, data.monthly.spent_cny, data.monthly.limit_cny, `上限 ${currency(data.monthly.limit_cny)} · 余额 ${currency(data.monthly.remaining_cny)}`],
-          ['预留金额（待核对）', data.pending_cny, null, '请求进行中按上限预留，结算后转入实际支出'],
+          ['今日支出', data.daily.spent_cny, data.daily.limit_cny, dailyCapNote],
+          ['本月支出', data.monthly.spent_cny, data.monthly.limit_cny, `上限 ${currency(data.monthly.limit_cny)} · 余额 ${currency(data.monthly.remaining_cny)}`],
+          ['预留金额（待核对）', data.pending_cny, null, '结算前暂占可用额度'],
         ]) {
-          const card = create('div', 'veil-card');
-          card.style.padding = '12px 14px';
+          const card = create('div');
           card.append(
             create('div', 'kpi-top', label),
             create('div', 'kpi-val', currency(spent)),
@@ -284,12 +274,8 @@
         } else {
           catBody.append(create('p', '', '今日暂无分类结算明细，全部消费以总账本为准。'));
         }
-        const modelSummaryLine = create('p', 'budget-subnote', data.model_summary || '今日暂无已结算模型请求。');
-        catBody.append(create('h4', '', '今日已结算模型'), modelSummaryLine);
-
-        const breakdown = Array.isArray(data.breakdown) ? data.breakdown : [];
-        const bdHead = create('h4', '', '模块 × 模型 × Token 明细');
-        catBody.append(bdHead);
+        const breakdown = data.breakdown || [];
+        catBody.append(create('h4', '', '按模型与线路'));
         if (!breakdown.length) {
           catBody.append(create('p', '', '账本暂无可汇总的模块与 Token 明细。'));
         } else {
@@ -325,29 +311,26 @@
           const bdList = create('div', 'layer-list');
           catBody.append(filterRow, bdSummary, bdList);
 
+          const cacheRatio = (hit, input) => input > 0
+            ? `缓存命中 ${(hit * 100 / input).toFixed(0)}%（${hit.toLocaleString()} / ${input.toLocaleString()} 已核实输入 tokens）`
+            : '缓存命中率暂无';
+
           const renderBreakdown = () => {
             const dVal = dateSelect.value;
             const cVal = catSelect.value;
             const mVal = modelSelect.value;
             const filtered = breakdown.filter(r =>
               (!dVal || r.date === dVal) && (!cVal || r.category === cVal) && (!mVal || r.model === mVal));
-            let totalCalls = 0;
-            let totalPrompt = 0;
-            let totalComp = 0;
             let totalCached = 0;
+            let totalCacheInput = 0;
             let totalCacheUnknown = 0;
-            let totalEstCalls = 0;
             for (const r of filtered) {
-              totalCalls += Number(r.calls || 0);
-              totalPrompt += Number(r.prompt_tokens || 0);
-              totalComp += Number(r.completion_tokens || 0);
               totalCached += Number(r.cached_tokens || 0);
+              totalCacheInput += Number(r.cache_reported_input_tokens || 0);
               totalCacheUnknown += Number(r.cache_unknown_calls || 0);
-              totalEstCalls += Number(r.estimated_calls || 0);
             }
-            bdSummary.textContent = `匹配 ${filtered.length} 组 · 已结算 ${totalCalls} 次 · 输入 ${totalPrompt.toLocaleString()} / 输出 ${totalComp.toLocaleString()} tokens · 已报告缓存 ${totalCached.toLocaleString()} tokens`
-              + (totalCacheUnknown ? `（另有 ${totalCacheUnknown} 次未报告缓存/未知）` : '')
-              + (totalEstCalls ? ` · 含估算/恢复 ${totalEstCalls} 次` : '');
+            bdSummary.textContent = `匹配 ${filtered.length} 组 · ${cacheRatio(totalCached, totalCacheInput)}`
+              + (totalCacheUnknown ? ` · ${totalCacheUnknown} 次未知` : '');
 
             bdList.replaceChildren();
             if (!filtered.length) {
@@ -359,12 +342,11 @@
               const top = create('div', 'layer-item-top');
               const modLabel = categoryNames[r.category] || r.category;
               top.append(
-                create('strong', '', `${r.date} · ${modLabel} · ${r.model}`),
+                create('strong', '', `${r.date} · ${modLabel} · ${r.model}${r.cache_route ? ` · 线路 ${r.cache_route}` : ''}`),
                 create('span', 'veil-pill', `${currency(r.spent_cny)}（${r.calls || 0} 次）`)
               );
-              const cacheText = Number(r.cache_reported_calls || 0) > 0
-                ? `缓存 ${Number(r.cached_tokens || 0).toLocaleString()} tokens（${r.cache_reported_calls} 次已报告${r.cache_unknown_calls ? `，${r.cache_unknown_calls} 次未知` : ''}）`
-                : (Number(r.cache_unknown_calls || 0) > 0 ? `缓存未知（${r.cache_unknown_calls} 次未报告）` : '缓存 0/未知');
+              const cacheText = cacheRatio(Number(r.cached_tokens || 0), Number(r.cache_reported_input_tokens || 0))
+                + (r.cache_unknown_calls ? ` · ${r.cache_unknown_calls} 次未知` : '');
               const parts = [
                 `输入 ${Number(r.prompt_tokens || 0).toLocaleString()} · 输出 ${Number(r.completion_tokens || 0).toLocaleString()} · ${cacheText}`,
               ];

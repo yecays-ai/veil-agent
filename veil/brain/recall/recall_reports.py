@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from veil.core.agent_types import UserError
+from veil.core.facts import reportable_cache_tokens
 
 
 def _read_all_jsonl(path, max_rows=5000):
@@ -124,9 +125,8 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     prompt_sections = row.get('prompt_sections') or row.get('sections') or []
     prompt_sections_source = row.get('prompt_sections_source') or ('snapshot_estimate' if prompt_sections else 'missing')
 
-    cache_hit_rate = None
-    if isinstance(cache_hit, (int, float)) and isinstance(act_in, (int, float)) and act_in > 0:
-        cache_hit_rate = round((cache_hit / act_in) * 100, 1)
+    cache_hit = reportable_cache_tokens(cache_hit, act_in, prov.get('usage_status') or row_usage.get('usage_status'))
+    cache_hit_rate = round(cache_hit * 100 / act_in, 1) if cache_hit is not None and act_in else None
 
     return {
         'request_id': rid,

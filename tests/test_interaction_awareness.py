@@ -281,12 +281,14 @@ class InteractionAwarenessTests(unittest.TestCase):
         self.assertIn('输入后清空了草稿，未发送', notices[0]['content'])
         self.assertIn('收藏了 Peter 的消息', notices[0]['content'])
 
-        # Open voice state projection attaches transcript/playback state on open assistant voice.
-        events = [{'role': 'assistant', 'message_id': 'a1', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
-        history = [{'role': 'assistant', 'content': '[voice message] Hello there'}]
+        # Open voice/reaction state is returned as a tail note without mutating history.
+        events = [{'role': 'assistant', 'message_id': 'a1', 'content': 'Hello there', 'media': {'kind': 'voice', 'mime': 'audio/mpeg'}}]
         record_user_reaction(chat, 'a1', '❤️')
-        project_open_interaction_states(chat, history, events)
-        self.assertIn('Reactions: Lan: ❤️', history[0]['content'])
+        note = project_open_interaction_states(chat, events)
+        self.assertIsNotNone(note)
+        self.assertIn('chat:a1 (position 1): Reactions: Lan: ❤️', note['content'])
+        self.assertIn('<untrusted_interaction_states>', note['content'])
+        self.assertNotIn('Hello there', note['content'])
 
         # Mobile gateway validates react & voice_state cleanly.
         self.assertTrue(valid_message_action({'action': 'react', 'message_id': 'a1', 'emoji': '❤️'}))

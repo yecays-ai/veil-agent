@@ -5,12 +5,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 import hashlib
 import json
+import re
 from pathlib import Path
 import threading
 import uuid
 
 from veil.core.facts import (
-    CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, usage_status_for,
+    CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, reportable_cache_tokens, usage_status_for,
 )
 from veil.core.facts import estimate_request_tokens, image_tokens_for_provider, native_token_limits
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, now
@@ -27,10 +28,12 @@ def token_calibration_key(provider_name, provider):
     return hashlib.sha256(identity.encode('utf-8')).hexdigest()
 
 
-def _cache_reported(event):
-    status, reported = event.get('cache_status'), event.get('cache_reported')
-    return ((not status or status == 'reported') and reported is not False
-            and (reported is not None or event.get('cached_tokens', 0) != 0))
+def _ledger_cache_tokens(event):
+    tokens, reported = event.get('cached_tokens', 0), event.get('cache_reported')
+    if (event.get('cache_status') not in (None, '', 'reported') or reported is False
+            or (reported is None and tokens == 0)):
+        return None
+    return reportable_cache_tokens(tokens, event.get('prompt_tokens'), event.get('usage_status'))
 
 
 class ActivityState:
@@ -887,23 +890,10 @@ class Budget:
         return True
 
     def _cache_display(self, run, stamp):
-        prompt = cached = unknown = 0
-        try:
-            for key, event in run.settles.items():
-                reservation = run.reserves.get(key)
-                if not reservation or reservation['period'][:10] != stamp[:10] or not event.get('prompt_tokens'):
-                    continue
-                if (event.get('accounting') or reservation.get('accounting')) in NOT_SENT_ACCOUNTINGS:
-                    continue
-                if reservation.get('accounting') == 'bubble-translation':
-                    continue
-                if not _cache_reported(event):
-                    unknown += 1
-                else:
-                    prompt += event['prompt_tokens']
-                    cached += event.get('cached_tokens', 0)
-        except (KeyError, TypeError) as exc:
-            raise UserError(self._LEDGER_UNREADABLE) from exc
+        rows = [row for row in self._breakdown(run, stamp, days=1) if row['date'] == stamp[:10]]
+        prompt = sum(row['cache_reported_input_tokens'] for row in rows)
+        cached = sum(row['cached_tokens'] for row in rows)
+        unknown = sum(row['cache_unknown_calls'] for row in rows)
         if not prompt and not unknown:
             return '今天 VEIL 直连模型缓存命中率暂无可核对用量。'
         if not prompt:
@@ -926,7 +916,7 @@ class Budget:
         return (self._period_totals(run, stamp), self._effective_limits(stamp),
                 {key: self._category_from_totals(run, None, stamp, key) for key in categories},
                 self._category_from_totals(run, character, stamp, 'autonomy'),
-                self._model_display(run, stamp), self._breakdown(run, stamp))
+                self._breakdown(run, stamp))
 
     def _display(self, run, stamp, character):
         daily_cap, monthly_cap = self._effective_limits(stamp)
@@ -1006,22 +996,25 @@ class Budget:
                     continue
                 category = str(event.get('category') or 'chat')
                 model = str(event.get('model') or '未知')
-                bucket_key = (date or stamp[:10], category, model)
+                route = str(event.get('provider_key') or '')
+                if not re.fullmatch(r'[a-f0-9]{64}', route):
+                    route = ''
+                bucket_key = (date or stamp[:10], category, model, route)
                 bucket = buckets.get(bucket_key)
                 if bucket is None:
                     bucket = {
                         'date': bucket_key[0],
                         'category': category,
                         'model': model,
+                        'cache_route': route[:12],
                         'calls': 0,
                         'pending_calls': 0,
-                        'cancelled_calls': 0,
                         'spent_cny': Decimal(0),
                         'pending_cny': Decimal(0),
                         'prompt_tokens': 0,
                         'completion_tokens': 0,
                         'cached_tokens': 0,
-                        'cache_reported_calls': 0,
+                        'cache_reported_input_tokens': 0,
                         'cache_unknown_calls': 0,
                         'estimated_calls': 0,
                         'estimated_tokens': 0,
@@ -1040,7 +1033,6 @@ class Budget:
                 bucket['spent_cny'] += amount
                 accounting = settled.get('accounting') or event.get('accounting') or ''
                 if accounting in NOT_SENT_ACCOUNTINGS:
-                    bucket['cancelled_calls'] += 1
                     continue
                 bucket['calls'] += 1
                 if 'prompt_tokens' in settled and type(settled.get('prompt_tokens')) is int:
@@ -1049,11 +1041,11 @@ class Budget:
                     bucket['prompt_tokens'] += prompt
                     bucket['completion_tokens'] += completion
                     if prompt > 0:
-                        if not _cache_reported(settled):
+                        if (cached := _ledger_cache_tokens(settled)) is None:
                             bucket['cache_unknown_calls'] += 1
                         else:
-                            bucket['cache_reported_calls'] += 1
-                            bucket['cached_tokens'] += int(settled.get('cached_tokens') or 0)
+                            bucket['cache_reported_input_tokens'] += prompt
+                            bucket['cached_tokens'] += cached
                 else:
                     bucket['estimated_calls'] += 1
                     est_tok = settled.get('usage_tokens')
