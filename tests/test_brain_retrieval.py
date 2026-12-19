@@ -119,7 +119,28 @@ class BrainRetrievalTests(unittest.TestCase):
             count = len(seen)
             self.assertTrue(index.vector_candidates(query, model='model-a', limit=1))
             self.assertEqual(len(seen), count, 'hybrid and judge must share exact scores within one turn')
-        self.assertTrue(all(len(row) == 3 for row in index.rows))  # only id/created/importance stay in memory
+        self.assertTrue(all(len(row) == 5 for row in index.rows))  # metadata and revision only, not bodies
+
+    def test_edit_between_ranking_and_hydration_is_rescored_without_another_embedding(self):
+        index = brain_retrieval.BrainIndex(self.db)
+        hydrate = index._winner_content
+
+        def edit_before_read(rows):
+            with closing(sqlite3.connect(self.db)) as db, db:
+                body = 'A completely different concern.'
+                db.execute("UPDATE memories SET body=?,body_sha256=? WHERE id='blue'",
+                           (body, brain_writer._sha(body)))
+                db.execute("DELETE FROM vectors WHERE memory_id='blue'")
+            return hydrate(rows)
+
+        with patch.object(index, '_winner_content', side_effect=[None]) as raced:
+            def once(rows):
+                raced.side_effect = hydrate
+                return edit_before_read(rows)
+            raced.side_effect = once
+            keys = {row['id'] for row in index.search('blue 颜色', embedder=self.embedder)}
+        self.assertNotIn('blue', keys)
+        self.assertEqual(self.embedder.calls, ['blue 颜色'])
 
     def test_plain_embed_function_is_accepted(self):
         # P2-B: BrainAuthority's writer boundary passes embedder.embed, so retrieval must accept

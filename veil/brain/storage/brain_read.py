@@ -136,10 +136,16 @@ def stage_reason_sql(connection, event_id):
     if not {'state', 'ord', 'payload_json'} <= {
             row[1] for row in connection.execute('PRAGMA table_info(event_stages)')}:
         return 'NULL'
-    return f"""(SELECT trim(json_extract(payload_json,'$.why')) FROM event_stages
+    def stage_why(raw):
+        payload = _json(raw, {})
+        why = payload.get('why') if isinstance(payload, dict) else None
+        return why.strip() if isinstance(why, str) else ''
+
+    # json_extract() on older SQLite can return only the prefix before a decoded NUL.
+    connection.create_function('stage_why', 1, stage_why, deterministic=True)
+    return f"""(SELECT stage_why(payload_json) FROM event_stages
                WHERE event_id={event_id} AND state='committed'
-               AND json_valid(payload_json) AND json_type(payload_json,'$.why')='text'
-                 AND trim(json_extract(payload_json,'$.why')) NOT IN ('','经历整理','经历整理：按后来的变化重写')
+                 AND stage_why(payload_json) NOT IN ('','经历整理','经历整理：按后来的变化重写')
                ORDER BY ord,stage_id LIMIT 1)"""
 
 

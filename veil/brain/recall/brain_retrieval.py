@@ -5,6 +5,7 @@ authoritative read/write path are unchanged.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -141,11 +142,11 @@ class BrainIndex:
         with BrainRead(self.db_path) as reader:
             reader.connection.execute('BEGIN')
             embedding_model = reader.embedding_model()
-            source = model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body')
+            source = model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body,m.body_sha256')
 
             def corpus():
-                for key, created, importance, title, body in source:
-                    rows.append((key, created, importance))
+                for key, created, importance, title, body, revision in source:
+                    rows.append((key, created, importance, title or '', self._body_revision(body, revision)))
                     yield tokenize((title or '') + '\n' + (body or ''),
                                    stopwords_enabled=self.stopwords_enabled)
 
@@ -165,12 +166,18 @@ class BrainIndex:
                 self.signature = signature
         return self
 
-    def _winner_content(self, keys):
+    @staticmethod
+    def _body_revision(body, stored):
+        return stored or hashlib.sha256((body or '').encode('utf-8')).hexdigest()
+
+    def _winner_content(self, ranked_rows):
+        expected = {row[0]: row[3:] for row in ranked_rows}
         with BrainRead(self.db_path) as reader:
             rows = model_recall_rows(
-                reader.connection, 'm.id,m.title,m.body',
-                ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(keys),))
-            return {key: (title or '', body or '') for key, title, body in rows}
+                reader.connection, 'm.id,m.title,m.body,m.body_sha256',
+                ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(list(expected)),))
+            return {key: (title or '', body or '') for key, title, body, revision in rows
+                    if expected[key] == (title or '', self._body_revision(body, revision))}
 
     def _vector_scores(self, query_vector, rows, embedding_model, diag):
         if not query_vector or not rows:
@@ -214,7 +221,7 @@ class BrainIndex:
         return scores
 
     def search(self, query, limit=8, embedder=None, *, query_vector=None,
-               model='', date_from='', date_to='', diagnostics=None, weights=None):
+               model='', date_from='', date_to='', diagnostics=None, weights=None, _retry=True):
         """Rank visible memories: vector cosine plus BM25, normalized and fused.
 
         P6-S1: (a) the caller may pass one shared query vector, so one turn pays for one embedding;
@@ -269,6 +276,7 @@ class BrainIndex:
                     continue
                 kept.append(row)
             rows = kept
+        original_vector = query_vector
         if mismatch:
             query_vector = None
         try:
@@ -298,15 +306,19 @@ class BrainIndex:
             scored.append((score, memory_id, row))
         scored.sort(key=lambda item: (-item[0], item[1]))
         winners = scored[:limit]
-        content = self._winner_content([key for _, key, _ in winners]) if winners else {}
+        content = self._winner_content([row for _, _, row in winners]) if winners else {}
+        if len(content) != len(winners) and _retry:
+            self.refresh(force=True)
+            return self.search(query, limit, query_vector=original_vector, model=model, date_from=date_from,
+                               date_to=date_to, diagnostics=diag, weights=weights, _retry=False)
         result = [{'id': key, 'title': content[key][0], 'body': content[key][1],
                    'created': created or '', 'importance': importance, 'score': round(score, 6)}
-                  for score, key, (_, created, importance) in winners if key in content]
+                  for score, key, (_, created, importance, *_) in winners if key in content]
         diag.update({'count': len(result), 'keyword_only': bool(query_vector is None),
                      'stopwords_enabled': self.stopwords_enabled, 'candidate_k': int(limit)})
         return result
 
-    def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None):
+    def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None, _retry=True):
         """Top visible memories by vector similarity, reusing the cached BrainIndex."""
         diag = diagnostics if isinstance(diagnostics, dict) else {}
         diag.update({'skipped_dim': 0, 'skipped_model': False})
@@ -325,7 +337,12 @@ class BrainIndex:
         taken = set(excluded)
         ranked = sorted(((score, key) for key, score in scores.items() if key not in taken), reverse=True)
         keys = [key for _, key in ranked[:min(limit, 30)]] if limit > 0 else []
-        content = self._winner_content(keys) if keys else {}
+        selected = set(keys)
+        content = self._winner_content([row for row in rows if row[0] in selected]) if keys else {}
+        if len(content) != len(keys) and _retry:
+            self.refresh(force=True)
+            return self.vector_candidates(query_vector, model=model, limit=limit, excluded=taken,
+                                          diagnostics=diag, _retry=False)
         return [(key, f'[bucket_id:{key}]\n{content[key][1].strip()}') for key in keys if key in content]
 
 

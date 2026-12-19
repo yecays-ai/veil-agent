@@ -15,6 +15,7 @@ from veil.brain.brain_growth import (compute_line_diff, growth_report_data, grow
                                     _json_load, _versions_query)
 from veil.brain.brain_health import load_latest_report, load_snapshots, period_state
 from veil.brain.profile_maintenance import cognition_budget_for
+from veil.core.agent_types import UserError
 from veil.brain.storage.brain_writer import memory_edit_revision
 from veil.brain.storage.brain_read import (connect_readonly as _ro_connect, event_choice_sql, memory_story, continuations_sql,
                                           stage_reason_sql, stage_reasons)
@@ -115,7 +116,7 @@ def library(hub, query_params):
     except ValueError:
         limit = 100
     try:
-        offset = max(0, int(query_params.get('offset', ['0'])[0] or 0))
+        offset = min(2**63 - 1, max(0, int(query_params.get('offset', ['0'])[0] or 0)))
     except ValueError:
         offset = 0
 
@@ -125,17 +126,19 @@ def library(hub, query_params):
     recalled_counts = Counter()
     chat = getattr(hub, 'chat', None)
     if chat is not None and getattr(chat, 'store', None) and getattr(chat, 'cfg', None):
-        try:
-            # New preflight rows are estimates; only the actual completed delivery counts.
-            root = chat.cfg.id
-            recalled_counts.update(key for row in chat.store.read_tail(f'{root}/context-log.jsonl', 200)
-                                   if row.get('recall_basis') != 'preflight' for key in row.get('memory_ids') or ())
-            for row in chat.store.read_tail(f'{root}/recall-diagnostics.jsonl', 200):
-                delivery = row.get('lifecycle') or {}
-                if delivery.get('delivered'):
-                    recalled_counts.update(delivery.get('received') or ())
-        except (OSError, ValueError):
-            pass
+        # Either optional log can fail independently without hiding the cards or the other count.
+        def tail(name):
+            try:
+                return chat.store.read_tail(f'{chat.cfg.id}/{name}', 200)
+            except (OSError, ValueError, UserError):
+                return ()
+
+        recalled_counts.update(key for row in tail('context-log.jsonl')
+                               if row.get('recall_basis') != 'preflight' for key in row.get('memory_ids') or ())
+        for row in tail('recall-diagnostics.jsonl'):
+            delivery = row.get('lifecycle') or {}
+            if delivery.get('delivered'):
+                recalled_counts.update(delivery.get('received') or ())
 
     conn = _ro_connect(db)
     try:
@@ -148,6 +151,8 @@ def library(hub, query_params):
         latest = "(SELECT MAX(time) FROM versions WHERE memory_id=m.id)" if 'versions' in tables else 'NULL'
         versions = "(SELECT COUNT(*) FROM versions WHERE memory_id=m.id)" if 'versions' in tables else '0'
         pending = "EXISTS(SELECT 1 FROM delete_requests WHERE memory_id=m.id AND status='pending')" if 'delete_requests' in tables else '0'
+        confirmed = ("EXISTS(SELECT 1 FROM delete_requests WHERE request_id='confirmed:'||m.id AND status='pending')"
+                     if 'delete_requests' in tables else '0')
         updated = f"max(coalesce(m.created,''),coalesce({latest},''),coalesce(CASE WHEN json_valid(s.sources_json) THEN CAST(json_extract(s.sources_json,'$[#-1].time') AS TEXT) END,''))"
         def channel(edited, after, raw):
             sources = _json_load(raw, [])
@@ -174,11 +179,12 @@ def library(hub, query_params):
                 eid = selected('event_id')
                 if kind == 'event_link':
                     terms.append(f'{eid} IS NOT NULL')
-                if kind == 'fragment' or q:
+                if q:
                     conn.create_function('trimmed', 1, lambda v: (v or '').strip(), deterministic=True)
                 if kind == 'fragment':
-                    terms.extend(('NOT coalesce(m.pinned,0)', "trimmed(m.why_remembered)=''",
-                                  f'{eid} IS NULL', 'length(trimmed(m.body))<40'))
+                    conn.create_function('trimmed_length', 1, lambda v: len((v or '').strip()), deterministic=True)
+                    terms.extend(('NOT coalesce(m.pinned,0)', 'trimmed_length(m.why_remembered)=0',
+                                  f'{eid} IS NULL', 'trimmed_length(m.body)<40'))
                 if q:
                     conn.create_function('matches', 4, lambda t, w, b, i: q in f"{t} {(w or '').strip()} {(b or '').strip()} {i}".casefold(), deterministic=True)
                     why = f"coalesce(nullif(trimmed(m.why_remembered),''),{stage_reason_sql(conn,eid)})"
@@ -210,7 +216,7 @@ def library(hub, query_params):
         rows = conn.execute(f"""SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, m.importance,
             m.pinned, m.why_remembered, m.vector_state, m.body, m.body_sha256, s.locked, s.sources_json,
             s.merged_into, s.lan_edited, s.peter_after_lan, {updated} AS updated,
-            {versions} AS versions,{pending} AS pending""" + live + ' AND m.id' + in_page, (arg,)).fetchall()
+            {versions} AS versions,{pending} AS pending,{confirmed} AS confirmed_delete""" + live + ' AND m.id' + in_page, (arg,)).fetchall()
         by_id = {row['id']: row for row in rows}
         events = {}
         if ids and 'events' in tables:
@@ -244,7 +250,8 @@ def library(hub, query_params):
             items.append(dict(memory_id=mid, title=r['title'] or r['name'] or mid, created=r['created'] or '',
                 updated_at=r['updated'], kind=r['type'] or '', bucket=r['bucket'] or 'dynamic', importance=r['importance'] if r['importance'] is not None else '',
                 pinned=bool(r['pinned']), archived=r['bucket']=='archive', locked=bool(r['locked']), vector_state=r['vector_state'] or 'ready',
-                merged_into=r['merged_into'], delete_pending=bool(r['pending']), lan_edited=r['lan_edited'], peter_after_lan=r['peter_after_lan'],
+                merged_into=r['merged_into'], delete_pending=bool(r['pending']),
+                confirmed_delete=bool(r['confirmed_delete']), lan_edited=r['lan_edited'], peter_after_lan=r['peter_after_lan'],
                 why=(r['why_remembered'] or '').strip() or reasons.get(eid,''), recalled=recalled_counts[mid],
                 version_count=r['versions'], source_channel=channel(r['lan_edited'],r['peter_after_lan'],r['sources_json']),
                 event={'event_id':eid,'title':label} if eid else None, links=links.get(mid,[]), continued_by=back.get(mid,[]),
@@ -380,13 +387,24 @@ def _overview_database(db):
                     payload = _json_load(lr['payload_json'], {})
                     k_label = _EVENT_KIND_LABELS.get(lr['kind'], '事件记录')
                     ev_title = payload.get('title') or lr['event_id'] or '共同经历'
-                    ev_summary = payload.get('summary') or payload.get('note') or payload.get('action') or '事件时间线已更新'
+                    status, fallback = '已完成', '事件时间线已更新'
+                    if lr['kind'] == 'event-dream-report':
+                        outcome = payload.get('outcome') or ('failed' if payload.get('error') else
+                                                             'succeeded' if payload.get('fixed') is not None else '')
+                        status, fallback = {
+                            'succeeded': ('已完成', '本轮经历梳理已完成。'),
+                            'pending': ('待处理', '仍有待处理的经历。'),
+                            'partial': ('部分完成', '已处理部分经历，仍有事项待处理。'),
+                            'failed': ('失败', '本轮经历梳理未完成。'),
+                        }.get(outcome, ('结果未记录', '旧记录没有保存梳理结果。'))
+                    ev_summary = payload.get('summary') or payload.get('note') or payload.get('action') or fallback
                     activities.append({
                         'time': lr['at'] or '',
                         'kind': 'event',
                         'kind_label': k_label,
                         'title': f"{k_label} · {ev_title}",
-                        'meta': f"共同经历 · 已完成 · {lr['at'] or ''}",
+                        'meta': f"共同经历 · {status} · {lr['at'] or ''}",
+                        'status_label': status,
                         'event_id': lr['event_id'] or '',
                         'source': '共同经历整理',
                         'detail': ev_summary,

@@ -322,7 +322,7 @@ class P4P5BrainRoutesTest(TestCase):
         with self.library_reads() as queries:
             listed = self.get('/api/memory/library?sort=created&limit=1')['items'][0]
         self.assertEqual((listed['body_exact'], listed['why']), ('Full narrative for the chosen card.', 'Copper motivation'))
-        reason_query = next(q for q in queries if 'trim(json_extract(payload_json' in q)
+        reason_query = next(q for q in queries if 'stage_why(payload_json)' in q)
         story_query = next(q for q in queries if 'SELECT memory_id,event_id' in q and 'story' in q)
         self.assertIn('["ev1"]', reason_query)
         self.assertIn('["m1"]', story_query)

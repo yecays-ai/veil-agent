@@ -115,6 +115,7 @@ class MemoryLookup:
         if not isinstance(key, str) or type(offset) is not int or offset < 0:
             return 'The memory ID or content offset is invalid.', '被拒绝', 'memory_read'
         with BrainRead(self.memory.brain_authority.db_path) as reader:
+            reader.connection.execute('BEGIN')
             record = reader.memory(key)
             if not self._public_memory(record):
                 return 'This memory does not exist or cannot be read.', '被拒绝', 'memory_read'

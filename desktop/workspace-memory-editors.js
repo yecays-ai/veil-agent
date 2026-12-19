@@ -574,14 +574,62 @@ window.createVeilMemoryEditors = function ({
     // Keep the server text and the unsaved draft separate: after a 409 the user must be able
     // to compare them and decide, never have the draft silently replaced or auto-retried.
     const serverBody = item.body_exact ?? item.body ?? '';
-    if (item.delete_pending || (!item.archived && !['dynamic', 'permanent'].includes(item.bucket))) {
-      readerPane.append(el('p', 'muted', item.delete_pending ? '等待删除审批，暂不可编辑。' : '这条记忆仅供查看。'),
-                        el('div', 'reader-prose', serverBody));
-      return;
-    }
     const draft = edit.draft;
     const revision = item.edit_revision || item.sha256 || '';
     const conflicted = Boolean(draft && draft.base !== revision);
+    const actionStatus = el('p');
+    let saveBtn;
+    const mutators = [];
+    function paint() {
+      for (const control of mutators) control.disabled = Boolean(edit.pending);
+      if (saveBtn) saveBtn.disabled ||= conflicted;
+      actionStatus.textContent = edit.message || '';
+    }
+    const report = message => { edit.message = message; notify(); };
+    const post = (name, fields = {}) => postJson(getReq(), '/api/memory/' + name, {id: item.memory_id, ...fields});
+    function mutation(label, name, fields, failure) {
+      const button = action(label, () => runWrite(async () => {
+        const res = await post(name, fields);
+        report(res.ok ? res.data?.message || '' : res.data?.error || failure);
+        if (res.ok) await refresh();
+      }));
+      mutators.push(button);
+      return button;
+    }
+    async function runWrite(fn) {
+      if (edit.pending) return;
+      edit.pending = true;
+      report('正在更新记忆…');
+      try { await fn(); }
+      catch (err) { report(err?.message || '修改失败，请重试。'); }
+      finally {
+        edit.pending = false;
+        notify();
+      }
+    }
+    function deleteButton(retry = false) {
+      const button = action(retry ? '重试彻底删除' : '删除', () => {
+        if (edit.pending || (!retry && !window.confirm(`确定要删除记忆「${item.title}」吗？（正文和历史版本将一并删除）`))) return;
+        return runWrite(async () => {
+          const res = await post('delete');
+          if (res.ok) await deleted();
+          else {
+            report(res.data?.error || '删除失败或已被保护。');
+            if (!retry) await refresh();
+          }
+        });
+      }, 'sm danger');
+      mutators.push(button);
+      return button;
+    }
+    if (item.delete_pending || (!item.archived && !['dynamic', 'permanent'].includes(item.bucket))) {
+      const hint = item.confirmed_delete ? '删除已确认，尚未擦除完成。'
+        : item.delete_pending ? '等待删除审批，暂不可编辑。' : '这条记忆仅供查看。';
+      readerPane.append(el('p', 'muted', hint), el('div', 'reader-prose', serverBody));
+      if (item.confirmed_delete) readerPane.append(deleteButton(true), actionStatus);
+      paint();
+      return paint;
+    }
     const labels = [['title', '标题'], ['why_remembered', '为什么记住'], ['content', '正文']];
     const original = {title: item.title ?? '', why_remembered: item.why ?? '', content: serverBody};
     const fields = Object.fromEntries(labels.map(([key, label]) => {
@@ -608,7 +656,6 @@ window.createVeilMemoryEditors = function ({
 
     const changed = draft => Object.fromEntries(Object.entries(draft?.changes || {})
       .filter(([key, value]) => value !== original[key]));
-    const actionStatus = el('p');
     const draftArea = el('div', '');
     if (draft !== undefined) {
       const box = el('div', 'veil-subpanel');
@@ -627,38 +674,11 @@ window.createVeilMemoryEditors = function ({
       draftArea.append(box);
     }
     const actions = el('div', 'workspace-links');
-    const saveBtn = btn('保存修改', 'sm primary');
+    saveBtn = btn('保存修改', 'sm primary');
+    mutators.push(saveBtn);
     const verBtn = btn('查看历史版本', 'sm');
 
     const extraArea = el('div', '');
-    const mutators = [saveBtn];
-    function paint() {
-      for (const control of mutators) control.disabled = Boolean(edit.pending);
-      saveBtn.disabled ||= conflicted;
-      actionStatus.textContent = edit.message || '';
-    }
-    const report = message => { edit.message = message; notify(); };
-    const post = (name, fields = {}) => postJson(getReq(), '/api/memory/' + name, {id: item.memory_id, ...fields});
-    function mutation(label, name, fields, failure) {
-      const button = action(label, () => runWrite(async () => {
-        const res = await post(name, fields);
-        report(res.ok ? res.data?.message || '' : res.data?.error || failure);
-        if (res.ok) await refresh();
-      }));
-      mutators.push(button);
-      return button;
-    }
-    async function runWrite(fn) {
-      if (edit.pending) return;
-      edit.pending = true;
-      report('正在更新记忆…');
-      try { await fn(); }
-      catch (err) { report(err?.message || '修改失败，请重试。'); }
-      finally {
-        edit.pending = false;
-        notify();
-      }
-    }
 
     saveBtn.addEventListener('click', () => runWrite(async () => {
       const submittedDraft = edit.draft;
@@ -721,16 +741,8 @@ window.createVeilMemoryEditors = function ({
 
     const archBtn = mutation(item.archived ? '恢复到活跃记忆' : '移入归档', item.archived ? 'unarchive' : 'archive',
       {}, '归档状态切换失败。');
-    const delBtn = action('删除', () => {
-      if (edit.pending || !window.confirm(`确定要删除记忆「${item.title}」吗？（正文和历史版本将一并删除）`)) return;
-      return runWrite(async () => {
-        const res = await post('delete');
-        if (res.ok) await deleted();
-        else report(res.data?.error || '删除失败或已被保护。');
-      });
-    }, 'sm danger');
+    const delBtn = deleteButton();
 
-    mutators.push(delBtn);
     actions.append(saveBtn, verBtn, archBtn, delBtn,
       mutation(item.locked ? '解锁' : '锁定（他不能改）', 'lock', {locked: !item.locked}, '锁定状态未保存，请重试。'));
     if (item.peter_after_lan) actions.append(mutation('他又改了你改过的内容 · 知道了', 'seen', {}, '确认未保存，请重试。'));

@@ -84,7 +84,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
                 ('empty', True, (), ['rose']),
                 ('different', True, ('train',), ['rose', 'train']),
                 ('same', True, ('rose',), ['rose']),
-                ('unsent', False, ('train',), ['train'])):
+                ('no_visible_reply_yet', False, ('train',), ['rose', 'train']),
+                ('no_final_delivery', False, ('train',), [])):
             with self.subTest(name=name):
                 self._check_tool_followup(name, after_send, later, expected)
 
@@ -104,6 +105,8 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
                 if not after_send:
                     self.assertEqual(hub.submit('new input', 'followup'), 'accepted')
                 return _tool_message(('first-send', 'send_message', {'text': 'Initial bubble', 'done': False})), 100, 20, 0
+            if name == 'no_final_delivery':
+                raise RuntimeError('fixture model transport failed')
             return _text_message('Final bubble'), 100, 20, 0
 
         def output(row):
@@ -124,7 +127,11 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         with patch.object(hub, '_wait_for_complete_expression'), patch.object(
                 memory, '_find_recall_candidates', side_effect=candidates), patch.dict(
                 memory.recall_settings, {'cooldown_turns': 0}):
-            chat.send(str(initial), user_events=initial.user_events)
+            if name == 'no_final_delivery':
+                with self.assertRaises(RequestFailed):
+                    chat.send(str(initial), user_events=initial.user_events)
+            else:
+                chat.send(str(initial), user_events=initial.user_events)
         self.assertEqual(len(footer), 2)
         self.assertIn('new input', footer[1])
         for key in ('rose', 'train'):
@@ -132,14 +139,20 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         messages = store.read('fake/chat.jsonl')
         self.assertEqual([r['message_id'] for r in messages if r['role'] == 'user'], ['first', 'followup'])
         replies = [r for r in messages if r['role'] == 'assistant']
-        self.assertEqual([r['content'] for r in replies],
-                         ['Initial bubble', 'Final bubble'] if after_send else ['Final bubble'])
-        self.assertEqual(replies[-1]['memory_refs'], expected)
         receipts = store.read('fake/recall-diagnostics.jsonl')
         self.assertEqual(len(receipts), 1)
-        self.assertEqual(receipts[0]['lifecycle']['received'], expected)
-        self.assertTrue(receipts[0]['lifecycle']['delivered'])
-        self.assertEqual(receipts[0]['request_id'], replies[-1]['request_id'])
+        if name == 'no_final_delivery':
+            self.assertEqual(replies, [])
+            self.assertTrue(receipts[0]['lifecycle']['rolled_back'])
+            self.assertFalse(receipts[0]['lifecycle']['delivered'])
+            self.assertNotIn('rose', memory.surfaced_ids)
+        else:
+            self.assertEqual([r['content'] for r in replies],
+                             ['Initial bubble', 'Final bubble'] if after_send else ['Final bubble'])
+            self.assertEqual(replies[-1]['memory_refs'], expected)
+            self.assertEqual(receipts[0]['lifecycle']['received'], expected)
+            self.assertTrue(receipts[0]['lifecycle']['delivered'])
+            self.assertEqual(receipts[0]['request_id'], replies[-1]['request_id'])
         self.assertEqual(self.counts(hub), {key: int(key in expected) for key in ROWS})
 
         reopened = Memory(cfg, store, Budget(store), Mock())

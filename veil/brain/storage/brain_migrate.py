@@ -224,16 +224,19 @@ def reconcile_sidecar_state(connection):
 
 def index_library_text(db):
     # Contentless trigram indexes are rebuilt from the current authority once, and maintained by SQLite.
-    previous = db.execute("SELECT sql FROM sqlite_schema WHERE name='library_memories_insert'").fetchone()
-    if previous and 'json_quote(' in previous[0]:
+    previous = db.execute("SELECT sql FROM sqlite_schema WHERE name='library_event_stages_insert'").fetchone()
+    if previous and 'char(1)' in previous[0]:
         return
     fields = (
         ('memories', ('title','name','id','why_remembered','body'),
          "coalesce(nullif({p}title,''),nullif({p}name,''),{p}id)||' '||coalesce({p}why_remembered,'')"
          "||' '||coalesce({p}body,'')||' '||{p}id"),
         ('events', ('story',), '{p}story'),
-        ('event_stages', ('payload_json',), "CASE WHEN json_valid({p}payload_json) "
-         "THEN json_extract({p}payload_json,'$.why') END"),
+        # Mask escaped backslashes with a control byte that cannot occur literally in JSON.
+        # Then replace true NUL escapes before the older JSON decoder gets the value.
+        ('event_stages', ('payload_json',), "CASE WHEN json_valid({p}payload_json) THEN json_extract("
+         "replace(replace(replace({p}payload_json -> '$.why',char(92)||char(92),char(1)),"
+         "char(92)||'u0000',' '),char(1),char(92)||char(92)),'$') END"),
     )
     if db.execute("SELECT 1 FROM sqlite_schema WHERE name='library_memories'").fetchone():
         db.execute('PRAGMA secure_delete=ON')

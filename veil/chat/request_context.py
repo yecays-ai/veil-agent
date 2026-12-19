@@ -1101,8 +1101,8 @@ class InitialRequest:
             self.labels[id(self.background_message)] = 'background'
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
         if chat.memory and not self.skip_recall:
-            if not chat.sent_messages:
-                chat.memory.rollback_recall()
+            # Same request: replace the staged attempt, not receipts from earlier model steps.
+            # The final delivery decision still rolls the whole turn back if no reply reached Lan.
             self.recalled_memories = list(chat.memory.context(
                 self.current_text, include_opening=self.opening_turn, recent=chat.history[-8:],
                 **self.recall_context_kwargs, **self.recall_mode))

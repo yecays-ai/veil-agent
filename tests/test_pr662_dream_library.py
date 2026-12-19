@@ -142,6 +142,9 @@ class DreamLibraryReviewTest(TestCase):
         self.assertEqual(expected['moonlight'], [mid])
         self.assertEqual(expected['STRASSE BOOK legacy'], [mid])
         self.assertEqual(expected['雨夜画'], [event_card])
+        self.assertEqual(expected['quartzboard'], [event_card])
+        self.assertEqual(expected['新的回'], [event_card])
+        self.assertEqual(self.items(id=event_card)[0]['why'], 'because\x00quartzboard 新的回忆')
         self.assertEqual(expected['reason not present'], [])
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute('BEGIN IMMEDIATE')

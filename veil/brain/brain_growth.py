@@ -256,7 +256,7 @@ def memory_changes(db, start, end, *, connection=None):
                     text = info.get('summary')
                     records.append(_card('event_created', '新建事件', time, title or eid, '共同经历',
                                          text or '新建事件记录', event_id=eid,
-                                         content=story if story is not None else text or '', reason='事件创建'))
+                                         content=story or text or '', reason='事件创建'))
         if 'event_ledger' in tables:
             for time, kind, eid, sid, raw in _event_updates(con, bounds, 'at,kind,event_id,stage_id,payload_json'):
                 info = _json_load(raw, {})
