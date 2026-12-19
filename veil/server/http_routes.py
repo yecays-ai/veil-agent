@@ -13,7 +13,6 @@ from veil.core.agent_types import identity_text, user_name, UserError, format_cn
 from veil.server import settings_notices
 from veil.core.model_settings import SettingsError
 from veil.system import diagnostics
-from veil.system.diagnostic_report import links as maintenance_links
 
 logger = logging.getLogger(__name__)
 
@@ -759,7 +758,8 @@ class ApiRoutes:
             return self._send(503, {'error': '服务还没准备好。'})
         action = urlparse(self.path).path.rsplit('/', 1)[-1]
         if action == 'links':
-            return self._send(200, {'items': maintenance_links()})
+            # Older desktop pages load this alongside overview; an error hides both.
+            return self._send(200, {'items': []})
 
         role, root = chat.cfg.id, self.hub.data_root
         params = {key: values[0] for key, values in query.items()}

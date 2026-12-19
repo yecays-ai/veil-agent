@@ -295,8 +295,6 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       });
     } else if (url.pathname === '/api/diagnostics/report' && url.searchParams.get('scope') === 'overview') {
       json(res, {text: 'Fictional diagnostics report via Electron IPC'});
-    } else if (url.pathname === '/api/diagnostics/links') {
-      json(res, { items: [{ id: 'memory', name: '记忆维护（VEIL Brain）', state: 'page', page: 'memory' }] });
     } else {
       json(res, { error: 'not found' }, 404);
     }

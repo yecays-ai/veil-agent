@@ -685,7 +685,7 @@ body{isolation:isolate}
 .diag-actions button{white-space:nowrap}
 #diagnostics-view .context-row .head button{font-size:11px;padding:2px 8px}
 .diag-filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 8px}
-.diag-filters select,.diag-filters button{font-size:12px;padding:3px 8px}
+.diag-filters select{font-size:12px;padding:3px 8px}
 .image-slot{display:inline-flex;align-items:center;gap:2px}.image-slot button{padding:2px 6px;line-height:1;border-radius:50%}
 
 #diag-memory-review{width:min(680px,92vw);max-height:80vh;overflow:auto;color:var(--text);background:var(--panel)}

@@ -133,15 +133,14 @@
       host.append(makeRow([node('strong', '', item.title)], [item.detail]));
     }
     const other = notices.filter(item => item.source !== 'experience_review'
-      && !(window.veilMobile && item.source === 'unverified_actions' && unknown.length));
+      && (item.source !== 'unverified_actions' || (!window.veilMobile && unknown.length)));
     if (!host.childElementCount && !other.some(item => !item.handled_at)) {
       host.append(node('p', 'muted', '目前没有待处理项。'));
     }
     if (other.length) {
       const fold = makeFold('维护提醒（' + other.length + '）', !host.childElementCount);
       for (const item of other) {
-        fold.append(makeRow([node('strong', '', window.veilMobile && item.source === 'unverified_actions'
-          ? '工具结果仍未确认，原操作不会自动重发。' : item.text),
+        fold.append(makeRow([node('strong', '', item.text),
         !window.veilMobile && !item.handled_at && button('停止这条提醒', event =>
           saveAction(event.currentTarget, '/api/diagnostics/handoff', {id: item.id}, '停止提醒失败'))],
         [item.handled_at && '已停止提醒，问题尚未解决。']));
@@ -219,7 +218,9 @@
         call.sent === false ? '未发送' : call.usage_status || '已发送',
         call.latency_seconds != null && call.latency_seconds + ' 秒', call.finish_reason,
       ].filter(Boolean).join(' · ')]),
-      ['记忆', recall && ['注入 ' + (recall.injected?.length || 0) + ' 条',
+      ['记忆', recall && [recall.judge?.candidates != null && ('判官候选 ' + recall.judge.candidates),
+        Array.isArray(recall.judge?.picked) && ('判官选中 ' + recall.judge.picked.length),
+        Array.isArray(recall.hidden) && ('不可见 ' + recall.hidden.length), '注入 ' + (recall.injected?.length || 0) + ' 条',
         recall.budget_dropped?.length && ('预算裁掉 ' + recall.budget_dropped.length + ' 条'),
         recall.failure].filter(Boolean).join(' · ')],
       ...tools.map(tool => [tool.tool, [tool.state, tool.call_id].filter(Boolean).join(' · ')]),
@@ -244,36 +245,6 @@
     }
   }
 
-  function ensureFilters() {
-    const host = $('diag-filters');
-    if (!host || host.dataset.ready === '1') return;
-    host.dataset.ready = '1';
-    const makeSelect = (id, label, options, defaultValue) => {
-      const wrap = node('label', 'muted', label + ' ');
-      const select = document.createElement('select');
-      select.id = id;
-      select.setAttribute('aria-label', label);
-      for (const [value, text] of options) {
-        const option = node('option', '', text);
-        option.value = value;
-        if (value === defaultValue) option.selected = true;
-        select.append(option);
-      }
-      select.onchange = queryIssues;
-      wrap.append(select);
-      host.append(wrap);
-    };
-    makeSelect('diag-hours', '时间范围', [
-      ['24', '最近 24 小时'], ['72', '最近 72 小时'], ['168', '最近 7 天'], ['720', '最近 30 天'],
-    ], '72');
-    makeSelect('diag-module', '模块筛选', [
-      ['', '全部模块'], ['model', '模型接口'], ['tools', '工具执行'], ['mcp', 'MCP 服务'],
-      ['autonomy', '自主活动'], ['memory', '记忆'], ['memory_tidy', '记忆后台整理'],
-      ['consolidation', '认知巩固'], ['brain_health', 'Brain 健康巡检'],
-      ['runtime', '运行安全摘要'], ['chat', '聊天服务'],
-    ], '');
-  }
-
   function queryIssues() {
     const hours = $('diag-hours')?.value || '72';
     const mod = $('diag-module')?.value || '';
@@ -288,7 +259,6 @@
   function load() {
     if (loading) return;
     loading = true;
-    ensureFilters();
     const state = $('diag-state');
     if (state) state.textContent = '读取中…';
     fetchJson('/api/diagnostics/overview').then(data => {
@@ -344,6 +314,7 @@
     attention.parentElement.title = label;
   };
   window.diagnosticsLoad = load;
+  $('diag-hours').onchange = $('diag-module').onchange = queryIssues;
   if (document.body.dataset.currentPage === 'diagnostics') load();
   if ($('diag-refresh')) $('diag-refresh').onclick = load;
   if ($('diag-copy')) $('diag-copy').onclick = showReport;

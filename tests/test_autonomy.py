@@ -310,6 +310,28 @@ daily_budget_cny = "2"
         self.assertEqual([row['state'] for row in tools], ['成功'] * 4)
         self.assertEqual(model.call_count, 2)
 
+    def test_autonomous_message_saved_before_tool_receipt_can_be_read_back(self):
+        from veil.chat.chat_search import unresolved_autonomous_actions
+
+        self.activity.set(True)
+        chat, _ = self.autonomous_message_chat([self.message_call('lost-receipt', 'Saved before failure.')])
+        append = self.store.append
+
+        def lost_receipt(path, row):
+            if path == 'test/tools.jsonl' and row.get('tool') == 'send_message' and row.get('state') == '成功':
+                raise OSError('Fictional tool receipt write failure')
+            return append(path, row)
+
+        with patch.object(self.store, 'append', side_effect=lost_receipt), self.assertRaises(OSError):
+            AutonomyController(chat, self.hub).run()
+
+        [message] = self.store.read(chat.path)
+        [tool] = [row for row in self.store.read('test/tools.jsonl') if row.get('tool') == 'send_message']
+        self.assertEqual(tool['state'], '进行中')
+        self.assertEqual(tool['call_id'], message['request_id'] + ':' + message['autonomy_tool_call_id'])
+        self.assertEqual(message['content'], 'Saved before failure.')
+        self.assertEqual(list(unresolved_autonomous_actions(self.store, 'test')), [])
+
     def test_autonomy_can_do_tool_work_and_send_a_message_in_the_same_wake(self):
         from tests.test_free_reply import _text_message, _tool_message
         from veil.tools.tools_agent import FilesystemTools

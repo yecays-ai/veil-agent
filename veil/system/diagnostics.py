@@ -542,7 +542,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
                   *, history=None, health=None, now=None, state=None, consolidation=None, hub=None):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
-    _, runtime_status, unconfirmed = state or _state_files(root, role)
+    _, runtime_status, unconfirmed = state or _state_files(root, role, history[TOOLS_LOG])
     if hub is not None:
         mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
         mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
@@ -628,7 +628,8 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
                                  extra={'classification': runtime_status.get('classification')}))
     for when, item in _recent(unconfirmed, cutoff):
         issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention', f"{item.get('tool')} 的结果没有确认",
-                             detail='副作用可能已经发生；程序已阻止自动重试。', confirmed=False,
+                             detail='副作用可能已经发生；程序已阻止自动重试。',
+                             request_id=item.get('request_id'), call_id=item.get('call_id'),
                              extra={'note': '需要先核对目标，再决定是否重试'}))
     crash = _guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip())
     tb_tail = _guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip())
@@ -687,7 +688,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60):
     history = _diagnostic_history(root, role, overview=True)
     live = _live_module_facts(hub)
     health = _brain_health_snapshot(root, role)
-    state = _state_files(root, role)
+    state = _state_files(root, role, history[TOOLS_LOG])
     consolidation = _consolidation_snapshot(root, role, hub=hub) or {'available': False}
     chat = getattr(hub, 'chat', None)
     config = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat,

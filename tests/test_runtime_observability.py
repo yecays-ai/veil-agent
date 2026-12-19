@@ -422,6 +422,33 @@ class RuntimeMonitorTests(unittest.TestCase):
             request(body=action)
         self.assertEqual(error.exception.code, 409)
 
+    def test_exact_saved_autonomous_chat_receipt_resolves_only_its_own_call(self):
+        from veil.chat.chat_search import autonomous_action_receipts
+
+        for index, run in enumerate(('run-a', 'run-b', 'run-a', 'run-a'), 1):
+            self.store.append('fixture/tools.jsonl', {
+                'request_id': f'request-{index}', 'call_id': f'request-{index}:1:same', 'autonomy_run_id': run,
+                'state': '进行中', 'tool': 'send_message', 'side_effect': True, 'time': now(),
+            })
+        for index, run, source in ((1, 'run-a', None), (2, 'run-a', None), (3, 'run-a', 'qq')):
+            self.store.append('fixture/chat.jsonl', {
+                'role': 'assistant', 'message_id': str(index), 'content': 'Exact same text',
+                'request_id': f'request-{index}', 'autonomy_tool_call_id': '1:same', 'autonomy_run_id': run,
+                'source': source,
+            })
+        chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store,
+                               user_notices=UserNotices(self.store.root, 'fixture'))
+        hub = Hub('Fixture', self.activity, data_root=self.store.root)
+        hub.chat = chat
+        request = self._start_fixture_http(hub)
+        rows = request('/api/diagnostics/overview')['unverified_actions']
+        self.assertEqual([item['request_id'] for item in rows], ['request-2', 'request-3', 'request-4'])
+        confirmed, uncertain = next(autonomous_action_receipts(self.store, 'fixture'))
+        self.assertFalse(uncertain)
+        self.assertEqual(confirmed['verified_by'], 'readback')
+        self.assertEqual(len(self.store.read('fixture/tools.jsonl')), 4)
+        self.assertEqual(request('/api/diagnostics/links'), {'items': []})
+
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.chat.chat_search import unresolved_autonomous_actions
 

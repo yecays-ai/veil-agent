@@ -247,7 +247,18 @@
       </section>
       <section class="surface context-block diag-block">
         <div class="diag-block-head"><h3>最近异常</h3><small id="diag-issues-summary" class="muted"></small></div>
-        <details class="diag-fold"><summary>筛选日志</summary><div id="diag-filters" class="diag-filters"></div></details>
+        <details class="diag-fold"><summary>筛选日志</summary><div class="diag-filters">
+          <label class="muted">时间范围 <select id="diag-hours">
+            <option value="24">最近 24 小时</option><option value="72" selected>最近 72 小时</option>
+            <option value="168">最近 7 天</option><option value="720">最近 30 天</option>
+          </select></label>
+          <label class="muted">模块筛选 <select id="diag-module">
+            <option value="">全部模块</option><option value="model">模型接口</option><option value="tools">工具执行</option>
+            <option value="mcp">MCP 服务</option><option value="autonomy">自主活动</option><option value="memory">记忆</option>
+            <option value="memory_tidy">记忆后台整理</option><option value="consolidation">认知巩固</option>
+            <option value="brain_health">Brain 健康巡检</option><option value="runtime">运行安全摘要</option><option value="chat">聊天服务</option>
+          </select></label>
+        </div></details>
         <div id="diag-issues" class="context-list"></div>
       </section>
     </div>

@@ -251,12 +251,23 @@ def _approval_state(item, now=None):
     return status
 
 
-def _state_files(root, role):
+def _state_files(root, role, tool_rows):
     base = _role_dir(root, role)
     checkpoint = _json(base / CHECKPOINT, {})
     evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
     unconfirmed = [item for item in evidence or []
-                   if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES]
+                   if isinstance(item, dict) and item.get('read_only') is not True
+                   and item.get('state') in UNCONFIRMED_STATES]
+    if unconfirmed:
+        from veil.chat.chat_search import tool_fact_rows
+
+        terminal = {(row.get('request_id'), row.get('call_id')): (row['tool'], row['state'])
+                    for row, orphaned in tool_fact_rows(tool_rows)
+                    if not orphaned and row.get('request_id') and row.get('call_id')}
+        unconfirmed = [item for item in unconfirmed
+                       if (fact := terminal.get((item.get('request_id'), item.get('call_id')))) is None
+                       or fact[0] != item.get('tool') or fact[1] not in (
+                           '成功', '被拒绝', '已核实执行', '已核实未执行')]
     return _approvals(root, role), _json(base / RUNTIME_STATUS, {}) or {}, unconfirmed
 
 
@@ -535,22 +546,3 @@ def service_info(root, role, hub=None):
         if isinstance(provider, dict):
             news['model'] = provider.get('label') or provider.get('model') or ''
     return news
-
-
-def links():
-    return [
-        {'id': 'memory', 'name': '记忆维护（VEIL Brain）', 'state': 'page', 'page': 'memory',
-         'hint': '打开统一记忆库，查找和编辑记忆。'},
-        {'id': 'brain_health', 'name': 'Brain 健康巡检（P5）', 'state': 'page', 'page': 'brain-health',
-         'hint': '运行 9 项只读巡检、导出脱敏报告与查看定时巡检状态。'},
-        {'id': 'brain_recall', 'name': '召回与注入诊断', 'state': 'page', 'page': 'brain-recall',
-         'hint': '查看召回判官、检索降级与上下文注入链路。'},
-        {'id': 'budget', 'name': '费用账本与 Token 明细', 'state': 'page', 'page': 'workspace-budget',
-         'hint': '按模块、模型、调用次数与 Token 筛选查看费用账本。'},
-        {'id': 'mcp', 'name': 'MCP 服务', 'state': 'page', 'page': 'mcp',
-         'hint': '启停服务、看重试状态。'},
-        {'id': 'data_repair', 'name': '数据修复诊断', 'state': 'command',
-         'hint': 'python -m veil.system.data_repair diagnose --file <账本文件>（只读）'},
-        {'id': 'update', 'name': '更新代码', 'state': 'command',
-         'hint': 'update-main.cmd（诊断页不会自己更新或重启）'},
-    ]

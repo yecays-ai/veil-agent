@@ -154,6 +154,22 @@ class IssueTests(Base):
         self.assertEqual(row['severity'], 'attention')
         self.assertIn('核对', row['note'])
 
+    def test_checkpoint_uses_latest_exact_terminal_tool_receipt(self):
+        unknown = {'time': iso(8), 'tool': 'write_file', 'call': 'saved-signature', 'state': '结果未知',
+                   'source': 'Lab/demo', 'evidence': 'started', 'read_only': False}
+        write_json(self.role_root / 'investigation-checkpoint.json', {
+            'evidence': [{**unknown, 'request_id': 'known', 'call_id': 'same'},
+                         {**unknown, 'request_id': 'other', 'call_id': 'same'},
+                         {**unknown, 'request_id': 'read-only', 'call_id': 'read', 'read_only': True}]})
+        original = {'time': iso(8), 'tool': 'write_file', 'request_id': 'known', 'call_id': 'same'}
+        write_rows(self.role_root / 'tools.jsonl', [
+            {**original, 'state': '进行中'}, {**original, 'state': '结果未确认'},
+            {**original, 'state': '已核实未执行'}])
+        for data in (overview(self.root, self.role), overview(self.root, self.role, hub=SimpleNamespace())):
+            waiting = [item for item in data['issues'] if item['kind'] == 'unknown_side_effect']
+            self.assertEqual([item['request_id'] for item in waiting], ['other'])
+        self.assertEqual(report_text(self.root, self.role).count('write_file 的结果没有确认'), 1)
+
 
 class ReportTests(Base):
     def test_the_offline_report_shows_sections_and_errors_without_private_chat(self):
