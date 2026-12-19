@@ -149,15 +149,14 @@ class BudgetGuardTests(unittest.TestCase):
 
     def test_embedding_settles_actual_usage_above_the_reservation(self):
         from types import SimpleNamespace
-        from veil.brain.storage.brain_authority import settle_vector_billing, start_vector_billing
+        from embedding_fixture import embedding_client
 
-        cfg = SimpleNamespace(id='fixture', memory={'model': 'fixture-vector', 'input_cny_per_million': '10'})
-        embedding = SimpleNamespace(embed=lambda _: [0.1, 0.2], usage_tokens=2000)
-        reservation, meter, rate = start_vector_billing(self.budget, cfg, embedding, 1000)
-        self.assertEqual(meter.embed('synthetic query'), [0.1, 0.2])
-        settle_vector_billing(self.budget, reservation, meter, rate)
+        cfg = SimpleNamespace(id='fixture', memory={'base_url': 'https://example.invalid',
+                            'model': 'fixture-vector', 'input_cny_per_million': '10'})
+        client = embedding_client(cfg, self.budget, lambda _: [0.1, 0.2], tokens=2000)
+        self.assertEqual(client.embed('synthetic query'), [0.1, 0.2])
         self.assertEqual(self.budget.totals(), (Decimal('0.02'), Decimal('0.02'), Decimal(0)))
-        rows = [r for r in self.store.read('costs.jsonl') if r['id'] == reservation[0]]
+        rows = self.store.read('costs.jsonl')
         self.assertEqual([r['type'] for r in rows], ['reserve', 'dispatch', 'settle'])
         self.assertEqual(rows[-1]['accounting'], 'embedding-usage+usage-over-bound')
         # Default settle/settle_estimate still refuse over-bound amounts without opt-in.

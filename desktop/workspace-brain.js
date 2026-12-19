@@ -624,7 +624,8 @@
         top.append(el('strong', '', act.title || act.kind_label || '记忆变更'), el('small', '', formatTime(act.time).slice(5, 16)));
         row.append(top, el('small', 'muted', act.meta || act.source || ''));
         row.addEventListener('click', () => {
-          openWorkspaceModal(act.title || '记忆变更详情', `来源：${act.source || '记忆系统'} · 时间：${formatTime(act.time)}`, (body, closeModal) => {
+          openWorkspaceModal(act.title || '记忆变更详情', `来源：${act.source || '记忆系统'} · 时间：${formatTime(act.time)}` +
+            (act.status_label ? ` · 状态：${act.status_label}` : ''), (body, closeModal) => {
             if (act.detail) body.append(el('p', '', act.detail));
             if (act.content) body.append(el('div', 'reader-why', act.content));
             if (Array.isArray(act.diff) && act.diff.length) {
@@ -638,6 +639,7 @@
                 `- 类型：${act.kind_label || act.kind || '变更'}`,
                 `- 来源：${act.source || '记忆系统'}`,
                 `- 时间：${formatTime(act.time)}`,
+                act.status_label ? `- 状态：${act.status_label}` : '',
                 `- 说明：${act.detail || '无'}`,
                 act.content ? `\n## 正文内容\n${act.content}` : '',
                 Array.isArray(act.diff) && act.diff.length ? `\n## 版本差异\n\`\`\`diff\n${act.diff.join('\n')}\n\`\`\`` : '',

@@ -7,7 +7,6 @@ committed). A hard delete keeps only a minimal tombstone, never the body or quot
 from __future__ import annotations
 
 from contextlib import contextmanager
-from pathlib import Path
 import hashlib
 import json
 import sqlite3
@@ -30,7 +29,6 @@ TABLE_DDLS = (
     'CREATE TABLE IF NOT EXISTS write_journal(seq INTEGER PRIMARY KEY, time TEXT, operation TEXT, memory_id TEXT, detail_json TEXT, status TEXT)',
     'CREATE TABLE IF NOT EXISTS experience_recoveries(source_key TEXT PRIMARY KEY, memory_id TEXT NOT NULL, event_id TEXT NOT NULL, stage_id TEXT NOT NULL, created_at TEXT NOT NULL)',
 )
-TABLES = ';\n'.join(TABLE_DDLS) + ';\n'
 SOURCES_KEPT = 20
 
 
@@ -145,11 +143,13 @@ class _TrackedWrite(sqlite3.Connection):
         from veil.brain.storage.veil_brain import DIGEST_TABLES, table_fingerprints
 
         self.touched = set()
+        self.fingerprints = None
         tables = set(DIGEST_TABLES)
 
         def capture(action, table, arg, database, _origin):
             if action == sqlite3.SQLITE_TRANSACTION:
                 self.touched.clear()
+                self.fingerprints = None
             if action == sqlite3.SQLITE_ALTER_TABLE and table == 'main':
                 table, database = arg, 'main'
             elif action not in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
@@ -161,9 +161,9 @@ class _TrackedWrite(sqlite3.Connection):
             # Require the write transaction to exist first: it pins the checked snapshot.
             if not self.in_transaction:
                 return sqlite3.SQLITE_DENY
-            recorded = json.loads(self.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0])
-            actual = table_fingerprints(self, (table,))
-            if not recorded or recorded.get(table) != actual[table]:
+            if self.fingerprints is None:
+                self.fingerprints = json.loads(self.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0])
+            if self.fingerprints.get(table) != table_fingerprints(self, (table,))[table]:
                 return sqlite3.SQLITE_DENY
             self.touched.add(table)
             return sqlite3.SQLITE_OK
@@ -173,7 +173,7 @@ class _TrackedWrite(sqlite3.Connection):
 
 def connect_write(path, *, timeout=30):
     """Open the authority DB, validating a legacy digest before a format upgrade."""
-    from veil.brain.storage.veil_brain import canonical_digest, table_fingerprints
+    from veil.brain.storage.veil_brain import table_fingerprints
 
     db = sqlite3.connect(path, timeout=timeout, factory=_TrackedWrite, cached_statements=0)
     try:
@@ -184,10 +184,13 @@ def connect_write(path, *, timeout=30):
                 current = db.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
                 stored = current[0] if current else None
                 if stored and not stored.startswith('{'):
-                    if stored != canonical_digest(db):
+                    legacy = hashlib.sha256(b'[')
+                    fingerprints = table_fingerprints(db, legacy=legacy)
+                    legacy.update(b']')
+                    if stored != legacy.hexdigest():
                         raise sqlite3.DatabaseError('Brain integrity fingerprint does not match the legacy baseline')
                     db.execute("UPDATE meta SET value=? WHERE key='digest'",
-                               (json.dumps(table_fingerprints(db), sort_keys=True),))
+                               (json.dumps(fingerprints, sort_keys=True),))
                 elif not stored:
                     raise sqlite3.DatabaseError('Brain integrity fingerprint is missing')
         db.watch()
@@ -199,16 +202,15 @@ def connect_write(path, *, timeout=30):
 
 def apply_digest(connection):
     """Update the canonical digest inside the caller's current transaction."""
-    from veil.brain.storage.veil_brain import DIGEST_TABLES, canonical_digest, table_fingerprints
+    from veil.brain.storage.veil_brain import canonical_digest, table_fingerprints
 
     if isinstance(connection, _TrackedWrite):
-        stored = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()[0]
-        hashes = json.loads(stored)
-        hashes.update(table_fingerprints(connection, connection.touched.intersection(DIGEST_TABLES)))
+        if not connection.touched:
+            return  # Receipt/derived-state updates do not change canonical content.
+        hashes = {**connection.fingerprints, **table_fingerprints(connection, connection.touched)}
         value = json.dumps(hashes, sort_keys=True)
     else:
-        # Explicit offline maintenance/legacy fixtures still establish a full baseline.
-        value = canonical_digest(connection)
+        value = canonical_digest(connection)  # Offline maintenance establishes a full baseline.
     connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)", (value,))
 
 
@@ -261,7 +263,8 @@ def _with_metadata(raw, values, *, body=None):
             return raw
         return _with_metadata(body, values)
     bom, opening, header, closing, rest = parts
-    wanted = {key: value for key, value in values.items() if value is not None}
+    wanted = {key: ('true' if value else 'false') if key == 'pinned' else value
+              for key, value in values.items() if value is not None}
     lines = header.splitlines(keepends=True)
     newline = '\r\n' if '\r\n' in (lines[0] if lines else '') else '\n'
     seen = set()
@@ -271,17 +274,12 @@ def _with_metadata(raw, values, *, body=None):
         ending = line[len(content):]
         key = content.partition(':')[0].strip()
         if key in wanted:
-            value = wanted[key]
-            if key == 'pinned':
-                value = 'true' if value else 'false'
-            out.append('%s: %s%s' % (key, value, ending))
+            out.append('%s: %s%s' % (key, wanted[key], ending))
             seen.add(key)
         else:
             out.append(line)
     for key, value in wanted.items():
         if key not in seen:
-            if key == 'pinned':
-                value = 'true' if value else 'false'
             out.append('%s: %s%s' % (key, value, newline))
     return bom + opening + ''.join(out) + closing + (rest if body is None else body)
 
@@ -317,18 +315,6 @@ def _meta_model(connection):
     return str((row[0] if row else '') or '').strip()
 
 
-def _remember_embedding_model(connection, model):
-    if not model:
-        return
-    if _meta_model(connection):
-        return
-    try:
-        connection.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)',
-                           (EMBEDDING_MODEL_META, model))
-    except sqlite3.OperationalError:
-        pass
-
-
 def _vector_compat(connection, vector, state, model):
     """(vector, state, reason): never store a vector from another embedding model.
 
@@ -341,7 +327,11 @@ def _vector_compat(connection, vector, state, model):
     stored = _meta_model(connection)
     if model and stored and model != stored:
         return None, 'pending', 'embedding_model_mismatch'
-    _remember_embedding_model(connection, model)
+    if model and not stored:
+        try:
+            connection.execute('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)', (EMBEDDING_MODEL_META, model))
+        except sqlite3.OperationalError:
+            pass
     return vector, state, ''
 
 
@@ -359,20 +349,29 @@ def _vector(body, vector, embedder):
 
 
 def _journal(connection, operation, memory_id, detail, status):
-    connection.execute('INSERT INTO write_journal(time, operation, memory_id, detail_json, status) '
+    return connection.execute('INSERT INTO write_journal(time, operation, memory_id, detail_json, status) '
                        'VALUES(?,?,?,?,?)',
                        (now(), operation, memory_id,
-                        json.dumps(detail, ensure_ascii=False, sort_keys=True), status))
+                        json.dumps(detail, ensure_ascii=False, sort_keys=True), status)).lastrowid
 
 
-def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model='',
-                        operation_id=None):
+def _saved_memory(db, operation, key, body_sha, state, rejected, **updated):
+    detail = {'body_sha256': body_sha, 'vector_state': state}
+    if rejected:
+        detail['vector_rejected'] = rejected
+    _journal(db, operation, key, detail, state)
+    return {'status': 'saved' if state == 'ready' else 'saved_index_pending', 'memory_id': key,
+            'vector_state': state, 'vector_rejected': rejected, **updated}
+
+
+def apply_create_memory(connection, record, *, vector=None, state='pending', embedder_model=''):
     """Insert a memory inside an already-open transaction (no commit/digest)."""
     body = record.get('body') or ''
     if not body.strip():
         raise ValueError('empty memory body')
     vector, state, rejected = _vector_compat(connection, vector, state, embedder_model)
     memory_id = record.get('id') or new_id(connection)
+    body_sha = _sha(body)
     title = record.get('title') or ''
     created = record.get('created') or now()
     connection.execute(
@@ -382,7 +381,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
         'pinned,extra_json,vector_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (memory_id, record.get('bucket') or 'dynamic',
          record.get('file_rel') or ('dynamic/%s.md' % memory_id), title, title, body,
-         _sha(body), b'', '', '', '{}', created, created,
+         body_sha, b'', '', '', '{}', created, created,
          record.get('type') or 'dynamic', record.get('importance') or 5,
          json.dumps(record.get('domain') or [], ensure_ascii=False),
          json.dumps(record.get('tags') or [], ensure_ascii=False),
@@ -390,24 +389,17 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
          int(bool(record.get('hidden'))), 0, 0,
          int(bool(record.get('pinned'))), '{}', state))
     if vector:
-        _store_vector(connection, memory_id, body, vector)
-    detail = {'body_sha256': _sha(body), 'vector_state': state}
-    if rejected:
-        detail['vector_rejected'] = rejected
-    if operation_id:
-        detail['operation_id'] = operation_id
-    _journal(connection, 'create', memory_id, detail, state)
-    return {'status': 'saved' if state == 'ready' else 'saved_index_pending',
-            'memory_id': memory_id, 'vector_state': state, 'vector_rejected': rejected}
+        _store_vector(connection, memory_id, body_sha, vector)
+    return _saved_memory(connection, 'create', memory_id, body_sha, state, rejected)
 
 
 def apply_update_memory(connection, memory_id, changes, *, vector=None, state=None,
                         operation_reason='', why_remembered='', archive_raw=False,
-                        embedder_model='', operation_id=None):
+                        embedder_model='', archive_body=None, event_id=''):
     """Update a memory + archive single version inside an already-open transaction."""
     cursor = connection.cursor()
     cursor.row_factory = sqlite3.Row
-    row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,body,raw_markdown,'
+    row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,meaning,body,raw_markdown,'
                          'vector_state FROM memories WHERE id=? AND is_deleted=0 AND is_tombstone=0',
                          (memory_id,)).fetchone()
     if row is None:
@@ -424,217 +416,158 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
     rejected = ''
     if body_changed:
         vector, eff_state, rejected = _vector_compat(connection, vector, eff_state, embedder_model)
-    if not changes:
+    if not changes and archive_body is None:
         return {'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
                 'memory_id': memory_id, 'vector_state': old_state, 'changed': False}
     fields = sorted(changes)
-    archived_old = (raw_markdown(row) or old_body) if archive_raw else old_body
+    if archive_body is not None:
+        fields.append('story')
+    if event_id:
+        fields.append(f'event:{event_id}')
+    archived_old = (raw_markdown(row) or old_body) if archive_raw or archive_body is not None else old_body
+    if archive_body is not None:
+        archived_old = _with_metadata(archived_old, {}, body=archive_body)
     connection.execute('INSERT INTO versions(memory_id,time,operation_reason,why_remembered,'
                        'fields_json,old_content,old_sha256) VALUES(?,?,?,?,?,?,?)',
                        (memory_id, now(), operation_reason[:500], why_remembered[:500],
                         json.dumps(fields), archived_old, _sha(archived_old)))
+    body_sha = _sha(body)
     # Empty BLOB denotes a native SQLite card. Only imported originals need format preservation.
     raw_hash = ''
-    if card != b'' or 'raw_markdown' in changes:
-        source = changes.get('raw_markdown', card)
+    if card != b'':
         metadata = {k: changes[k] for k in ('title', 'importance', 'pinned') if k in changes}
-        if isinstance(source, bytes) and not metadata:
-            raw_hash = hashlib.sha256(source + body.encode('utf-8')).hexdigest()
+        if isinstance(card, bytes) and not metadata:
+            raw_hash = _sha(card + body.encode('utf-8'))
         else:
-            raw = _with_metadata(source.decode('utf-8') if isinstance(source, bytes) else source, metadata,
-                                 body=body if isinstance(source, bytes) or (body_changed and 'raw_markdown' not in changes) else None)
+            raw = _with_metadata(card.decode('utf-8') if isinstance(card, bytes) else card,
+                                 metadata, body=body if isinstance(card, bytes) or body_changed else None)
             card, raw_hash = card_storage(raw, body), _sha(raw)
     connection.execute('UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,'
                        'title=COALESCE(?,title),importance=COALESCE(?,importance),'
                        'pinned=COALESCE(?,pinned),why_remembered=COALESCE(?,why_remembered),'
                        'vector_state=COALESCE(?,vector_state) WHERE id=?',
-                       (body, _sha(body), card, raw_hash, changes.get('title'),
+                       (body, body_sha, card, raw_hash, changes.get('title'),
                         changes.get('importance'), changes.get('pinned'),
                         why_remembered or None, eff_state if body_changed else None, memory_id))
     if body_changed and eff_state == 'ready' and vector:
-        _store_vector(connection, memory_id, body, vector)
+        _store_vector(connection, memory_id, body_sha, vector)
     elif body_changed:
         connection.execute('DELETE FROM vectors WHERE memory_id=?', (memory_id,))
-    detail = {'body_sha256': _sha(body), 'vector_state': eff_state}
-    if rejected:
-        detail['vector_rejected'] = rejected
-    if operation_id:
-        detail['operation_id'] = operation_id
-    _journal(connection, 'update', memory_id, detail, eff_state)
-    return {'status': 'saved' if eff_state == 'ready' else 'saved_index_pending',
-            'memory_id': memory_id, 'vector_state': eff_state, 'changed': True,
-            'vector_rejected': rejected, 'body_changed': body_changed}
+    return _saved_memory(connection, 'update', memory_id, body_sha, eff_state, rejected,
+                         changed=True, body_changed=body_changed)
 
 
-def create_memory(connection, record, *, vector=None, embedder=None, operation_id=None):
-    """Insert one memory. Returns saved or saved_index_pending; raises on a DB failure."""
-    ensure_schema(connection)
-    body = record.get('body') or ''
-    if not body.strip():
-        raise ValueError('empty memory body')
-    vector, state = _vector(body, vector, embedder)
-    model = embedding_model_of(embedder)
-    with _write_tx(connection):
-        return apply_create_memory(connection, record, vector=vector, state=state,
-                                   embedder_model=model, operation_id=operation_id)
-
-
-def _store_vector(connection, memory_id, body, values):
+def _store_vector(connection, memory_id, body_sha, values):
     import array
     blob = array.array('f', values).tobytes()
     connection.execute('INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,'
                        'updated_at,content_hash) VALUES(?,?,?,?,?,?)',
-                       (memory_id, len(values), blob, _sha(blob), now(), _sha(body)))
+                       (memory_id, len(values), blob, _sha(blob), now(), body_sha))
 
 
-def _check_expected_sha(connection, memory_id, expected_sha256):
-    if not expected_sha256:
+def _check_expected_sha(connection, memory_id, expected_sha256, *, story=None, require_full=False):
+    if not expected_sha256 and not require_full:
         return
     row = connection.execute(
         'SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?',
         (memory_id,)).fetchone()
     current = None
     if row is not None:
-        current = (memory_edit_revision(row[0], row[2], row[3])
-                   if expected_sha256.startswith('v2:') else (row[1] or _sha(row[0] or '')))
+        projection, stored_sha, title, why = row
+        body = story or projection or ''
+        if require_full and body != projection and not expected_sha256.startswith('v2:'):
+            raise WriteConflict(memory_id)
+        if not expected_sha256:
+            return
+        current = (memory_edit_revision(body, title, why) if expected_sha256.startswith('v2:')
+                   else (stored_sha if body == projection and stored_sha else _sha(body)))
     if current != expected_sha256:
         raise WriteConflict(memory_id)
 
 
-def update_memory(connection, memory_id, changes, *, vector=None, embedder=None,
-                  operation_reason='', why_remembered='', archive_raw=False,
-                  expected_sha256='', operation_id=None):
-    """Rewrite a memory, archiving the old version first, in one transaction.
-
-    When ``expected_sha256`` is given, it is compared inside the same BEGIN IMMEDIATE
-    transaction that writes, so a background update can never slip between check and write.
-    """
-    ensure_schema(connection)
-    body_changed = 'body' in changes
-    body = changes.get('body') if body_changed else None
-    if body_changed and (not isinstance(body, str) or not body.strip()):
-        raise ValueError('empty memory body')
-    vector, state = _vector(body, vector, embedder) if body_changed else (None, None)
-    model = embedding_model_of(embedder)
-    with _write_tx(connection):
-        _check_expected_sha(connection, memory_id, expected_sha256)
-        return apply_update_memory(
-            connection, memory_id, changes, vector=vector, state=state,
-            operation_reason=operation_reason, why_remembered=why_remembered,
-            archive_raw=archive_raw, embedder_model=model, operation_id=operation_id)
+def apply_set_state(db, key, *, archived, reason=''):
+    if not db.execute("SELECT 1 FROM memories WHERE id=? AND NOT is_deleted AND NOT is_tombstone",
+                      (key,)).fetchone():
+        raise KeyError(key)
+    bucket, kind = ('archive', 'archived') if archived else ('dynamic', 'dynamic')
+    if not archived:
+        db.execute('UPDATE memories SET is_deleted=0,deleted_at=NULL WHERE id=?', (key,))
+        _sidecar(db, key, 'restored')
+    db.execute('UPDATE memories SET bucket=?,type=? WHERE id=?', (bucket, kind, key))
+    _sidecar(db, key, 'archived' if archived else 'unarchived')
+    if not archived:
+        db.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?', (key,))
+    _journal(db, 'state', key, {'archived': archived, 'deleted': None if archived else False,
+                                'reason_hash': _sha(reason)[:16]}, 'saved')
 
 
-def apply_set_state(connection, memory_id, *, locked=None, archived=None, deleted=None,
-                    reason=''):
-    """Apply memory lifecycle state changes inside an already-open transaction."""
-    row = connection.execute('SELECT is_deleted,is_tombstone FROM memories WHERE id=?',
-                             (memory_id,)).fetchone()
-    if row is None or row[0] or row[1]:
-        raise KeyError(memory_id)
-    if deleted is not None:
-        connection.execute('UPDATE memories SET is_deleted=?,deleted_at=? WHERE id=?',
-                           (int(bool(deleted)), now() if deleted else None, memory_id))
-        _sidecar(connection, memory_id, 'deleted' if deleted else 'restored')
-    if archived is not None:
-        connection.execute("UPDATE memories SET bucket=?,type=? WHERE id=?",
-                           ('archive' if archived else 'dynamic',
-                            'archived' if archived else 'dynamic', memory_id))
-        _sidecar(connection, memory_id, 'archived' if archived else 'unarchived')
-        if not archived:
-            # Un-archiving ends the merge relationship; the folded log and the read paths must
-            # agree that this memory is no longer merged into another one.
-            connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
-                               (memory_id,))
-    if locked is not None:
-        connection.execute(
-            "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,?, '[]','[]') "
-            'ON CONFLICT(memory_id) DO UPDATE SET locked=excluded.locked',
-            (memory_id, int(bool(locked))))
-        _sidecar(connection, memory_id, 'locked' if locked else 'unlocked', raw={'locked': bool(locked)})
-    _journal(connection, 'state', memory_id, {'locked': locked,
-                                               'archived': archived, 'deleted': deleted,
-                                               'reason_hash': _sha(reason)[:16]}, 'saved')
-    return {'status': 'saved', 'memory_id': memory_id}
+def _sidecar(db, memory_id, kind, raw=None, *, when=None, target=None, via=None):
+    db.execute('INSERT INTO sidecar_events(memory_id,kind,time,to_id,via,raw_json) VALUES(?,?,?,?,?,?)',
+               (memory_id, kind, when or now(), target, via,
+                json.dumps({'memory_id': memory_id, 'kind': kind} if raw is None else raw,
+                           ensure_ascii=False, sort_keys=True)))
 
 
-def set_state(connection, memory_id, *, locked=None, archived=None, deleted=None,
-              reason=''):
-    """State changes keep the existing visibility contract; no blanket 'unsearchable'."""
-    ensure_schema(connection)
-    with _write_tx(connection):
-        return apply_set_state(connection, memory_id, locked=locked, archived=archived,
-                               deleted=deleted, reason=reason)
-
-
-def _sidecar(connection, memory_id, kind, raw=None):
-    payload = {'memory_id': memory_id, 'kind': kind}
-    if isinstance(raw, dict):
-        payload.update(raw)
-    connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)',
-                       (memory_id, kind, now(),
-                        json.dumps(payload, ensure_ascii=False, sort_keys=True)))
+def _store_state(db, memory_id, **fields):
+    row = {'links_json': '[]', 'sources_json': '[]', **fields}
+    db.execute(f"INSERT INTO sidecar_state(memory_id,{','.join(row)}) "
+               f"VALUES({','.join('?' for _ in range(len(row) + 1))}) ON CONFLICT(memory_id) DO UPDATE SET "
+               + ','.join(f'{col}=excluded.{col}' for col in fields), (memory_id, *row.values()))
 
 
 def save_sidecar(connection, row):
-    with connection:
-        connection.execute('BEGIN IMMEDIATE')
-        kind = row.get('kind')
-        memory_id = row.get('memory_id')
-        when = row.get('time') or now()
-        target = row.get('to')
+    with _write_tx(connection):
+        if row.get('kind') in ('link','unlink'):
+            migrate_continuations(connection)
+        apply_sidecar(connection, row)
+
+
+def apply_sidecar(db, row):
+    kind, key, when = row.get('kind'), row.get('memory_id'), row.get('time') or now()
+    target = row.get('to')
+    if not isinstance(target, str):
+        target = row.get('merged_into')
         if not isinstance(target, str):
-            # Historical merge rows named the target 'merged_into' instead of 'to'.
-            target = row.get('merged_into') if isinstance(row.get('merged_into'), str) else None
-        if kind not in ('link',):
-            connection.execute('INSERT INTO sidecar_events(memory_id,kind,time,to_id,via,raw_json) '
-                               'VALUES(?,?,?,?,?,?)',
-                               (memory_id, kind, when, target, row.get('via'),
-                                json.dumps(row, ensure_ascii=False, sort_keys=True)))
-        # Keep sidecar_state in step with every folded field, so the Brain read paths
-        # (brain_read/p4/health) see the same answer as Sidecar.all().
-        if kind in ('lock', 'locked', 'unlock', 'unlocked'):
-            locked = 1 if kind in ('lock', 'locked') else 0
-            connection.execute(
-                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,?, '[]','[]') "
-                'ON CONFLICT(memory_id) DO UPDATE SET locked=excluded.locked', (memory_id, locked))
-        elif kind in ('link', 'unlink') and isinstance(row.get('to'), str):
-            _set_link(connection, memory_id, row['to'], present=kind == 'link')
-        elif kind == 'lan_edit':
-            connection.execute(
-                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,lan_edited,"
-                "peter_after_lan) VALUES(?,0,'[]','[]',?,NULL) ON CONFLICT(memory_id) DO UPDATE SET "
-                'lan_edited=excluded.lan_edited, peter_after_lan=NULL', (memory_id, when))
-        elif kind in ('peter_after_lan', 'seen'):
-            value = when if kind == 'peter_after_lan' else None
-            connection.execute(
-                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,peter_after_lan) "
-                "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET "
-                'peter_after_lan=excluded.peter_after_lan', (memory_id, value))
-        elif kind == 'source' and isinstance(row.get('via'), str):
-            add_source(connection, memory_id, row['via'], when)
-        elif kind in ('merged', 'merged_into') and target:
-            connection.execute(
-                "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
-                "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
-                (memory_id, target))
-        elif kind == 'unarchived':
-            connection.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?',
-                               (memory_id,))
-        apply_digest(connection)
+            target = None
+    if kind != 'link':
+        _sidecar(db, key, kind, row, when=when, target=target, via=row.get('via'))
+    if kind in ('lock', 'locked', 'unlock', 'unlocked'):
+        _store_state(db, key, locked=int(kind in ('lock', 'locked')))
+    elif kind in ('link', 'unlink') and isinstance(row.get('to'), str):
+        _set_link(db, key, row['to'], present=kind == 'link')
+    elif kind == 'lan_edit':
+        _store_state(db, key, lan_edited=when, peter_after_lan=None)
+    elif kind in ('peter_after_lan', 'seen'):
+        _store_state(db, key, peter_after_lan=when if kind == 'peter_after_lan' else None)
+    elif kind == 'source' and isinstance(row.get('via'), str):
+        add_source(db, key, row['via'], when)
+    elif kind in ('merged', 'merged_into') and target:
+        _store_state(db, key, merged_into=target)
+    elif kind == 'unarchived':
+        db.execute('UPDATE sidecar_state SET merged_into=NULL WHERE memory_id=?', (key,))
 
 
 def save_delete_request(connection, row):
     request = dict(row)
     request.setdefault('created_at', now())
-    with connection:
-        connection.execute('BEGIN IMMEDIATE')
+    with _write_tx(connection):
         connection.execute(
             'INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,raw_json) '
             'VALUES(?,?,?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET status=excluded.status, '
             'raw_json=excluded.raw_json',
             (request['request_id'], request.get('memory_id'), request.get('reason'),
              request['status'], request['created_at'], json.dumps(request, ensure_ascii=False)))
-        apply_digest(connection)
+
+
+def confirm_delete_pending(connection, memory_id):
+    # Under the role lock, never recreate a pending request for an erased card.
+    request_id = 'confirmed:' + memory_id
+    if connection.execute('SELECT 1 FROM tombstones WHERE memory_id=?', (memory_id,)).fetchone():
+        with _write_tx(connection):
+            connection.execute('DELETE FROM delete_requests WHERE request_id=?', (request_id,))
+        return False
+    save_delete_request(connection, {'request_id': request_id, 'memory_id': memory_id, 'status': 'pending'})
+    return True
 
 
 def _erase_memory(connection, memory_id, tables):
@@ -646,6 +579,8 @@ def _erase_memory(connection, memory_id, tables):
                   'memory_importance_proposals'):
         if table in tables:
             connection.execute('DELETE FROM %s WHERE memory_id=?' % table, (memory_id,))
+    if 'relations' in tables:
+        connection.execute("DELETE FROM relations WHERE type='continuation' AND target_id=?", (memory_id,))
     if 'delete_requests' in tables:
         # Keep the request marker (a pending delete must not look resolved) but never the text
         # Lan typed as the reason.
@@ -658,8 +593,10 @@ def _erase_memory(connection, memory_id, tables):
                                  'reason': '', 'status': status, 'created_at': created_at},
                                 ensure_ascii=False, sort_keys=True), request_id))
     if 'event_ledger' in tables:
-        # Event-lifecycle rows carry stage text; this memory's rows go with it.
-        connection.execute('DELETE FROM event_ledger WHERE memory_id=?', (memory_id,))
+        # Evidence follows its surviving stage; an orphan follows its recorded owner.
+        owned = (" AND (kind!='stage-evidence' OR NOT EXISTS (SELECT 1 FROM event_stages s "
+                 "WHERE s.stage_id=event_ledger.stage_id))") if 'event_stages' in tables else ''
+        connection.execute("DELETE FROM event_ledger WHERE memory_id=?" + owned, (memory_id,))
     if 'event_sources' in tables:
         affected = [row[0] for row in connection.execute(
             'SELECT DISTINCT event_id FROM event_sources WHERE memory_id=?', (memory_id,))]
@@ -669,27 +606,32 @@ def _erase_memory(connection, memory_id, tables):
         connection.execute('DELETE FROM event_sources WHERE memory_id=?', (memory_id,))
         if 'events' in tables:
             connection.execute('UPDATE events SET memory_id=NULL WHERE memory_id=?', (memory_id,))
-            if affected:
-                marks = ','.join('?' * len(affected))
-                connection.execute(
-                    'UPDATE events SET source_count=(SELECT COUNT(*) FROM event_sources '
-                    'WHERE event_sources.event_id=events.event_id) WHERE event_id IN (%s)' % marks,
-                    affected)
         for event_id in affected:
             remaining = connection.execute(
                 'SELECT COUNT(*) FROM event_sources WHERE event_id=?', (event_id,)).fetchone()[0]
             if remaining:
                 continue
+            if 'event_ledger' in tables:
+                connection.execute("DELETE FROM event_ledger WHERE event_id=?" + owned, (event_id,))
+                if 'event_stages' in tables:
+                    connection.execute("DELETE FROM event_ledger WHERE kind='stage-evidence' AND stage_id IN "
+                                       "(SELECT stage_id FROM event_stages WHERE event_id=?)", (event_id,))
             if 'event_stages' in tables:
                 connection.execute('DELETE FROM event_stages WHERE event_id=?', (event_id,))
             if 'events' in tables:
                 connection.execute('DELETE FROM events WHERE event_id=?', (event_id,))
-            if 'event_ledger' in tables:
-                connection.execute('DELETE FROM event_ledger WHERE event_id=?', (event_id,))
     elif 'events' in tables:
         # Older Brain schemas have the event table but no source table.
         connection.execute('DELETE FROM events WHERE memory_id=?', (memory_id,))
     connection.execute('DELETE FROM memories WHERE id=?', (memory_id,))
+
+
+def _purge_library_postings(db, tables):
+    # A portable FTS5 delete initially leaves old terms in segments. Full merge
+    # drops those sectors before the confirmed deletion or restored copy can commit.
+    for index in ('library_memories','library_events','library_event_stages'):
+        if index in tables:
+            db.execute(f"INSERT INTO {index}({index}) VALUES('optimize')")
 
 
 def apply_restore_tombstones(connection, markers):
@@ -698,29 +640,34 @@ def apply_restore_tombstones(connection, markers):
     tables = {row[0] for row in connection.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
     connection.execute('PRAGMA secure_delete=ON')
-    with connection:
-        connection.execute('BEGIN IMMEDIATE')
+    with _write_tx(connection):
         for memory_id, deleted_at, reason_hash in markers:
             _erase_memory(connection, memory_id, tables)
             connection.execute(
                 'INSERT OR IGNORE INTO tombstones(memory_id,deleted_at,reason_hash) VALUES(?,?,?)',
                 (memory_id, deleted_at, reason_hash))
-        apply_digest(connection)
+        _purge_library_postings(connection, tables)
 
 
 def hard_delete(connection, memory_id, reason=''):
     """Erase sensitive content, keep only the minimal marker that prevents resurrection."""
     ensure_schema(connection)
     if not connection.execute('SELECT 1 FROM memories WHERE id=?', (memory_id,)).fetchone():
+        # A confirmed legacy deletion may have only drafts left, with no card row.
+        with _write_tx(connection):
+            connection.execute('DELETE FROM delete_requests WHERE request_id=?', ('confirmed:' + memory_id,))
         return {'status': 'missing', 'memory_id': memory_id}
+    reason_hash = _sha(reason)[:16]
+    connection.execute('PRAGMA secure_delete=ON')
     with _write_tx(connection):
         tables = {row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         _erase_memory(connection, memory_id, tables)
+        _purge_library_postings(connection, tables)
         connection.execute('INSERT OR REPLACE INTO tombstones(memory_id,deleted_at,reason_hash) '
-                           'VALUES(?,?,?)', (memory_id, now(), _sha(reason)[:16]))
+                           'VALUES(?,?,?)', (memory_id, now(), reason_hash))
         connection.execute("DELETE FROM delete_requests WHERE request_id=?", ('confirmed:' + memory_id,))
-        _journal(connection, 'hard_delete', memory_id, {'reason_hash': _sha(reason)[:16]}, 'saved')
+        _journal(connection, 'hard_delete', memory_id, {'reason_hash': reason_hash}, 'saved')
     return {'status': 'saved', 'memory_id': memory_id, 'tombstone': True}
 
 
@@ -730,80 +677,67 @@ def apply_merge_into(connection, source_id, target_id, reason=''):
         raise ValueError('cannot merge a memory into itself')
     if not connection.execute('SELECT 1 FROM memories WHERE id=?', (target_id,)).fetchone():
         raise KeyError(target_id)
-    connection.execute("UPDATE memories SET bucket='archive',type='archived' WHERE id=?", (source_id,))
-    connection.execute(
-        "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) "
-        "VALUES(?,0,'[]','[]',?) ON CONFLICT(memory_id) DO UPDATE SET merged_into=excluded.merged_into",
-        (source_id, target_id))
-    # One canonical merge event: kind 'merged_into', target in 'to'. The fold functions still
-    # accept the historical 'merged' + 'merged_into' form already on disk.
-    _sidecar(connection, source_id, 'merged_into', raw={'memory_id': source_id,
-                                                        'kind': 'merged_into',
-                                                        'to': target_id,
-                                                        'reason_hash': _sha(reason)[:16]})
+    if not connection.execute("UPDATE memories SET bucket='archive',type='archived' WHERE id=? "
+                              "AND is_deleted=0 AND is_tombstone=0", (source_id,)).rowcount:
+        raise KeyError(source_id)
+    _store_state(connection, source_id, merged_into=target_id)
+    _sidecar(connection, source_id, 'merged_into', {'memory_id': source_id, 'kind': 'merged_into',
+                                                     'to': target_id, 'reason_hash': _sha(reason)[:16]})
     _journal(connection, 'merge', source_id, {'target': target_id}, 'saved')
 
-def merge_into(connection, source_id, target_id, reason=''):
-    ensure_schema(connection)
-    with _write_tx(connection):
-        apply_merge_into(connection, source_id, target_id, reason)
-    return {'status': 'saved', 'memory_id': source_id, 'merged_into': target_id}
 
-
-def retry_pending_vectors(connection, embedder, *, model=''):
+def retry_pending_vectors(connection, embedder, *, model='', after=0):
     ensure_schema(connection)
-    rows = connection.execute("SELECT id,body FROM memories WHERE vector_state='pending' "
-                              "AND is_deleted=0 AND is_tombstone=0").fetchall()
+    # A foreground write is not a full reindex: one new vector plus at most eleven repairs.
+    pending = "vector_state='pending' AND is_deleted=0 AND is_tombstone=0"
+    total = connection.execute(f'SELECT count(*) FROM memories WHERE {pending}').fetchone()[0]
     saved = 0
     model = str(model or '').strip() or embedding_model_of(embedder)
     stored_model = _meta_model(connection)
-    if rows and stored_model and model and stored_model != model:
+    if total and stored_model and model and stored_model != model:
         # P6-S1 post-merge review: after an embedding-model switch the stored vectors (and the
         # recorded model) are incompatible. Embedding every pending body before the compatibility
         # check would pay for vectors that can never be stored, on every retry, forever. Wait for
         # the explicit operator reindex instead; no request, no write, no lock held.
-        return {'retried': 0, 'saved': 0, 'pending': len(rows),
+        return {'retried': 0, 'saved': 0, 'pending': total, 'cursor': after,
                 'blocked': 'embedding_model_mismatch',
                 'stored_model': stored_model, 'current_model': model}
-    for memory_id, body in rows:
+    # Advance past the last attempt, wrapping at the tail, so a broken row never
+    # monopolizes the bounded batch. This is just a scan cursor, not persisted state.
+    query = f'SELECT rowid,id,body FROM memories WHERE {pending} AND rowid>? ORDER BY rowid LIMIT 11'
+    rows = connection.execute(query, (after,)).fetchall()
+    if not rows and after:
+        rows = connection.execute(query, (0,)).fetchall()
+    retried = 0
+    for after, memory_id, body in rows:
+        retried += 1
         try:
             values = _valid_vector(embedder(body))
-        except Exception:
-            values = None
+        except (TypeError, ValueError):
+            continue
+        except Exception as exc:
+            if getattr(exc, 'status_code', None) in (400, 413, 422):
+                continue  # The provider can reject just this input.
+            break  # No remaining budget, connection, credentials, or available provider.
         if not values:
             continue
-        # P6-S2 review: the embedding call runs outside the SQLite write transaction, so the body may have
-        # been rewritten (or already indexed) while we waited. Only write the vector and mark the
-        # row ready when it still holds the body we embedded and is still pending; a newer body
-        # must never be replaced by this stale vector.
         try:
-            connection.execute('BEGIN IMMEDIATE')
-        except sqlite3.Error:
-            continue
-        try:
-            current = connection.execute(
-                "SELECT body,vector_state FROM memories WHERE id=? AND is_deleted=0 "
-                "AND is_tombstone=0", (memory_id,)).fetchone()
-            if not current or current[0] != body or current[1] != 'pending':
-                connection.rollback()
-                continue
-            values, state, rejected = _vector_compat(connection, values, 'ready', model)
-            if not values:
-                connection.rollback()
-                continue
-            _store_vector(connection, memory_id, body, values)
-            connection.execute("UPDATE memories SET vector_state='ready' "
-                               "WHERE id=? AND body=? AND vector_state='pending'", (memory_id, body))
-            apply_digest(connection)
-            connection.commit()
+            with connection:
+                connection.execute('BEGIN IMMEDIATE')
+                if not connection.execute("SELECT 1 FROM memories WHERE id=? AND body=? AND "
+                                          "vector_state='pending' AND NOT is_deleted AND NOT is_tombstone",
+                                          (memory_id, body)).fetchone():
+                    continue
+                values, _, _ = _vector_compat(connection, values, 'ready', model)
+                if not values:
+                    continue
+                _store_vector(connection, memory_id, _sha(body), values)
+                connection.execute("UPDATE memories SET vector_state='ready' WHERE id=?", (memory_id,))
+                apply_digest(connection)
         except Exception:
-            try:
-                connection.rollback()
-            except sqlite3.Error:
-                pass
-            continue
+            break
         saved += 1
-    return {'retried': len(rows), 'saved': saved, 'pending': len(rows) - saved}
+    return {'retried': retried, 'saved': saved, 'pending': total - saved, 'cursor': after}
 
 
 def prepare_embedding_reindex(connection, model):
@@ -837,64 +771,46 @@ def prepare_embedding_reindex(connection, model):
             'memories_marked_pending': int(live)}
 
 
-def add_source(connection, memory_id, via, when=None):
-    """Record one save/rewrite source in Brain's sidecar state, capped like Sidecar.all().
+def _state_list(db, key, field):
+    row = db.execute(f'SELECT {field} FROM sidecar_state WHERE memory_id=?', (key,)).fetchone()
+    try:
+        return json.loads(row[0]) if row and row[0] else []
+    except ValueError:
+        return []
 
-    The caller commits: this runs inside the same sidecar append as the event itself.
-    """
-    row = connection.execute('SELECT sources_json FROM sidecar_state WHERE memory_id=?',
-                             (memory_id,)).fetchone()
-    sources = []
-    if row and row[0]:
-        try:
-            sources = json.loads(row[0])
-        except ValueError:
-            sources = []
+
+def add_source(connection, memory_id, via, when=None):
+    sources = _state_list(connection, memory_id, 'sources_json')
     sources = [*sources, {'time': when or now(), 'via': via}][-SOURCES_KEPT:]
-    connection.execute(
-        "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,0,'[]',?) "
-        'ON CONFLICT(memory_id) DO UPDATE SET sources_json=excluded.sources_json',
-        (memory_id, json.dumps(sources, ensure_ascii=False)))
+    _store_state(connection, memory_id, sources_json=json.dumps(sources, ensure_ascii=False))
+
+
+def migrate_continuations(db):
+    key = 'continuations_v1'
+    if db.execute('SELECT 1 FROM meta WHERE key=?', (key,)).fetchone():
+        return
+    verify_trusted_digest(db)
+    db.execute("""INSERT INTO relations(memory_id,ord,target_id,type)
+        SELECT s.memory_id, j.key + 1 + coalesce((SELECT max(ord) FROM relations WHERE memory_id=s.memory_id),-1),
+               j.value,'continuation'
+        FROM sidecar_state s JOIN json_each(CASE WHEN json_valid(s.links_json)
+            THEN CASE WHEN json_type(s.links_json)='array' THEN s.links_json END END) j
+        WHERE j.type='text' AND NOT EXISTS(SELECT 1 FROM tombstones WHERE memory_id IN (s.memory_id,j.value))
+        ORDER BY s.memory_id,j.key""")
+    db.execute("UPDATE sidecar_state SET links_json='[]' WHERE links_json!='[]'")
+    db.execute("CREATE INDEX relations_continued_by ON relations(target_id,memory_id) WHERE type='continuation'")
+    db.execute('INSERT INTO meta(key,value) VALUES(?,?)', (key, '1'))
+    return True
 
 
 def _set_link(connection, memory_id, target_id, *, present):
-    """Record a 'this continues that' link in Brain's sidecar state."""
-    row = connection.execute('SELECT links_json FROM sidecar_state WHERE memory_id=?',
-                             (memory_id,)).fetchone()
-    links = []
-    if row and row[0]:
-        try:
-            links = json.loads(row[0])
-        except ValueError:
-            links = []
-    if present and target_id not in links:
-        links.append(target_id)
-    elif not present:
-        links = [value for value in links if value != target_id]
-    connection.execute(
-        "INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json) VALUES(?,0,?,'[]') "
-        'ON CONFLICT(memory_id) DO UPDATE SET links_json=excluded.links_json',
-        (memory_id, json.dumps(links, ensure_ascii=False)))
+    args = (memory_id, target_id)
+    where = " WHERE memory_id=? AND target_id=? AND type='continuation'"
     if present:
-        _sidecar(connection, memory_id, 'link', raw={'to': target_id})
-
-
-def link(connection, memory_id, target_id):
-    with connection:
-        connection.execute('BEGIN IMMEDIATE')
-        _set_link(connection, memory_id, target_id, present=True)
-        apply_digest(connection)
-
-
-def committed_write_claim(db_path, operation_id):
-    """Only the exact operation's transaction can prove this write."""
-    try:
-        from contextlib import closing
-        uri = Path(db_path).resolve().as_uri() + '?mode=ro'
-        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
-            return connection.execute(
-                "SELECT 1 FROM write_journal WHERE operation IN ('create', 'update') "
-                "AND json_extract(detail_json, '$.operation_id') = ? LIMIT 1",
-                (operation_id,)).fetchone() is not None
-    except (sqlite3.Error, OSError):
-        return False
+        connection.execute("INSERT OR IGNORE INTO sidecar_state(memory_id,links_json,sources_json) VALUES(?,'[]','[]')", (memory_id,))
+        connection.execute("INSERT INTO relations(memory_id,ord,target_id,type) "
+                           "SELECT ?,coalesce((SELECT max(ord)+1 FROM relations WHERE memory_id=?),0),?,'continuation' "
+                           "WHERE NOT EXISTS (SELECT 1 FROM relations" + where + ")", (memory_id,memory_id,target_id,*args))
+        _sidecar(connection, memory_id, 'link', {'memory_id': memory_id, 'kind': 'link', 'to': target_id})
+    else:
+        connection.execute("DELETE FROM relations" + where, args)

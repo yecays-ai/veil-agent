@@ -211,7 +211,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         # chat model itself from the visible chat only. Present only when [memory.experience] is configured.
         self.experience = None
         experience_config = (getattr(cfg, 'memory', None) or {}).get('experience')
-        if experience_config is not None and self.memory is not None and hasattr(self.memory, 'begin_write'):
+        if experience_config is not None and self.memory is not None and hasattr(self.memory, 'event_memory'):
             from veil.brain.experience_memory import ExperienceMemory, load_settings
             self.experience = ExperienceMemory(cfg, store, budget, model, self.path, self.memory,
                                                load_settings(experience_config))
@@ -627,6 +627,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             counts[label] = counts.get(label, 0) + context_chars([message])
         runtime_context = [m for m in (*context.auxiliary_context, *context.runtime_required)
                            if any(m is kept for kept in context.messages)]
+        planned = getattr(self.memory, 'last_context_refs', None) if not context.skip_recall else None
         row = {
             'time': now(), 'kind': kind, 'request_id': request_id,
             'autonomy_run_id': str(self.autonomy_run_id or '') if kind != 'chat' else '',
@@ -642,7 +643,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             'history_dropped_messages': window.get('dropped_messages', 0),
             'history_dropped_since': window.get('dropped_since') or '',
             'trim_note': self.trim_note or '',
-            'history_chars': context_chars(history), 'memory_ids': list(self.turn_memory_refs),
+            'history_chars': context_chars(history), 'memory_ids': planned if isinstance(planned, list) else [],
+            'recall_basis': 'preflight',
             'memory_chars': context_chars(context.recalled_memories), 'background': context.background_details,
             'experience_chars': counts.get('memory.experience', 0),
             'runtime_chars': context_chars(runtime_context),
@@ -743,8 +745,8 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                 confirm = getattr(self.memory, 'confirm_delivery', None)
                 if callable(confirm):
                     confirm(req_id)
-            elif getattr(self.memory, 'last_recall_marks', None):
-                self.memory.rollback_recall(req_id)
+            elif callable(rollback := getattr(self.memory, 'rollback_recall', None)):
+                rollback(req_id)
             save_debug = getattr(self.memory, 'save_recall_debug', None)
             if callable(save_debug):
                 save_debug(req_id)
@@ -783,8 +785,6 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
     def _send_under_model_lock(self, text, *, autonomy=False, **kwargs):
         models = getattr(self.cfg, 'models', None)
         self._turn_recall_request_id = ''
-        if self.memory is not None:
-            self.memory.last_recall_marks = None
         with ExitStack() as stack:
             try:
                 choice = None

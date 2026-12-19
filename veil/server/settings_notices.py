@@ -363,7 +363,8 @@ def _discard_experience_draft(worker, item):
     for index, row in enumerate(worker.store.read(worker.failures_path)):
         if (row.get('source_key') or '') != source or not row.get('draft'):
             continue
-        legacy_ref = worker.legacy_failure_ref(row)
+        from veil.brain.recent_experiences import legacy_failure_ref
+        legacy_ref = legacy_failure_ref(row)
         if ref in (row.get('ref'), legacy_ref):
             matches.append(index)
             refs.update((legacy_ref, row.get('ref') or legacy_ref))
@@ -387,9 +388,6 @@ def _discard_experience_draft(worker, item):
                     changed = True
             if changed:
                 worker.store.update_record(worker.path, index, {'items': items})
-        elif row.get('kind') == 'update-pending-review':
-            if (row.get('ref') or f"update:{row.get('memory_id') or ''}") in refs:
-                worker.store.update_record(worker.path, index, {'draft': None, 'seen': None, 'dismissed_at': stamp})
 
 
 def memory_review_action(routes, body=None):

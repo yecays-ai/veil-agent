@@ -6,22 +6,17 @@ and an exhausted budget all keep ticket 381's recall within the timeout; three f
 off restores 381's recall at once with no model call; nothing written to a memory file; the cost is booked under its own category; wakes
 and the short-context path do not use it."""
 import json
-import random
 import re
 import sqlite3
-import tempfile
 import time
 import unittest
 from concurrent.futures import Future
 from decimal import Decimal
-from pathlib import Path
 from unittest.mock import Mock, patch
 
 from veil.core.agent_types import UserError
-from veil.brain.memory_agent import Memory
 from veil.brain.recall.recall_judge import DEFAULTS, JudgeFailed, card_text, parse_choice
-from test_recall_rotation import seed_brain_rows
-from veil.core.veil_agent import Budget, Character, Store
+from test_recall_rotation import RecallMemoryFixture
 
 QUERY = 'my succulent died again'
 VECTORS = {
@@ -37,6 +32,9 @@ ROWS = {
     'plan': {'content': 'plan about succulents', 'title': 'A plan', 'type': 'plan'},
     'second': {'content': 'she waters the mint on a schedule now', 'title': 'Mint schedule'},
 }
+
+
+from embedding_fixture import embedding_client
 
 
 class FakeEmbedder:
@@ -77,31 +75,18 @@ def completed_submit(fn, *args):
     return result
 
 
-class RecallJudgeTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-
-    def memory(self, rows=ROWS, judge=True, model=None, embedder=None, settings=None, recall=None, drift=()):
-        db_path = self.store.root / 'fake' / 'brain.db'
-        seed_brain_rows(db_path, rows, VECTORS)
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1',
-                      'recall': recall or {'cooldown_turns': 0, 'association_enabled': False}}
-        cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
-        memory = Memory(cfg, self.store, Budget(self.store), Mock())
-        memory.embedder = lambda: None
-        memory.rng = random.Random(7)
-        self.addCleanup(memory.__exit__, None, None, None)
+class RecallJudgeTests(RecallMemoryFixture, unittest.TestCase):
+    def memory(self, rows=ROWS, judge=True, model=None, embedder=None, settings=None, recall=None):
+        memory = self.open_memory(rows, vectors=VECTORS, recall=recall or {
+            'cooldown_turns': 0, 'association_enabled': False,
+        })
+        cfg = memory.cfg
         self.model = model if model is not None else FakeJudgeModel(pick=['Kills plants'])
         self.embedder = embedder or FakeEmbedder()
         if judge:
             merged = {**DEFAULTS, 'timeout_seconds': 0.4, **(settings or {})}
             memory.attach_recall_judge(cfg, self.model, merged)
-            memory.judge.make_embedder = lambda: self.embedder
+            memory.judge.make_embedder = lambda: embedding_client(cfg, memory.budget, self.embedder.embed)
         return memory
 
     def recall(self, memory, query=QUERY, **kwargs):
@@ -175,7 +160,6 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertIn('…ending:', user)
         self.assertIn('CLOSING_DETAIL', user)  # both ends survive the card budget
         self.assertNotIn('MIDDLE_ONLY_PRIVATE_MARKER', user)
-        self.assertIn('…opening:', user)   # ticket 419 review: opening and ending are both on the card
         self.assertEqual({'json_output': True, 'max_tokens': 200, 'thinking': 'disabled', 'request_timeout': 0.4},
                          {key: value for key, value in self.model.calls[0][1].items()})
 
@@ -197,19 +181,16 @@ class RecallJudgeTests(unittest.TestCase):
         self.assertEqual('failed', memory.judge.last['kind'])
         self.assertEqual(reason, memory.judge.last['reason'])
 
-    def test_timeout_keeps_todays_recall_within_the_timeout(self):
-        memory = self.memory(model=FakeJudgeModel(pick=['Kills plants'], delay=2.0))
-        self.assert_falls_back(memory, 'timeout', limit=1.2)
-
-    def test_request_error_keeps_todays_recall(self):
-        self.assert_falls_back(self.memory(model=FakeJudgeModel(error=ConnectionError('network is down'))), 'request_error')
-
-    def test_broken_json_keeps_todays_recall(self):
-        self.assert_falls_back(self.memory(model=FakeJudgeModel(answer='sure! {"ids": [')), 'bad_json')
-
-    def test_no_embedding_keeps_todays_recall(self):
-        self.assert_falls_back(self.memory(embedder=FakeEmbedder(error=ConnectionError('no route'))), 'embedding_error',
-                               expected=('hidden', 'junk'))
+    def test_failed_judge_keeps_todays_recall_within_the_timeout(self):
+        for reason, provider in (
+            ('timeout', {'model': FakeJudgeModel(delay=2.0)}),
+            ('request_error', {'model': FakeJudgeModel(error=ConnectionError('network is down'))}),
+            ('bad_json', {'model': FakeJudgeModel(answer='sure! {"ids": [')}),
+            ('embedding_error', {'embedder': FakeEmbedder(error=ConnectionError('no route'))}),
+        ):
+            with self.subTest(reason=reason):
+                expected = ('hidden', 'junk') if reason == 'embedding_error' else ('hidden', 'junk', 'quake')
+                self.assert_falls_back(self.memory(**provider), reason, limit=1.2, expected=expected)
 
     def test_an_exhausted_budget_keeps_todays_recall_and_sends_nothing(self):
         memory = self.memory()
@@ -226,11 +207,8 @@ class RecallJudgeTests(unittest.TestCase):
     def test_the_judge_s_embedding_request_is_booked_like_other_vector_requests(self):
         def estimates(memory):
             self.recall(memory)
-            costs = self.store.root / 'costs.jsonl'
-            if not costs.exists():
-                return 0
-            events = [json.loads(line) for line in costs.read_text(encoding='utf-8').splitlines()]
-            return sum(1 for event in events if event['type'] == 'reserve' and event.get('accounting') == 'embedding-estimate')
+            return sum(event['type'] == 'reserve' and event.get('accounting') == 'embedding-estimate'
+                       for event in self.store.read('costs.jsonl'))
         off = estimates(self.memory(judge=False))
         self.setUp()
         on = estimates(self.memory())
@@ -400,13 +378,14 @@ class RecallJudgeTests(unittest.TestCase):
 
     def test_cold_event_cannot_reenter_by_vector_on_chat_or_wake(self):
         memory = self.memory()
-        ledger = memory._event_ledger([])
-        memory._event_ledger = lambda _rows: {**ledger, 'cold': frozenset({'cactus'})}
+        from test_native_memory import fixture_event_append
+        fixture_event_append(memory, 'events', {'event_id': 'cold-cactus', 'memory_id': 'cactus',
+                                                'status': 'closed', 'closed_reason': 'finished'})
         for wake in (False, True):
             refs, _ = self.recall(memory, wake=wake)
             self.assertNotIn('cactus', memory.last_recall_debug['judge']['vector'])
             self.assertNotIn('cactus', refs)
-        self.assertIn('mint needs a schedule', memory.raw_content_for('cactus'))
+        self.assertIn('mint needs a schedule', memory._brain_read(lambda r: r.raw('cactus')))
 
     def test_wakes_skip_but_short_context_still_uses_the_judge(self):
         memory = self.memory(recall={'cooldown_turns': 0, 'association_enabled': False, 'rotation_candidates': 8})

@@ -2,22 +2,47 @@
 
 
 class RecallDelivery:
-    def _prepare_recall_delivery(self, request_id):
-        """Stage this request's exact visibility and rotation receipt for confirm or rollback."""
-        newly_surfaced = [key for key in self.last_context_refs if key not in self.surfaced_ids]
-        self.mark_surfaced(self.last_context_refs)
-        req_id = str(request_id or getattr(self, '_pending_recall_request_id', '') or '').strip()
+    @property
+    def last_context_refs(self):
+        return list(self.last_context_kinds)
+
+    @property
+    def last_context_kinds(self):
+        return {key: kind for _, items in self.last_context_sources.values() for key, kind in items.items()}
+
+    @property
+    def last_memory_budget(self):
+        return getattr(self, 'last_recall_debug', {}).get('budget')
+
+    def bind_recall_request(self, request_id):
+        if self._delivery is not None:
+            self._delivery['id'] = self.last_recall_debug['request_id'] = request_id
+
+    def stage_recall_attempt(self, messages, request_id):
+        # Alias rendering copies dictionaries but does not add/drop messages.
+        receipt = self._delivery
+        if receipt and receipt['id'] == request_id:
+            receipt['attempt'] = {key: kind for msg in messages
+                                  for key, kind in self.last_context_sources.get(id(msg), ('', {}))[1].items()}
+
+    def recall_attempt(self, request_id):
+        receipt = self._delivery
+        if receipt and receipt['id'] == request_id:
+            return list(receipt.get('attempt') or ())
+
+    def receive_recall(self, request_id):
         with self.mutex:
-            # Ticket 379: remember what each mark replaced, so a turn that delivers nothing can take it back.
-            recall_marks = {key: self.rotation.last.get(key) for key in self.last_context_refs}
-            self.last_recall_marks = recall_marks
-            self.rotation.mark(self.last_context_refs)
-            self._last_newly_surfaced = list(newly_surfaced)
-            self._pending_recall_request_id = req_id
-            pending_map = self._pending_deliveries
-            pending_map[req_id] = {'recall_marks': recall_marks, 'newly_surfaced': newly_surfaced}
-            while len(pending_map) > 32:
-                pending_map.pop(next(iter(pending_map)))
+            receipt = self._delivery
+            if not receipt or receipt['id'] != request_id:
+                return
+            seen = receipt['seen']
+            for key, kind in receipt.pop('attempt', {}).items():
+                if key not in seen:
+                    seen[key] = (self.rotation.last.get(key), key not in self.surfaced_ids, kind)
+                    self.mark_surfaced((key,))
+                    self.rotation.mark((key,))
+            self._record_lifecycle(received=list(seen))
+            return {key: kind for key, (_, _, kind) in seen.items()}
 
     def release_recall(self, keys):
         """Ticket 379: these memories count as not shown lately (a regenerated turn, or ones that never reached
@@ -39,69 +64,32 @@ class RecallDelivery:
 
     def rollback_recall(self, request_id=''):
         """Undo only this undelivered turn's rotation marks and permissions."""
-        req_id = str(request_id or '').strip()
         with self.mutex:
-            pending_map = self._pending_deliveries
-            bound = self._pending_recall_request_id
-            last_key = next(reversed(pending_map), '')
-            if req_id and req_id not in pending_map and (pending_map or (bound and req_id != bound)):
-                self._record_lifecycle(rollback_mismatch={'expected': last_key if pending_map else bound,
-                                                          'got': req_id})
+            receipt = self._delivery
+            if not receipt or (request_id and receipt['id'] != request_id) or (not request_id and receipt.get('persisted')):
                 return False
-            key = req_id or ('' if '' in pending_map else last_key)
-            pending_entry = pending_map.pop(key, None)
-
-            if isinstance(pending_entry, dict):
-                marks = pending_entry.get('recall_marks')
-                newly_surfaced = list(pending_entry.get('newly_surfaced') or [])
-                was_persisted = False
-                if bound == req_id:
-                    self._pending_recall_request_id = ''
-                self.last_recall_marks = None
-            else:
-                marks, self.last_recall_marks = self.last_recall_marks, None
-                newly_surfaced = self._last_newly_surfaced
-                was_persisted = True
-                self._pending_recall_request_id = ''
-            self._last_newly_surfaced = []
-
-            # Undo edit permission for memories only surfaced by this turn.
-            for mid in newly_surfaced:
-                self.surfaced_ids.pop(mid, None)
-
+            self._delivery = None
+            for key, (previous, fresh, _) in receipt['seen'].items():
+                if fresh:
+                    self.surfaced_ids.pop(key, None)
+                if previous is None:
+                    self.rotation.forget(key)
+                else:
+                    self.rotation.last[key] = previous
             self._record_lifecycle(delivered=False, rolled_back=True)
-            if marks:
-                for key, previous in marks.items():
-                    if previous is None:
-                        self.rotation.forget(key)
-                    else:
-                        self.rotation.last.pop(key, None)
-                        self.rotation.last[key] = previous
-            need_save = bool(was_persisted and marks)
-        if need_save:
+        if receipt.get('persisted') and receipt['seen']:
             self._save_rotation()
         return True
 
     def confirm_delivery(self, request_id=''):
-        """Persist this turn's rotation marks only when delivery is confirmed."""
-        req_id = str(request_id or '').strip()
         with self.mutex:
-            pending_map = self._pending_deliveries
-            key = req_id if req_id and req_id in pending_map else ''
-            if not req_id and pending_map and '' not in pending_map:
-                key = next(reversed(pending_map))
-            pending = pending_map.pop(key, None)
-            if pending is None:
-                if req_id and pending_map:
-                    self._record_lifecycle(delivery_mismatch={'expected': next(reversed(pending_map)), 'got': req_id})
+            receipt = self._delivery
+            if not receipt or request_id and receipt['id'] != request_id or receipt.get('persisted'):
                 return
-            if self._pending_recall_request_id in (req_id, key):
-                self._pending_recall_request_id = ''
-            # Keep last-turn rollback marks for explicit post-delivery regenerate/undo compatibility.
-            self.last_recall_marks = pending.get('recall_marks')
-            self._last_newly_surfaced = list(pending.get('newly_surfaced') or [])
+            receipt['persisted'] = True
             self._record_lifecycle(delivered=True, rolled_back=False)
-        self._save_rotation()
+        if receipt['seen']:
+            self._save_rotation()
 
     def _save_rotation(self):
         try:

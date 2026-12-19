@@ -54,19 +54,12 @@ def parse_frontmatter(raw):
             # A long scalar wrapped onto indented continuation lines.
             meta[key] += ' ' + line.strip()
     for name, value in meta.items():
-        if isinstance(value, str) and value.startswith('[') and value.endswith(']'):
+        if (name not in ('title', 'name', 'why_remembered') and isinstance(value, str)
+                and value.startswith('[') and value.endswith(']')):
             meta[name] = [_unquote(item) for item in value[1:-1].split(',') if item.strip()]
         elif isinstance(value, str):
             meta[name] = _unquote(value)
     return meta, ''.join(lines[end + 1:])
-
-
-def sha256_text(text):
-    return hashlib.sha256(text.encode('utf-8')).hexdigest()
-
-
-def sha256_bytes(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 SCHEMA = """
@@ -87,7 +80,7 @@ CREATE TABLE memories(
 CREATE TABLE versions(
     seq INTEGER PRIMARY KEY, memory_id TEXT NOT NULL, time TEXT, operation_reason TEXT,
     why_remembered TEXT, fields_json TEXT, old_content TEXT, old_sha256 TEXT, source_index INTEGER);
-CREATE INDEX versions_memory ON versions(memory_id);
+CREATE INDEX versions_memory_time ON versions(memory_id,time);
 CREATE TABLE sidecar_events(
     seq INTEGER PRIMARY KEY, memory_id TEXT, kind TEXT, time TEXT, to_id TEXT, via TEXT,
     raw_json TEXT);
@@ -150,12 +143,23 @@ def canonical_digest(connection):
     return digest.hexdigest()
 
 
-def table_fingerprints(connection, tables=DIGEST_TABLES):
+def table_fingerprints(connection, tables=DIGEST_TABLES, *, legacy=None):
     fingerprints = {}
+    separator = b''
     for table in tables:
         digest = hashlib.sha256()
         if columns := _digest_columns(connection, table):
-            _digest_table(connection, table, columns, digest.update)
+            if legacy is None:
+                _digest_table(connection, table, columns, digest.update)
+            else:
+                legacy.update(separator)
+
+                def update(chunk):
+                    legacy.update(chunk)
+                    digest.update(chunk)
+
+                _digest_table(connection, table, columns, update)
+                separator = b','
         else:
             digest.update(b'null')
         fingerprints[table] = digest.hexdigest()
@@ -183,6 +187,7 @@ def check_db(db_path):
 
     connection = connect_readonly(db_path)
     try:
+        connection.execute('BEGIN')  # All reported facts come from one database snapshot.
         integrity = connection.execute('PRAGMA integrity_check').fetchone()[0]
         schema = connection.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
         digest = connection.execute("SELECT value FROM meta WHERE key='digest'").fetchone()
@@ -194,9 +199,8 @@ def check_db(db_path):
         digest_ok = digest_matches(connection, recorded)
     finally:
         connection.close()
-    stored = digest[0] if digest else None
     return {'integrity': integrity, 'schema': schema[0] if schema else None,
-            'digest': stored, 'digest_ok': digest_ok, 'counts': counts, 'dims': dims}
+            'digest': recorded, 'digest_ok': digest_ok, 'counts': counts, 'dims': dims}
 
 
 def inspect(db_path, memory_id=None, limit=10):
@@ -223,12 +227,14 @@ def inspect(db_path, memory_id=None, limit=10):
             for item in versions:
                 lines.append('- %s · %s · %s' % (item['time'], item['operation_reason'],
                                                  str(item['old_sha256'])[:12]))
-            state = connection.execute('SELECT * FROM sidecar_state WHERE memory_id=?',
+            from veil.brain.storage.brain_read import continuation_targets
+            links = continuation_targets(connection)
+            state = connection.execute(f'SELECT s.*, {links} AS continuations FROM sidecar_state s WHERE memory_id=?',
                                        (memory_id,)).fetchone()
             if state:
                 lines += ['', '## Sidecar',
                           '- locked: %s  merged_into: %s' % (state['locked'], state['merged_into']),
-                          '- links: ' + state['links_json'],
+                          '- links: ' + state['continuations'],
                           '- sources: ' + state['sources_json']]
             vector = connection.execute('SELECT dim, vector_sha256 FROM vectors WHERE memory_id=?',
                                         (memory_id,)).fetchone()

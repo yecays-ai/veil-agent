@@ -1,22 +1,14 @@
-"""Ticket 424: an imported event and the old memories it was built from are one recalled thing.
+"""A source and its reviewed event are recalled once, without replacing a source's current text.
 
-The final import writes `source_memory_ids` next to each event. Recall used to ignore that field, so an
-old fragment was injected as its own block right next to the complete event it belongs to. Now a fragment
-with exactly one owner is folded into that event and, when it is the block that stays, the request carries
-the event's reviewed story instead. Shared fragments (two events claim one old memory) keep their own text,
-an event without a story cannot be folded by another owner's story, and malformed ledger data is ignored.
+The owning event can supply its current narrative. A unique imported fragment keeps its own ID and text
+and can also show the clearly labelled, visible reviewed event. Competing or archived owners never
+lend their narrative to the fragment.
 """
 import json
-import random
-import tempfile
 import unittest
-from decimal import Decimal
-from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from veil.brain.memory_agent import Memory
-from test_recall_rotation import seed_brain_rows
-from veil.core.veil_agent import Budget, Character, Store
+from test_recall_rotation import RecallMemoryFixture
 
 STORY_V1 = ('The kiln fired twice. The first glaze ran, the second one held. V1STORYMARK and the end.')
 STORY_V2 = ('A different telling about the same evening. V2STORYMARK and nothing else.')
@@ -30,27 +22,12 @@ ROWS = {
 }
 
 
-class EventSourceRecallTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-
+class EventSourceRecallTests(RecallMemoryFixture, unittest.TestCase):
     def memory(self, rows=None, events=None, recall=None):
-        rows = dict(rows or ROWS)
-        seed_brain_rows(self.store.root / 'fake' / 'brain.db', rows)
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1'}
-        memory_cfg['recall'] = recall or {'cooldown_turns': 0, 'association_enabled': False}
-        cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
         self.write_events(events if events is not None else [self.event('V1', 'frag')])
-        memory = Memory(cfg, self.store, Budget(self.store), Mock())
-        memory.embedder = lambda: None
-        memory.rng = random.Random(7)
-        self.addCleanup(memory.__exit__, None, None, None)
-        return memory
+        return self.open_memory(dict(rows or ROWS), recall=recall or {
+            'cooldown_turns': 0, 'association_enabled': False,
+        })
 
     def write_events(self, rows):
         path = self.store.root / 'fake' / 'events.jsonl'
@@ -79,12 +56,13 @@ class EventSourceRecallTests(unittest.TestCase):
         self.assertEqual(1, len([key for key in refs if key in ('frag', 'V1')]), refs)
         self.assertIn('V1STORYMARK', text)
 
-    def test_a_unique_source_that_stays_reads_as_the_imported_story(self):
+    def test_a_unique_source_shows_its_current_text_and_reviewed_event_as_distinct_records(self):
         memory = self.memory()
         refs, text = self.recalled(memory, 'fragment alpha beta')
         self.assertEqual(['frag'], refs)
         self.assertIn('The kiln fired twice', text)
-        self.assertNotIn('FRAGMARK', text)
+        self.assertIn('FRAGMARK', text)
+        self.assertIn('Related reviewed event [V1]', text)
         self.assertEqual('V1', self.items(memory)['frag'].get('event'))
         self.assertTrue(self.items(memory)['frag'].get('story'))
 
@@ -108,18 +86,15 @@ class EventSourceRecallTests(unittest.TestCase):
         self.assertNotIn('V2STORYMARK', text)
         self.assertEqual('', self.items(memory)['frag'].get('event'))
         self.assertFalse(self.items(memory)['frag'].get('story'))
+        self.assertNotIn('memory_timeline', text.split('FRAGMARK')[0])
 
     def test_recalling_each_owner_never_crosses_the_other_story(self):
-        memory = self.shared()
-        refs, text = self.recalled(memory, 'V1STORYMARK')
-        self.assertIn('V1', refs)
-        self.assertIn('V1STORYMARK', text)
-        self.assertNotIn('V2STORYMARK', text)
-        memory = self.shared()
-        refs, text = self.recalled(memory, 'V2STORYMARK')
-        self.assertIn('V2', refs)
-        self.assertIn('V2STORYMARK', text)
-        self.assertNotIn('V1STORYMARK', text)
+        for owner, other in (('V1', 'V2'), ('V2', 'V1')):
+            with self.subTest(owner=owner):
+                refs, text = self.recalled(self.shared(), owner + 'STORYMARK')
+                self.assertIn(owner, refs)
+                self.assertIn(owner + 'STORYMARK', text)
+                self.assertNotIn(other + 'STORYMARK', text)
 
     def test_a_story_event_and_a_storyless_owner_do_not_fold_the_shared_stage(self):
         rows = dict(ROWS)
@@ -130,16 +105,19 @@ class EventSourceRecallTests(unittest.TestCase):
         self.assertIn('BONLY', text)
         self.assertNotIn('V1STORYMARK', text)
 
-    def test_a_shared_fragment_gets_no_event_directory_hint(self):
-        memory = self.shared()
+    def test_visible_fragment_does_not_reveal_its_archived_owners_story(self):
+        rows = dict(ROWS, V1={**ROWS['V1'], 'type': 'archived'})
+        memory = self.memory(rows)
         refs, text = self.recalled(memory, 'fragment alpha beta')
-        self.assertEqual(['frag'], refs)
-        self.assertNotIn('memory_timeline', text.split('FRAGMARK')[0])
+        self.assertIn('frag', refs)
+        self.assertIn('FRAGMARK', text)
+        self.assertNotIn('V1STORYMARK', text)
 
     # ---- malformed ledger data ----
     def test_malformed_source_lists_are_ignored_row_by_row(self):
         rows = dict(ROWS)
         rows['ok'] = {'content': 'okmark a valid old source'}
+        rows['E5'] = {'content': 'the current event owner'}
         events = [
             {'event_id': 'E1', 'memory_id': 'E1', 'story': STORY_V1, 'story_source': 'final-import', 'source_memory_ids': 123},
             {'event_id': 'E2', 'memory_id': 'E2', 'story': STORY_V1, 'story_source': 'final-import', 'source_memory_ids': 'abc'},
@@ -149,7 +127,7 @@ class EventSourceRecallTests(unittest.TestCase):
              'source_memory_ids': ['ok', '', 7, None, {'x': 1}, ['y']]},
         ]
         memory = self.memory(rows=rows, events=events)
-        ledger = memory._event_ledger(events)
+        ledger = memory._brain_read(lambda r: r.recall_ownership({'ok', 'a', 'b'}))
         self.assertEqual({'ok': 'E5'}, {k: v for k, v in ledger['unique'].items() if k == 'ok'})
         self.assertNotIn('a', ledger['unique'])          # a string is not split into characters
         self.assertNotIn('b', ledger['unique'])
@@ -161,22 +139,19 @@ class EventSourceRecallTests(unittest.TestCase):
     # ---- transient disk failure ----
     def test_a_transient_ledger_read_failure_is_retried_next_turn(self):
         memory = self.memory()
-        from veil.brain.storage import brain_events
-
-        real_read = brain_events.read_rows
-        with patch.object(brain_events, 'read_rows', side_effect=OSError('transient read failure')):
+        from veil.brain.storage.brain_read import BrainRead
+        import sqlite3
+        with patch.object(BrainRead, 'recall_ownership', side_effect=sqlite3.OperationalError('cannot read')):
             refs, text = self.recalled(memory, 'fragment alpha beta')
-        self.assertEqual(['frag'], refs)
-        self.assertIn('FRAGMARK', text)                     # failed closed: fragment kept as itself
-        self.assertIs(brain_events.read_rows, real_read)
+        self.assertEqual(['frag'], refs)  # Optional event lookup did not hide the verified card.
+        self.assertIn('FRAGMARK', text)
+        self.assertNotIn('V1STORYMARK', text)
         refs, text = self.recalled(memory, 'fragment alpha beta')
-        self.assertIn('The kiln fired twice', text)         # retried, now upgraded
+        self.assertIn('FRAGMARK', text)
+        self.assertIn('The kiln fired twice', text)
 
     # ---- no ledger at all ----
     def test_without_an_event_ledger_nothing_changes(self):
-        path = self.store.root / 'fake' / 'events.jsonl'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('', encoding='utf-8')
         memory = self.memory(events=[])
         refs, text = self.recalled(memory, 'fragment alpha beta')
         self.assertEqual(['frag'], refs)

@@ -34,14 +34,7 @@ def apply_relationship(profile, update, sources=(), status=None):
 
 def is_novel_text(candidate_text, existing_texts):
     norm = _norm_text(candidate_text)
-    if not norm:
-        return False
-    for old in existing_texts:
-        if not old:
-            continue
-        if _norm_text(old) == norm:
-            return False
-    return True
+    return bool(norm) and not any(_norm_text(old) == norm for old in existing_texts if old)
 
 def expand_sources(refs, mem_by_id, *, section):
     """Keep only verifiable source references, never treat autonomy as user chat.
@@ -49,17 +42,15 @@ def expand_sources(refs, mem_by_id, *, section):
     For `relationship`, keep only user-origin-backed pointers while preserving the full
     `evidence_refs` in the consolidation log.
     """
-    s3_sources = []
-    seen = set()
+    s3_sources = {}
     ev_has_user = {
         m['event_id']: bool(m['chat_refs'])
         for m in mem_by_id.values() if m.get('event_id')
     }
 
     def add(ref):
-        if SOURCE_REF.fullmatch(ref) and ref not in seen:
-            s3_sources.append(ref)
-            seen.add(ref)
+        if SOURCE_REF.fullmatch(ref):
+            s3_sources.setdefault(ref, None)
 
     for ref in refs:
         if ref.startswith('autonomy:'):
@@ -85,7 +76,7 @@ def expand_sources(refs, mem_by_id, *, section):
                     add(cref)
             elif section != 'relationship':
                 add(ref)
-    return s3_sources[:8]
+    return list(s3_sources)[:8]
 
 
 class DreamApplyMixin:
@@ -433,49 +424,33 @@ class DreamApplyMixin:
             state = self._load_state()
             finished_at = self._now()
             receipt.update(finished_at=finished_at, duration_ms=int((time.monotonic() - start_mono) * 1000))
+            result = None
             try:
-                applied, retryable_refs = self._apply_outputs(parsed, sent_batch, state)
+                result, retryable_refs = self._apply_outputs(parsed, sent_batch, state)
             except Exception as exc:
-                # Preserve pending_commit so the next run resumes committing at ¥0!
-                state['in_flight'] = None
-                state['last_run_at'] = finished_at
-                state['last_run_id'] = run_id
-                state['last_status'] = 'apply_failed'
-                state['last_reason'] = type(exc).__name__
-                state['totals']['runs'] += 1
-                state['totals']['failed'] += 1
+                # Retain the paid pending result for the next try.
+                status, reason, count = 'apply_failed', type(exc).__name__, 'failed'
                 record_failure(state, 'consecutive_failures', finished_at)
-                fail_rec = self._build_run_record(**receipt, status='apply_failed', reason=type(exc).__name__)
-                self._save_state(state, lock=False)
-                self._append_run(fail_rec)
-                return {'ok': False, **fail_rec}
+            else:
+                for field, items, key, ref in (
+                    ('processed_memories', 'new_memories', 'id', 'memory:'),
+                    ('processed_autonomy', 'autonomy_items', 'started_at', ''),
+                ):
+                    state[field].update({m[key]: m['fingerprint'] for m in sent_batch[items]
+                                         if ref + m['id'] not in retryable_refs})
+                if not retryable_refs:
+                    state['processed_batches'][sent_batch['batch_key']] = finished_at
+                state.update(pending_commit=None, last_success_at=finished_at, consecutive_failures=0,
+                             cooldown_until='', budget_backoff_streak=0, budget_exhausted_snapshot=None)
+                status, reason, count = 'completed', '', 'completed'
 
-            for mem in sent_batch['new_memories']:
-                if f"memory:{mem['id']}" not in retryable_refs:
-                    state['processed_memories'][mem['id']] = mem['fingerprint']
-            for auto in sent_batch['autonomy_items']:
-                if auto['id'] not in retryable_refs:
-                    state['processed_autonomy'][auto['started_at']] = auto['fingerprint']
-            if not retryable_refs:
-                state['processed_batches'][sent_batch['batch_key']] = finished_at
-            state['pending_commit'] = None
-            state['in_flight'] = None
-            state['last_run_at'] = finished_at
-            state['last_success_at'] = finished_at
-            state['last_run_id'] = run_id
-            state['last_status'] = 'completed'
-            state['last_reason'] = ''
-            state['consecutive_failures'] = 0
-            state['cooldown_until'] = ''
-            state['budget_backoff_streak'] = 0
-            state['budget_exhausted_snapshot'] = None
+            state.update(in_flight=None, last_run_at=finished_at, last_run_id=run_id,
+                         last_status=status, last_reason=reason)
             state['totals']['runs'] += 1
-            state['totals']['completed'] += 1
-            run_record = self._build_run_record(**receipt, status='completed', reason='', results=applied)
-            self._save_state(
-                state,
-                active_memory_ids=sent_batch.get('active_memory_ids'),
-                active_autonomy_ids=sent_batch.get('active_autonomy_ids'),
-            )
-            self._append_run(run_record)
-        return {'ok': True, **run_record}
+            state['totals'][count] += 1
+            completed = status == 'completed'
+            record = self._build_run_record(**receipt, status=status, reason=reason, results=result)
+            self._save_state(state, lock=completed, **({name: sent_batch.get(name)
+                             for name in ('active_memory_ids', 'active_autonomy_ids')} if completed else {}))
+            self._append_run(record)
+        return {'ok': completed, **record}

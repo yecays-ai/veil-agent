@@ -69,10 +69,8 @@ class RegenerationTests(unittest.TestCase):
     def test_a_turn_that_delivers_nothing_gives_back_its_recall_cooldown(self):
         chat = self.chat([])
         chat.memory = Mock()
-        chat.memory.last_recall_marks = {'m1': None}
 
         def failing(*args, **kwargs):
-            chat.memory.last_recall_marks = {'m1': None}
             raise UserError('boom')
         chat._send_under_model_lock = failing
         with self.assertRaises(UserError):

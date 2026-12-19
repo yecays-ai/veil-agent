@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+from test_p4_p5_brain_routes import create_legacy_schema
 from veil.brain import brain_health
 
 
@@ -25,26 +26,9 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.role.mkdir(parents=True)
         self.db = self.role / 'brain.db'
         conn = sqlite3.connect(str(self.db))
+        create_legacy_schema(conn)
         conn.executescript("""
-        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
-        CREATE TABLE memories(
-            id TEXT PRIMARY KEY, title TEXT, name TEXT, created TEXT, bucket TEXT,
-            type TEXT, importance INTEGER, pinned INTEGER, vector_state TEXT,
-            is_tombstone INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0,
-            body TEXT, body_sha256 TEXT, raw_markdown TEXT, why_remembered TEXT
-        );
-        CREATE TABLE sidecar_state(memory_id TEXT PRIMARY KEY, locked INTEGER, links_json TEXT,
-            sources_json TEXT, merged_into TEXT);
-        CREATE TABLE versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, memory_id TEXT,
-            time TEXT, old_content TEXT);
-        CREATE TABLE vectors(memory_id TEXT PRIMARY KEY, dim INTEGER, content_hash TEXT, vector BLOB);
-        CREATE TABLE tombstones(memory_id TEXT PRIMARY KEY, deleted_at TEXT);
-        CREATE TABLE events(event_id TEXT PRIMARY KEY, title TEXT, first_at TEXT, last_at TEXT,
-            memory_id TEXT, payload_json TEXT);
         CREATE TABLE event_sources(event_id TEXT, ord INTEGER, memory_id TEXT);
-        CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT);
-        CREATE TABLE event_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_seq INTEGER,
-            kind TEXT, event_id TEXT, payload_json TEXT);
         CREATE TABLE quotes(memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);
         CREATE TABLE sources(memory_id TEXT, ord INTEGER, kind TEXT, ref TEXT, status TEXT);
         CREATE TABLE relations(memory_id TEXT, ord INTEGER, target_id TEXT, type TEXT);
@@ -85,7 +69,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertEqual(self.run_scan()['stats']['tombstones'], 0)
         db = sqlite3.connect(self.db)
         try:
-            db.executemany('INSERT INTO tombstones VALUES(?, ?)',
+            db.executemany('INSERT INTO tombstones(memory_id,deleted_at) VALUES(?, ?)',
                            [(f'gone-{i}', '2026-11-20') for i in range(300)])
             db.commit()
             self.assertEqual(self.run_scan()['stats']['tombstones'], 300)
@@ -118,12 +102,12 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         ):
             self.add_memory(memory, '2026-11-20T10:00:00+08:00', body)
         self.sql(
-            ("INSERT INTO sidecar_state VALUES('m_link', 0, ?, '[]', NULL)", (json.dumps(['gone']),)),
-            "INSERT INTO events VALUES('ev_link', '带事件的记忆', '2026-11-20', '2026-11-20', 'm_link', '{}')",
-            "INSERT INTO event_stages VALUES('st1', 'ev_link', '2026-11-20T11:05:00')",
-            "INSERT INTO events VALUES('ev_iso', '孤立事件', '2026-11-21', '2026-11-21', NULL, '{}')",
+            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('m_link', 0, ?, '[]', NULL)", (json.dumps(['gone']),)),
+            "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_link', '带事件的记忆', '2026-11-20', '2026-11-20', 'm_link', '{}')",
+            "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st1', 'ev_link', '2026-11-20T11:05:00')",
+            "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_iso', '孤立事件', '2026-11-21', '2026-11-21', NULL, '{}')",
             "INSERT INTO event_sources VALUES('ev_link', 0, 'm_evt')",
-            ("INSERT INTO sidecar_state VALUES('m_side', 0, '[]', ?, NULL)", (json.dumps(['chat:u1']),)),
+            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('m_side', 0, '[]', ?, NULL)", (json.dumps(['chat:u1']),)),
         )
         before = self.db.read_bytes()
         report = self.run_scan()
@@ -199,9 +183,9 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.add_memory('gone', '2026-11-12T10:00:00+08:00', '期间创建，后来删除。')
         self.sql("UPDATE memories SET is_deleted=1 WHERE id='gone'")
         self.sql(
-            ("INSERT INTO sidecar_state VALUES('p_dup1', 0, ?, '[]', NULL)", (json.dumps(['missing_target']),)),
-            "INSERT INTO events VALUES('ev_bad', '期间事件', '2026-11-13', '2026-11-13', 'deleted_mem', '{}')",
-            "INSERT INTO event_stages VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')",
+            ("INSERT INTO sidecar_state(memory_id,locked,links_json,sources_json,merged_into) VALUES('p_dup1', 0, ?, '[]', NULL)", (json.dumps(['missing_target']),)),
+            "INSERT INTO events(event_id,title,first_at,last_at,memory_id,payload_json) VALUES('ev_bad', '期间事件', '2026-11-13', '2026-11-13', 'deleted_mem', '{}')",
+            "INSERT INTO event_stages(stage_id,event_id,at) VALUES('st_bad', 'ev_bad', '2026-11-13T10:00:00')",
             "INSERT INTO versions(memory_id, time, old_content) VALUES('p_dup1', '2026-11-13T10:00:00+08:00', '旧')",
         )
         self.write_rows('learned-context.versions.jsonl', [

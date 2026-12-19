@@ -12,11 +12,13 @@ daily cost cap in the shared Budget ledger, crash recovery, idempotency, and red
 from __future__ import annotations
 
 import json
+import logging
 
 from veil.brain.storage.brain_read import read_dream_memories
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -125,14 +127,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 live = set(live)
                 state[key] = {k: v for k, v in entries.items() if k in live}
 
-        if lock:
-            with write_lock(self.store, self.cfg.id):
-                self._write_state_locked(state)
-        else:
-            self._write_state_locked(state)
-
-    def _write_state_locked(self, state):
-        self.store.replace(self.state_path(), state)
+        with (write_lock(self.store, self.cfg.id) if lock else nullcontext()):
+            self.store.replace(self.state_path(), state)
 
     _build_run_record = staticmethod(build_run_record)
 
@@ -145,21 +141,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         except Exception:
             return []
         return list(reversed([r for r in rows if isinstance(r, dict)]))
-
-    def _reconcile_role_reservation(self, request_id=''):
-        reconcile = getattr(self.budget, 'reconcile_unsettled', None)
-        if not callable(reconcile):
-            return
-        try:
-            req_ids = {request_id} if request_id else None
-            reconcile({COST_ACCOUNTING}, character=self.cfg.id, request_ids=req_ids)
-        except TypeError:
-            try:
-                reconcile({COST_ACCOUNTING})
-            except Exception:
-                pass
-        except Exception:
-            pass
 
     def recover_interrupted(self):
         """Recover cleanly from an interrupted in-flight run scoped strictly to this role.
@@ -177,8 +158,13 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             phase = str(in_flight.get('phase') or '').strip()
             has_pending = isinstance(state.get('pending_commit'), dict)
             # Only reconcile unsettled reservations when the model call hadn't already settled.
-            if not has_pending or phase == 'dispatched':
-                self._reconcile_role_reservation(req_id)
+            if self.budget is not None and (not has_pending or phase == 'dispatched'):
+                try:
+                    self.budget.reconcile_unsettled({COST_ACCOUNTING}, character=self.cfg.id,
+                                                    request_ids={req_id} if req_id else None)
+                except (OSError, UserError) as exc:
+                    logging.getLogger(__name__).warning('Dream billing recovery blocked (%s)', type(exc).__name__)
+                    return False
             stamp = self._now()
             today = stamp[:10]
             if phase in ('dispatched', 'applying', 'apply_failed') and not in_flight.get('counted_run'):
@@ -298,8 +284,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return False
 
     # ------------------------------------------------------------------ step 1: incremental batch selection
-    def _read_db_memories(self, memory_id=None):
-        return read_dream_memories(self._db_path(), memory_id)
+    def _read_db_memories(self, memory_id=None, *, select=None):
+        return read_dream_memories(self._db_path(), memory_id, select=select)
 
     def _read_autonomy_experiences(self):
         """Read autonomy history, admitting valid runs while excluding withdrawn or explicitly rejected rows."""
@@ -399,7 +385,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
     def select_batch(self, state, values, *, min_items=0):
         """Incrementally select high-value new experiences + relevant historical anchors."""
-        memories = self._read_db_memories()
         processed_mem = state.get('processed_memories') or {}
         processed_auto = state.get('processed_autonomy') or {}
 
@@ -420,16 +405,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 score += max(0.0, 3.0 - age_days * 0.2)
             return score
 
-        new_mems = []
-        old_mems = []
-        for mem in memories:
-            if _contains_secret(mem['title'], mem['body'], mem['event_story']):
-                continue
-            if processed_mem.get(mem['id']) == mem['fingerprint']:
-                old_mems.append(mem)
-            else:
-                new_mems.append(mem)
-
         auto_rows, auto_audit_stats = self._read_autonomy_experiences()
         new_auto = [
             row for row in auto_rows
@@ -441,37 +416,71 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         chosen_auto = new_auto[:limit_auto] if limit_auto > 0 else []
 
         limit_new = int(values['max_new_memories'])
-        new_count = min(len(new_mems), limit_new) + len(chosen_auto)
-        if new_count < min_items:
-            return {'new_count': new_count}
+        def select(memories, load):
+            changed = [m for m in memories if processed_mem.get(m['id']) != m['fingerprint']]
+            rejected = set()
 
-        # Take recent entries first; fill the rest by cognitive value.
-        chosen_new = sorted(new_mems, key=lambda m: (m['created'], m['id']),
-                            reverse=True)[:max(1, limit_new // 2)]
-        recent_ids = {m['id'] for m in chosen_new}
-        remaining = (m for m in new_mems if m['id'] not in recent_ids)
-        chosen_new.extend(sorted(remaining, key=lambda m: (-value_score(m), m['created'], m['id']))
-                          [:limit_new - len(chosen_new)])
-        chosen_ids = {m['id'] for m in chosen_new}
+            def eligible(items):
+                load(items)
+                rejected.update(m['id'] for m in items if _contains_secret(m['title'], m['body'], m['event_story']))
+                return [m for m in items if m['id'] not in rejected]
 
-        old_mems.extend(m for m in new_mems if m['id'] not in chosen_ids)
-        anchor_limit = int(values['max_anchor_memories'])
-        sources = self._source_chats(chosen_new) if anchor_limit else {}
-        chosen_anchors = dream_anchors(
-            self._db_path(), chosen_new, old_mems, chosen_auto, sources, anchor_limit,
-            int((state.get('totals') or {}).get('completed') or 0),
-        ) if anchor_limit else []
+            def take(order, count):
+                result = []
+                while order and len(result) < count:
+                    n = count - len(result)
+                    result.extend(eligible(order[:n]))
+                    order = order[n:]
+                return result
+
+            recent = sorted(changed, key=lambda m: (m['created'], m['id']), reverse=True)
+            chosen = take(recent, min(limit_new, max(1, limit_new // 2)))
+            excluded = rejected | {m['id'] for m in chosen}
+            remaining = sorted((m for m in changed if m['id'] not in excluded),
+                               key=lambda m: (-value_score(m), m['created'], m['id']))
+            chosen.extend(take(remaining, limit_new - len(chosen)))
+            if len(chosen) + len(chosen_auto) < min_items:
+                return {'new_count': len(chosen) + len(chosen_auto)}
+
+            pool = []
+            if values['max_anchor_memories']:
+                excluded = rejected | {m['id'] for m in chosen}
+                pool = [m for m in memories if m['id'] not in excluded]
+                load(pool, preview=True)
+            return chosen, pool, [m['id'] for m in memories]
+
+        selected = self._read_db_memories(select=select)
+        if isinstance(selected, dict):
+            return selected
+        chosen, pool, active_ids = selected
+        anchors, sources = [], {}
+        if limit := int(values['max_anchor_memories']):
+            sources = self._source_chats(chosen)
+            while pool:
+                ranked = dream_anchors(self._db_path(), chosen, pool, chosen_auto, sources,
+                                       limit, int((state.get('totals') or {}).get('completed') or 0))
+                if not ranked:
+                    break
+
+                def hydrate(rows, load):
+                    by_id = {m['id']: m for m in rows}
+                    eligible = [by_id[m['id']] for m in ranked if m['id'] in by_id
+                                and by_id[m['id']]['fingerprint'] == m['fingerprint']]
+                    load(eligible)
+                    return [m for m in eligible if not _contains_secret(m['title'], m['body'], m['event_story'])]
+
+                anchors = self._read_db_memories(select=hydrate)
+                if len(anchors) == len(ranked):
+                    break
+                rejected = {m['id'] for m in ranked} - {m['id'] for m in anchors}
+                pool = [m for m in pool if m['id'] not in rejected]
 
         return self._build_sent_batch({
-            'new_memories': chosen_new,
-            'anchor_memories': chosen_anchors,
-            'autonomy_items': chosen_auto,
-            'existing_cognition': self._existing_cognition_snapshot(),
-            'source_chats': sources,
-            'autonomy_audit_stats': auto_audit_stats,
-            'active_memory_ids': [m['id'] for m in memories],
+            'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
+            'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
+            'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
             'active_autonomy_ids': [a['started_at'] for a in auto_rows],
-        }, len(chosen_new), len(chosen_anchors), len(chosen_auto))
+        }, len(chosen), len(anchors), len(chosen_auto))
 
     # ------------------------------------------------------------------ step 2: model analysis
     def _build_payload(self, batch, *, excerpt_chars=260, anchor_limit=None, new_limit=None,
@@ -642,269 +651,196 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         return None, 'unreported'
 
     def _call_model(self, batch, cap, timeout, stopped):
+        from veil.brain.content_safety import redact_text
         from veil.core.agent_types import RequestNotSent
         from veil.core.budget import UsageUnavailable
 
+        result = dict(ok=False, status='failed', dispatched=False, sent_batch=batch)
         if self.model is None:
-            return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
-
+            return dict(result, reason='model_unavailable')
         system = identity_text(prompts.text(PROMPT_ID), self.cfg)
         try:
             request_cfg = request_config(self.cfg, 'background', MAX_OUTPUT_TOKENS)
         except SettingsError:
-            return {'ok': False, 'status': 'failed', 'reason': 'model_unavailable', 'dispatched': False, 'sent_batch': batch}
+            return dict(result, reason='model_unavailable')
         provider = request_cfg.provider
-        out_tokens = request_cfg.max_output_tokens
         max_input = provider['max_input_tokens']
         _, context_window = native_token_limits(provider)
         if context_window:
             max_input = min(max_input, context_window - 1)
         in_rate = Decimal(str(provider.get('input_cny_per_million', 0) or 0))
         out_rate = Decimal(str(provider.get('output_cny_per_million', 0) or 0))
-        if cap > 0 and in_rate > 0:
-            out_reserve = Decimal(out_tokens) * out_rate / Decimal(1_000_000)
-            avail_in = cap - out_reserve
-            if avail_in > 0:
-                max_input = min(max_input, int(avail_in * Decimal(1_000_000) / in_rate))
+        available = cap - Decimal(request_cfg.max_output_tokens) * out_rate / Decimal(1_000_000)
+        if cap > 0 and in_rate > 0 and available > 0:
+            max_input = min(max_input, int(available * Decimal(1_000_000) / in_rate))
+        calibration = conservative_token_ratio(self.budget.input_token_ratio(request_cfg))
         messages, input_tokens, input_bytes, fit_err, sent_batch = self._fit_messages(
-            system, batch, max_input, calibration=conservative_token_ratio(self.budget.input_token_ratio(request_cfg)))
+            system, batch, max_input, calibration=calibration)
         if fit_err or sent_batch is None:
-            return {'ok': False, 'status': 'failed', 'reason': fit_err or 'payload_too_large', 'dispatched': False, 'sent_batch': batch}
+            return dict(result, reason=fit_err or 'payload_too_large')
+        result['sent_batch'] = sent_batch
         if stopped():
-            return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
+            return dict(result, status='skipped', reason='stopped')
         try:
-            request_cfg = self.budget.fit_background(request_cfg, messages, COST_CATEGORY, cap,
-                                                     input_tokens=input_tokens)
-            reservation = self.budget.reserve(
+            request_cfg = self.budget.fit_background(
+                request_cfg, messages, COST_CATEGORY, cap, input_tokens=input_tokens)
+            request_id, reserved = self.budget.reserve(
                 request_cfg, estimated_input_tokens=input_tokens, category=COST_CATEGORY,
-                accounting=COST_ACCOUNTING, category_daily=cap,
-            )
+                accounting=COST_ACCOUNTING, category_daily=cap)
         except BudgetExceeded:
-            return {'ok': False, 'status': 'budget_exhausted', 'reason': 'budget_exhausted', 'dispatched': False, 'sent_batch': sent_batch}
+            return dict(result, status='budget_exhausted', reason='budget_exhausted')
         except UserError:
-            return {'ok': False, 'status': 'failed', 'reason': 'ledger_unavailable', 'dispatched': False, 'sent_batch': sent_batch}
+            return dict(result, reason='ledger_unavailable')
 
-        request_id, reserved_amount = reservation
-        prepared = False
+        ready = False
         try:
             if stopped():
-                return {'ok': False, 'status': 'skipped', 'reason': 'stopped', 'dispatched': False, 'sent_batch': sent_batch}
-            with self.mutex:
-                fresh = self._load_state()
-                if isinstance(fresh.get('in_flight'), dict):
-                    fresh['in_flight']['request_id'] = request_id
-                    fresh['in_flight']['phase'] = 'dispatched'
-                    fresh['in_flight']['batch_key'] = sent_batch['batch_key']
-                    fresh['in_flight']['inputs'] = {
-                        'new_memory_ids': [m['id'] for m in sent_batch['new_memories']],
-                        'anchor_memory_ids': [m['id'] for m in sent_batch['anchor_memories']],
-                        'autonomy_ids': [a['id'] for a in sent_batch['autonomy_items']],
-                    }
-                    self._save_state(fresh)
-            prepared = True
-        finally:
-            if not prepared:
-                self.budget.release_not_sent(request_id)
-
-        def retain_upper(reason):
-            return {
-                'ok': False, 'status': 'failed', 'reason': reason,
-                'dispatched': True, 'sent_batch': sent_batch,
-                'cost_cny': float(reserved_amount),
-            }
-
-        def format_upstream_error(prefix, exc):
-            err_type = type(exc).__name__
-            try:
-                from veil.brain.content_safety import redact_text
-                detail = redact_text(str(exc or '')).strip()
-            except Exception:
-                detail = ''
-            if detail and detail != err_type:
-                return f'{prefix}: {err_type}: {detail}'[:240]
-            return f'{prefix}: {err_type}'
-
-        start = time.monotonic()
-        try:
-            response, settled_ok = self.budget.dispatch_reserved_model(
-                request_id, request_cfg, self.model, messages, role='background',
-                accounting=COST_ACCOUNTING, category=COST_CATEGORY, input_bytes=input_bytes,
-                accept_unknown_usage=False, json_output=True, thinking='disabled', detail=True,
-                request_timeout=timeout,
-            )
-            output, prompt_tok, completion_tok, cached_tok, stop_reason = response
-        except RequestNotSent:
-            return {
-                'ok': False, 'status': 'failed', 'reason': 'request_not_sent',
-                'dispatched': False, 'sent_batch': sent_batch, 'cost_cny': 0.0,
-            }
-        except UsageUnavailable:
-            return retain_upper('invalid_usage')
-        except (TimeoutError, APITimeoutError) as exc:
-            return retain_upper(format_upstream_error('timeout', exc))
-        except Exception as exc:
-            return retain_upper(format_upstream_error('provider_error', exc))
-
-        late = time.monotonic() - start > timeout
-        cached_val, cache_status = self._normalize_cache_usage(cached_tok)
-        receipt = {'dispatched': True, 'sent_batch': sent_batch, 'prompt_tokens': prompt_tok,
-                   'completion_tokens': completion_tok, 'cached_tokens': cached_val, 'cache_status': cache_status}
-        failure = {'ok': False, 'status': 'failed'}
-        if settled_ok is False:
-            return {**receipt, **failure, 'reason': 'settlement_conflict', 'cost_cny': float(reserved_amount)}
-        receipt['cost_cny'] = float(self.budget.usage_amount(
-            request_cfg.provider, prompt_tok, completion_tok, cached_val or 0))
-        if late or stopped():
-            return {**receipt, **failure, 'reason': 'timeout' if late else 'stopped'}
-        if stop_reason != 'stop':
-            return {**receipt, **failure, 'reason': 'invalid_response', 'stop_reason': str(stop_reason)}
-        try:
-            parsed = parse_consolidation_output(output)
-        except (ValueError, RecursionError):
-            return {**receipt, **failure, 'reason': 'invalid_response'}
-        return {**receipt, 'ok': True, 'parsed': parsed}
-
-    # ------------------------------------------------------------------ step 3: governance & collaboration
-    # ------------------------------------------------------------------ P7-S3 L1-L4 evidence & promotion
-    def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
-        """Execute at most one bounded, idempotent consolidation pass (resuming pending commits first)."""
-        if not self._run_lock.acquire(blocking=False):
-            return {'ok': False, 'status': 'skipped', 'reason': 'already_running'}
-        try:
-            values = self.settings()
-            has_pending_commit = False
+                return dict(result, status='skipped', reason='stopped')
             with self.mutex:
                 state = self._load_state()
                 if isinstance(state.get('in_flight'), dict):
-                    self.recover_interrupted()
+                    inputs = inputs_summary_for(sent_batch)
+                    state['in_flight'].update(
+                        request_id=request_id, phase='dispatched', batch_key=sent_batch['batch_key'],
+                        inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
+                    self._save_state(state)
+            ready = True
+        finally:
+            if not ready:
+                self.budget.release_not_sent(request_id)
+
+        start = time.monotonic()
+        try:
+            response, settled = self.budget.dispatch_reserved_model(
+                request_id, request_cfg, self.model, messages, role='background',
+                accounting=COST_ACCOUNTING, category=COST_CATEGORY, input_bytes=input_bytes,
+                accept_unknown_usage=False, json_output=True, thinking='disabled', detail=True,
+                request_timeout=timeout)
+            output, prompt_tok, completion_tok, cached_tok, stop_reason = response
+        except RequestNotSent:
+            return dict(result, reason='request_not_sent', cost_cny=0.0)
+        except UsageUnavailable:
+            return dict(result, reason='invalid_usage', dispatched=True, cost_cny=float(reserved))
+        except Exception as exc:
+            prefix = 'timeout' if isinstance(exc, (TimeoutError, APITimeoutError)) else 'provider_error'
+            kind = type(exc).__name__
+            try:
+                detail = redact_text(str(exc or '')).strip()
+            except Exception:
+                detail = ''
+            reason = f'{prefix}: {kind}'
+            if detail and detail != kind:
+                reason = f'{reason}: {detail}'[:240]
+            return dict(result, reason=reason, dispatched=True, cost_cny=float(reserved))
+
+        late = time.monotonic() - start > timeout
+        cached, cache_status = self._normalize_cache_usage(cached_tok)
+        result.update(dispatched=True, prompt_tokens=prompt_tok, completion_tokens=completion_tok,
+                      cached_tokens=cached, cache_status=cache_status)
+        if settled is False:
+            return dict(result, reason='settlement_conflict', cost_cny=float(reserved))
+        result['cost_cny'] = float(self.budget.usage_amount(
+            request_cfg.provider, prompt_tok, completion_tok, cached or 0))
+        if late or stopped():
+            return dict(result, reason='timeout' if late else 'stopped')
+        if stop_reason != 'stop':
+            return dict(result, reason='invalid_response', stop_reason=str(stop_reason))
+        try:
+            parsed = parse_consolidation_output(output)
+        except (ValueError, RecursionError):
+            return dict(result, reason='invalid_response')
+        result.pop('status')
+        return dict(result, ok=True, parsed=parsed)
+
+    def run_once(self, *, trigger='manual', force=False, stopped=lambda: False):
+        if not self._run_lock.acquire(blocking=False):
+            return dict(ok=False, status='skipped', reason='already_running')
+        try:
+            values = self.settings()
+            with self.mutex:
+                state = self._load_state()
+                if isinstance(state.get('in_flight'), dict):
+                    if not self.recover_interrupted():
+                        return dict(ok=False, status='skipped', reason='billing_recovery_unavailable')
                     state = self._load_state()
-                if isinstance(state.get('pending_commit'), dict):
-                    if not values['enabled'] and trigger != 'manual':
-                        return {'ok': False, 'status': 'skipped', 'reason': 'disabled'}
-                    if not force and state.get('cooldown_until'):
-                        cd_dt = _parse_dt(state['cooldown_until'])
-                        now_dt = _parse_dt(self._now())
-                        if cd_dt is not None and now_dt is not None and now_dt < cd_dt:
-                            return {'ok': False, 'status': 'skipped', 'reason': 'failure_backoff'}
-                    has_pending_commit = True
-                else:
+                pending = isinstance(state.get('pending_commit'), dict)
+                if not pending:
                     due, reason = self._due_check(state, values, trigger=trigger, force=force)
                     if not due:
-                        return {'ok': False, 'status': 'skipped', 'reason': reason}
-
-            if has_pending_commit:
+                        return dict(ok=False, status='skipped', reason=reason)
+                elif not values['enabled'] and trigger != 'manual':
+                    return dict(ok=False, status='skipped', reason='disabled')
+                elif not force and (cooldown := _parse_dt(state.get('cooldown_until'))):
+                    now = _parse_dt(self._now())
+                    if now is not None and now < cooldown:
+                        return dict(ok=False, status='skipped', reason='failure_backoff')
+            if pending:
                 return self._commit_pending(resumed=True)
 
-            min_items = 1 if force else int(values['min_new_items'])
-            batch = self.select_batch(state, values, min_items=min_items)
-            if batch['new_count'] < min_items:
-                return {
-                    'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
-                    'new_count': batch['new_count'], 'min_required': min_items,
-                }
-            if batch['batch_key'] in (state.get('processed_batches') or {}) and not force:
-                return {
-                    'ok': True, 'status': 'skipped', 'reason': 'duplicate_batch',
-                    'batch_key': batch['batch_key'],
-                }
+            minimum = 1 if force else int(values['min_new_items'])
+            batch = self.select_batch(state, values, min_items=minimum)
+            if batch['new_count'] < minimum:
+                return dict(ok=True, status='skipped', reason='no_new_material',
+                            new_count=batch['new_count'], min_required=minimum)
+            if not force and batch['batch_key'] in (state.get('processed_batches') or {}):
+                return dict(ok=True, status='skipped', reason='duplicate_batch', batch_key=batch['batch_key'])
+            if trigger == 'scheduled' and not force and (note := self._previous_night_note(state, batch)):
+                batch = dict(batch, previous_night=note)
 
-            if trigger == 'scheduled' and not force:
-                note = self._previous_night_note(state, batch)
-                if note:
-                    batch = {**batch, 'previous_night': note}
-
-            run_id = 'cons-' + uuid.uuid4().hex[:10]
-            started_at = self._now()
-            start_mono = time.monotonic()
-            initial_inputs = inputs_summary_for(batch)
-
+            run = dict(run_id='cons-' + uuid.uuid4().hex[:10], started_at=self._now(),
+                       trigger=trigger, batch_key=batch['batch_key'])
+            start = time.monotonic()
             with self.mutex:
-                fresh = self._load_state()
-                fresh['in_flight'] = {
-                    'run_id': run_id,
-                    'batch_key': batch['batch_key'],
-                    'started_at': started_at,
-                    'trigger': trigger,
-                    'phase': 'starting',
-                    'counted_run': False,
-                    'inputs': initial_inputs,
-                }
-                self._save_state(fresh)
+                state = self._load_state()
+                state['in_flight'] = dict(run, phase='starting', counted_run=False,
+                                          inputs=inputs_summary_for(batch))
+                self._save_state(state)
 
-            cap = Decimal(str(values['daily_budget_cny']))
-            model_res = self._call_model(
-                batch, cap, int(values['timeout_seconds']), stopped,
-            )
-            sent_batch = model_res.get('sent_batch') or batch
-            inputs_summary = inputs_summary_for(sent_batch)
+            response = self._call_model(batch, Decimal(str(values['daily_budget_cny'])),
+                                        int(values['timeout_seconds']), stopped)
+            sent = response.get('sent_batch') or batch
+            run['batch_key'] = sent['batch_key']
+            inputs = inputs_summary_for(sent)
             finished_at = self._now()
-            duration_ms = int((time.monotonic() - start_mono) * 1000)
+            duration_ms = int((time.monotonic() - start) * 1000)
             today = finished_at[:10]
+            usage = {k: response.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')}
+            usage['cost_cny'] = round(float(response.get('cost_cny') or 0), 6)
 
-            if not model_res.get('ok'):
-                fail_status = model_res.get('status') or 'failed'
-                fail_reason = model_res.get('reason') or 'unknown'
-                with self.mutex:
-                    # Reload latest state so concurrent Lan decisions during HTTP call are preserved.
-                    state = self._load_state()
-                    state['in_flight'] = None
-                    state['last_run_at'] = finished_at
-                    state['last_run_id'] = run_id
-                    state['last_status'] = fail_status
-                    state['last_reason'] = fail_reason
+            # Reload; Lan may have changed the settings and failure state during the HTTP request.
+            with self.mutex:
+                state = self._load_state()
+                if response.get('dispatched') or response.get('ok'):
+                    count_dispatch(state, today)
+                if response.get('ok'):
+                    # Save the paid result before applying; a restart can finish without paying again.
+                    state['pending_commit'] = dict(
+                        run, **usage, parsed=response['parsed'], sent_batch=self._serialize_sent_batch(sent),
+                        attempts=0)
+                    if isinstance(state.get('in_flight'), dict):
+                        state['in_flight'].update(phase='applying', counted_run=True,
+                                                  batch_key=run['batch_key'], inputs=inputs)
+                    self._save_state(state)
+                else:
+                    status, reason = response.get('status') or 'failed', response.get('reason') or 'unknown'
+                    state.update(in_flight=None, last_run_at=finished_at, last_run_id=run['run_id'],
+                                 last_status=status, last_reason=reason)
                     state['totals']['runs'] += 1
-                    if model_res.get('dispatched'):
-                        count_dispatch(state, today)
-                    if fail_status == 'budget_exhausted':
+                    if status == 'budget_exhausted':
                         state['totals']['budget_exhausted'] += 1
                         record_failure(state, 'budget_backoff_streak', finished_at)
                         state['budget_exhausted_snapshot'] = self._budget_limits_snapshot(values, day=today)
-                    elif fail_status == 'skipped':
+                    elif status == 'skipped':
                         state['totals']['skipped'] += 1
                     else:
                         state['totals']['failed'] += 1
                         record_failure(state, 'consecutive_failures', finished_at)
-                    run_record = self._build_run_record(
-                        run_id=run_id, started_at=started_at, finished_at=finished_at,
-                        trigger=trigger, status=fail_status, reason=fail_reason,
-                        batch_key=sent_batch['batch_key'], inputs=inputs_summary,
-                        cost_cny=round(float(model_res.get('cost_cny') or 0.0), 6),
-                        prompt_tokens=model_res.get('prompt_tokens'),
-                        completion_tokens=model_res.get('completion_tokens'),
-                        cached_tokens=model_res.get('cached_tokens'),
-                        cache_status=model_res.get('cache_status'),
-                        duration_ms=duration_ms,
-                    )
+                    record = self._build_run_record(
+                        **run, **usage, status=status, reason=reason,
+                        inputs=inputs, finished_at=finished_at, duration_ms=duration_ms)
                     self._save_state(state)
-                    self._append_run(run_record)
-                return {'ok': False, **run_record}
-
-            # Durable checkpoint BEFORE applying: persists completed model output so any
-            # mid-apply crash or exception resumes applying without re-paying the model!
-            with self.mutex:
-                state = self._load_state()
-                count_dispatch(state, today)
-                state['pending_commit'] = {
-                    'run_id': run_id,
-                    'started_at': started_at,
-                    'trigger': trigger,
-                    'batch_key': sent_batch['batch_key'],
-                    'parsed': model_res['parsed'],
-                    'sent_batch': self._serialize_sent_batch(sent_batch),
-                    'cost_cny': round(float(model_res.get('cost_cny') or 0.0), 6),
-                    'prompt_tokens': model_res.get('prompt_tokens'),
-                    'completion_tokens': model_res.get('completion_tokens'),
-                    'cached_tokens': model_res.get('cached_tokens'),
-                    'cache_status': model_res.get('cache_status'),
-                    'attempts': 0,
-                }
-                if isinstance(state.get('in_flight'), dict):
-                    state['in_flight']['phase'] = 'applying'
-                    state['in_flight']['counted_run'] = True
-                    state['in_flight']['batch_key'] = sent_batch['batch_key']
-                    state['in_flight']['inputs'] = inputs_summary
-                self._save_state(state)
-
+                    self._append_run(record)
+                    return dict(record, ok=False)
             return self._commit_pending()
         finally:
             self._run_lock.release()

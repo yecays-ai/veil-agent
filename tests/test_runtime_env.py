@@ -21,6 +21,7 @@ class RuntimeEnvTests(unittest.TestCase):
                 'base_url': 'https://example.invalid/v1', 'model': 'fake-embedding'})
             memory = Memory.__new__(Memory)
             memory.cfg = cfg
+            memory.budget = None
             memory._embedder = None
             with self.assertRaises(Exception) as raised:
                 memory.embedder()
@@ -34,6 +35,7 @@ class RuntimeEnvTests(unittest.TestCase):
                 'base_url': 'https://example.invalid/v1', 'model': 'fake-embedding'})
             memory = Memory.__new__(Memory)
             memory.cfg = cfg
+            memory.budget = None
             memory._embedder = None
             self.assertEqual(memory.embedder().api_key, 'isolated-sentinel')
 
@@ -44,7 +46,7 @@ class RuntimeEnvTests(unittest.TestCase):
             cfg = SimpleNamespace(id='fake', root=str(root), memory={
                 'base_url': 'https://example.invalid/v1', 'model': 'judge-embedding'})
             judge = RecallJudge.__new__(RecallJudge)
-            judge.memory = SimpleNamespace(cfg=cfg)
+            judge.memory = SimpleNamespace(cfg=cfg, budget=None)
             judge.settings = {'timeout_seconds': 5}
             self.assertEqual(judge.make_embedder().api_key, 'judge-sentinel')
 

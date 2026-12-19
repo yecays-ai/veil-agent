@@ -1,4 +1,5 @@
 """P2-A: authority adapter routes hold/trace to Brain and never calls Ombre."""
+from test_brain_writer import seed_memory
 import sqlite3
 import tempfile
 import unittest
@@ -57,8 +58,8 @@ class AuthorityTests(unittest.TestCase):
         """P2-B merge must archive the duplicate, not treat it as a normal delete."""
         connection = sqlite3.connect(self.db)
         try:
-            target = brain_writer.create_memory(connection, {'body': 'merge target'}, embedder=None)
-            source = brain_writer.create_memory(connection, {'body': 'merge source'}, embedder=None)
+            target = seed_memory(connection, {'body': 'merge target'}, embedder=None)
+            source = seed_memory(connection, {'body': 'merge source'}, embedder=None)
         finally:
             connection.close()
         text = self.authority.call('trace', {'bucket_id': source['memory_id'],
@@ -86,7 +87,7 @@ class AuthorityTests(unittest.TestCase):
         from unittest.mock import patch
         connection = sqlite3.connect(self.db)
         try:
-            created = brain_writer.create_memory(connection, {'body': 'original body'}, embedder=None)
+            created = seed_memory(connection, {'body': 'original body'}, embedder=None)
         finally:
             connection.close()
         memory_id = created['memory_id']
@@ -111,7 +112,7 @@ class AuthorityTests(unittest.TestCase):
     def test_commit_event_bundle_does_not_swallow_lock_check_failure(self):
         connection = sqlite3.connect(self.db)
         try:
-            created = brain_writer.create_memory(connection, {'body': 'protected body'}, embedder=None)
+            created = seed_memory(connection, {'body': 'protected body'}, embedder=None)
             connection.execute('DROP TABLE sidecar_state')
             brain_writer.refresh_digest(connection)
         finally:

@@ -384,8 +384,11 @@ class RuntimeMonitorTests(unittest.TestCase):
 
     def test_review_queue_exposes_only_actionable_drafts_and_closes_the_exact_item(self):
         from veil.brain.experience_memory import ExperienceMemory
+        from veil.brain.storage.brain_migrate import migrate_role
+        from veil.brain.storage.brain_authority_init import initialize
 
         cfg = SimpleNamespace(id='fixture', memory={})
+        initialize(self.store.root / cfg.id / 'brain.db')
         worker = ExperienceMemory(cfg, self.store, SimpleNamespace(clock=now), None, '', None, {})
         pending = {'ref': 'item-1', 'kind': 'entry', 'id': 'fixture-memory',
                    'title': 'A real review candidate', 'draft': 'Fictional draft', 'seen': 'Old private copy'}
@@ -395,7 +398,8 @@ class RuntimeMonitorTests(unittest.TestCase):
                                         'time': '2026-12-11T11:00:00Z',
                                         'items': [{**pending, 'draft': 'Keep the other draft'}]})
         self.store.append(worker.failures_path, {**pending, 'source_key': 'synthetic-source', 'stage': 'fix'})
-        worker._ensure_recovery_ledger()
+        migrate_role(self.store, cfg.id)
+        worker = ExperienceMemory(cfg, self.store, SimpleNamespace(clock=now), None, '', None, {})
         hub = Hub('Fixture', self.activity, media_root=self.root / 'media', data_root=self.store.root)
         hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), experience=worker)
         request = self._start_fixture_http(hub, '/api/diagnostics/memory-review')
@@ -411,7 +415,6 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertTrue(request(body=action)['ok'])
         self.assertEqual([row['draft'] for row in request()['items']], ['Keep the other draft'])
         restart = ExperienceMemory(cfg, Store(self.store.root), SimpleNamespace(clock=now), None, '', None, {})
-        restart._ensure_recovery_ledger()
         self.assertEqual(restart.recovery_summary()['historical'], 2)
         self.assertNotIn('Fictional draft', (self.store.root / worker.path).read_text(encoding='utf-8'))
         self.assertEqual(restart.failures(), [])

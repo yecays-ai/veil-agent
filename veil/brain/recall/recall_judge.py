@@ -18,7 +18,6 @@ from decimal import Decimal
 
 from veil import prompts
 from veil.brain.recall.brain_retrieval import RecallVector
-from veil.brain.storage.brain_authority import settle_vector_billing, start_vector_billing
 from veil.core.model_client import CONNECTION_WARM_TIMEOUT_SECONDS
 from veil.core.model_settings import request_config
 
@@ -158,7 +157,6 @@ class RecallJudge:
         self._keeper_stop = threading.Event()
         self._keeper_lock = threading.Lock()
         self._warming = None
-        self._closed = False
 
     # --- the switch (Lan's): a file read every turn, so turning it off acts at once, nothing else changes ---
     def enabled(self):
@@ -185,7 +183,6 @@ class RecallJudge:
 
     def close(self):
         with self._keeper_lock:
-            self._closed = True
             self._keeper_stop.set()
             keeper, warming = self._keeper, self._warming
         for thread in (keeper, warming):
@@ -196,7 +193,7 @@ class RecallJudge:
     # --- one turn ---------------------------------------------------------------------------------------
     def make_embedder(self):
         from veil.brain.recall.brain_retrieval import QueryEmbedder
-        return QueryEmbedder.configured(self.memory.cfg, timeout=self.settings['timeout_seconds'])
+        return QueryEmbedder(self.memory.cfg, self.memory.budget, timeout=self.settings['timeout_seconds'])
 
     def _embedding_client(self):
         with self._lock:
@@ -206,15 +203,8 @@ class RecallJudge:
 
     def _embed(self, text):
         """Reserve and settle the actual query's embedding, never the prewarm."""
-        text = text[:QUERY_CHARS]
-        budget = self.memory.budget
-        reservation, meter, rate = start_vector_billing(
-            budget, self.memory.cfg, self._embedding_client(), max(512, len(text.encode('utf-8'))))
-        try:
-            vector = meter.embed(text)
-            return RecallVector(vector) if vector else vector
-        finally:
-            settle_vector_billing(budget, reservation, meter, rate)
+        vector = self._embedding_client().embed(text[:QUERY_CHARS])
+        return RecallVector(vector) if vector else vector
 
     def warm(self):
         """Open both recall connections without sending a paid embedding."""
@@ -262,12 +252,11 @@ class RecallJudge:
         turn (>=120 s measured here) while httpx drops it after five seconds; this is what turns the
         next turn's two handshakes into reused sockets."""
         with self._keeper_lock:
-            if self._closed:
+            if self._keeper_stop.is_set():
                 return
             self._last_turn = self.clock()
             if self._keeper is not None and self._keeper.is_alive():
                 return
-            self._keeper_stop.clear()
             self._keeper = threading.Thread(target=self._keep_connections, name='recall-keepalive',
                                             daemon=True)
             self._keeper.start()
@@ -306,7 +295,7 @@ class RecallJudge:
     def _warm_model_async(self):
         """Open the judge connection off the recall pool: a blocked listing must not delay a query."""
         with self._keeper_lock:
-            if self._closed or (self._warming is not None and self._warming.is_alive()):
+            if self._keeper_stop.is_set() or (self._warming is not None and self._warming.is_alive()):
                 return
             self._warming = threading.Thread(target=self._warm_model, name='recall-warm', daemon=True)
             self._warming.start()
@@ -351,12 +340,11 @@ class RecallJudge:
             cfg, self.model, messages, role='background', accounting=COST_ACCOUNTING, category=COST_CATEGORY,
             json_output=True, thinking='disabled', request_timeout=self.settings['timeout_seconds'])
         cached_tokens = getattr(cached_tokens, 'tokens', cached_tokens)
-        self._last_usage = {
+        return output, {
             'prompt_tokens': int(prompt_tokens or 0) if type(prompt_tokens) is int else 0,
             'completion_tokens': int(completion_tokens or 0) if type(completion_tokens) is int else 0,
             'cached_tokens': int(cached_tokens or 0) if type(cached_tokens) is int else 0,
         }
-        return output
 
     def choose(self, query, pool, prefetched, *, wake=False, max_picks=None, candidate_limit=None,
                recent=None, excluded=(), embedding_wait_expired=False):
@@ -369,7 +357,6 @@ class RecallJudge:
         embed_deadline = started + self.settings['timeout_seconds'] + 0.5
         timings = {'embedding_seconds': 0.0, 'model_seconds': 0.0}
         candidates, picked = [], []
-        self._last_usage = {}
         self._vector_note = {}
         self.last_choice = {'status': 'running', 'candidates': 0, 'picked': [], 'vector': [],
                             'context_mode': 'wake' if wake else 'chat',
@@ -424,7 +411,7 @@ class RecallJudge:
             model_started = self.clock()
             model_deadline = model_started + self.settings['timeout_seconds'] + 0.5
             try:
-                text = future.result(timeout=max(0.05, model_deadline - self.clock()))
+                text, usage = future.result(timeout=max(0.05, model_deadline - self.clock()))
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
             except FutureTimeout as exc:
                 timings['model_seconds'] = round(self.clock() - model_started, 3)
@@ -434,7 +421,6 @@ class RecallJudge:
             keys = parse_choice(text, letters, max_picks=max_picks)
             bodies = dict(candidates)
             picked = [(key, bodies[key]) for key in keys]
-            usage = dict(self._last_usage)
             outcome = 'chosen' if picked else 'normal_empty'
             self.last_choice.update({'status': 'chosen' if picked else 'empty', 'outcome': outcome,
                                      'usage': usage, **timings,
@@ -465,8 +451,7 @@ class RecallJudge:
         seconds = round(self.clock() - started, 3)
         self.last = {'time': self.memory.budget.clock(), 'kind': kind, 'seconds': seconds, **detail}
         try:
-            self.memory.store.append(self.memory.diagnostics, {'time': self.last['time'], 'code': 'recall_judge',
-                                                                'kind': kind, 'seconds': seconds, **detail})
+            self.memory.store.append(self.memory.diagnostics, {'code': 'recall_judge', **self.last})
         except Exception:
             pass
 

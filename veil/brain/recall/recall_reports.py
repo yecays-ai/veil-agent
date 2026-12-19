@@ -150,49 +150,13 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
 
 def _load_recall_indexes(data_root, role_id, *, request_id=''):
     role_dir = Path(data_root) / role_id
-    raw_snaps = []
-    snap_dir = role_dir / 'request-snapshots'
+    from veil.system.request_snapshots import for_request, recent
     if request_id:
-        from veil.system.request_snapshots import for_request
-
         snapshot = for_request(data_root, role_id, request_id)
-        if snapshot:
-            raw_snaps = snapshot['steps'][-1:]
-    elif snap_dir.is_dir():
-        try:
-            snap_entries = []
-            for p in snap_dir.glob('*.json'):
-                try:
-                    mtime = p.stat().st_mtime
-                except OSError:
-                    continue
-                snap_entries.append((mtime, p))
-            snap_entries.sort(key=lambda item: item[0], reverse=True)
-            for _, sp in reversed(snap_entries[:1000]):
-                try:
-                    rec = json.loads(sp.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    continue
-                if isinstance(rec, dict):
-                    if rec.get('sent') is False:
-                        continue
-                    if not rec.get('request_id'):
-                        rec['request_id'] = sp.name.split('.', 1)[0]
-                    raw_snaps.append(rec)
-        except OSError:
-            pass
-
-    # Deduplicate multi-step snapshots by request_id (keep latest step per request_id)
-    dedup_map = {}
-    ordered_snaps = []
-    for row in raw_snaps:
-        if not isinstance(row, dict) or row.get('sent') is False:
-            continue
-        rid = str(row.get('request_id') or row.get('id') or '')
-        if rid:
-            dedup_map[rid] = row
-        else:
-            ordered_snaps.append(row)
+        latest = snapshot['steps'][-1:] if snapshot else []
+    else:
+        latest = recent(data_root, role_id, limit=1000, raw=True)
+    dedup_map = {str(row['request_id']): row for row in reversed(latest)}
 
     def ledger(path, *, cost=False):
         for row in _read_all_jsonl(path):
@@ -221,8 +185,7 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
             dedup_map[rid] = {'request_id': rid, 'time': row.get('time') or '',
                               'model': row.get('model') or '', 'purpose': row.get('purpose') or 'chat'}
 
-    ordered_snaps.extend(dedup_map.values())
-    return ordered_snaps, ctx_by_rid, recall_by_rid, costs_by_rid
+    return list(dedup_map.values()), ctx_by_rid, recall_by_rid, costs_by_rid
 
 
 def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''):

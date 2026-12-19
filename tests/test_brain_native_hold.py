@@ -30,13 +30,10 @@ class NativeHoldAuthorityTests(BrainFixture):
         self.assertTrue(detail and detail.get('story'))
         memory_id = rows[event_id]['memory_id']
         self.assertIn(memory_id, self.memory.command('/memory'))
-        connection = sqlite3.connect(str(self.db))
-        try:
-            quote = connection.execute(
-                'SELECT speaker,text FROM quotes WHERE memory_id=?', (memory_id,)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(quote, ('user', 'Lan said the ferry bell sounded blue.'))
+        self.assertEqual(detail['memory_id'], memory_id)
+        evidence = [r for stage in detail['stages'] for r in stage['evidence']]
+        self.assertIn(('user', 'message-for-event', 'Lan said the ferry bell sounded blue.'),
+                      [(r.get('outer_sender'), r.get('message_id'), r['text']) for r in evidence])
 
     def _library_item(self, memory_id):
         from veil.brain.brain_p4_api import library

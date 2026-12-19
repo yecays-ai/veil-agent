@@ -5,13 +5,19 @@ authoritative read/write path are unchanged.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import sqlite3
 import threading
 import time
+from decimal import Decimal
+from operator import mul
 from pathlib import Path
+
+from veil.brain.storage.brain_read import BrainRead, model_recall_rows
+from veil.core.agent_types import RequestNotSent
 
 RESULT_IDS_MARKER = '=== brain:result-ids ==='
 # Extra search hits asked for beyond the three slots, so archived or hidden ones can be dropped without emptying a slot.
@@ -119,8 +125,6 @@ class BrainIndex:
         self.lock = threading.RLock()
         self.signature = None
         self.rows = []
-        self.vectors = {}
-        self._vectors_error = None
         self.bm25 = None
         self.embedding_model = ''
 
@@ -131,86 +135,74 @@ class BrainIndex:
             return None
         return (stat.st_mtime_ns, stat.st_size)
 
-    def available(self):
-        return self.db_path.is_file()
-
-    def _connect(self):
-        from veil.brain.storage.brain_read import connect_readonly
-        return connect_readonly(self.db_path, row_factory=None)
-
     def _load(self):
-        connection = self._connect()
-        try:
-            from veil.brain.storage.brain_read import model_recall_rows
+        from rank_bm25 import BM25Okapi
 
-            visible = model_recall_rows(
-                connection, 'm.id,m.title,m.body,m.created,m.importance,m.bucket,m.type,m.is_tombstone,m.is_deleted')
-            vectors = {}
-            vectors_error = None
-            # P6-S1 G-A14: no hard-coded dimension. The stored length is the vector's real size;
-            # compatibility with the current query vector is checked when scoring.
+        rows = []
+        with BrainRead(self.db_path) as reader:
+            reader.connection.execute('BEGIN')
+            embedding_model = reader.embedding_model()
+            source = model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body,m.body_sha256')
+
+            def corpus():
+                for key, created, importance, title, body, revision in source:
+                    rows.append((key, created, importance, title or '', self._body_revision(body, revision)))
+                    yield tokenize((title or '') + '\n' + (body or ''),
+                                   stopwords_enabled=self.stopwords_enabled)
+
             try:
-                for memory_id, dim, blob in connection.execute(
-                        'SELECT memory_id, dim, vector FROM vectors'):
-                    if blob:
-                        import array
-                        values = array.array('f')
-                        values.frombytes(blob)
-                        vectors[memory_id] = values.tolist()
-            except sqlite3.Error as exc:
-                vectors_error = exc
-            try:
-                row = connection.execute(
-                    "SELECT value FROM meta WHERE key='embedding_model'").fetchone()
-                embedding_model = str((row[0] if row else '') or '').strip()
-            except sqlite3.OperationalError:
-                embedding_model = ''
-            from rank_bm25 import BM25Okapi
-            tokenized = [tokenize((row[1] or '') + '\n' + (row[2] or ''),
-                                  stopwords_enabled=self.stopwords_enabled) for row in visible]
-            bm25 = BM25Okapi(tokenized) if any(tokenized) else None
-        finally:
-            connection.close()
-        # All fields are replaced together so a concurrent reader sees one consistent version.
-        self.rows, self.vectors, self.bm25 = visible, vectors, bm25
-        self._vectors_error = vectors_error
-        self.embedding_model = embedding_model
+                bm25 = BM25Okapi(corpus())
+            except ZeroDivisionError:
+                bm25 = None  # rank_bm25 has no average length/IDF for an empty lexicon.
+        self.rows, self.bm25, self.embedding_model = rows, bm25, embedding_model
 
     def refresh(self, force=False):
         signature = self._signature()
         if signature is None:
             raise FileNotFoundError('brain.db is missing')
         with self.lock:
-            if force or signature != self.signature or not self.rows:
+            if force or signature != self.signature:
                 self._load()
                 self.signature = signature
         return self
 
     @staticmethod
-    def _vector_scores(query_vector, rows, vectors, model, diag):
-        if not query_vector:
+    def _body_revision(body, stored):
+        return stored or hashlib.sha256((body or '').encode('utf-8')).hexdigest()
+
+    def _winner_content(self, ranked_rows):
+        expected = {row[0]: row[3:] for row in ranked_rows}
+        with BrainRead(self.db_path) as reader:
+            rows = model_recall_rows(
+                reader.connection, 'm.id,m.title,m.body,m.body_sha256',
+                ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(list(expected)),))
+            return {key: (title or '', body or '') for key, title, body, revision in rows
+                    if expected[key] == (title or '', self._body_revision(body, revision))}
+
+    def _vector_scores(self, query_vector, rows, embedding_model, diag):
+        if not query_vector or not rows:
             return {}
         shared = isinstance(query_vector, RecallVector)
         previous = query_vector.scored if shared else None
-        if previous and previous[0] is rows and previous[1] == model:
+        if previous and previous[0] is rows and previous[1] == embedding_model:
             diag['skipped_dim'] = previous[3]
             return previous[2]
         scores = {}
-        expected = len(query_vector)
-        for row in rows:
-            memory_id = row[0]
-            vector = vectors.get(memory_id)
-            if not vector:
-                continue
-            if len(vector) != expected:
-                diag['skipped_dim'] += 1
-                continue
-            try:
-                scores[memory_id] = max(0.0, cosine(query_vector, vector))
-            except (TypeError, ValueError):
-                continue
+        try:
+            query_norm = math.sqrt(sum(map(mul, query_vector, query_vector)))
+        except (TypeError, ValueError):
+            return scores
+        with BrainRead(self.db_path) as reader:
+            reader.connection.execute('BEGIN')
+            if reader.embedding_model() != embedding_model:
+                return scores
+            for key, vector in reader.vector_rows(row[0] for row in rows):
+                if len(vector) != len(query_vector):
+                    diag['skipped_dim'] += 1
+                    continue
+                scores[key] = max(0.0, cosine(query_vector, vector, query_norm=query_norm))
         if shared:
-            query_vector.scored = rows, model, scores, diag['skipped_dim']
+            query_vector.scored = rows, embedding_model, scores, diag['skipped_dim']
         return scores
 
     def _keyword_scores(self, bm25, rows, query):
@@ -223,16 +215,13 @@ class BrainIndex:
         scores = {rows[index][0]: float(score) for index, score in enumerate(raw)}
         if not any(score > 0 for score in scores.values()):
             qset = set(tokens)
-            for row in rows:
-                dtokens = set(tokenize((row[1] or '') + '\n' + (row[2] or ''),
-                                       stopwords_enabled=self.stopwords_enabled))
-                overlap = len(qset & dtokens)
-                if overlap:
+            for row, frequencies in zip(rows, bm25.doc_freqs):
+                if overlap := len(qset.intersection(frequencies)):
                     scores[row[0]] = float(overlap)
         return scores
 
     def search(self, query, limit=8, embedder=None, *, query_vector=None,
-               model='', date_from='', date_to='', diagnostics=None, weights=None):
+               model='', date_from='', date_to='', diagnostics=None, weights=None, _retry=True):
         """Rank visible memories: vector cosine plus BM25, normalized and fused.
 
         P6-S1: (a) the caller may pass one shared query vector, so one turn pays for one embedding;
@@ -249,13 +238,22 @@ class BrainIndex:
             raise ValueError('invalid date_to')
         if start_date and end_date and start_date > end_date:
             raise ValueError('date_from is later than date_to')
-        self.refresh()
+        if query_vector is None and embedder is not None:
+            with self.lock:
+                self.refresh()
+                prior_model = self.embedding_model
+                can_embed = self.rows and (not model or not prior_model or str(model).strip() == prior_model)
+        else:
+            can_embed = False
+        if can_embed:
+            # The dual channel does not need a second paid query if one already ran this turn.
+            query_vector = (getattr(embedder, 'embed', None) or embedder)(query)
         with self.lock:
-            all_rows, vectors = self.rows, self.vectors
-            embedding_model = self.embedding_model
-            bm25 = self.bm25
+            self.refresh()
+            all_rows, bm25, embedding_model = self.rows, self.bm25, self.embedding_model
+            mismatch = bool(model and embedding_model and str(model).strip() != embedding_model)
         diag = diagnostics if isinstance(diagnostics, dict) else {}
-        diag.update({'model_mismatch': False, 'skipped_dim': 0, 'skipped_created': 0,
+        diag.update({'model_mismatch': mismatch, 'skipped_dim': 0, 'skipped_created': 0,
                      'date_filtered': 0, 'embedding_model': embedding_model,
                      'keyword_only': False})
         if not all_rows:
@@ -269,7 +267,7 @@ class BrainIndex:
         if start_date or end_date:
             kept = []
             for row in rows:
-                when = created_date(row[3])
+                when = created_date(row[1])
                 if not when:
                     diag['skipped_created'] += 1
                     continue
@@ -278,19 +276,13 @@ class BrainIndex:
                     continue
                 kept.append(row)
             rows = kept
-        if query_vector is None and embedder is not None:
-            # Accept either the provider object or a plain embed function: the authority writer
-            # needs a callable while this index needs .embed(). Let a provider failure reach
-            # Memory.search_candidates so it can fall back and record the diagnostic instead of
-            # silently degrading to BM25.
-            embed = getattr(embedder, 'embed', None)
-            query_vector = (embed or embedder)(query)
-        if model and embedding_model and str(model).strip() != embedding_model:
-            # Vectors written by a different embedding model must never be compared with this
-            # query vector; the keyword channel stays usable and the diagnostic records the cause.
-            diag['model_mismatch'] = True
+        original_vector = query_vector
+        if mismatch:
             query_vector = None
-        vector_scores = self._vector_scores(query_vector, rows, vectors, model, diag)
+        try:
+            vector_scores = self._vector_scores(query_vector, rows, embedding_model, diag)
+        except (sqlite3.Error, ValueError):
+            vector_scores = {}
         vector_top = max(vector_scores.values(), default=0.0) or 1.0
         keyword_top = max(keyword_scores.values(), default=0.0) or 1.0
         # A keyword-only call has no query vector. If the operator set weight_keyword=0 for the
@@ -307,51 +299,51 @@ class BrainIndex:
             if score <= 0:
                 continue
             try:
-                importance = int(row[4] or 5)
+                importance = int(row[2] or 5)
             except (TypeError, ValueError):
                 importance = 5
             score += min(0.05, max(0.0, (importance - 5) * 0.01))
             scored.append((score, memory_id, row))
         scored.sort(key=lambda item: (-item[0], item[1]))
-        result = [{'id': memory_id, 'title': row[1] or '', 'body': row[2] or '',
-                   'created': row[3] or '', 'importance': row[4], 'score': round(score, 6)}
-                  for score, memory_id, row in scored[:limit]]
+        winners = scored[:limit]
+        content = self._winner_content([row for _, _, row in winners]) if winners else {}
+        if len(content) != len(winners) and _retry:
+            self.refresh(force=True)
+            return self.search(query, limit, query_vector=original_vector, model=model, date_from=date_from,
+                               date_to=date_to, diagnostics=diag, weights=weights, _retry=False)
+        result = [{'id': key, 'title': content[key][0], 'body': content[key][1],
+                   'created': created or '', 'importance': importance, 'score': round(score, 6)}
+                  for score, key, (_, created, importance, *_) in winners if key in content]
         diag.update({'count': len(result), 'keyword_only': bool(query_vector is None),
                      'stopwords_enabled': self.stopwords_enabled, 'candidate_k': int(limit)})
         return result
 
-    def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None):
+    def vector_candidates(self, query_vector, *, model='', limit=8, excluded=(), diagnostics=None, _retry=True):
         """Top visible memories by vector similarity, reusing the cached BrainIndex."""
         diag = diagnostics if isinstance(diagnostics, dict) else {}
         diag.update({'skipped_dim': 0, 'skipped_model': False})
         if not query_vector:
             return []
-        self.refresh()
         with self.lock:
-            if self._vectors_error is not None:
-                raise self._vectors_error
-            rows, vectors = self.rows, self.vectors
-            embedding_model = self.embedding_model
-        if not rows:
-            return []
-        if model and embedding_model and str(model).strip() != embedding_model:
-            diag.update({'skipped_model': True, 'stored_model': embedding_model,
-                         'current_model': str(model).strip()})
-            return []
-        by_id = {row[0]: row for row in rows}
-        scores = self._vector_scores(query_vector, rows, vectors, model, diag)
-        ranked = sorted(((score, mid) for mid, score in scores.items()), reverse=True)
+            self.refresh()
+            rows, embedding_model = self.rows, self.embedding_model
+            if not rows:
+                return []
+            if model and embedding_model and str(model).strip() != embedding_model:
+                diag.update({'skipped_model': True, 'stored_model': embedding_model,
+                             'current_model': str(model).strip()})
+                return []
+        scores = self._vector_scores(query_vector, rows, embedding_model, diag)
         taken = set(excluded)
-        found, checked = [], 0
-        for _, key in ranked:
-            if len(found) >= limit or checked >= 30:
-                break
-            if key in taken:
-                continue
-            checked += 1
-            body = (by_id[key][2] or '').strip()
-            found.append((key, f'[bucket_id:{key}]\n{body}'))
-        return found
+        ranked = sorted(((score, key) for key, score in scores.items() if key not in taken), reverse=True)
+        keys = [key for _, key in ranked[:min(limit, 30)]] if limit > 0 else []
+        selected = set(keys)
+        content = self._winner_content([row for row in rows if row[0] in selected]) if keys else {}
+        if len(content) != len(keys) and _retry:
+            self.refresh(force=True)
+            return self.vector_candidates(query_vector, model=model, limit=limit, excluded=taken,
+                                          diagnostics=diag, _retry=False)
+        return [(key, f'[bucket_id:{key}]\n{content[key][1].strip()}') for key in keys if key in content]
 
 
 _INDICES = {}
@@ -465,12 +457,12 @@ def dream_anchors(db, chosen_new, old_mems, chosen_auto, sources, anchor_limit, 
     return list({m['id']: m for m in ordered}.values())[:anchor_limit]
 
 
-def cosine(a, b):
+def cosine(a, b, *, query_norm=None):
     if not a or len(a) != len(b):
         # A different size means a different embedding model; scoring it 0 would silently drop every memory.
         raise ValueError('embedding sizes differ')
-    dot = sum(x * y for x, y in zip(a, b))
-    na = math.sqrt(sum(x * x for x in a))
+    dot = sum(map(mul, a, b))
+    na = math.sqrt(sum(map(mul, a, a))) if query_norm is None else query_norm
     nb = math.sqrt(sum(y * y for y in b))
     return dot / (na * nb) if na and nb else 0.0
 
@@ -478,39 +470,29 @@ def cosine(a, b):
 class QueryEmbedder:
     """One small embeddings call with the memory provider's own key; the text is not stored."""
 
-    def __init__(self, base_url, model, api_key, timeout=20,
-                 keepalive_seconds=None):
+    def __init__(self, cfg, budget, *, timeout=20):
         from veil.core.model_client import CONNECTION_KEEPALIVE_SECONDS
-        self.base_url, self.model, self.api_key, self.timeout = base_url, model, api_key, timeout
-        self.keepalive_seconds = CONNECTION_KEEPALIVE_SECONDS if keepalive_seconds is None else keepalive_seconds
+        self._cfg, self.budget = cfg, budget
+        self.base_url, self.model = cfg.memory.get('base_url'), cfg.memory.get('model')
+        if not self.base_url or not self.model:
+            raise RequestNotSent('embedding route is not configured')
+        self.api_key, self.timeout = self._key(cfg), timeout
+        self.keepalive_seconds = CONNECTION_KEEPALIVE_SECONDS
         self._client = None
         self._client_lock = threading.Lock()
-        self._usage = threading.local()
-
-    @classmethod
-    def configured(cls, cfg, *, timeout=20):
-        key = cls._key(cfg)
-        client = cls(cfg.memory['base_url'], cfg.memory['model'], key, timeout=timeout)
-        client._cfg = cfg
-        return client
 
     @staticmethod
     def _key(cfg):
         from dotenv import dotenv_values
-        from veil.core.agent_types import RequestNotSent
         from veil.core.runtime_env import env_file
         key = dotenv_values(env_file(cfg), interpolate=False, encoding='utf-8-sig').get('EMBED_API_KEY')
         if not key or not key.strip():
             raise RequestNotSent('missing EMBED_API_KEY')
         return key.strip()
 
-    @property
-    def usage_tokens(self):
-        return getattr(self._usage, 'tokens', None)
-
     def _ensure_client(self):
         with self._client_lock:
-            key = self._key(self._cfg) if hasattr(self, '_cfg') else self.api_key
+            key = self._key(self._cfg)
             if self._client is not None and key != self.api_key:
                 self._client = self._client.with_options(api_key=key)
                 self.api_key = key
@@ -523,20 +505,35 @@ class QueryEmbedder:
                                           timeout=self.timeout, max_retries=0,
                                           http_client=connection_pool(self.timeout, self.keepalive_seconds))
                 except Exception as exc:
-                    from veil.core.agent_types import RequestNotSent
                     raise RequestNotSent('Embedding client could not start.') from exc
             return self._client
 
     def embed(self, text):
-        self._usage.tokens = None
-        client = self._ensure_client()
-        response = client.embeddings.create(model=self.model, input=text[:4000])
-        usage = getattr(response, 'usage', None)
-        prompt_tokens = getattr(usage, 'prompt_tokens', None)
-        # This request always sends non-empty text, so zero tokens is an impossible report.
-        # Treating it as real usage would release the whole reservation for a paid call.
-        if type(prompt_tokens) is int and prompt_tokens > 0:
-            self._usage.tokens = prompt_tokens
+        text = text[:4000]
+        rate = Decimal(str(self._cfg.memory['input_cny_per_million']))
+        budget = self.budget
+        reservation = budget.estimate(self._cfg.id, self.model, max(512, len(text.encode('utf-8'))), rate)
+        tokens = None
+        try:
+            client = self._ensure_client()
+            budget.mark_dispatched(reservation[0])
+        except BaseException:
+            budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
+            raise
+        try:
+            response = client.embeddings.create(model=self.model, input=text)
+            used = getattr(getattr(response, 'usage', None), 'prompt_tokens', None)
+            if type(used) is int and used > 0:
+                tokens = used
+        except RequestNotSent:
+            budget.release_not_sent(reservation[0], accounting='embedding-not-sent')
+            raise
+        except BaseException:
+            budget.settle_estimate(reservation, accounting='embedding-estimate')
+            raise
+        budget.settle_estimate(reservation, accounting='embedding-usage' if tokens else 'embedding-estimate',
+                               settled_amount=Decimal(tokens) * rate / 1_000_000 if tokens else None,
+                               usage_tokens=tokens, tolerate_over_bound=True)
         vector = list(response.data[0].embedding)
         if not vector:
             raise ValueError('empty embedding')

@@ -202,8 +202,8 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
                 ).fetchone()[0], 0)
         self.assertFalse(search_rows(path, "amberfrog")[0])
         self.assertFalse(search_rows(path, "pineapple")[0])  # Archived backup still carries old visibility.
-        migrate_role(store, "fixture")  # Reopen/upgrade the restored historical card.
-        self.assertTrue(search_rows(path, "pineapple")[0])
+        migrate_role(store, "fixture")  # An upgrade is not an instruction to unarchive.
+        self.assertFalse(search_rows(path, "pineapple")[0])
         with BrainRead(path) as reader:
             self.assertEqual(reader.raw("control"), original_markdown)
             self.assertIsInstance(reader.memory("control")["raw_markdown"], bytes)

@@ -7,6 +7,7 @@ import time
 from decimal import Decimal
 from urllib.parse import parse_qs, urlparse
 
+from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
 from veil.chat import chat_search
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
@@ -18,6 +19,8 @@ from veil.system.diagnostic_report import links as maintenance_links
 logger = logging.getLogger(__name__)
 
 MAX_BODY = 200_000
+# JSON can escape each control byte as six ASCII bytes. Content limits still apply after parsing.
+MEMORY_EDIT_BODY_LIMIT = 6 * MERGED_MEMORY_LIMIT_BYTES + 12 * (TITLE_LIMIT + WHY_LIMIT) + 1024
 MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/versions',
                        '/api/memory/restore-version', '/api/memory/archive',
                        '/api/memory/unarchive',
@@ -496,7 +499,8 @@ class ApiRoutes:
 
     def _post_memory_change(self, url):
         try:
-            body = self._read_json_body(64 * 1024)
+            limit = MEMORY_EDIT_BODY_LIMIT if url.path == '/api/memory/edit' else 64 * 1024
+            body = self._read_json_body(limit)
             if not isinstance(body, dict) or not isinstance(body.get('id'), str):
                 raise ValueError
         except (ValueError, TypeError, UnicodeError):
@@ -508,13 +512,12 @@ class ApiRoutes:
         try:
             tools = self.hub.memory_tools
             extra = {}
-            if url.path == '/api/memory/edit':
-                # Ticket 456 review: an edit without a concurrency token could silently
-                # overwrite a background update, so the token is now mandatory.
+            if url.path in ('/api/memory/edit', '/api/memory/restore-version'):
                 expected_sha = body.get('expected_sha256')
                 if not isinstance(expected_sha, str) or not expected_sha:
                     self._send(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
                     return
+            if url.path == '/api/memory/edit':
                 from veil.brain.brain_p4_api import memory_sha256
                 current_sha = memory_sha256(self.hub, body['id'], full=expected_sha.startswith('v2:'))
                 if not current_sha:
@@ -536,21 +539,13 @@ class ApiRoutes:
             elif url.path == '/api/memory/delete':
                 ok, message = tools.panel_delete(body['id'])
             elif url.path == '/api/memory/versions':
-                versions = tools.panel_versions(body['id'])
-                if versions is not None:
-                    from veil.brain.brain_p4_api import compute_line_diff, memory_sha256
-                    cur_body = tools.memory.content_for(body['id']) or '' if hasattr(tools, 'memory') else ''
-                    for v in versions:
-                        v['diff'] = compute_line_diff(v.get('body', ''), cur_body)
-                    extra = {'versions': versions, 'current_sha256': memory_sha256(self.hub, body['id'])}
-                else:
-                    extra = {'versions': []}
+                versions = tools.panel_versions(body['id'], compare=True)
+                extra = {'versions': versions or []}
                 ok, message = versions is not None, '这条记忆不存在或已经删除。'
             elif url.path == '/api/memory/restore-version':
                 index = body.get('index')
-                expected_sha = body.get('expected_sha256', '')
                 ok, message = (tools.panel_restore_version(body['id'], index, expected_sha256=expected_sha)
-                               if type(index) is int and isinstance(expected_sha, str)
+                               if type(index) is int
                                else (False, '无效请求。'))
             elif url.path == '/api/memory/archive':
                 ok, message = tools.panel_archive(body['id'])

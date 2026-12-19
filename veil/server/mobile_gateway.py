@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
+from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT
 from veil.server.local_http import LocalRequestHandler
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
@@ -59,7 +60,8 @@ FILES = re.compile(r'^/(?:media|sticker)/[A-Za-z0-9_.-]{1,180}$')
 
 BODY_LIMITS = dict.fromkeys(PAGE_WRITES, 256 * 1024) | {'/api/life': 20_000, '/api/request-reply': 32,
                '/api/chat/translate': 40 * 1024, '/api/message/action': 128 * 1024,
-               '/api/models/use': 2048, '/api/chat/together': 1024}
+               '/api/models/use': 2048, '/api/chat/together': 1024,
+               '/api/memory/edit': MEMORY_EDIT_BODY_LIMIT}
 UPSTREAM_TIMEOUT = dict.fromkeys(PAGE_WRITES, 27) | {'/api/send': 27, '/api/request-reply': 27, '/api/life': 27,
                     '/api/brain/consolidation/run': 115, '/api/brain/health/scan': 115,
                     '/api/media': 27, '/api/voice': 13, '/api/voice/retry': 55,

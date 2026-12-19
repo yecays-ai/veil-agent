@@ -141,10 +141,14 @@ class KeeperTests(unittest.TestCase):
                 provider = LoopbackProvider(get_status=get_status)
                 self.addCleanup(provider.close)
                 judge = self.make_judge()
-                judge._embedder = QueryEmbedder(provider.base_url, 'loopback-embedding', 'test-key')
-                self.addCleanup(judge._embedder.close)
-                judge.memory.cfg.memory = {'model': 'loopback-embedding', 'input_cny_per_million': '1'}
+                judge.memory.cfg.memory = {'base_url': provider.base_url, 'model': 'loopback-embedding',
+                                           'input_cny_per_million': '1'}
                 judge.memory.budget = Budget(Store(judge.memory.store.root))
+                keys = mock.patch.object(QueryEmbedder, '_key', return_value='test-key')
+                keys.start()
+                self.addCleanup(keys.stop)
+                judge._embedder = QueryEmbedder(judge.memory.cfg, judge.memory.budget)
+                self.addCleanup(judge._embedder.close)
                 ping_finished = threading.Event()
                 ping = judge._embedder.ping
 

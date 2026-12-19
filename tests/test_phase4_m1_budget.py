@@ -148,7 +148,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
 
         ev = EventMemory(mem, self.store,
                          lambda *_a, **_kw: (_ for _ in ()).throw(RequestNotSent('no key')))
-        out, finish = ev._call_story_model([{'role': 'user', 'content': 'story'}], 400)
+        out, finish = ev.story._call_story_model([{'role': 'user', 'content': 'story'}], 400)
         self.assertEqual((out, finish), ('', None))
 
         day, _, pending = self.budget.totals()
@@ -183,13 +183,9 @@ class Phase4M1BudgetTests(unittest.TestCase):
         cons2 = CognitiveConsolidator(self.cfg, self.store, self.budget, lambda *_a, **_kw: ('{}', 10, 5, 0, 'stop'))
         self.assertEqual(cons2.settings()['daily_budget_cny'], 0.25)
 
-    def test_consolidation_budget_exhausted_backs_off_and_recovers_when_raised(self):
-        model = lambda *_a, **_kw: ('{"cognition_updates": []}', 50, 20, 0, 'stop')
-        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, model, now_fn=lambda: self.now)
-        cons.update_settings({'enabled': True, 'daily_budget_cny': 0.001, 'min_new_items': 1})
-
-        # Seed a pending memory batch directly via select_batch stub
-        fake_batch = {
+    @staticmethod
+    def dream_batch(*_args, **_kwargs):
+        return {
             'batch_key': 'b1',
             'new_count': 1,
             'new_memories': [{
@@ -205,7 +201,14 @@ class Phase4M1BudgetTests(unittest.TestCase):
             'existing_experiences': [],
             'autonomy_audit_stats': {},
         }
-        cons.select_batch = lambda *_a, **_kw: fake_batch
+
+    def test_consolidation_budget_exhausted_backs_off_and_recovers_when_raised(self):
+        model = lambda *_a, **_kw: ('{"cognition_updates": []}', 50, 20, 0, 'stop')
+        cons = CognitiveConsolidator(self.cfg, self.store, self.budget, model, now_fn=lambda: self.now)
+        cons.update_settings({'enabled': True, 'daily_budget_cny': 0.001, 'min_new_items': 1})
+
+        # Seed a pending memory batch directly via select_batch stub
+        cons.select_batch = self.dream_batch
 
         # 1. First run fails with budget_exhausted (0.001 < output reserve ~0.016)
         res1 = cons.run_once(trigger='scheduled', force=False)
@@ -244,22 +247,7 @@ class Phase4M1BudgetTests(unittest.TestCase):
 
         cons = CognitiveConsolidator(self.cfg, self.store, self.budget, boom, now_fn=lambda: self.now)
         cons.update_settings({'enabled': True, 'daily_budget_cny': 1.0, 'min_new_items': 1})
-        cons.select_batch = lambda *_a, **_kw: {
-            'batch_key': 'b1',
-            'new_count': 1,
-            'new_memories': [{
-                'id': 'm1', 'fingerprint': 'fp1', 'kind': 'fact', 'title': 'Tea',
-                'created': '2026-12-03T11:00:00+08:00', 'importance': 3, 'pinned': False,
-                'deliveries': 0, 'distinct_days': 1, 'event_story': '', 'body': 'Lan likes tea.',
-                'why_remembered': '', 'meaning': '', 'event_id': '', 'stage_count': 0, 'chat_refs': [],
-            }],
-            'anchor_memories': [],
-            'autonomy_items': [],
-            'existing_cognition': {'identity': '', 'facts': '', 'relationship': '', 'relationship_items': [],
-                                   'ongoing_items': [], 'growth': ''},
-            'existing_experiences': [],
-            'autonomy_audit_stats': {},
-        }
+        cons.select_batch = self.dream_batch
         res = cons.run_once(trigger='scheduled', force=False)
         self.assertFalse(res['ok'])
         self.assertIn('provider_error: RuntimeError:', res['reason'])

@@ -593,11 +593,7 @@ class InitialRequest:
                                            recent=chat.history[-8:], **self.recall_context_kwargs, **self.recall_mode)
         else:
             self.recalled = []
-        memory_refs = getattr(chat.memory, 'last_context_refs', []) if chat.memory and not self.skip_recall else []
-        chat.turn_memory_refs = list(memory_refs) if isinstance(memory_refs, list) else []
-        memory_kinds = getattr(chat.memory, 'last_context_kinds', {}) if chat.memory and not self.skip_recall else {}
-        chat.turn_memory_kinds = dict(memory_kinds) if isinstance(memory_kinds, dict) else {}
-        self.recalled_memory_refs = list(chat.turn_memory_refs)
+        chat.turn_memory_refs, chat.turn_memory_kinds = [], {}
 
     def assemble(self, text, *, stable, changing, stamp, autonomy, extra_context,
                  media, message_id, persist_user, reply_later_batch, user_events, transient_images,
@@ -882,7 +878,7 @@ class InitialRequest:
         auxiliary_allowance = None
         self.memory_space = None
         if self.defer_recall and chat.memory:
-            from veil.brain.recall.recall_budget import protected_recent_tokens, recent_exchange
+            from veil.brain.recall.recall_budget import protected_recent_tokens
             required = estimate_request_tokens([*self.head, *self.runtime_required, self.user], self.tool_schema,
                                                self.calibration, image_tokens=self.image_tokens)
             space = max(0, self.limit - required)
@@ -892,18 +888,13 @@ class InitialRequest:
             auxiliary_tokens = estimate_message_tokens(self.auxiliary_context, self.calibration, image_tokens=self.image_tokens)
             self.recalled_memories = chat.memory.finish_recall(
                 space=space, history_tokens=history_tokens, protected_tokens=protected,
-                auxiliary_tokens=auxiliary_tokens, calibration=self.calibration,
-                recent=recent_exchange(model_events), read_tools=self.read_tools)
+                auxiliary_tokens=auxiliary_tokens, calibration=self.calibration, read_tools=self.read_tools)
             budget_used = getattr(chat.memory, 'last_memory_budget', {}) or {}
             history_allowance = budget_used.get('history_allowance')
             auxiliary_allowance = budget_used.get('auxiliary_allowance')
-            self.recalled_memory_refs = list(getattr(chat.memory, 'last_context_refs', []) or [])
-            chat.turn_memory_refs = list(self.recalled_memory_refs)
-            chat.turn_memory_kinds = dict(getattr(chat.memory, 'last_context_kinds', {}) or {})
-            self.recalled = list(self.recalled_memories)
         else:
-            self.recalled_memories = list(self.recalled)
-        budgeted_messages = list(self.recalled_memories)
+            self.recalled_memories = self.recalled[:]
+        before_trim = self.recalled_memories[:]
 
         fit_initial_context(
             self.history, self.recalled_memories, self.auxiliary_context, search_evidence,
@@ -911,18 +902,10 @@ class InitialRequest:
             lambda: self.bound() > self.limit, chat._degrade_oldest_history_photo)
         sources = getattr(chat.memory, 'last_context_sources', None)
         sources = sources if isinstance(sources, dict) else {}
-        if len(self.recalled_memories) != len(budgeted_messages) and chat.memory is not None:
-            retained = {key for message in self.recalled_memories for key in sources.get(id(message), ('', ()))[1]}
-            dropped_keys = [key for message in budgeted_messages for key in sources.get(id(message), ('', ()))[1]
-                            if key not in retained]
-            note = getattr(chat.memory, 'note_budget_dropped', None)
-            if callable(note):
-                note(dropped_keys)
-            chat.memory.release_recall(dropped_keys)
-            self.recalled_memory_refs = list(getattr(chat.memory, 'last_context_refs', []) or [])
-
-        chat.turn_memory_refs = (self.recalled_memory_refs if len(self.recalled_memories) == len(budgeted_messages)
-                                 else list(getattr(chat.memory, 'last_context_refs', []) or []))
+        if len(self.recalled_memories) != len(before_trim) and sources:
+            retained = {key for msg in self.recalled_memories for key in sources.get(id(msg), ('', ()))[1]}
+            chat.memory.note_budget_dropped(key for msg in before_trim
+                                            for key in sources.get(id(msg), ('', ()))[1] if key not in retained)
         if self.defer_recall and chat.memory:
             self.dedup_experience(self.runtime_required)
         if (self.bound(self.history, self.recalled_memories, self.auxiliary_context) > self.limit
@@ -949,7 +932,7 @@ class InitialRequest:
 
         kept = sum(m['role'] == 'user' for m in self.history)
         chat.trim_note = None
-        if (len(self.history) < len(chat.history) or len(self.recalled_memories) < len(self.recalled)) and not chat.trim_noted:
+        if (len(self.history) < len(chat.history) or len(self.recalled_memories) < len(before_trim)) and not chat.trim_noted:
             chat.trim_noted = True
             components = [
                 ('人设/系统', self.head), ('记忆', self.recalled_memories), ('运行上下文', [*self.auxiliary_context, *self.runtime_required]),
@@ -1118,13 +1101,12 @@ class InitialRequest:
             self.labels[id(self.background_message)] = 'background'
             sent_messages.insert(len(sent_messages) - 1, self.background_message)
         if chat.memory and not self.skip_recall:
-            if not chat.sent_messages:
-                chat.memory.rollback_recall()
+            # Same request: replace the staged attempt, not receipts from earlier model steps.
+            # The final delivery decision still rolls the whole turn back if no reply reached Lan.
             self.recalled_memories = list(chat.memory.context(
                 self.current_text, include_opening=self.opening_turn, recent=chat.history[-8:],
                 **self.recall_context_kwargs, **self.recall_mode))
             if self.defer_recall:
-                from veil.brain.recall.recall_budget import recent_exchange
                 # Reserve the unfiltered recent block: a previously-covered note may return.
                 reserved_messages = [message for message in sent_messages if message is not self.experience_message]
                 if self.experience_original:
@@ -1133,17 +1115,14 @@ class InitialRequest:
                     reserved_messages, self.tool_schema, self.calibration, image_tokens=self.image_tokens))
                 self.recalled_memories = chat.memory.finish_recall(
                     space=space, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                    calibration=self.calibration, read_tools=self.read_tools, recent=recent_exchange(
-                        [message for message in sent_messages if self.labels.get(id(message)) == 'history']))
+                    calibration=self.calibration, request_id=chat._turn_recall_request_id,
+                    read_tools=self.read_tools)
                 self.dedup_experience(sent_messages, insert_at=len(sent_messages) - 1)
             self.bind_recall_request(chat._turn_recall_request_id)
             for message in self.recalled_memories:
                 self.labels[id(message)] = 'memory.recalled'
                 sent_messages.insert(len(sent_messages) - 1, message)
-            refs = getattr(chat.memory, 'last_context_refs', [])
-            kinds = getattr(chat.memory, 'last_context_kinds', {})
-            chat.turn_memory_refs = list(refs) if isinstance(refs, list) else []
-            chat.turn_memory_kinds = dict(kinds) if isinstance(kinds, dict) else {}
+
 
 
 RAW_DSML_TOOL_CALL = re.compile(

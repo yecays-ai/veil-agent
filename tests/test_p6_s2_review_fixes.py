@@ -1,24 +1,4 @@
-"""P6-S2 review fixes: one regression test per substantive CodeRabbit finding.
-
-Covered:
-- dates: a known year participates in matching, a yearless date still matches, an independent
-  quantity is not exempted by a date, a longer number is not read as a date
-- accumulated story: each accepted merge must keep the facts already accepted
-- revise(): the body it was based on is re-checked inside the bundle transaction
-- a locked event never exposes the unconfirmed candidate body through the readable cache
-- evidence never includes something that happened after the stage
-- a pending stage is recovered together with its evidence and quotes
-- creating an empty experience_recoveries table cannot make an old database look corrupt
-- the vector retry never indexes a rewritten body and never fails a committed bundle
-- a fact-mismatch draft is never reported as an applied deferred update or appended as a stage
-- bundle restore validates paths and hashes, keeps U+2028 records intact, merges by record
-  identity, preserves the current rotation state, clears repaired stale refs and rolls a failed
-  child-table copy back
-- history recovery: equal boundaries share one key (old keys still recognised), a committed key is
-  honoured before requiring the chat again, the window compares instants, and message identity is
-  the one the producers write
-- a title-changing hold archives the complete previous Markdown so the old title is restorable
-"""
+"""P6-S2 write, evidence and recovery regressions."""
 import json
 from contextlib import closing
 import sqlite3
@@ -34,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
+from test_brain_writer import seed_memory
 from test_native_memory import fixture_event_append
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
@@ -42,7 +23,7 @@ from veil.brain.event_story import facts
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Store
-from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+from test_p6_s2_write_and_recovery import RecoveryHistoryFixture, _init_db, _seed_memory
 
 
 class FakeEmbedder:
@@ -71,13 +52,17 @@ def _brain_memory(root: Path, role='fake'):
     return memory
 
 
-class TestEventWriteGuards(unittest.TestCase):
+class BrainMemoryFixture(unittest.TestCase):
+    def open_brain(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
+        memory = _brain_memory(self.root)
+        self.addCleanup(memory.__exit__, None, None, None)
+        return memory
+
+
+class TestEventWriteGuards(BrainMemoryFixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.memory = _brain_memory(self.root)
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        self.memory = self.open_brain()
         self.events = EventMemory(self.memory, settings={'enabled': True})
 
     def _one_event(self):
@@ -93,24 +78,18 @@ class TestEventWriteGuards(unittest.TestCase):
             ok = self.events.revise(saved['event_id'], 'a totally different story', 'Old harbour',
                                     seen=stale)
         self.assertEqual(ok, 'conflict')
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
+        with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
             body = connection.execute('SELECT body FROM memories WHERE id=?',
                                       (saved['memory_id'],)).fetchone()[0]
-        finally:
-            connection.close()
         self.assertNotIn('totally different story', body)
 
     def test_bundle_conflict_is_reported_as_a_version_conflict(self):
         saved = self._one_event()
         memory_id = saved['memory_id']
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
+        with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
             connection.execute("UPDATE memories SET body='Lan saved something else' WHERE id=?",
                                (memory_id,))
             connection.commit()
-        finally:
-            connection.close()
         with patch.object(self.memory, 'content_for', lambda *a, **k: 'stale read'):
             result = self.events.record('a later stage on the same day', 'Old harbour',
                                         at='2026-11-25T11:05:00+08:00',
@@ -118,19 +97,15 @@ class TestEventWriteGuards(unittest.TestCase):
         self.assertTrue(result.get('version_conflict'))
         self.assertFalse(result.get('changed'))
 
-    def test_locked_event_never_caches_the_candidate_body(self):
+    def test_locked_event_leaves_the_readable_body_unchanged(self):
         saved = self._one_event()
-        committed = self.memory.content_for(saved['memory_id'], refresh=True)
+        committed = self.memory.content_for(saved['memory_id'])
         self.events.locked = lambda _memory_id: True
         outcome = self.events.record('Lan locked this story and then Peter added a chapter',
                                      'Old harbour', at='2026-11-25T12:05:00+08:00',
                                      event_id=saved['event_id'])
         self.assertTrue(outcome['locked'])
-        cached = self.memory.bucket_details_cache.get(saved['memory_id'])
-        if cached is not None:
-            self.assertEqual(cached[1], committed,
-                             'the candidate story must not become the readable body before review')
-        self.assertEqual(self.memory.content_for(saved['memory_id'], refresh=True), committed)
+        self.assertEqual(self.memory.content_for(saved['memory_id']), committed)
 
 
 class TestEvidenceTimeBoundary(unittest.TestCase):
@@ -140,8 +115,10 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             store = Store(Path(temp) / 'data')
             initialize(store.root / 'fake' / 'brain.db')
-            em = EventMemory.__new__(EventMemory)
+            from veil.brain.event_story import EventStory
+            em = EventStory.__new__(EventStory)
             em.store, em.cfg = store, SimpleNamespace(id='fake')
+            em.db_path = store.root / 'fake' / 'brain.db'
             em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 100}
             for field in ('note', 'decision', 'result_reason'):
                 with self.subTest(field=field):
@@ -166,7 +143,7 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
                     self.assertEqual([item['at'][11:16] for item in evidence], ['09:10', '09:40'])
                     self.assertTrue(all(item['kind'] == 'autonomy' and 'body' in item['text']
                                         and '失败' in item['text'] for item in evidence))
-                    preview = em._evidence_preview(datetime.fromisoformat(stage['at']))
+                    preview = em.evidence_preview(datetime.fromisoformat(stage['at']))
                     self.assertEqual(preview, ['失败 earlier activity body', '失败 long-running activity body'])
                     self.assertEqual(store.read('fake/autonomy.jsonl'), before)
                     em.settings.update(evidence_items=1, evidence_chars=12)
@@ -174,11 +151,12 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
                     self.assertEqual(len(limited), 1)
                     self.assertLessEqual(len(limited[0]['text']), 12)
                     self.assertTrue(limited[0]['text'].startswith('失败 '))
-                    self.assertEqual(em._read_ledger('stage-evidence', event_id=stage['event_id']), [])
+                    self.assertEqual(em.read_ledger('stage-evidence', event_id=stage['event_id']), [])
                     em.settings.update(evidence_items=8, evidence_chars=100)
 
     def test_unreadable_autonomy_evidence_keeps_chat_and_logs_without_content(self):
-        em = EventMemory.__new__(EventMemory)
+        from veil.brain.event_story import EventStory
+        em = EventStory.__new__(EventStory)
         em.cfg = SimpleNamespace(id='fake')
         em.settings = {'evidence_minutes': 120, 'evidence_items': 8}
         now = datetime.fromisoformat('2026-11-25T10:00:00+08:00')
@@ -190,7 +168,7 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
 
         em.store = SimpleNamespace(read_tail=read_tail)
         with self.assertLogs('veil.brain.event_story', level='WARNING') as logs:
-            self.assertEqual(em._evidence_preview(now), ['chat still available'])
+            self.assertEqual(em.evidence_preview(now), ['chat still available'])
         self.assertIn('autonomy evidence unreadable (OSError)', logs.output[0])
         self.assertNotIn('private storage details', logs.output[0])
 
@@ -200,8 +178,10 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
         for mid, clock, body in [('before', '09:50', 'earlier message'), ('late', '23:00', 'said hours later')]:
             store.append(path, {'message_id': mid, 'role': 'user',
                                 'time': f'2026-11-25T{clock}:00+08:00', 'content': body})
-        em = EventMemory.__new__(EventMemory)
+        from veil.brain.event_story import EventStory
+        em = EventStory.__new__(EventStory)
         em.store, em.cfg = store, SimpleNamespace(id='fake')
+        em.db_path = store.root / 'fake' / 'brain.db'
         em.settings = {'evidence_minutes': 120, 'evidence_items': 8, 'evidence_chars': 500}
         stage = {'stage_id': 'st-a', 'event_id': 'evt-a', 'at': '2026-11-25T10:00:00+08:00'}
         self.assertEqual([item['message_id'] for item in em._capture_evidence(stage)], ['before'])
@@ -215,13 +195,9 @@ class TestEvidenceTimeBoundary(unittest.TestCase):
         self.assertEqual(em._explicit_user_quotes(stage), expected)
 
 
-class TestRetryPendingRecovery(unittest.TestCase):
+class TestRetryPendingRecovery(BrainMemoryFixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.memory = _brain_memory(self.root)
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        self.memory = self.open_brain()
         self.events = EventMemory(self.memory, settings={'enabled': True})
         self.saved = self.events.record('we walked to the old harbour', 'Old harbour',
                                         at='2026-11-25T10:05:00+08:00')
@@ -242,9 +218,8 @@ class TestRetryPendingRecovery(unittest.TestCase):
                                  {**stage, 'state': 'pending', 'event_row': event})
         fixed = self.events.retry_pending()
         self.assertEqual(fixed, 1)
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        connection.row_factory = sqlite3.Row
-        try:
+        with closing(sqlite3.connect(str(self.memory.brain_authority.db_path))) as connection:
+            connection.row_factory = sqlite3.Row
             committed = connection.execute(
                 "SELECT state FROM event_stages WHERE stage_id=?", ('st-pending-1',)).fetchone()
             self.assertEqual(committed['state'], 'committed')
@@ -252,11 +227,9 @@ class TestRetryPendingRecovery(unittest.TestCase):
                 "SELECT COUNT(*) FROM event_ledger WHERE kind='stage-evidence' AND stage_id=?",
                 ('st-pending-1',)).fetchone()[0]
             self.assertGreater(evidence, 0, 'the recovered stage must carry its evidence')
-            quotes = connection.execute(
-                'SELECT text FROM quotes WHERE memory_id=?', (self.saved['memory_id'],)).fetchall()
-            self.assertTrue(any('ferry' in row[0] for row in quotes))
-        finally:
-            connection.close()
+            stage = next(s for s in self.events.detail(self.saved['event_id'])['stages']
+                         if s['stage_id'] == 'st-pending-1')
+            self.assertTrue(any('ferry' in r['text'] and r.get('outer_sender') == 'user' for r in stage['evidence']))
 
 
 class TestSchemaDigest(unittest.TestCase):
@@ -297,17 +270,13 @@ class TestSchemaDigest(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE name='experience_recoveries'").fetchone())
 
 
-class TestVectorRetryGuards(unittest.TestCase):
+class TestVectorRetryGuards(BrainMemoryFixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.memory = _brain_memory(self.root)
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        self.memory = self.open_brain()
         self.db_path = self.memory.brain_authority.db_path
         self.connection = sqlite3.connect(str(self.db_path), timeout=30)
         self.connection.row_factory = sqlite3.Row
-        brain_writer.create_memory(self.connection, {'id': 'mem-vec-1', 'body': 'old body'},
+        seed_memory(self.connection, {'id': 'mem-vec-1', 'body': 'old body'},
                                    embedder=lambda _text: [0.5] * 1024)
         self.connection.execute("UPDATE memories SET vector_state='pending' WHERE id='mem-vec-1'")
         brain_writer.refresh_digest(self.connection)
@@ -353,24 +322,7 @@ class TestVectorRetryGuards(unittest.TestCase):
         self.assertIsNotNone(row, 'the bundle must stay committed when only the index retry failed')
 
 
-class TestRecoveryIdempotency(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.role_dir = self.root / 'role'
-        self.role_dir.mkdir(parents=True)
-        self.db_path = self.role_dir / 'brain.db'
-        connection = _init_db(self.db_path)
-        _seed_memory(connection, 'mem-recover-001', 'Peter had a full day')
-        _seed_event(connection, 'evt-recover-001', 'mem-recover-001', 'Full day story')
-        connection.close()
-        (self.role_dir / 'experience-memory.jsonl').write_text('', encoding='utf-8')
-
-    def _chat(self, rows):
-        (self.role_dir / 'chat.jsonl').write_text(
-            '\n'.join(json.dumps(row, ensure_ascii=False) for row in rows) + '\n', encoding='utf-8')
-
+class TestRecoveryIdempotency(RecoveryHistoryFixture):
     def test_equal_boundaries_share_one_key(self):
         from p6_s2_recover_history import make_recovery_source_key
         self.assertEqual(
@@ -436,13 +388,10 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
         memory = _brain_memory(root)
         self.addCleanup(memory.__exit__, None, None, None)
         authority = memory.brain_authority
-        writer = sqlite3.connect(str(authority.db_path))
-        try:
-            target = brain_writer.create_memory(
+        with closing(sqlite3.connect(str(authority.db_path))) as writer:
+            target = seed_memory(
                 writer, {'body': 'the first body', 'title': 'Old title'},
                 embedder=lambda _text: [0.5] * 1024)['memory_id']
-        finally:
-            writer.close()
         tools = NativeMemoryTools(memory)
         # Peter may only rewrite a memory he was shown in this conversation.
         tools.search_results = {target: 'the first body'}
@@ -458,13 +407,7 @@ class TestNativeHoldKeepsOldTitle(unittest.TestCase):
                       'the old title must be recoverable from the archived version')
 
 
-class P6S2SecondReviewFixesTests(unittest.TestCase):
-    def open_brain(self):
-        memory = _brain_memory(Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))))
-        self.addCleanup(memory.__exit__, None, None, None)
-        return memory
-
-
+class P6S2SecondReviewFixesTests(BrainMemoryFixture):
     def test_4_and_5_record_baseline_conflict_and_locked_preserves_last_story_at(self):
         memory = self.open_brain()
         em = EventMemory(memory, {'enabled': True, 'min_chars': 1}, model=Mock(),
@@ -474,14 +417,14 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
         memory_id = created['memory_id']
         # #4 concurrent panel edit during _write_story triggers ProjectionConflict
         em.sidecar = SimpleNamespace(get=lambda _key: {})
-        orig_write_story = em._write_story
+        orig_write_story = em.story.compose
         def sneaky_edit(*args, **kwargs):
             memory.brain_authority.call('trace', {'bucket_id': memory_id, 'content': 'Lan manual edit'})
             return orig_write_story(*args, **kwargs)
-        with patch.object(em, '_write_story', side_effect=sneaky_edit):
+        with patch.object(em.story, 'compose', side_effect=sneaky_edit):
             res = em.record('third stage', 'Trip', event_id=created['event_id'])
         self.assertTrue(res.get('version_conflict'))
-        self.assertEqual(memory.content_for(memory_id, refresh=True).strip(), 'Lan manual edit')
+        self.assertEqual(memory.content_for(memory_id).strip(), 'Lan manual edit')
 
     def test_6_revise_without_title_keeps_panel_edited_title(self):
         memory = self.open_brain()
@@ -489,14 +432,11 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
         rec = em.record('2026-11-25 went hiking', 'Old Event Title')
         mid = rec['memory_id']
         memory.brain_authority.call('trace', {'bucket_id': mid, 'title': 'Panel Edited Title'})
-        memory.bucket_details_cache.pop(mid, None)
         ok = em.revise(rec['event_id'], '2026-11-25 went hiking with tea', title='')
         self.assertEqual(ok, 'revised')
-        memory.bucket_details_cache.pop(mid, None)
         self.assertEqual(memory.title_for(mid), 'Panel Edited Title')
         ok2 = em.revise(rec['event_id'], '2026-11-25 went hiking with tea and cake', title='Explicit Title')
         self.assertEqual(ok2, 'revised')
-        memory.bucket_details_cache.pop(mid, None)
         self.assertEqual(memory.title_for(mid), 'Explicit Title')
 
     def test_7_retry_pending_creates_projection_and_quotes_together(self):
@@ -516,12 +456,8 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
         self.assertEqual(fixed, 1)
         ev = next(iter(em.events().values()))
         self.assertTrue(ev.get('memory_id'))
-        conn = sqlite3.connect(str(memory.brain_authority.db_path))
-        try:
-            quotes = conn.execute('SELECT text FROM quotes WHERE memory_id=?', (ev['memory_id'],)).fetchall()
-        finally:
-            conn.close()
-        self.assertTrue(any('Exact user quote' in q[0] for q in quotes))
+        quotes = [row for stage in em.detail(ev['event_id'])['stages'] for row in stage['evidence']]
+        self.assertTrue(any('Exact user quote' in row['text'] and row.get('message_id') == 'm-q1' for row in quotes))
 
         # #9 year must belong to the matched date, not an independent order/ticket number
     def test_10_timeline_redacts_api_keys_in_evidence(self):

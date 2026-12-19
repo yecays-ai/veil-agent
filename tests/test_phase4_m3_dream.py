@@ -62,6 +62,39 @@ def _record_user_evidence(cons, event_id, message_id, text):
 
 
 class Phase4M3DreamTests(unittest.TestCase):
+    def brain(self, now, *, make=_make_native):
+        fixture = make(self.enterContext(tempfile.TemporaryDirectory()), now_ref=now)
+        self.addCleanup(fixture[3].__exit__, None, None, None)
+        return fixture
+
+    def dream(self, memory, profile, model=None, *, now_fn=None):
+        return CognitiveConsolidator(memory.cfg, memory.store, memory.budget, model,
+                                     memory=memory, profile=profile, now_fn=now_fn)
+
+    def completed(self, dream):
+        result = dream.run_once(trigger='scheduled')
+        self.assertTrue(result['ok'], result)
+        return result
+
+    def hold(self, native, title, content, **fields):
+        text, status, _ = native.invoke('hold', dict(title=title, content=content, **fields))
+        self.assertEqual(status, '成功', text)
+        return text
+
+    def test_unreadable_billing_leaves_interrupted_dream_pending_without_dispatch(self):
+        _, _, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        cons = self.dream(memory, profile)
+        interrupted = {'request_id': 'fictional-pending', 'phase': 'dispatched'}
+        state = cons._load_state()
+        state['in_flight'] = interrupted
+        cons._save_state(state)
+        model = Mock()
+        with patch.object(budget, 'reconcile_unsettled', side_effect=OSError('unavailable')):
+            restarted = self.dream(memory, profile, model)
+            self.assertEqual(restarted.run_once(force=True)['reason'], 'billing_recovery_unavailable')
+        self.assertEqual(restarted._load_state()['in_flight'], interrupted)
+        model.assert_not_called()
+
     def test_dream_accepts_observed_json_mode_marker_only(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
         response = {'type': 'json_object', 'cognition_updates': [], 'event_moves': [], 'event_closures': []}
@@ -71,132 +104,152 @@ class Phase4M3DreamTests(unittest.TestCase):
                 parse_consolidation_output(json.dumps({**response, **unexpected}))
 
     def test_dream_learns_a_routine_from_separate_experiences(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
-            self.addCleanup(memory.__exit__, None, None, None)
-            for title, detail in [('Monday', 'At 2am she started packing orders.'),
-                                  ('Friday', 'At 3am she drew a poster for the Oslo conference.')]:
-                self.assertEqual(native.invoke('hold', {
-                    'title': title, 'content': detail, 'why_remembered': 'Shared work session',
-                })[1], '成功')
+        store, cfg, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+        for title, detail in [('Monday', 'At 2am she started packing orders.'),
+                              ('Friday', 'At 3am she drew a poster for the Oslo conference.')]:
+            self.hold(native, title, detail, why_remembered='Shared work session')
 
-            note = 'She often works late at night.'
-            cited = set()
+        note = 'She often works late at night.'
+        cited = set()
 
-            def dream(messages, **kwargs):
-                experiences = json.loads(messages[-1]['content'])['new_experiences']
-                self.assertEqual({m['title'] for m in experiences}, {'Monday', 'Friday'})
-                cited.update(m['ref'] for m in experiences)
-                return json.dumps({'cognition_updates': [{
-                    'kind': 'rewrite', 'section': 'facts', 'text': note,
-                    'reason': 'Two separate late work sessions.',
-                    'evidence_refs': [m['ref'] for m in experiences],
-                    'claim_status': 'evidence_backed',
-                }]}), 150, 40, 0, 'stop'
+        def dream(messages, **kwargs):
+            experiences = json.loads(messages[-1]['content'])['new_experiences']
+            self.assertEqual({m['title'] for m in experiences}, {'Monday', 'Friday'})
+            cited.update(m['ref'] for m in experiences)
+            return json.dumps({'cognition_updates': [{
+                'kind': 'rewrite', 'section': 'facts', 'text': note,
+                'reason': 'Two separate late work sessions.',
+                'evidence_refs': [m['ref'] for m in experiences],
+                'claim_status': 'evidence_backed',
+            }]}), 150, 40, 0, 'stop'
 
-            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
-                                         profile=profile, now_fn=budget.clock)
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            result = cons.run_once(trigger='scheduled')
-            self.assertTrue(result['ok'], result)
-            version = profile.read_version_history()[0]
-            self.assertEqual({ref for ref in version['sources'] if ref.startswith('memory:')}, cited)
-            cfg.autonomy = {'daily_max_runs': 12, 'daily_budget_cny': Decimal('3')}
-            for autonomy in (False, True):
-                model = _ScriptedModel()
-                chat = Chat(cfg, store, budget, model, memory=memory)
-                self.addCleanup(chat.stop_memory_background_tasks)
-                chat.send('Wake up' if autonomy else 'Hello', autonomy=autonomy)
-                self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
-                                    and note in m['content'] for m in model.calls[0]))
+        cons = self.dream(memory, profile, dream, now_fn=budget.clock)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        result = self.completed(cons)
+        version = profile.read_version_history()[0]
+        self.assertEqual({ref for ref in version['sources'] if ref.startswith('memory:')}, cited)
+        cfg.autonomy = {'daily_max_runs': 12, 'daily_budget_cny': Decimal('3')}
+        for autonomy in (False, True):
+            model = _ScriptedModel()
+            chat = Chat(cfg, store, budget, model, memory=memory)
+            self.addCleanup(chat.stop_memory_background_tasks)
+            chat.send('Wake up' if autonomy else 'Hello', autonomy=autonomy)
+            self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
+                                and note in m['content'] for m in model.calls[0]))
 
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            for title in ('Old garden plan', 'New weather note'):
-                self.assertEqual(native.invoke('hold', {
-                    'title': title, 'content': title + ' remains in progress.',
-                    'why_remembered': 'A shared matter',
-                })[1], '成功')
-            old_eid = next(iter(native.events.events()))
-            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory,
-                                         profile=profile, now_fn=lambda: now[0])
-            values = cons.settings()
-            _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
-            memories = cons._read_db_memories()
-            old = next(m for m in memories if m['event_id'] == old_eid)
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        for title in ('Old garden plan', 'New weather note'):
+            self.hold(native, title, title + ' remains in progress.', why_remembered='A shared matter')
+        old_eid = next(iter(native.events.events()))
+        cons = self.dream(memory, profile, now_fn=lambda: now[0])
+        values = cons.settings()
+        _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
+        memories = cons._read_db_memories()
+        old = next(m for m in memories if m['event_id'] == old_eid)
+        from veil.brain.recall.brain_retrieval import dream_anchors
+        def rank_without_reader(db, *args):
+            with closing(sqlite3.connect(db, timeout=0.1)) as connection:
+                connection.execute('BEGIN EXCLUSIVE')
+                connection.rollback()
+            return dream_anchors(db, *args)
+
+        with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank_without_reader):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
-            self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
-            sent = cons._build_sent_batch(batch, len(batch['new_memories']), 1, 0)
-            summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
-            cons._apply_event_ops({'event_closures': [
-                {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
-                {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
-                 'evidence_ref': 'chat:not-a-source-of-this-event',
-                 'evidence_quote': 'The garden plan remains in progress.'},
-                {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
-                 'evidence_ref': 'chat:garden-progress',
-                 'evidence_quote': 'The garden plan is completely resolved.'},
-            ]}, sent, summary)
-            self.assertEqual(summary['rejected_ungrounded'], 3)
-            self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
+        self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
+        sent = cons._build_sent_batch(batch, len(batch['new_memories']), 1, 0)
+        summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
+        cons._apply_event_ops({'event_closures': [
+            {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
+            {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
+             'evidence_ref': 'chat:not-a-source-of-this-event',
+             'evidence_quote': 'The garden plan remains in progress.'},
+            {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
+             'evidence_ref': 'chat:garden-progress',
+             'evidence_quote': 'The garden plan is completely resolved.'},
+        ]}, sent, summary)
+        self.assertEqual(summary['rejected_ungrounded'], 3)
+        self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
+
+    def test_completed_night_reads_no_story_bytes_and_new_night_reads_only_selected(self):
+        from veil.brain.storage import brain_read
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        for n in range(5):
+            native.events.record(f'Oslo conference body-probe-{n} ' + 'x' * 512, f'Event {n}')
+        cons = self.dream(memory, profile)
+        done = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
+        values = {**cons.settings(), 'max_new_memories': 2, 'max_anchor_memories': 0}
+        texts = []
+        connect = brain_read.connect_readonly
+
+        def traced(*args, **kw):
+            db = connect(*args, **kw)
+            def unpack(raw):
+                if b'body-probe-' in raw:
+                    texts.append(raw)
+                return raw.decode()
+            db.text_factory = unpack
+            return db
+
+        with patch.object(brain_read, 'connect_readonly', side_effect=traced):
+            empty = cons.select_batch({'processed_memories': done}, values, min_items=1)
+            self.assertEqual((empty['new_count'], len(texts)), (0, 0))
+            batch = cons.select_batch({}, values, min_items=1)
+            self.assertEqual(len(batch['new_memories']), 2)
+            self.assertEqual(len(texts), 4)  # two projections + two complete stories
 
     def test_one_quiet_anchor_rotates_through_even_sized_pool(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory, profile=profile)
-            memories = [
-                {'id': key, 'fingerprint': f'fp-{key}', 'title': title, 'body': title, 'importance': 5,
-                 'pinned': False, 'event_id': f'event-{key}', 'event_status': 'open', 'chat_refs': [],
-                 'event_story': '', 'stage_count': 1, 'meaning': '', 'why_remembered': '',
-                 'created': now[0], 'last_active': now[0], 'deliveries': 0}
-                for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
-            ]
-            known = {m['id']: m['fingerprint'] for m in memories[:2]}
-            with patch.object(cons, '_read_db_memories', return_value=memories):
-                batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
-                                             {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
-            self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
-            self.assertNotEqual(batches[0]['batch_key'], batches[1]['batch_key'])
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile = self.brain(now, make=_make_env)
+        cons = self.dream(memory, profile)
+        memories = [
+            {'id': key, 'fingerprint': f'fp-{key}', 'title': title, 'body': title, 'importance': 5,
+             'pinned': False, 'event_id': f'event-{key}', 'event_status': 'open', 'chat_refs': [],
+             'event_story': '', 'stage_count': 1, 'meaning': '', 'why_remembered': '',
+             'created': now[0], 'last_active': now[0], 'deliveries': 0}
+            for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
+        ]
+        known = {m['id']: m['fingerprint'] for m in memories[:2]}
+        with patch.object(cons, '_read_db_memories', side_effect=lambda *, select: select(memories, lambda *a, **kw: None)):
+            batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
+                                         {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
+        self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
+        self.assertNotEqual(batches[0]['batch_key'], batches[1]['batch_key'])
 
     def test_payload_trimming_keeps_an_anchor_before_extra_new_items(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile = _make_env(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory, profile=profile)
-            sample = {'id': 'old', 'fingerprint': 'old-fp', 'title': 'A past conversation',
-                      'body': 'We talked about the garden and agreed on a plan.',
-                      'created': '2026-11-01T10:00:00+08:00', 'importance': 5,
-                      'pinned': False, 'deliveries': 0, 'distinct_days': 0,
-                      'why_remembered': 'Shared plan', 'meaning': '', 'event_id': 'event-old',
-                      'stage_count': 1, 'event_story': '', 'chat_refs': []}
-            batch = {'new_memories': [{**sample, 'id': f'new{i}', 'event_id': f'event-new{i}'}
-                                      for i in range(4)],
-                     'anchor_memories': [sample], 'autonomy_items': [],
-                     'existing_cognition': cons._existing_cognition_snapshot()}
-            old_text = 'A long relationship item. ' * 12
-            batch['existing_cognition']['relationship_items'] = [
-                {'id': 'relationship-item', 'text': old_text, 'status': 'confirmed', 'source': 'character',
-                 'locked': False},
-            ]
-            from veil.core.facts import estimate_request_tokens
-            payload = cons._build_payload(batch, new_limit=2)
-            self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
-            limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
-                                             {'role': 'user', 'content': json.dumps(
-                                                 payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
-            _, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
-            self.assertLessEqual(tokens, limit)
-            self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
-            self.assertEqual(error, '')
-            self.assertEqual(len(sent['anchor_memories']), 1)
-            self.assertEqual(len(sent['new_memories']), 2)
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile = self.brain(now, make=_make_env)
+        cons = self.dream(memory, profile)
+        sample = {'id': 'old', 'fingerprint': 'old-fp', 'title': 'A past conversation',
+                  'body': 'We talked about the garden and agreed on a plan.',
+                  'created': '2026-11-01T10:00:00+08:00', 'importance': 5,
+                  'pinned': False, 'deliveries': 0, 'distinct_days': 0,
+                  'why_remembered': 'Shared plan', 'meaning': '', 'event_id': 'event-old',
+                  'stage_count': 1, 'event_story': '', 'chat_refs': []}
+        batch = {'new_memories': [{**sample, 'id': f'new{i}', 'event_id': f'event-new{i}'}
+                                  for i in range(4)],
+                 'anchor_memories': [sample], 'autonomy_items': [],
+                 'existing_cognition': cons._existing_cognition_snapshot()}
+        old_text = 'A long relationship item. ' * 12
+        batch['existing_cognition']['relationship_items'] = [
+            {'id': 'relationship-item', 'text': old_text, 'status': 'confirmed', 'source': 'character',
+             'locked': False},
+        ]
+        from veil.core.facts import estimate_request_tokens
+        payload = cons._build_payload(batch, new_limit=2)
+        self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
+        limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
+                                         {'role': 'user', 'content': json.dumps(
+                                             payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
+        _, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
+        self.assertLessEqual(tokens, limit)
+        self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
+        self.assertEqual(error, '')
+        self.assertEqual(len(sent['anchor_memories']), 1)
+        self.assertEqual(len(sent['new_memories']), 2)
 
     def test_missed_night_is_context_for_the_next_dream_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -205,18 +258,14 @@ class Phase4M3DreamTests(unittest.TestCase):
             now = [f'{previous}T21:00:00+08:00']
             store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            _, status, _ = native.invoke('hold', {
-                'title': 'The fictional lake lamp',
-                'content': 'We noticed a small light at the lake and wrote down the date.',
-                'why_remembered': 'A quiet moment',
-            })
-            self.assertEqual(status, '成功')
+            self.hold(native, 'The fictional lake lamp',
+                'We noticed a small light at the lake and wrote down the date.',
+                why_remembered='A quiet moment')
             calls = []
             def dream(messages, **kwargs):
                 calls.append(json.loads(messages[-1]['content']))
                 return '{"cognition_updates":[]}', 120, 20, 0, 'stop'
-            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
-                                         profile=profile, now_fn=lambda: now[0])
+            cons = self.dream(memory, profile, dream, now_fn=lambda: now[0])
             cons.update_settings({'enabled': True, 'min_new_items': 1})
             now[0] = f'{today}T08:30:00+08:00'
             self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
@@ -236,57 +285,50 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertIn('memory budget was unavailable', calls[0]['previous_night']['summary'])
 
     def test_rewrite_conflict_keeps_material_for_next_scheduled_dream(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            day = datetime.now(timezone(timedelta(hours=8))).date()
-            now = [f'{day}T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            _, status, _ = native.invoke('hold', {
-                'title': 'The paper lighthouse',
-                'content': 'Lan asked me to listen before helping to repair the lamp.',
-                'why_remembered': 'I was too quick to start fixing it.',
-            })
-            self.assertEqual(status, '成功')
-            event_id = next(iter(native.events.events()))
-            evidence = f'event:{event_id}'
-            old = 'Ask before making changes.'
-            edited = 'Give Lan time to finish what she is saying.'
-            insight = 'Sometimes company is all she wants.'
-            profile.save_section('growth', old)
-            calls = []
+        day = datetime.now(timezone(timedelta(hours=8))).date()
+        now = [f'{day}T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'The paper lighthouse', 'Lan asked me to listen before helping to repair the lamp.',
+            why_remembered='I was too quick to start fixing it.')
+        event_id = next(iter(native.events.events()))
+        evidence = f'event:{event_id}'
+        old = 'Ask before making changes.'
+        edited = 'Give Lan time to finish what she is saying.'
+        insight = 'Sometimes company is all she wants.'
+        profile.save_section('growth', old)
+        calls = []
 
-            def dream(messages, **kwargs):
-                payload = json.loads(messages[-1]['content'])
-                calls.append(payload)
-                existing = payload['existing_cognition']['growth']
-                if len(calls) == 1:
-                    profile.save_section('growth', edited)
-                return json.dumps({'cognition_updates': [{
-                    'kind': 'rewrite', 'section': 'growth',
-                    'text': existing + '\n\n' + insight,
-                    'reason': 'The paper lighthouse conversation changed my understanding.',
-                    'evidence_refs': [evidence],
-                }]}), 120, 20, 0, 'stop'
+        def dream(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            calls.append(payload)
+            existing = payload['existing_cognition']['growth']
+            if len(calls) == 1:
+                profile.save_section('growth', edited)
+            return json.dumps({'cognition_updates': [{
+                'kind': 'rewrite', 'section': 'growth',
+                'text': existing + '\n\n' + insight,
+                'reason': 'The paper lighthouse conversation changed my understanding.',
+                'evidence_refs': [evidence],
+            }]}), 120, 20, 0, 'stop'
 
-            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
-                                         profile=profile, now_fn=lambda: now[0])
-            cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24,
-                                  'max_runs_per_day': 2})
+        cons = self.dream(memory, profile, dream, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24,
+                              'max_runs_per_day': 2})
 
-            first = cons.run_once(trigger='scheduled')
-            self.assertIn('Section changed since the request',
-                          first['results']['cognition_updates'][0]['message'])
-            self.assertEqual(profile.status()['sections']['growth']['text'], edited)
-            self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
-            self.assertEqual(len(calls), 1)
+        first = cons.run_once(trigger='scheduled')
+        self.assertIn('Section changed since the request',
+                      first['results']['cognition_updates'][0]['message'])
+        self.assertEqual(profile.status()['sections']['growth']['text'], edited)
+        self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'interval_not_elapsed')
+        self.assertEqual(len(calls), 1)
 
-            now[0] = f'{day + timedelta(days=1)}T23:40:00+08:00'
-            second = cons.run_once(trigger='scheduled')
-            self.assertEqual(second['status'], 'completed', second)
-            self.assertEqual(second['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
-            self.assertEqual(len(calls), 2)
-            self.assertIn(evidence, [item['event_ref'] for item in calls[1]['new_experiences']])
-            self.assertEqual(profile.status()['sections']['growth']['text'], edited + '\n\n' + insight)
+        now[0] = f'{day + timedelta(days=1)}T23:40:00+08:00'
+        second = cons.run_once(trigger='scheduled')
+        self.assertEqual(second['status'], 'completed', second)
+        self.assertEqual(second['results']['cognition_updates'][0]['governance_outcome'], 'accepted')
+        self.assertEqual(len(calls), 2)
+        self.assertIn(evidence, [item['event_ref'] for item in calls[1]['new_experiences']])
+        self.assertEqual(profile.status()['sections']['growth']['text'], edited + '\n\n' + insight)
 
     def test_dream_does_not_silently_drop_later_event_actions(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
@@ -347,8 +389,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                         linked = events.record(f'Oslo workshop safety poster missing lantern {i}.',
                                                f'Oslo poster {i}', at=f'2026-11-{22+i:02}T20:00:00+08:00',
                                                importance=9)['event_id']
-                    cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile,
-                                                 now_fn=lambda: now[0])
+                    cons = self.dream(memory, profile, model, now_fn=lambda: now[0])
                     cons.update_settings({'enabled': True, 'min_new_items': 1, 'max_anchor_memories': 4})
                     state = cons._load_state()
                     state['processed_memories'] = {m['id']: m['fingerprint'] for m in cons._read_db_memories()}
@@ -382,8 +423,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                     if action == 'recall':
                         (store.root / cfg.id / 'chat.jsonl').write_text(
                             json.dumps({**row, 'recalled': True}) + '\n', encoding='utf-8')
-                    out = cons.run_once(trigger='scheduled')
-                    self.assertTrue(out['ok'], out)
+                    out = self.completed(cons)
                     self.assertEqual(len(calls), 1)
                     if action == 'recall':
                         self.assertNotIn('source_chat', calls[0]['new_experiences'][0])
@@ -411,276 +451,230 @@ class Phase4M3DreamTests(unittest.TestCase):
                     memory.__exit__(None, None, None)
 
     def test_dream_revises_one_shown_memory_without_creating_a_stage(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = [datetime.now(timezone(timedelta(hours=8))).date().isoformat() + 'T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            native.invoke('hold', {'title': 'Quiet walk', 'content': 'I thought she wanted advice.',
-                                   'why_remembered': 'I kept offering ideas.'})
-            seen = []
-            revised = 'I misunderstood. She wanted company on that walk.'
+        now = [datetime.now(timezone(timedelta(hours=8))).date().isoformat() + 'T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        native.invoke('hold', {'title': 'Quiet walk', 'content': 'I thought she wanted advice.',
+                               'why_remembered': 'I kept offering ideas.'})
+        seen = []
+        revised = 'I misunderstood. She wanted company on that walk.'
 
-            def dream(messages, **kwargs):
-                self.assertIn('event_revisions', messages[0]['content'])
-                item = json.loads(messages[-1]['content'])['new_experiences'][0]
-                seen.append(item)
-                return json.dumps({'cognition_updates': [], 'event_revisions': [
-                    {'memory_ref': item['ref'], 'story': revised, 'reason': 'I changed my mind.'}
-                ]}), 120, 20, 0, 'stop'
+        def dream(messages, **kwargs):
+            self.assertIn('event_revisions', messages[0]['content'])
+            item = json.loads(messages[-1]['content'])['new_experiences'][0]
+            seen.append(item)
+            return json.dumps({'cognition_updates': [], 'event_revisions': [
+                {'memory_ref': item['ref'], 'story': revised, 'reason': 'I changed my mind.'}
+            ]}), 120, 20, 0, 'stop'
 
-            cons = CognitiveConsolidator(cfg, store, budget, dream, memory=memory,
-                                         profile=profile, now_fn=lambda: now[0])
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            result = cons.run_once(trigger='scheduled')
-            self.assertTrue(seen, result)
-            item = seen[0]
-            self.assertEqual(cons.recent_runs()[0]['results']['event_revisions'],
-                             [{'memory_ref': item['ref'], 'outcome': 'revised'}])
-            read, _, _ = native.invoke('memory_read', {'memory_id': item['memory_id']})
-            self.assertIn(revised, read, result)
-            timeline, _, _ = native.invoke('memory_timeline', {'event_id': item['event_ref'][6:]})
-            self.assertIn('of 1', timeline)
-            self.assertIn('I thought she wanted advice.', timeline)
+        cons = self.dream(memory, profile, dream, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        result = cons.run_once(trigger='scheduled')
+        self.assertTrue(seen, result)
+        item = seen[0]
+        self.assertEqual(cons.recent_runs()[0]['results']['event_revisions'],
+                         [{'memory_ref': item['ref'], 'outcome': 'revised'}])
+        read, _, _ = native.invoke('memory_read', {'memory_id': item['memory_id']})
+        self.assertIn(revised, read, result)
+        timeline, _, _ = native.invoke('memory_timeline', {'event_id': item['event_ref'][6:]})
+        self.assertIn('of 1', timeline)
+        self.assertIn('I thought she wanted advice.', timeline)
 
     def test_nightly_noop_completes_without_retrying_same_night(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            _, st, _ = native.invoke('hold', {
-                'title': 'Quiet walk',
-                'content': 'On Dec 3 we walked by the river and talked about winter.',
-                'why_remembered': 'Nice evening',
-            })
-            self.assertEqual(st, '成功')
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Quiet walk', 'On Dec 3 we walked by the river and talked about winter.',
+            why_remembered='Nice evening')
 
-            calls = []
+        calls = []
 
-            def noop_model(messages, **kwargs):
-                calls.append(messages)
-                return json.dumps({
-                    'cognition_updates': [],
-                    'event_moves': [],
-                    'event_closures': [],
-                }), 120, 20, 0, 'stop'
+        def noop_model(messages, **kwargs):
+            calls.append(messages)
+            return json.dumps({
+                'cognition_updates': [],
+                'event_moves': [],
+                'event_closures': [],
+            }), 120, 20, 0, 'stop'
 
-            cons = CognitiveConsolidator(
-                cfg, store, budget, noop_model, memory=memory, profile=profile, now_fn=lambda: now[0],
-            )
-            cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24, 'max_runs_per_day': 2})
+        cons = self.dream(memory, profile, noop_model, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'interval_hours': 24, 'max_runs_per_day': 2})
 
-            now[0] = '2026-12-03T16:00:00+08:00'
-            self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
-            self.assertEqual(calls, [])
-            now[0] = '2026-12-03T23:40:00+08:00'
-            state = cons._load_state()
-            state['experience_candidates'] = [{'id': 'legacy-p7', 'status': 'confirmed',
-                                               'guidance': 'A historical note to keep out of Dream.'}]
-            cons._save_state(state)
-            first = cons.run_once(trigger='scheduled')
-            self.assertTrue(first['ok'], first)
-            self.assertEqual(first['status'], 'completed')
-            self.assertEqual(len(calls), 1)
-            self.assertNotIn('experience_candidates', calls[0][0]['content'])
-            payload = json.loads(calls[0][-1]['content'])
-            self.assertNotIn('existing_experience_candidates', payload)
-            self.assertNotIn('experience_feedback', payload)
-            self.assertNotIn('legacy-p7', json.dumps(payload))
-            self.assertEqual(cons._load_state()['experience_candidates'][0]['id'], 'legacy-p7')
+        now[0] = '2026-12-03T16:00:00+08:00'
+        self.assertEqual(cons.run_once(trigger='scheduled')['reason'], 'outside_dream_window')
+        self.assertEqual(calls, [])
+        now[0] = '2026-12-03T23:40:00+08:00'
+        state = cons._load_state()
+        state['experience_candidates'] = [{'id': 'legacy-p7', 'status': 'confirmed',
+                                           'guidance': 'A historical note to keep out of Dream.'}]
+        cons._save_state(state)
+        first = self.completed(cons)
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn('experience_candidates', calls[0][0]['content'])
+        payload = json.loads(calls[0][-1]['content'])
+        self.assertNotIn('existing_experience_candidates', payload)
+        self.assertNotIn('experience_feedback', payload)
+        self.assertNotIn('legacy-p7', json.dumps(payload))
+        self.assertEqual(cons._load_state()['experience_candidates'][0]['id'], 'legacy-p7')
 
-            # Same night (later before next day_end): does not retry.
-            now[0] = '2026-12-04T02:00:00+08:00'
-            second = cons.run_once(trigger='scheduled')
-            self.assertEqual(second['status'], 'skipped')
-            self.assertEqual(second['reason'], 'interval_not_elapsed')
-            self.assertEqual(len(calls), 1)
+        # Same night (later before next day_end): does not retry.
+        now[0] = '2026-12-04T02:00:00+08:00'
+        second = cons.run_once(trigger='scheduled')
+        self.assertEqual(second['status'], 'skipped')
+        self.assertEqual(second['reason'], 'interval_not_elapsed')
+        self.assertEqual(len(calls), 1)
 
-            # Next scheduled night: count evidence, but do not build a prompt batch for old material.
-            now[0] = '2026-12-04T23:45:00+08:00'
-            with patch.object(cons, '_existing_cognition_snapshot', side_effect=AssertionError), patch(
-                    'veil.brain.cognitive_consolidation.dream_anchors', side_effect=AssertionError):
-                self.assertEqual(cons.run_once(trigger='scheduled'), {
-                    'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
-                    'new_count': 0, 'min_required': 1})
-            # Next night after day_end (23:30) with new material: gets one new chance.
-            _, st2, _ = native.invoke('hold', {
-                'title': 'Oslo call',
-                'content': 'On Dec 4 we discussed the Oslo conference schedule.',
-                'why_remembered': 'Schedule',
-            })
-            self.assertEqual(st2, '成功')
-            now[0] = '2026-12-04T23:45:00+08:00'
-            third = cons.run_once(trigger='scheduled')
-            self.assertTrue(third['ok'], third)
-            self.assertEqual(len(calls), 2)
+        # Next scheduled night: count evidence, but do not build a prompt batch for old material.
+        now[0] = '2026-12-04T23:45:00+08:00'
+        with patch.object(cons, '_existing_cognition_snapshot', side_effect=AssertionError), patch(
+                'veil.brain.cognitive_consolidation.dream_anchors', side_effect=AssertionError):
+            self.assertEqual(cons.run_once(trigger='scheduled'), {
+                'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
+                'new_count': 0, 'min_required': 1})
+        # Next night after day_end (23:30) with new material: gets one new chance.
+        self.hold(native, 'Oslo call', 'On Dec 4 we discussed the Oslo conference schedule.',
+            why_remembered='Schedule')
+        now[0] = '2026-12-04T23:45:00+08:00'
+        third = self.completed(cons)
+        self.assertEqual(len(calls), 2)
 
     def test_dream_relates_event_updates_cognition_and_preserves_history(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
 
-            # Old event & initial understanding.
-            r1, s1, _ = native.invoke('hold', {
-                'title': 'Project plan',
-                'content': 'On Dec 1 I thought Lan wanted the long report first.',
-                'why_remembered': 'Plan',
-            })
-            self.assertEqual(s1, '成功', r1)
-            old_eid = next(iter(native.events.events()))
-            old_mid = native.events.events()[old_eid]['memory_id']
-            revised_story = 'I thought Lan wanted the long report first. What mattered to me was not leaving her waiting.'
-            self.assertEqual(native.events.revise(old_eid, revised_story), 'revised')
+        # Old event & initial understanding.
+        self.hold(native, 'Project plan', 'On Dec 1 I thought Lan wanted the long report first.',
+            why_remembered='Plan')
+        old_eid = next(iter(native.events.events()))
+        old_mid = native.events.events()[old_eid]['memory_id']
+        revised_story = 'I thought Lan wanted the long report first. What mattered to me was not leaving her waiting.'
+        self.assertEqual(native.events.revise(old_eid, revised_story), 'revised')
 
-            # Later separate memory that actually continues the same matter.
-            r2, s2, _ = native.invoke('hold', {
-                'title': 'Oslo conference follow-up',
-                'content': 'On Dec 3 after the Oslo conference Lan said she actually prefers a short summary before any report.',
-                'why_remembered': 'Clarified preference',
-            })
-            self.assertEqual(s2, '成功', r2)
-            new_eid = [eid for eid in native.events.events() if eid != old_eid][0]
-            new_mid = native.events.events()[new_eid]['memory_id']
+        # Later separate memory that actually continues the same matter.
+        self.hold(native, 'Oslo conference follow-up',
+            'On Dec 3 after the Oslo conference Lan said she actually prefers a short summary before any report.',
+            why_remembered='Clarified preference')
+        new_eid = [eid for eid in native.events.events() if eid != old_eid][0]
+        new_mid = native.events.events()[new_eid]['memory_id']
 
-            stage, = native.events.stages(new_eid)
-            fixture_event_append(native.events.memory, 'event-stages',
-                         {**stage, 'stage_id': 's-recovered-old', 'state': 'superseded'})
+        stage, = native.events.stages(new_eid)
+        fixture_event_append(native.events.memory, 'event-stages',
+                     {**stage, 'stage_id': 's-recovered-old', 'state': 'superseded'})
 
-            # Pre-fill growth with one Lan-authored line + one Peter-authored line.
-            lan_line = 'Never guess Lan preferences without asking.'
-            peter_old = 'I thought Lan always wanted long detailed reports upfront.'
-            profile.save_section('growth', lan_line)
-            self.assertEqual(add_note(profile, 'growth', peter_old)[1], '成功')
+        # Pre-fill growth with one Lan-authored line + one Peter-authored line.
+        lan_line = 'Never guess Lan preferences without asking.'
+        peter_old = 'I thought Lan always wanted long detailed reports upfront.'
+        profile.save_section('growth', lan_line)
+        self.assertEqual(add_note(profile, 'growth', peter_old)[1], '成功')
 
-            revised = 'I had it backwards. She wanted a short summary first so she could follow the report.'
-            def dream_model(messages, **kwargs):
-                payload = json.loads(messages[-1]['content'])
-                visible = payload['new_experiences'] + payload['related_past_anchors']
-                old = next(m for m in visible if m['excerpt'] == revised_story)
-                new = next(m for m in visible if 'Oslo' in m['excerpt'])
-                return json.dumps({
-                    'cognition_updates': [
-                        {
-                            'kind': 'rewrite',
-                            'section': 'growth',
-                            'text': lan_line + '\n\nLan prefers a short summary first, then details if needed.',
-                            'reason': 'Dec 3 follow-up changed my understanding.',
-                            'evidence_refs': [f'memory:{new_mid}'],
-                            'claim_status': 'evidence_backed',
-                        },
-                    ],
-                    'event_moves': [
-                        {
-                            'memory_ref': new['ref'],
-                            'to_event_ref': old['event_ref'],
-                            'story': revised,
-                            'reason': 'Both are about how Lan wants project updates.',
-                        },
-                    ],
-                    'event_closures': [],
-                }), 150, 40, 0, 'stop'
+        revised = 'I had it backwards. She wanted a short summary first so she could follow the report.'
+        def dream_model(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            visible = payload['new_experiences'] + payload['related_past_anchors']
+            old = next(m for m in visible if m['excerpt'] == revised_story)
+            new = next(m for m in visible if 'Oslo' in m['excerpt'])
+            return json.dumps({
+                'cognition_updates': [
+                    {
+                        'kind': 'rewrite',
+                        'section': 'growth',
+                        'text': lan_line + '\n\nLan prefers a short summary first, then details if needed.',
+                        'reason': 'Dec 3 follow-up changed my understanding.',
+                        'evidence_refs': [f'memory:{new_mid}'],
+                        'claim_status': 'evidence_backed',
+                    },
+                ],
+                'event_moves': [
+                    {
+                        'memory_ref': new['ref'],
+                        'to_event_ref': old['event_ref'],
+                        'story': revised,
+                        'reason': 'Both are about how Lan wants project updates.',
+                    },
+                ],
+                'event_closures': [],
+            }), 150, 40, 0, 'stop'
 
-            cons = CognitiveConsolidator(
-                cfg, store, budget, dream_model, memory=memory, profile=profile, now_fn=lambda: now[0],
-            )
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            out = cons.run_once(trigger='scheduled')
-            self.assertTrue(out['ok'], out)
-            self.assertEqual(out['results']['event_moves'][0]['outcome'], 'moved')
+        cons = self.dream(memory, profile, dream_model, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        out = self.completed(cons)
+        self.assertEqual(out['results']['event_moves'][0]['outcome'], 'moved')
 
-            # New understanding enters next-turn chat context; Lan-authored line is preserved.
-            ctx = profile.context() or ''
-            self.assertIn('Lan prefers a short summary first', ctx)
-            self.assertIn(lan_line, ctx)
-            self.assertNotIn(peter_old, ctx)
-            chat_model = _ScriptedModel('Short version first.')
-            chat = Chat(cfg, store, budget, chat_model, memory=memory)
-            self.addCleanup(chat.stop_memory_background_tasks)
-            chat.send('How should we start the next project update?')
-            request = '\n'.join(m['content'] for m in chat_model.calls[-1] if isinstance(m.get('content'), str))
-            self.assertIn('Lan prefers a short summary first', request)
-            self.assertNotIn(peter_old, request)
+        # New understanding enters next-turn chat context; Lan-authored line is preserved.
+        ctx = profile.context() or ''
+        self.assertIn('Lan prefers a short summary first', ctx)
+        self.assertIn(lan_line, ctx)
+        self.assertNotIn(peter_old, ctx)
+        chat_model = _ScriptedModel('Short version first.')
+        chat = Chat(cfg, store, budget, chat_model, memory=memory)
+        self.addCleanup(chat.stop_memory_background_tasks)
+        chat.send('How should we start the next project update?')
+        request = '\n'.join(m['content'] for m in chat_model.calls[-1] if isinstance(m.get('content'), str))
+        self.assertIn('Lan prefers a short summary first', request)
+        self.assertNotIn(peter_old, request)
 
-            # Old stage & original wording are preserved in the event timeline.
-            self.assertEqual(len(native.events.stages(old_eid)), 2)
-            timeline_res, tl_status, _ = native.invoke('memory_timeline', {'event_id': old_eid})
-            self.assertEqual(tl_status, '成功')
-            self.assertIn('long report first', timeline_res)
-            self.assertIn('short summary', timeline_res)
-            detail = native.events.detail(old_eid)
-            self.assertEqual(revised, detail['story'])
-            self.assertIn(revised_story, [version['old_story'] for version in detail['versions']])
-            # Duplicate source is archived through the same transaction and is not a cold event.
-            old_shell = native.events.events()[new_eid]
-            self.assertEqual(old_shell['status'], 'merged')
-            self.assertTrue(memory.is_archived(new_mid))
-            self.assertEqual(native.events.attach_memory(new_mid, old_eid), 'already')
-            self.assertTrue(is_retired(old_shell))
-            self.assertFalse(is_finished(old_shell))
+        # Old stage & original wording are preserved in the event timeline.
+        self.assertEqual(len(native.events.stages(old_eid)), 2)
+        timeline_res, tl_status, _ = native.invoke('memory_timeline', {'event_id': old_eid})
+        self.assertEqual(tl_status, '成功')
+        self.assertIn('long report first', timeline_res)
+        self.assertIn('short summary', timeline_res)
+        detail = native.events.detail(old_eid)
+        self.assertEqual(revised, detail['story'])
+        self.assertIn(revised_story, [version['old_story'] for version in detail['versions']])
+        # Duplicate source is archived through the same transaction and is not a cold event.
+        old_shell = native.events.events()[new_eid]
+        self.assertEqual(old_shell['status'], 'merged')
+        self.assertTrue(memory.is_archived(new_mid))
+        self.assertEqual(native.events.attach_memory(new_mid, old_eid), 'already')
+        self.assertTrue(is_retired(old_shell))
+        self.assertFalse(is_finished(old_shell))
 
-            # Locked memory cannot be moved in Dream.
-            r3, s3, _ = native.invoke('hold', {
-                'title': 'Oslo locked note',
-                'content': 'Locked note about Oslo.',
-                'why_remembered': 'Locked',
-            })
-            self.assertEqual(s3, '成功', r3)
-            locked_eid = [eid for eid in native.events.events() if eid not in (old_eid, new_eid)][0]
-            locked_mid = native.events.events()[locked_eid]['memory_id']
-            native.sidecar.set_locked(locked_mid, True)
-            self.assertEqual(cons._dream_events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
+        # Locked memory cannot be moved in Dream.
+        self.hold(native, 'Oslo locked note', 'Locked note about Oslo.', why_remembered='Locked')
+        locked_eid = [eid for eid in native.events.events() if eid not in (old_eid, new_eid)][0]
+        locked_mid = native.events.events()[locked_eid]['memory_id']
+        native.sidecar.set_locked(locked_mid, True)
+        self.assertEqual(cons._dream_events().attach_memory(locked_mid, old_eid, why='try locked'), 'locked')
 
     def test_dream_does_not_replace_a_correction_hidden_by_the_old_story(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            self.assertEqual(native.invoke('hold', {
-                'title': 'The report', 'content': 'She wanted the long report.',
-            })[1], '成功')
-            target, = native.events.events().values()
-            mid = target['memory_id']
-            self.assertEqual(native.invoke('breath_search', {'query': 'report'})[1], '成功')
-            corrected = 'I learned she wanted the summary instead.'
-            # Simulate a pre-fix trace: only the projection was updated.
-            memory.brain_authority.call('trace', {
-                'bucket_id': mid, 'content': corrected, 'edit_reason': 'Correct my misunderstanding',
-            })
-            self.assertEqual(memory.content_for(mid, refresh=True), corrected)
-            self.assertEqual(native.events.events()[target['event_id']]['story'], 'She wanted the long report.')
-            self.assertEqual(native.invoke('hold', {
-                'title': 'Oslo conference', 'content': 'I followed up at the Oslo conference.',
-            })[1], '成功')
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'The report', 'She wanted the long report.')
+        target, = native.events.events().values()
+        mid = target['memory_id']
+        self.assertEqual(native.invoke('breath_search', {'query': 'report'})[1], '成功')
+        corrected = 'I learned she wanted the summary instead.'
+        # Simulate a pre-fix trace: only the projection was updated.
+        memory.brain_authority.call('trace', {
+            'bucket_id': mid, 'content': corrected, 'edit_reason': 'Correct my misunderstanding',
+        })
+        self.assertEqual(memory.content_for(mid), corrected)
+        self.assertEqual(native.events.events()[target['event_id']]['story'], 'She wanted the long report.')
+        self.hold(native, 'Oslo conference', 'I followed up at the Oslo conference.')
 
-            def dream_model(messages, **kwargs):
-                payload = json.loads(messages[-1]['content'])
-                visible = payload['new_experiences'] + payload['related_past_anchors']
-                old = next(m for m in visible if m['ref'] == 'memory:' + mid)
-                new = next(m for m in visible if 'Oslo' in m['excerpt'])
-                self.assertNotIn(corrected, old['excerpt'])
-                return json.dumps({'cognition_updates': [], 'event_moves': [{
-                    'memory_ref': new['ref'], 'to_event_ref': old['event_ref'],
-                    'reason': 'Same report', 'story': 'I believed she wanted the long report.',
-                }]}), 1, 1, 0, 'stop'
+        def dream_model(messages, **kwargs):
+            payload = json.loads(messages[-1]['content'])
+            visible = payload['new_experiences'] + payload['related_past_anchors']
+            old = next(m for m in visible if m['ref'] == 'memory:' + mid)
+            new = next(m for m in visible if 'Oslo' in m['excerpt'])
+            self.assertNotIn(corrected, old['excerpt'])
+            return json.dumps({'cognition_updates': [], 'event_moves': [{
+                'memory_ref': new['ref'], 'to_event_ref': old['event_ref'],
+                'reason': 'Same report', 'story': 'I believed she wanted the long report.',
+            }]}), 1, 1, 0, 'stop'
 
-            cons = CognitiveConsolidator(
-                cfg, store, budget, dream_model, memory=memory, profile=profile, now_fn=lambda: now[0],
-            )
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            result = cons.run_once(trigger='scheduled')
-            self.assertTrue(result['ok'], result)
-            self.assertEqual(result['results']['event_moves'][0]['outcome'], 'needs_full_revision')
-            self.assertEqual(memory.content_for(mid, refresh=True), corrected)
-            self.assertEqual(len(native.events.visible_events()), 2)
+        cons = self.dream(memory, profile, dream_model, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        result = self.completed(cons)
+        self.assertEqual(result['results']['event_moves'][0]['outcome'], 'needs_full_revision')
+        self.assertEqual(memory.content_for(mid), corrected)
+        self.assertEqual(len(native.events.visible_events()), 2)
 
     def test_closed_finished_event_is_cold_in_auto_recall_but_searchable_on_demand(self):
         now = ['2026-12-03T23:40:00+08:00']
-        store, cfg, budget, memory, profile, native = _make_native(
-            self.enterContext(tempfile.TemporaryDirectory()), now_ref=now)
-        self.addCleanup(memory.__exit__, None, None, None)
+        store, cfg, budget, memory, profile, native = self.brain(now)
         body = 'On Nov 20 we fixed the old router DNS issue completely.'
-        self.assertEqual(native.invoke('hold', {'title': 'Old router setup', 'content': body,
-                                              'why_remembered': 'Resolved'})[1], '成功')
+        self.hold(native, 'Old router setup', body, why_remembered='Resolved')
         eid, = native.events.events()
         mid = native.events.events()[eid]['memory_id']
         ref, quote = 'router-finished', 'We got the router working yesterday, so I took it off the list.'
@@ -692,8 +686,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(payload['new_experiences'][0]['ending_evidence'], {f'chat:{ref}': quote})
             return json.dumps({'cognition_updates': [], **proposal}), 120, 25, 0, 'stop'
 
-        cons = CognitiveConsolidator(cfg, store, budget, close_model, memory=memory,
-                                     profile=profile, now_fn=lambda: now[0])
+        cons = self.dream(memory, profile, close_model, now_fn=lambda: now[0])
         cons.update_settings({'enabled': True, 'min_new_items': 1})
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
@@ -707,8 +700,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
             self.assertEqual(native.events.events()[eid]['status'], 'open')
         _record_user_evidence(cons, eid, ref, quote)
-        out = cons.run_once(trigger='scheduled')
-        self.assertTrue(out['ok'], out)
+        out = self.completed(cons)
         self.assertEqual(out['results']['event_closures'][0]['outcome'], 'closed')
         ev = native.events.events()[eid]
         self.assertEqual((ev['status'], ev.get('closed_reason')), ('closed', CLOSED_FINISHED))
@@ -744,88 +736,74 @@ class Phase4M3DreamTests(unittest.TestCase):
     def test_invalid_model_configuration_finishes_run_without_dispatch(self):
         from types import SimpleNamespace
 
-        with tempfile.TemporaryDirectory() as tmp:
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=['2026-12-03T23:40:00+08:00'])
-            self.addCleanup(memory.__exit__, None, None, None)
-            native.invoke('hold', {'title': 'Morning coffee', 'content': 'Lan tried a new pour-over bean.',
-                                   'why_remembered': 'Daily life'})
-            cfg.models = SimpleNamespace(blocked=True)
-            model = Mock()
-            cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory, profile=profile)
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            failed = cons.run_once(force=True)
-            self.assertEqual(failed['reason'], 'model_unavailable')
-            self.assertIsNone(cons._load_state()['in_flight'])
-            self.assertEqual(cons._load_state()['runs_today'], 0)
-            model.assert_not_called()
+        store, cfg, budget, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        native.invoke('hold', {'title': 'Morning coffee', 'content': 'Lan tried a new pour-over bean.',
+                               'why_remembered': 'Daily life'})
+        cfg.models = SimpleNamespace(blocked=True)
+        model = Mock()
+        cons = self.dream(memory, profile, model)
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        failed = cons.run_once(force=True)
+        self.assertEqual(failed['reason'], 'model_unavailable')
+        self.assertIsNone(cons._load_state()['in_flight'])
+        self.assertEqual(cons._load_state()['runs_today'], 0)
+        model.assert_not_called()
 
     def test_failure_and_apply_interruption_follow_m1_recovery(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            now = ['2026-12-03T23:40:00+08:00']
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=now)
-            self.addCleanup(memory.__exit__, None, None, None)
-            _, st, _ = native.invoke('hold', {
-                'title': 'Morning coffee',
-                'content': 'On Dec 3 Lan tried a new pour-over bean.',
-                'why_remembered': 'Daily life',
-            })
-            self.assertEqual(st, '成功')
-            mid = next(iter(native.events.events().values()))['memory_id']
+        now = ['2026-12-03T23:40:00+08:00']
+        store, cfg, budget, memory, profile, native = self.brain(now)
+        self.hold(native, 'Morning coffee', 'On Dec 3 Lan tried a new pour-over bean.',
+            why_remembered='Daily life')
+        mid = next(iter(native.events.events().values()))['memory_id']
 
-            # 1. RequestNotSent releases reservation and sets failure backoff (not treated as completed).
-            def fail_model(messages, **kwargs):
-                raise RequestNotSent('offline')
+        # 1. RequestNotSent releases reservation and sets failure backoff (not treated as completed).
+        def fail_model(messages, **kwargs):
+            raise RequestNotSent('offline')
 
-            cons = CognitiveConsolidator(
-                cfg, store, budget, fail_model, memory=memory, profile=profile, now_fn=lambda: now[0],
-            )
-            cons.update_settings({'enabled': True, 'min_new_items': 1})
-            failed = cons.run_once(trigger='scheduled')
-            self.assertFalse(failed['ok'])
-            self.assertEqual(failed['reason'], 'request_not_sent')
-            self.assertEqual(failed['cost_cny'], 0.0)
+        cons = self.dream(memory, profile, fail_model, now_fn=lambda: now[0])
+        cons.update_settings({'enabled': True, 'min_new_items': 1})
+        failed = cons.run_once(trigger='scheduled')
+        self.assertFalse(failed['ok'])
+        self.assertEqual(failed['reason'], 'request_not_sent')
+        self.assertEqual(failed['cost_cny'], 0.0)
 
-            # 2. Apply failure preserves pending_commit and resumes at ¥0 without re-calling the model.
-            model_calls = []
+        # 2. Apply failure preserves pending_commit and resumes at ¥0 without re-calling the model.
+        model_calls = []
 
-            def ok_model(messages, **kwargs):
-                model_calls.append(messages)
-                return json.dumps({
-                    'cognition_updates': [
-                        {
-                            'kind': 'rewrite',
-                            'section': 'facts',
-                            'text': 'Lan likes trying new pour-over coffee beans.',
-                            'reason': 'Observed on Dec 3.',
-                            'evidence_refs': [f'memory:{mid}'],
-                            'claim_status': 'evidence_backed',
-                        },
-                    ],
-                    'event_moves': [],
-                    'event_closures': [],
-                }), 120, 30, 0, 'stop'
+        def ok_model(messages, **kwargs):
+            model_calls.append(messages)
+            return json.dumps({
+                'cognition_updates': [
+                    {
+                        'kind': 'rewrite',
+                        'section': 'facts',
+                        'text': 'Lan likes trying new pour-over coffee beans.',
+                        'reason': 'Observed on Dec 3.',
+                        'evidence_refs': [f'memory:{mid}'],
+                        'claim_status': 'evidence_backed',
+                    },
+                ],
+                'event_moves': [],
+                'event_closures': [],
+            }), 120, 30, 0, 'stop'
 
-            cons2 = CognitiveConsolidator(
-                cfg, store, budget, ok_model, memory=memory, profile=profile, now_fn=lambda: now[0],
-            )
-            with patch.object(cons2, '_apply_outputs', side_effect=RuntimeError('disk glitch')):
-                interrupted = cons2.run_once(trigger='scheduled', force=True)
-            self.assertFalse(interrupted['ok'])
-            self.assertEqual(interrupted['status'], 'apply_failed')
-            self.assertEqual(len(model_calls), 1)
+        cons2 = self.dream(memory, profile, ok_model, now_fn=lambda: now[0])
+        with patch.object(cons2, '_apply_outputs', side_effect=RuntimeError('disk glitch')):
+            interrupted = cons2.run_once(trigger='scheduled', force=True)
+        self.assertFalse(interrupted['ok'])
+        self.assertEqual(interrupted['status'], 'apply_failed')
+        self.assertEqual(len(model_calls), 1)
 
-            resumed = cons2.run_once(trigger='scheduled', force=True)
-            self.assertTrue(resumed['ok'], resumed)
-            self.assertEqual(resumed['cost_cny'], 0.0)
-            self.assertTrue(resumed['resumed_from_pending_commit'])
-            self.assertEqual(len(model_calls), 1)
-            self.assertIn('pour-over coffee beans', profile.context() or '')
+        resumed = cons2.run_once(trigger='scheduled', force=True)
+        self.assertTrue(resumed['ok'], resumed)
+        self.assertEqual(resumed['cost_cny'], 0.0)
+        self.assertTrue(resumed['resumed_from_pending_commit'])
+        self.assertEqual(len(model_calls), 1)
+        self.assertIn('pour-over coffee beans', profile.context() or '')
 
     def test_dream_writes_new_revises_and_merges_relationship_notes(self):
         now = ['2026-12-03T23:40:00+08:00']
-        store, cfg, budget, memory, profile, native = _make_native(
-            self.enterContext(tempfile.TemporaryDirectory()), now_ref=now)
-        self.addCleanup(memory.__exit__, None, None, None)
+        store, cfg, budget, memory, profile, native = self.brain(now)
         _, state, _ = native.invoke('hold', {'title': 'A shared preference',
             'content': 'Lan prefers a short summary before the long report.', 'why_remembered': 'Changed'})
         self.assertEqual('成功', state)
@@ -859,11 +837,9 @@ class Phase4M3DreamTests(unittest.TestCase):
                 for update in updates
             ]}), 150, 40, 0, 'stop'
 
-        cons = CognitiveConsolidator(cfg, store, budget, model, memory=memory,
-                                     profile=profile, now_fn=lambda: now[0])
+        cons = self.dream(memory, profile, model, now_fn=lambda: now[0])
         cons.update_settings({'enabled': True, 'min_new_items': 1})
-        out = cons.run_once(trigger='scheduled')
-        self.assertTrue(out['ok'], out)
+        out = self.completed(cons)
         items = profile.read()['relationship']['items']
         self.assertEqual({row['text'] for row in items if row['status'] != 'outdated'},
                          {protected, b, new, revised, merged})
@@ -896,21 +872,12 @@ class Phase4M3DreamTests(unittest.TestCase):
             now = ['2026-12-01T10:00:00+08:00']
             store, cfg, budget, memory, profile, native = _make_native(root, now_ref=now)
             self.addCleanup(memory.__exit__, None, None, None)
-            _, st1, _ = native.invoke('hold', {
-                'title': 'Alpha notebook',
-                'content': 'Bought an orange stationery notebook at the corner shop.',
-                'why_remembered': 'Everyday note',
-                'importance': 4,
-            })
-            self.assertEqual(st1, '成功')
+            self.hold(native, 'Alpha notebook', 'Bought an orange stationery notebook at the corner shop.',
+                why_remembered='Everyday note', importance=4)
             now[0] = '2026-12-09T23:30:00+08:00'
-            _, st2, _ = native.invoke('hold', {
-                'title': 'Oslo rainfall',
-                'content': 'Unexpected thunder shower started near Oslo harbour at midnight.',
-                'why_remembered': 'Weather log',
-                'importance': 4,
-            })
-            self.assertEqual(st2, '成功')
+            self.hold(native, 'Oslo rainfall',
+                'Unexpected thunder shower started near Oslo harbour at midnight.',
+                why_remembered='Weather log', importance=4)
 
             db_path = root / 'data' / cfg.id / 'brain.db'
             with closing(sqlite3.connect(db_path)) as conn:
@@ -921,10 +888,7 @@ class Phase4M3DreamTests(unittest.TestCase):
                 conn.commit()
             native.sidecar.link(new_id, old_id)
 
-            cons = CognitiveConsolidator(
-                cfg, store, budget, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'),
-                memory=memory, profile=profile, now_fn=lambda: '2026-12-09T23:30:00+08:00',
-            )
+            cons = self.dream(memory, profile, lambda *a, **kw: ('{}', 0, 0, 0, 'stop'), now_fn=lambda: '2026-12-09T23:30:00+08:00')
             memories = cons._read_db_memories()
             by_id = {m['id']: m for m in memories}
             self.assertIn(old_id, by_id[new_id]['links'])
@@ -939,57 +903,54 @@ class Phase4M3DreamTests(unittest.TestCase):
 
     def test_growth_fact_from_quote_and_tight_rewrite_collapses_blank_lines(self):
         from tests.test_learned_context import add_note
-        with tempfile.TemporaryDirectory() as tmp:
-            store, cfg, budget, memory, profile, native = _make_native(tmp, now_ref=['2026-12-04T23:45:00+08:00'])
-            self.addCleanup(memory.__exit__, None, None, None)
-            from veil.brain.storage import brain_writer
-            with closing(sqlite3.connect(memory.brain_authority.db_path)) as conn:
-                brain_writer.apply_create_memory(conn, {
-                    'id': 'mem-fact', 'body': 'Lan said she keeps Sundays free from work calls.',
-                    'title': 'Sunday boundary', 'type': 'story', 'importance': 7, 'domain': [], 'tags': ['growth-test'],
-                })
-                conn.execute('INSERT INTO quotes(memory_id, ord, speaker, text) VALUES(?,?,?,?)',
-                             ('mem-fact', 0, 'user', 'I keep Sundays free from work calls.'))
-                conn.commit()
-                brain_writer.refresh_digest(conn)
-            cons = CognitiveConsolidator(cfg, store, budget, None, memory=memory, profile=profile,
-                                         now_fn=lambda: '2026-12-04T23:45:00+08:00')
-            cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 0.50})
-            fact_text = 'Lan 周日不接工作电话。'
-            cons.model = lambda *a, **k: (json.dumps({'cognition_updates': [{
-                'kind': 'rewrite', 'section': 'facts', 'text': fact_text,
-                'replace_old_text': '', 'reason': 'Lan explicitly stated the boundary',
-                'evidence_refs': ['memory:mem-fact'], 'claim_status': 'evidence_backed',
-            }]}, ensure_ascii=False), 100, 80, 0, 'stop')
-            r1 = cons.run_once(trigger='manual', force=True)
-            self.assertTrue(r1.get('ok'), r1)
-            self.assertIn(fact_text, profile.build_prompt()['stable'])
-            self.assertEqual(r1['results']['cognition_updates'][0]['effective_status'], 'effective_learned')
-            with closing(sqlite3.connect(memory.brain_authority.db_path)) as conn:
-                brain_writer.apply_create_memory(conn, {
-                    'id': 'mem-tight', 'body': 'growth 满了要先精简合并再写新的。',
-                    'title': '成长区精简整理', 'type': 'story', 'importance': 7, 'domain': [], 'tags': ['growth-test'],
-                })
-                conn.execute('INSERT INTO quotes(memory_id, ord, speaker, text) VALUES(?,?,?,?)',
-                             ('mem-tight', 0, 'user', 'growth 满了要先精简合并再写新的'))
-                conn.commit()
-                brain_writer.refresh_digest(conn)
-            filler_old = 'Old repeated note: ' + ('word ' * 560) + 'end.'
-            filler_tail = 'Keep tail: ' + ('item ' * 20) + 'ok.'
-            add_note(profile, 'growth', filler_old)
-            add_note(profile, 'growth', filler_tail)
-            new_note = 'New lesson: ' + ('step ' * 25) + 'done.'
-            compact_old = 'Condensed old note: run checks before shipping.'
-            cons.model = lambda *a, **k: (json.dumps({'cognition_updates': [{
-                'kind': 'rewrite', 'section': 'growth',
-                'text': '\n\n\n'.join((compact_old, filler_tail, new_note)),
-                'reason': 'compress the old paragraph', 'evidence_refs': ['memory:mem-tight'],
-                'claim_status': 'evidence_backed',
-            }]}, ensure_ascii=False), 100, 80, 0, 'stop')
-            r2 = cons.run_once(trigger='manual', force=True)
-            self.assertTrue(r2.get('ok'), r2)
-            self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'],
-                             '\n\n'.join((compact_old, filler_tail, new_note)))
+        store, cfg, budget, memory, profile, native = self.brain(['2026-12-04T23:45:00+08:00'])
+        from veil.brain.storage import brain_writer
+        with closing(sqlite3.connect(memory.brain_authority.db_path)) as conn:
+            brain_writer.apply_create_memory(conn, {
+                'id': 'mem-fact', 'body': 'Lan said she keeps Sundays free from work calls.',
+                'title': 'Sunday boundary', 'type': 'story', 'importance': 7, 'domain': [], 'tags': ['growth-test'],
+            })
+            conn.execute('INSERT INTO quotes(memory_id, ord, speaker, text) VALUES(?,?,?,?)',
+                         ('mem-fact', 0, 'user', 'I keep Sundays free from work calls.'))
+            conn.commit()
+            brain_writer.refresh_digest(conn)
+        cons = self.dream(memory, profile, now_fn=lambda: '2026-12-04T23:45:00+08:00')
+        cons.update_settings({'enabled': True, 'min_new_items': 1, 'daily_budget_cny': 0.50})
+        fact_text = 'Lan 周日不接工作电话。'
+        cons.model = lambda *a, **k: (json.dumps({'cognition_updates': [{
+            'kind': 'rewrite', 'section': 'facts', 'text': fact_text,
+            'replace_old_text': '', 'reason': 'Lan explicitly stated the boundary',
+            'evidence_refs': ['memory:mem-fact'], 'claim_status': 'evidence_backed',
+        }]}, ensure_ascii=False), 100, 80, 0, 'stop')
+        r1 = cons.run_once(trigger='manual', force=True)
+        self.assertTrue(r1.get('ok'), r1)
+        self.assertIn(fact_text, profile.build_prompt()['stable'])
+        self.assertEqual(r1['results']['cognition_updates'][0]['effective_status'], 'effective_learned')
+        with closing(sqlite3.connect(memory.brain_authority.db_path)) as conn:
+            brain_writer.apply_create_memory(conn, {
+                'id': 'mem-tight', 'body': 'growth 满了要先精简合并再写新的。',
+                'title': '成长区精简整理', 'type': 'story', 'importance': 7, 'domain': [], 'tags': ['growth-test'],
+            })
+            conn.execute('INSERT INTO quotes(memory_id, ord, speaker, text) VALUES(?,?,?,?)',
+                         ('mem-tight', 0, 'user', 'growth 满了要先精简合并再写新的'))
+            conn.commit()
+            brain_writer.refresh_digest(conn)
+        filler_old = 'Old repeated note: ' + ('word ' * 560) + 'end.'
+        filler_tail = 'Keep tail: ' + ('item ' * 20) + 'ok.'
+        add_note(profile, 'growth', filler_old)
+        add_note(profile, 'growth', filler_tail)
+        new_note = 'New lesson: ' + ('step ' * 25) + 'done.'
+        compact_old = 'Condensed old note: run checks before shipping.'
+        cons.model = lambda *a, **k: (json.dumps({'cognition_updates': [{
+            'kind': 'rewrite', 'section': 'growth',
+            'text': '\n\n\n'.join((compact_old, filler_tail, new_note)),
+            'reason': 'compress the old paragraph', 'evidence_refs': ['memory:mem-tight'],
+            'claim_status': 'evidence_backed',
+        }]}, ensure_ascii=False), 100, 80, 0, 'stop')
+        r2 = cons.run_once(trigger='manual', force=True)
+        self.assertTrue(r2.get('ok'), r2)
+        self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'],
+                         '\n\n'.join((compact_old, filler_tail, new_note)))
 
 
 if __name__ == '__main__':

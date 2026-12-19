@@ -1,7 +1,8 @@
+from dataclasses import replace
 from contextlib import closing
+from test_brain_writer import edit_seed
 import json
 import sqlite3
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -9,11 +10,12 @@ from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
-from veil.brain.memory_agent import Memory, MemoryToolError
+from veil.brain.storage import brain_writer
+from veil.brain.memory_agent import Memory
 from test_memory_363 import Fixture
-from veil.brain.memory_native import NativeMemoryTools, ToolSet
+from veil.brain.memory_native import NativeMemoryTools
 from veil.tools.tools_agent import permitted_tools
-from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, pending_deletion_context
+from veil.core.veil_agent import Chat, RequestFailed, Store, pending_deletion_context
 
 
 def fixture_memory_ids(memory):
@@ -36,8 +38,8 @@ def fixture_event_read(memory, name):
     from veil.brain.event_memory import EventMemory
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
-        return events._read_events(name)
-    return events._read_ledger(name)
+        return events.story.read_events(name)
+    return events.story.read_ledger(name)
 
 
 def _seed_brain_md(memory, key, raw, bucket='dynamic'):
@@ -53,35 +55,22 @@ def _seed_brain_md(memory, key, raw, bucket='dynamic'):
             'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
             'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,pinned,'
             'type,is_hidden,is_deleted,dont_surface,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-            (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
-             raw, veil_brain.sha256_text(raw), header, json.dumps(meta, ensure_ascii=False),
+            (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
+             raw, brain_writer._sha(raw), header, json.dumps(meta, ensure_ascii=False),
              meta.get('created', ''), int(meta.get('importance') or 5), meta.get('pinned') == 'true',
              mtype, hidden, 'deleted_at' in meta, meta.get('dont_surface') == 'true', '{}'))
         brain_writer.refresh_digest(db)
-    memory.bucket_details_cache.pop(key, None)
 
 
-class NativeMemoryTests(unittest.TestCase):
+class NativeMemoryTests(Fixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
-            {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
-            {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 200})
-        self.budget = Budget(self.store)
-        self.model = Mock()
-        self.memory = Memory(self.cfg, self.store, self.budget, self.model)
-        self.memory.embedder = lambda: None
-        self.addCleanup(self.memory.__exit__, None, None, None)
-        files = SimpleNamespace(tools=[], capability_event=None, description='You have no file tools. ',
-                                consume_capability_event=lambda: None,
-                                invoke=lambda n, a, ap: ('This tool is not authorized for the current role.', '被拒绝', n),
-                                preview_summary=lambda n, a: n)
-        self.tools = ToolSet(files, NativeMemoryTools(self.memory, 200))
+        super().setUp()
+        self.native.max_result_bytes = 200
         self.output = []
+
+    def character(self):
+        cfg = super().character()
+        return replace(cfg, tools={**cfg.tools, 'max_result_bytes': 200})
 
     def _memory_count(self):
         conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
@@ -125,34 +114,35 @@ class NativeMemoryTests(unittest.TestCase):
                 break
         self.assertEqual(''.join(parts), originals[ids[0]])
 
-    def test_catalog_and_read_keep_hidden_legacy_rows_but_block_deleted_private_and_cross_role(self):
-        native = self.tools.native
-        native.max_result_bytes = 8192
-        for folder, key, metadata in [('dynamic', 'visible', ''), ('dynamic', 'secret', 'dont_surface: true\n'),
-                                      ('dynamic', 'deleted', 'deleted_at: 2026-01-01\n'),
-                                      ('letters', 'letter', ''), ('_sources', 'source', '')]:
-            raw = f'---\nid: {key}\ntitle: {key}\n{metadata}---\nprivate'
-            _seed_brain_md(self.memory, key, raw, bucket=folder)
-        self.assertEqual({item['memory_id'] for item in json.loads(native.invoke('memory_catalog', {})[0])['items']},
-                         {'visible', 'secret'})
-        for key in ('visible', 'secret'):
-            self.assertEqual(native.invoke('memory_read', {'memory_id': key})[1], '成功')
-        for key in ('deleted', 'letter', 'source', '../other', 'other'):
-            self.assertEqual(native.invoke('memory_read', {'memory_id': key})[1], '被拒绝')
-
-    def test_catalog_blocks_private_types_even_in_public_or_archive_folders(self):
-        native = self.tools.native
-        native.max_result_bytes = 8192
-        for i, (folder, kind, extra) in enumerate([
-                ('dynamic', 'i', ''), ('dynamic', 'self', ''), ('permanent', 'letter', ''),
-                ('archive', 'archived', 'original_type: self\n'),
-                ('dynamic', 'plan', ''), ('dynamic', 'unknown', ''),
-                ('dynamic', 'permanent', 'source_tool: letter\n'),
-                ('dynamic', 'permanent', 'tags: [__letter__]\n')]):
-            raw = f'---\nid: private{i}\ntitle: Private\ntype: {kind}\n{extra}---\nsecret'
-            _seed_brain_md(self.memory, f'private{i}', raw, bucket=folder)
-            self.assertEqual(native.invoke('memory_read', {'memory_id': f'private{i}'})[1], '被拒绝')
-        self.assertEqual(json.loads(native.invoke('memory_catalog', {})[0])['items'], [])
+    def test_catalog_and_read_keep_legacy_quiet_cards_but_block_private_and_cross_role(self):
+        native = NativeMemoryTools(self.memory, 8192)
+        cards = [('dynamic', 'visible', ''), ('dynamic', 'secret', 'dont_surface: true\n'),
+                 ('dynamic', 'deleted', 'deleted_at: 2026-01-01\n'),
+                 ('letters', 'letter', ''), ('_sources', 'source', '')]
+        cards += [(bucket, f'private{i}', f'type: {kind}\n{extra}')
+                  for i, (bucket, kind, extra) in enumerate([
+                      ('dynamic', 'i', ''), ('dynamic', 'self', ''), ('permanent', 'letter', ''),
+                      ('archive', 'archived', 'original_type: self\n'),
+                      ('dynamic', 'plan', ''), ('dynamic', 'unknown', ''),
+                      ('dynamic', 'permanent', 'source_tool: letter\n'),
+                      ('dynamic', 'permanent', 'tags: [__letter__]\n')])]
+        for bucket, key, metadata in cards:
+            _seed_brain_md(self.memory, key, f'---\nid: {key}\ntitle: {key}\n{metadata}---\nprivate',
+                           bucket=bucket)
+        from veil.brain.storage.brain_migrate import migrate_role
+        _seed_brain_md(self.memory, 'ordinary-archive', '---\ntype: archived\n---\nA saved note', bucket='archive')
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            db.execute('UPDATE memories SET is_hidden=1,dont_surface=1')
+            brain_writer.refresh_digest(db)
+        migrate_role(self.store, self.memory.cfg.id)
+        catalog = json.loads(native.invoke('memory_catalog', {})[0])['items']
+        self.assertEqual({item['memory_id'] for item in catalog}, {'visible', 'secret'})
+        self.assertTrue(native.panel_unarchive('ordinary-archive')[0])
+        self.assertIn('ordinary-archive', {i['memory_id'] for i in json.loads(native.invoke('memory_catalog', {})[0])['items']})
+        for key in [key for _, key, _ in cards] + ['../other', 'other']:
+            with self.subTest(key=key):
+                self.assertEqual(native.invoke('memory_read', {'memory_id': key})[1],
+                                 '成功' if key in ('visible', 'secret') else '被拒绝')
 
     def test_memory_read_tiny_budget_never_returns_a_stuck_success_cursor(self):
         native = self.tools.native
@@ -212,9 +202,10 @@ class NativeMemoryTests(unittest.TestCase):
             no_links = {k: v for k, v in page.items() if k != 'related_memories'}
             native.max_result_bytes = len(json.dumps(no_links, ensure_ascii=False).encode('utf-8'))
             self.assertEqual(json.loads(native.invoke('memory_read', {'memory_id': 'anchor'})[0]), no_links)
-        body_reads = [sql for sql in queries if 'SELECT * FROM memories' in sql]
+        body_reads = [sql for sql in queries if sql.startswith('SELECT m.*')]
         self.assertTrue(body_reads)
-        self.assertTrue(all('WHERE id=' in sql for sql in body_reads), body_reads)
+        self.assertTrue(all("json_each('[\"anchor\"]')" in sql or "json_each('[\"playlist\"]')" in sql
+                            for sql in body_reads), body_reads)
         self.assertFalse(any('LENGTH(CAST(m.raw_markdown AS BLOB))' in sql for sql in queries))
 
     def test_memory_read_rejects_changed_page_version(self):
@@ -281,12 +272,6 @@ class NativeMemoryTests(unittest.TestCase):
         self.assertEqual(state, '出错')
         self.assertEqual(fixture_memory_ids(self.memory), {})
 
-    def test_unconfirmed_save_is_not_claimed(self):
-        with patch.object(self.memory.brain_authority, 'call', return_value='没有返回保存编号'):
-            result, state, _ = self.tools.invoke('hold', {'title': 't', 'content': 'c'})
-        self.assertEqual(state, '出错')
-        self.assertIn('Do not claim the memory was saved', result)
-
     def test_search_hides_deleted_memories_and_truncates(self):
         self.tools.invoke('hold', {'title': 'a', 'content': 'lamp memory'})
         key = next(iter(fixture_memory_ids(self.memory)))
@@ -296,12 +281,14 @@ class NativeMemoryTests(unittest.TestCase):
         self.assertIn('Title: a', text)
         self.tools.invoke('hold', {'target_id': key, 'content': 'lamp memory: it was a gift from her sister.'})
         self.assertEqual(self._memory_count(), 1)
-        self.assertEqual(self.memory.content_for(key, refresh=True), 'lamp memory: it was a gift from her sister.')
+        self.assertEqual(self.memory.content_for(key), 'lamp memory: it was a gift from her sister.')
         self.assertIn('确认请输入', self.memory.command(f'/delete {key}'))
         self.assertIn('已删除', self.memory.command(f'/delete {key} 确认'))
         self.assertEqual(self.memory.visible([(key, 'lamp')]), [])
         text, _, _ = self.tools.invoke('breath_search', {'query': 'lamp'})
         self.assertEqual(text, 'No relevant memories were found.')
+        self.assertTrue(self.memory.deleted_for(key))
+        self.assertEqual(self.tools.invoke('hold', {'target_id': key, 'content': 'More.'})[1], '被拒绝')
         self.tools.invoke('hold', {'title': 'b', 'content': 'long ' * 110})
         self.tools.invoke('hold', {'title': 'c', 'content': 'long ' * 110 + 'again'})
         text, _, _ = self.tools.invoke('breath_search', {'query': 'long'})
@@ -343,16 +330,6 @@ class NativeMemoryTests(unittest.TestCase):
         self.assertEqual(native.search_results, entries)
         self.memory.mark_surfaced.assert_called_once_with(list(entries))
 
-    def test_deleted_memory_is_not_searchable_or_updatable_by_peter(self):
-        self.tools.invoke('hold', {'title': 'Blue lamp', 'content': 'A gift lamp.'})
-        key = next(iter(fixture_memory_ids(self.memory)))
-        self.memory.command(f'/delete {key}')
-        self.memory.command(f'/delete {key} 确认')
-        self.assertNotIn(key, self.tools.invoke('breath_search', {'query': 'lamp'})[0])
-        text, state, _ = self.tools.invoke('hold', {'title': 'Blue lamp', 'content': 'More.', 'target_id': key})
-        self.assertNotEqual(state, '成功')
-        self.assertTrue(self.memory.deleted_for(key))
-
     def test_only_the_native_memory_tools_are_offered_and_delete_is_not_one_of_them(self):
         self.assertEqual({t['function']['name'] for t in permitted_tools(self.tools.tools)},
                          {'hold', 'breath_search', 'trace', 'memory_history', 'memory_catalog', 'memory_read'})
@@ -368,151 +345,108 @@ class MemoryToolGuardTests(Fixture):
     def call(self, name, args, approval=None):
         return self.tools.invoke(name, args, approval)
 
-    def test_trace_saves_full_previous_markdown_and_history_is_read_only(self):
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'content': 'corrected memory',
-                                               'why_remembered': 'fix a mistake',
-                                               'edit_reason': 'correcting the earlier wording'})
-        self.assertEqual(state, '成功')
-        before_body = self.memory.content_for('mem001', refresh=True)
-        before_raw = self.memory.raw_content_for('mem001')
-        before_versions = self.memory._brain_read(lambda r: r.versions('mem001'))
-        self.assertEqual(len(before_versions), 1)
-        self.assertEqual(before_versions[0]['operation_reason'], 'correcting the earlier wording')
-        self.assertIn('old memory body', before_versions[0]['old_content'])
-        history, history_state, _ = self.call('memory_history', {'memory_id': 'mem001'})
-        self.assertEqual(history_state, '成功')
-        self.assertIn('old memory body', history)
-        self.assertEqual(self.memory.content_for('mem001', refresh=True), before_body)
-        self.assertEqual(self.memory.raw_content_for('mem001'), before_raw)
-        self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), before_versions)
-
-    def test_archive_excludes_previously_seen_memory_from_reads_search_and_writes(self):
-        self.memory.mark_surfaced(['mem001'])
-        archived = self.raw.replace('tags: [keep]', 'tags: [keep]\ntype: archived')
-        _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'content': 'changed'})
-        self.assertEqual(state, '被拒绝')
-        for tool in ('memory_read', 'memory_history'):
-            self.assertEqual(self.call(tool, {'memory_id': 'mem001'})[1], '被拒绝')
-        self.assertEqual(self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})[1], '被拒绝')
-        self.assertNotIn('old memory body', self.call('breath_search', {'query': 'old memory'})[0])
-        self.assertEqual(self.memory.content_for('mem001', refresh=True).strip(), 'old memory body')
-
-    def test_history_rechecks_live_visibility_before_returning_old_text(self):
-        import sqlite3
-        from contextlib import closing
-        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
-            db.execute("INSERT INTO versions(memory_id,old_content) VALUES(?,?)",
-                       ('mem001', 'FICTIONAL_HIDDEN_HISTORY'))
-            db.commit()
-        archived = self.raw.replace('tags: [keep]', 'tags: [keep]\ntype: archived')
-        _seed_brain_md(self.memory, 'mem001', archived, bucket='archive')
-
-        hidden, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
-        self.assertEqual(state, '被拒绝')
-        self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
-
-        _seed_brain_md(self.memory, 'mem001', self.raw)
-        restored, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
-        self.assertEqual(state, '成功')
-        self.assertIn('FICTIONAL_HIDDEN_HISTORY', restored)
-
-        self.memory._mark_delete_retry('mem001')
-        hidden, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
-        self.assertEqual(state, '被拒绝')
-        self.assertNotIn('FICTIONAL_HIDDEN_HISTORY', hidden)
-
-    def test_trace_archive_can_be_restored_through_the_same_tool(self):
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'archive': True,
-                                               'edit_reason': 'archive it'})
+    def test_trace_preserves_exact_snapshot_reasons_and_read_only_history(self):
+        original = self.raw.replace('tags: [keep]', 'tags: [keep]\nmeaning: old meaning metadata')
+        _seed_brain_md(self.memory, 'mem001', original)
+        reason, why = 'corrected the interpretation', 'why this memory matters'
+        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'content': 'updated body',
+                                               'why_remembered': why, 'edit_reason': reason})
         self.assertEqual(state, '成功', result)
+        self.assertIn(f'Reason for this operation: {reason}', result)
+        def snapshot(r):
+            return r.raw('mem001'), r.versions('mem001')
+        before = self.memory._brain_read(snapshot)
+        version, = before[1]
+        self.assertEqual((version['operation_reason'], version['why_remembered'], version['old_content']),
+                         (reason, why, original))
+        history, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
+        self.assertEqual(state, '成功', history)
+        for excerpt in ('old memory body', f'Reason for this operation: {reason}',
+                        f'Why this memory matters (why_remembered): {why}'):
+            self.assertIn(excerpt, history)
+        self.assertEqual(self.memory._brain_read(snapshot), before)
+        self.assertEqual(self.memory.content_for('mem001'), 'updated body')
+
+    def test_archive_restore_and_pending_delete_control_history_and_previously_seen_cards(self):
+        self.assertEqual(self.call('trace', {'bucket_id': 'mem001', 'content': 'Current body'})[1], '成功')
+        self.memory.mark_surfaced(['mem001'])
+        self.assertEqual(self.call('trace', {'bucket_id': 'mem001', 'archive': True})[1], '成功')
         self.assertFalse(self.memory.refresh_visibility('mem001'))
         self.assertTrue(self.memory.is_archived('mem001'))
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'restore': True,
-                                               'edit_reason': 'bring it back'})
-        self.assertEqual(state, '成功', result)
+        for tool, args in (
+            ('trace', {'bucket_id': 'mem001', 'content': 'hidden write'}),
+            ('hold', {'target_id': 'mem001', 'content': 'hidden write'}),
+            ('memory_read', {'memory_id': 'mem001'}), ('memory_history', {'memory_id': 'mem001'}),
+        ):
+            text, state, _ = self.call(tool, args)
+            self.assertEqual(state, '被拒绝', text)
+            self.assertNotIn('old memory body', text)
+        self.assertNotIn('mem001', self.call('breath_search', {'query': 'Current body'})[0])
+        self.assertEqual(self.memory.content_for('mem001'), 'Current body')
+        self.assertEqual(self.call('trace', {'bucket_id': 'mem001', 'restore': True})[1], '成功')
         self.assertTrue(self.memory.refresh_visibility('mem001'))
-        self.assertTrue(self.memory.is_archived('mem001') is False)
+        self.assertFalse(self.memory.is_archived('mem001'))
+        self.assertIn('old memory body', self.call('memory_history', {'memory_id': 'mem001'})[0])
+        self.memory._mark_delete_retry('mem001')
+        text, state, _ = self.call('memory_history', {'memory_id': 'mem001'})
+        self.assertEqual(state, '被拒绝', text)
+        self.assertNotIn('old memory body', text)
 
-    def test_live_delete_requires_ui_approval_and_rejection_does_not_mutate(self):
-        prompts = []
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
-                                               'delete_reason': 'not useful'},
-                                     lambda prompt: prompts.append(prompt) or 'n')
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('用户 did not approve the deletion', result)
-        self.assertIn('not useful', prompts[0])
-        self.assertEqual(self.memory.content_for('mem001', refresh=True).strip(), 'old memory body')
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
-                                               'delete_reason': 'approved'}, lambda _: 'y')
-        self.assertEqual(state, '成功')
-        self.assertIn('用户 approved', result)
-        self.assertTrue(self.memory.deleted_for('mem001'))
-
-    def test_memory_title_cannot_authorize_deletion(self):
+    def test_foreground_delete_uses_only_approval_for_the_target(self):
         _seed_brain_md(self.memory, 'mem001', self.raw.replace('title: Old title', 'title: safe to delete'))
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
-                                               'delete_reason': 'test'})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('用户 did not approve the deletion', result)
-        self.assertIn('old memory body', self.memory.content_for('mem001', refresh=True))
-
-    def test_approved_delete_forwards_only_the_approved_target_and_operation(self):
-        approval = Mock(return_value='y')
-        calls = []
-        orig = self.memory.brain_authority.call
-        with patch.object(self.memory.brain_authority, 'call', side_effect=lambda n, a, **kw: calls.append((n, a)) or orig(n, a, **kw)):
-            self.assertEqual(self.call('trace', {'bucket_id': 'mem001', 'delete': True,
-                'delete_reason': 'synthetic request', 'content': 'unrelated edit'}, approval)[1], '成功')
+        args = {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'not useful', 'content': 'unrelated edit'}
+        with patch.object(self.memory.brain_authority, 'call', wraps=self.memory.brain_authority.call) as trace:
+            decline, approval = Mock(return_value='n'), Mock(return_value='y')
+            for callback in (None, decline):
+                reply, state, _ = self.call('trace', args, callback)
+                self.assertEqual(state, '被拒绝', reply)
+                self.assertIn('用户 did not approve the deletion', reply)
+                self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
+            self.assertIn('not useful', decline.call_args.args[0])
+            self.assertEqual(self.call('trace', {**args, 'bucket_id': 'another'})[1], '被拒绝')
+            reply, state, _ = self.call('trace', args, approval)
+            self.assertEqual(state, '成功', reply)
+            self.assertIn('用户 approved', reply)
             approval.assert_called_once()
-            self.assertFalse(self.memory.refresh_visibility('mem001'))
-            self.assertEqual(calls, [])
-            calls.clear()
-            self.assertEqual(self.call('trace', {'bucket_id': 'another', 'delete': True,
-                'delete_reason': 'synthetic request'})[1], '被拒绝')
-            self.assertEqual(calls, [])
+            trace.assert_not_called()
+        self.assertTrue(self.memory.deleted_for('mem001'))
+        self.assertFalse(self.memory.refresh_visibility('mem001'))
 
-    def test_autonomous_pending_delete_executes_only_after_explicit_approval(self):
+    def test_pending_delete_can_be_rejected_stopped_or_explicitly_approved(self):
+        native = self.tools.native
+        args = {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'duplicate'}
+        def status():
+            return self.memory._brain_read(lambda r: r.connection.execute(
+                "SELECT status FROM delete_requests WHERE memory_id='mem001' ORDER BY rowid DESC LIMIT 1").fetchone()[0])
         self.tools.set_autonomy(True)
-        self.call('trace', {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'synthetic'})
+        self.assertEqual(self.call('trace', args)[1], '成功')
+        self.assertEqual(status(), 'pending')
+        self.assertFalse(self.memory.refresh_visibility('mem001'))
+        panel = self.memory._brain_read(lambda r: r.panel_entries())
+        self.assertTrue(next(row for row in panel if row['memory_id'] == 'mem001')['delete_pending'])
+        self.tools.set_autonomy(False)
+        with patch.object(self.memory, 'content_for', side_effect=AssertionError('denied, no snapshot')):
+            notes = native.process_pending_deletions(lambda _: 'n')
+        self.assertIn('pending marker was removed', notes[0])
+        self.assertEqual(status(), 'rejected')
+        self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
+        self.assertIn('old memory body', self.memory.content_for('mem001'))
+        self.assertEqual(native.process_pending_deletions(lambda _: self.fail('asked again')), [])
+
+        self.tools.set_autonomy(True)
+        self.assertEqual(self.call('trace', args)[1], '成功')
         self.assertFalse(self.memory.deleted_for('mem001'))
-        self.tools.native.process_pending_deletions(lambda _: 'y')
-        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'approved')
-        self.assertIsNone(self.memory.content_for('mem001', refresh=True))
-
-    def test_stop_during_pending_deletion_keeps_request_and_memory(self):
-        self.tools.set_autonomy(True)
-        self.call('trace', {'bucket_id': 'mem001', 'delete': True, 'delete_reason': 'synthetic'})
         stop = Event()
-
         def approve_then_stop(_):
             stop.set()
             return 'y'
-
         chat = SimpleNamespace(tools=self.tools, approval=approve_then_stop, user_stop=stop)
         self.assertIsNone(pending_deletion_context(chat))
-        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'pending')
-        self.assertIn('old memory body', self.memory.content_for('mem001', refresh=True))
-
-    def test_autonomous_delete_is_queued_and_refusal_closes_request(self):
-        self.tools.set_autonomy(True)
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'delete': True,
-                                               'delete_reason': 'duplicate'})
-        self.assertEqual(state, '成功')
-        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'pending')
-        # Pending delete flag must not prevent Lan from seeing and deciding the request.
-        self.assertFalse(self.memory.refresh_visibility('mem001'))
-        from veil.brain.storage.brain_read import BrainRead
-        with BrainRead(self.memory.brain_authority.db_path) as reader:
-            self.assertTrue(all('hidden' not in entry for entry in reader.panel_entries(limit=100)))
-        self.tools.set_autonomy(False)
-        with patch.object(self.memory, 'raw_content_for', side_effect=AssertionError('denied, no snapshot')):
-            notes = self.tools.native.process_pending_deletions(lambda _: 'n')
-        self.assertIn('pending marker was removed', notes[0])
-        self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")])[-1]['status'], 'rejected')
-        self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
-        self.assertIn('old memory body', self.memory.content_for('mem001', refresh=True))
-        self.assertEqual(self.tools.native.process_pending_deletions(lambda _: self.fail('asked again')), [])
+        self.assertEqual(status(), 'pending')
+        self.assertIn('old memory body', self.memory.content_for('mem001'))
+        native.process_pending_deletions(lambda _: 'y')
+        self.assertEqual(status(), 'approved')
+        self.assertIsNone(self.memory.content_for('mem001'))
 
     def test_autonomous_delete_recognizes_manual_deletion(self):
         self.tools.set_autonomy(True)
@@ -542,7 +476,7 @@ class MemoryToolGuardTests(Fixture):
                         'delete_reason': 'synthetic request'}, approval)
                     self.assertEqual(state, '被拒绝')
                     approval.assert_not_called()
-                    self.assertEqual(self.memory.content_for('mem001', refresh=True).strip(), 'old memory body')
+                    self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
                     self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
                     self.assertEqual(self.memory._brain_read(lambda r: [__import__("json").loads(row[0]) for row in r.connection.execute("SELECT raw_json FROM delete_requests ORDER BY created_at")]), [])
 
@@ -556,81 +490,195 @@ class MemoryToolGuardTests(Fixture):
                     'bucket_id': 'mem001', 'content': 'safe edit', **extra}, approval)[1], '成功')
                 self.assertIs(calls[-1][1]['delete'], False)
 
-    def test_lost_hold_reply_is_persisted_and_never_replayed_after_restart(self):
-        committed = []
-
-        def commit_then_lose_reply(name, args, **kw):
-            if name == 'hold':
-                committed.append(dict(args))
-                raise MemoryToolError('unknown')
-            return ''
-
-        with patch.object(self.memory.brain_authority, 'call', side_effect=commit_then_lose_reply):
-            result, state, _ = self.call('hold', {'title': 'Lost reply', 'content': 'FICTIONAL_ONCE'})
-        self.assertEqual(state, '出错')
-        self.assertIn('unconfirmed', result)
-        self.assertEqual(len(committed), 1)
-        pending = self.memory.pending_writes
-        self.assertEqual(len(pending), 1)
-        self.assertFalse((self.memory.store.root / 'fake/memory/_agent/state.jsonl').exists())
-        self.assertNotIn('FICTIONAL_ONCE', json.dumps(pending))
-        journal = self.memory.store.read('fake/memory/_agent/write-reconciliation.jsonl')
-        self.assertEqual([row['status'] for row in journal[-2:]], ['submitted', 'unconfirmed'])
-        self.assertNotIn('FICTIONAL_ONCE', json.dumps(journal))
-
-        self.memory.__exit__(None, None, None)
-        reopened = Memory(self.cfg, self.store, self.memory.budget, Mock())
+    def test_interrupted_before_commit_can_retry_and_after_commit_reuses_original_reply(self):
+        args = {'title': 'Delayed receipt', 'content': 'fictional saved line'}
+        count = len(fixture_memory_ids(self.memory))
+        with patch.object(brain_writer, 'apply_digest', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.call('hold', args)
+        self.assertEqual(len(fixture_memory_ids(self.memory)), count)
+        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.call('hold', args)
+        self.assertEqual(len(fixture_memory_ids(self.memory)), count + 1)
+        reopened = Memory(self.cfg, self.memory.store, self.memory.budget, Mock())
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
-        native = NativeMemoryTools(reopened, 200)
-        with patch.object(reopened.brain_authority, 'call', side_effect=commit_then_lose_reply):
-            result, state, _ = native.invoke('hold', {'title': 'Lost reply', 'content': 'FICTIONAL_ONCE'})
-        self.assertEqual(state, '出错')
+        reply, state, _ = NativeMemoryTools(reopened, 200).invoke('hold', args)
+        self.assertEqual(state, '成功', reply)
+        self.assertEqual(len(fixture_memory_ids(reopened)), count + 1)
+
+    def test_legacy_unconfirmed_stays_blocked_even_if_similar_body_exists_and_upgrade_restarts(self):
+        store = self.memory.store
+        args = {'content': 'same unsent text', 'title': 'Old intent'}
+        self.memory.call('hold', {**args, 'title': 'Unrelated op'})
+        source = store.root / 'fake/memory/_agent/write-reconciliation.jsonl'
+        store.append('fake/memory/_agent/write-reconciliation.jsonl', {
+            'operation_id': 'old-unknown', 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
+        # Reproduce an actual pre-upgrade database: only the file holds the old role's HMAC key.
+        source.with_suffix('.key').write_bytes(self.memory._fingerprint_key)
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            db.execute("DELETE FROM meta WHERE key='write_fingerprint_key'")
+        original = source.read_bytes()
+        with patch.object(Path, 'rename', side_effect=OSError('crash before archiving')):
+            with self.assertRaises(OSError):
+                Memory(self.cfg, store, self.memory.budget, Mock())
+        self.assertEqual(source.read_bytes(), original)
+        reopened = Memory(self.cfg, store, self.memory.budget, Mock())
+        self.addCleanup(reopened.__exit__, None, None, None)
+        reopened.embedder = lambda: None
+        result, state, _ = NativeMemoryTools(reopened, 500).invoke('hold', args)
+        self.assertEqual(state, '出错', result)
         self.assertIn('not sent again', result)
-        self.assertEqual(len(committed), 1)
+        self.assertEqual(reopened._fingerprint_key, self.memory._fingerprint_key)
+        # A body-only legacy claim must also block a now-atomic hold(link_to) without creating a copy.
+        native = NativeMemoryTools(reopened, 500)
+        native.search_results['mem001'] = reopened.content_for('mem001')
+        linked, state, _ = native.invoke('hold', {**args, 'link_to': 'mem001'})
+        self.assertEqual(state, '出错', linked)
+        self.assertFalse(source.exists())
+        self.assertEqual(next(source.parent.glob('*.pre-sqlite')).read_bytes(), original)
+        with closing(sqlite3.connect(reopened.brain_authority.db_path)) as db:
+            detail = db.execute("SELECT detail_json FROM write_journal WHERE operation='legacy_claim'").fetchone()[0]
+            self.assertNotIn(args['content'], detail)
+            self.assertNotIn(args['title'], detail)
+            self.assertEqual(db.execute("SELECT count(*) FROM write_journal WHERE operation='legacy_claim'").fetchone()[0], 1)
+            self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)
 
-    def test_lost_trace_reply_stays_pending_and_is_not_sent_twice(self):
-        calls = []
+    def test_legacy_trace_receipt_uses_the_original_arguments_and_does_not_reapply_patch(self):
+        path = self.memory.brain_authority.db_path
+        ledger = 'fake/memory/_agent/write-reconciliation.jsonl'
+        for key in ('committed', 'unconfirmed'):
+            _seed_brain_md(self.memory, key, 'A')
+            args = {'bucket_id': key, 'old_str': 'A', 'new_str': 'AA'}
+            original_args = {**args, 'delete': False, 'edit_reason': '', 'archive_raw': True}
+            self.store.append(ledger, {'operation_id': key, 'status': 'submitted',
+                                       'fingerprint': self.memory.write_fingerprint(original_args)})
+        with closing(sqlite3.connect(path)) as db, brain_writer._write_tx(db):
+            brain_writer.apply_update_memory(db, 'committed', {'body': 'AA'}, archive_raw=True)
+            db.execute("UPDATE write_journal SET detail_json=json_set(detail_json,'$.operation_id','committed') "
+                       "WHERE memory_id='committed' AND operation='update'")
+        # An identical body without proof must not be treated as completion either.
+        _seed_brain_md(self.memory, 'unconfirmed', 'AA')
+        reopened = Memory(self.cfg, self.store, self.memory.budget, Mock())
+        self.addCleanup(reopened.__exit__, None, None, None)
+        reopened.embedder = lambda: None
+        native = NativeMemoryTools(reopened, 500)
+        for key, expected in (('committed', '成功'), ('unconfirmed', '出错')):
+            with self.subTest(key=key):
+                reply, state, _ = native.invoke('trace', {'bucket_id': key, 'old_str': 'A', 'new_str': 'AA'})
+                self.assertEqual(state, expected, reply)
+                self.assertEqual(reopened.content_for(key).strip(), 'AA')
+                self.assertEqual(len(reopened._brain_read(lambda r: r.versions(key))), int(key == 'committed'))
 
-        def commit_then_lose_reply(name, args, **kw):
-            if name == 'trace':
-                calls.append(dict(args))
-                raise MemoryToolError('unknown')
-            return ''
+    def test_panel_lock_wins_before_native_trace_commits_but_lan_can_still_edit_and_restore(self):
+        native = self.tools.native
+        original_call = self.memory.call
+        cases = ({'content': 'Peter correction'}, {'title': 'Peter title', '_panel_edit': True},
+                 {'importance': 9}, {'archive': True}, {'merge_into': 'merge-target'})
+        _seed_brain_md(self.memory, 'merge-target', 'target')
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.assertTrue(native.panel_lock('mem001', False)[0])
+                raced = []
+                def lock_after_precheck(name, args, **kwargs):
+                    if name == 'trace':
+                        raced.append(True)
+                        self.assertTrue(native.panel_lock('mem001', True)[0])
+                    return original_call(name, args, **kwargs)
+                with patch.object(self.memory, 'call', side_effect=lock_after_precheck):
+                    reply, state, _ = self.call('trace', {'bucket_id': 'mem001', **changes})
+                self.assertEqual(raced, [True])
+                self.assertEqual(state, '被拒绝', reply)
+                self.assertIn('locked', reply)
+                self.assertEqual(self.memory._brain_read(lambda r: r.raw('mem001')), self.raw)
+                self.assertTrue(native.sidecar.locked('mem001'))
+                self.assertEqual(self.memory._brain_read(lambda r: r.versions('mem001')), [])
+        self.assertTrue(native.panel_edit('mem001', {'content': 'Lan correction'})[0])
+        self.assertTrue(native.panel_restore_version('mem001', 0)[0])
+        self.assertTrue(native.panel_archive('mem001')[0])
+        self.assertTrue(native.panel_unarchive('mem001')[0])
+        self.assertEqual(self.memory.content_for('mem001').strip(), 'old memory body')
+        self.assertTrue(native.sidecar.locked('mem001'))
 
-        args = {'bucket_id': 'mem001', 'content': 'FICTIONAL_TRACE_RESULT'}
-        with patch.object(self.memory.brain_authority, 'call', side_effect=commit_then_lose_reply):
-            result, state, _ = self.call('trace', args)
-            self.assertEqual(state, '出错')
-            self.assertIn('previous version was archived', result)
-            self.assertEqual(len(calls), 1)
-            self.assertEqual(len(self.memory.pending_writes), 1)
-            result, state, _ = self.call('trace', args)
-            self.assertEqual(state, '出错')
-            self.assertIn('not sent again', result)
-            self.assertEqual(len(calls), 1)
+    def test_old_exact_commit_receipt_recovers_the_same_id_but_is_private_to_its_role(self):
+        args = {'title': 'Role-only', 'content': 'identical text'}
+        key = self.memory.created_id(self.memory.call('hold', args))
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            operation = db.execute("SELECT json_extract(detail_json,'$.operation_id') FROM write_journal "
+                                   "WHERE operation='create' AND memory_id=?", (key,)).fetchone()[0]
+        self.memory.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
+            'operation_id': operation, 'fingerprint': self.memory.write_fingerprint(args), 'status': 'submitted'})
+        reopened = Memory(self.cfg, self.memory.store, self.memory.budget, Mock())
+        self.addCleanup(reopened.__exit__, None, None, None)
+        reopened.embedder = lambda: None
+        self.assertEqual(reopened.created_id(reopened.call('hold', args)), key)
+        from copy import copy
+        other = copy(self.cfg)
+        other.id = 'other'
+        separate = Memory(other, self.memory.store, self.memory.budget, Mock())
+        self.addCleanup(separate.__exit__, None, None, None)
+        separate.embedder = lambda: None
+        self.assertNotEqual(separate.write_fingerprint(args), reopened.write_fingerprint(args))
+        separate.call('hold', args)
+        with closing(sqlite3.connect(separate.brain_authority.db_path)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM memories WHERE body=?', (args['content'],)).fetchone()[0], 1)
 
-    def test_closed_hold_is_recorded_as_not_submitted_and_can_retry(self):
-        with patch.object(self.memory.brain_authority, 'call', side_effect=MemoryToolError('closed')):
-            result, state, _ = self.call('hold', {'title': 'Closed', 'content': 'FICTIONAL_NO_SEND'})
+    def test_noop_patch_never_reembeds_and_cannot_empty_a_memory(self):
+        self.memory.call('trace', {'bucket_id': 'mem001', 'content': 'Whole body'})
+        embed = Mock(side_effect=AssertionError('no provider request for an unchanged/rejected body'))
+        self.memory.embedder = lambda: embed
+        for old, new, status in [('not present', 'unused', '成功'),
+                                 ('Whole body', '', '出错')]:
+            with self.subTest(old=old):
+                result, observed, _ = self.call('trace', {'bucket_id': 'mem001', 'old_str': old, 'new_str': new})
+                self.assertEqual(observed, status, result)
+                self.assertEqual(self.memory.content_for('mem001'), 'Whole body')
+        embed.assert_not_called()
+
+    def test_live_title_and_body_follow_the_writer_without_an_invalidation_callback(self):
+        self.assertEqual(self.memory.title_for('mem001'), 'Old title')
+        self.assertIn('old memory body', self.memory.content_for('mem001'))
+        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db:
+            edit_seed(db, 'mem001', {'title': 'On disk', 'body': 'Newest note'})
+        self.assertEqual(self.memory.title_for('mem001'), 'On disk')
+        self.assertEqual(self.memory.content_for('mem001'), 'Newest note')
+
+    def test_native_hold_links_only_to_shown_memories(self):
+        args = {'title': 'Later experience', 'content': 'a later part', 'link_to': 'mem001'}
+        self.assertEqual(self.call('hold', args)[1], '被拒绝')
+        self.assertEqual(self.call('hold', {**args, 'link_to': 'missing'})[1], '被拒绝')
+        self.assertIn('mem001', self.call('breath_search', {'query': 'old memory'})[0])
+        reply, state, summary = self.call('hold', args)
+        self.assertEqual(state, '成功', reply)
+        self.assertIn('It continues mem001', reply)
+        self.assertIn('接着', summary)
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            saved, = db.execute("SELECT id FROM memories WHERE body='a later part'").fetchone()
+        self.assertIn(saved, reply)
+        self.assertEqual(self.native.sidecar.get(saved)['links'], ['mem001'])
+
+    def test_native_rewrite_and_merge_rollback_together(self):
+        args = {'target_id': 'mem001', 'title': 'combined', 'content': 'combined body',
+                'merge_ids': ['copy1', 'copy2']}
+        for key in args['merge_ids']:
+            _seed_brain_md(self.memory, key, f'copy {key}')
+        for key in ['mem001', *args['merge_ids']]:
+            self.tools.native.search_results[key] = self.memory.content_for(key)
+        path = self.memory.brain_authority.db_path
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TRIGGER reject_second BEFORE UPDATE ON memories WHEN NEW.id='copy2' "
+                       "AND NEW.bucket='archive' BEGIN SELECT RAISE(ABORT,'second copy failed'); END")
+        _, state, _ = self.call('hold', args)
         self.assertEqual(state, '出错')
-        self.assertIn('before this save was submitted', result)
-        self.assertEqual(self.memory.pending_writes, [])
-        journal = self.memory.store.read('fake/memory/_agent/write-reconciliation.jsonl')
-        self.assertEqual([row['status'] for row in journal[-2:]], ['submitted', 'not_submitted'])
-
-        result, state, _ = self.call('hold', {'title': 'Closed', 'content': 'FICTIONAL_NO_SEND'})
-        self.assertEqual(state, '成功')
-        self.assertEqual(len(fixture_memory_ids(self.memory)), 2)
-
-    def test_connection_before_dispatch_is_not_left_pending(self):
-        with patch.object(self.memory.brain_authority, 'call', side_effect=MemoryToolError('connection')):
-            result, state, _ = self.call('hold', {'title': 'Pre-dispatch', 'content': 'FICTIONAL_NO_QUEUE'})
-        self.assertEqual(state, '出错')
-        self.assertIn('before this save was submitted', result)
-        self.assertEqual(self.memory.pending_writes, [])
-        journal = self.memory.store.read('fake/memory/_agent/write-reconciliation.jsonl')
-        self.assertEqual([row['status'] for row in journal[-2:]], ['submitted', 'not_submitted'])
+        with closing(sqlite3.connect(path)) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM memories WHERE bucket='archive'").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM versions WHERE memory_id='mem001'").fetchone()[0], 0)
+            self.assertNotEqual(db.execute("SELECT body FROM memories WHERE id='mem001'").fetchone()[0], 'combined body')
+            db.execute('DROP TRIGGER reject_second')
+        reply, state, _ = self.call('hold', args)
+        self.assertEqual(state, '成功', reply)
+        self.assertIn('copy2', reply)
 
     def test_hold_target_archives_complete_markdown_before_rewrite(self):
         original = ('---\nid: mem001\ntitle: Old title\ntags: [keep]\n'
@@ -648,49 +696,28 @@ class MemoryToolGuardTests(Fixture):
         self.assertEqual(versions[0]['old_content'], original)
         self.assertEqual(versions[0]['operation_reason'], 'hold(target_id) 重写')
         self.assertEqual(versions[0]['why_remembered'], 'the event matters')
-        self.assertEqual(self.memory.content_for('mem001', refresh=True), 'added detail')
+        self.assertEqual(self.memory.content_for('mem001'), 'added detail')
         history, history_state, _ = self.call('memory_history', {'memory_id': 'mem001'})
         self.assertEqual(history_state, '成功')
         self.assertIn('old meaning metadata', history)
         self.assertIn('Reason for this operation: hold(target_id) 重写', history)
         self.assertIn('Why this memory matters (why_remembered): the event matters', history)
 
-    def test_hold_target_accepts_automatically_recalled_memory_but_not_unseen_ones(self):
-        rejected, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
-        self.assertEqual(state, '被拒绝')
-        self.assertIn('you were shown', rejected)
-        self.assertEqual(self.memory.content_for('mem001', refresh=True).strip(), 'old memory body')
-        self.memory.mark_surfaced(['mem001'])
-        result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
-        self.assertEqual(state, '成功')
-        self.assertEqual(self.memory.content_for('mem001', refresh=True), 'added detail')
-        self.assertEqual(len(self.memory._brain_read(lambda r: r.versions('mem001'))), 1)
-
-    def test_hold_target_accepts_a_memory_that_was_just_read(self):
-        rejected, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
-        self.assertEqual(state, '被拒绝')
-        read, state, _ = self.call('memory_read', {'memory_id': 'mem001'})
-        self.assertEqual(state, '成功')
-        result, state, _ = self.call('hold', {'target_id': 'mem001', 'content': 'added detail'})
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(self.memory.content_for('mem001', refresh=True), 'added detail')
-
-    def test_trace_separates_edit_reason_from_why_remembered(self):
-        original = self.raw.replace('tags: [keep]', 'tags: [keep]\nmeaning: old meaning metadata')
-        _seed_brain_md(self.memory, 'mem001', original)
-
-        result, state, _ = self.call('trace', {'bucket_id': 'mem001', 'content': 'updated body',
-            'why_remembered': 'why this memory matters', 'edit_reason': 'corrected the interpretation'})
-
-        self.assertEqual(state, '成功')
-        self.assertIn('Reason for this operation: corrected the interpretation', result)
-        version = self.memory._brain_read(lambda r: r.versions('mem001'))[0]
-        self.assertEqual(version['operation_reason'], 'corrected the interpretation')
-        self.assertEqual(version['why_remembered'], 'why this memory matters')
-        self.assertIn('meaning: old meaning metadata', version['old_content'])
-        history = self.call('memory_history', {'memory_id': 'mem001'})[0]
-        self.assertIn('Reason for this operation: corrected the interpretation', history)
-        self.assertIn('Why this memory matters (why_remembered): why this memory matters', history)
+    def test_hold_target_requires_either_recall_or_a_successful_read(self):
+        _seed_brain_md(self.memory, 'readable', self.raw.replace('mem001', 'readable'))
+        for key in ('mem001', 'readable'):
+            args = {'target_id': key, 'content': 'added detail'}
+            rejected, state, _ = self.call('hold', args)
+            self.assertEqual(state, '被拒绝', rejected)
+            self.assertIn('you were shown', rejected)
+            self.assertEqual(self.memory.content_for(key).strip(), 'old memory body')
+            if key == 'mem001':
+                self.memory.mark_surfaced([key])
+            else:
+                self.assertEqual(self.call('memory_read', {'memory_id': key})[1], '成功')
+            self.assertEqual(self.call('hold', args)[1], '成功')
+            self.assertEqual(self.memory.content_for(key), 'added detail')
+            self.assertEqual(len(self.memory._brain_read(lambda r: r.versions(key))), 1)
 
 
 SAMPLES = {
@@ -705,32 +732,24 @@ SAMPLES = {
 }
 
 
-class SearchThenSaveTests(unittest.TestCase):
+class SearchThenSaveTests(Fixture):
     """Real-chat shape: persona and memories, two searches, then two saves in one turn."""
     language = 'zh'
 
+    def character(self):
+        cfg = super().character()
+        persona = SAMPLES[self.language][0]
+        return replace(cfg, persona=persona, provider={**cfg.provider, 'max_input_tokens': 32768},
+                       tools={**cfg.tools, 'max_steps': 6})
+
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-        provider = {'model': 'fake', 'max_input_tokens': 32768, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        persona, self.old_memory, self.thinking, self.talk, self.limit_text, self.rate = SAMPLES[self.language]
-        self.cfg = Character('fake', 'Example', persona, 20, 1024, provider, 'fake',
-            {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
-            {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 6, 'max_result_bytes': 8192})
-        self.budget = Budget(self.store)
-        self.memory = Memory(self.cfg, self.store, self.budget, Mock())
-        self.memory.embedder = lambda: None
+        super().setUp()
+        _, self.old_memory, self.thinking, self.talk, self.limit_text, self.rate = SAMPLES[self.language]
         for i in range(3):
             key = f'{i:012x}'
             raw = f'---\nid: {key}\ntitle: Fictional memory\ntype: dynamic\n---\nmemory {i}: ' + self.old_memory
             _seed_brain_md(self.memory, key, raw)
         self.memory.refresh_opening()
-        self.addCleanup(self.memory.__exit__, None, None, None)
-        files = SimpleNamespace(tools=[], capability_event=None, description='You have no file tools. ',
-                                consume_capability_event=lambda: None)
-        self.tools = ToolSet(files, NativeMemoryTools(self.memory, 8192))
 
     def message(self, calls=None, content=None, reasoning=None):
         reasoning = self.thinking if reasoning is None else reasoning

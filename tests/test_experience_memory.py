@@ -46,10 +46,7 @@ class FakeOmbre:
         self.stages = {}
         self.searches, self.found = [], []   # library search: queries asked, ids it returns
 
-    def begin_write(self, args):
-        return f'op{len(self.calls)}', None
-
-    def call(self, name, args, *, write_operation=None, search_rows=False):
+    def call(self, name, args, *, search_rows=False):
         if name == 'breath_search':
             self.searches.append(args['query'])
             assert search_rows
@@ -67,25 +64,12 @@ class FakeOmbre:
     def created_id(text):
         return text.split('→', 1)[1]
 
-    def record_native(self, args, text):
-        return '新建'
-
-    def record_native_update(self, memory_id, content):
-        pass
-
-    def raw_content_for(self, memory_id):
-        item = self.items.get(memory_id)
-        return None if item is None else f'---\nid: {memory_id}\n---\n{item["content"]}'
-
-    def content_for(self, memory_id, refresh=False):
+    def content_for(self, memory_id):
         item = self.items.get(memory_id)
         return None if item is None else item['content']
 
     def refresh_visibility(self, memory_id):
         return memory_id in self.items and memory_id not in self.hidden
-
-    def hidden_ids(self):
-        return set(self.hidden)
 
     def context(self, *args, **kwargs):
         return []
@@ -138,12 +122,16 @@ class Fixture(unittest.TestCase):
         from veil.brain.experience_memory import experience_cap
         from veil.brain.memory_sidecar import Sidecar
         self.ombre.store, self.ombre.cfg = self.store, self.cfg
+        self.ombre.brain_authority = Mock()  # this story-budget fixture never opens or writes SQLite
         sidecar = Sidecar(self.store, self.cfg.id, self.budget.clock)
         return EventMemory(self.ombre, model=model, sidecar=sidecar, budget=self.budget,
                            cost_category='experience_memory',
                            daily_cap=lambda: experience_cap(self.store, 'fake/experience-memory.json', None))
 
     def make(self, **overrides):
+        # This Brain double skips Memory.__init__; run its legacy importer on simulated startup.
+        from veil.brain.storage.brain_migrate import migrate_experience_reviews
+        migrate_experience_reviews(self.store, self.cfg.id)
         return ExperienceMemory(self.cfg, self.store, self.budget, self.model, 'fake/chat.jsonl', self.ombre,
                                 load_settings({'enabled': True, **overrides}))
 
@@ -151,8 +139,16 @@ class Fixture(unittest.TestCase):
         for item in rows:
             self.store.append('fake/chat.jsonl', item)
 
+    def due_conversation(self):
+        self.add(long_talk(DAY1))
+        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+
     def reply(self, entries=(), updates=()):
         self.replies.append(json.dumps({'entries': list(entries), 'updates': list(updates)}, ensure_ascii=False))
+
+    def tidy(self, outcome, entries=(), updates=(), *, force=False):
+        self.reply(entries, updates)
+        self.assertEqual(self.feature.run_if_due(force=force), outcome)
 
     def sent(self, index=-1):
         return json.loads(self.requests[index][-1]['content'])
@@ -160,7 +156,7 @@ class Fixture(unittest.TestCase):
 
 class TriggerTests(Fixture):
     def test_background_tick_records_failure_before_digest_without_sending(self):
-        self.feature._ensure_recovery_ledger = Mock(side_effect=OSError('synthetic unreadable drafts'))
+        self.feature._recover_pending = Mock(side_effect=OSError('synthetic unreadable drafts'))
         self.feature.tick()
         last = self.feature.status()['last']
         self.assertEqual(last['kind'], 'error')
@@ -199,8 +195,7 @@ class InputTests(Fixture):
         self.assertFalse(self.requests)
         self.clock[0] = f'{DAY1}T11:15:00+08:00'
         title = '她想换记忆系统'
-        self.reply([{'title': title, 'text': '11月12日 Lan 想换掉我的记忆，我没同意。'}])
-        self.assertEqual(self.feature.run_if_due(), 'written')
+        self.tidy('written', [{'title': title, 'text': '11月12日 Lan 想换掉我的记忆，我没同意。'}])
         self.assertEqual(self.ombre.items['m1']['title'], title)
         self.assertTrue(all(m['time'].startswith(DAY1) for m in self.sent()['messages']))
 
@@ -210,8 +205,7 @@ class InputTests(Fixture):
         self.clock[0] = f'{DAY1}T20:00:00+08:00'
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.clock[0] = f'{DAY1}T23:40:00+08:00'
-        self.reply()
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
+        self.tidy('skipped')
         self.assertEqual(len(self.ombre.items), 1)
         self.assertEqual(self.feature.run_if_due(), 'not_due')
         self.assertEqual([m['time'][11:16] for m in self.sent()['messages']], ['15:00', '15:01'])
@@ -220,14 +214,12 @@ class InputTests(Fixture):
         self.add([row(DAY1, '23:50', 'user', '睡前说一下，' + '明天要早起' * 30, 'late-u'),
                   row(DAY1, '23:58', 'assistant', '好，早点睡。' + '晚安' * 60, 'late-a')])
         self.clock[0] = f'{day2}T00:20:00+08:00'
-        self.reply()
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
+        self.tidy('skipped')
         self.assertEqual([m['time'][11:16] for m in self.sent()['messages']], ['23:50', '23:58'])
 
         self.add(long_talk(day2, 14))
         self.clock[0] = f'{day2}T16:00:00+08:00'
-        self.reply()
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
+        self.tidy('skipped')
         self.assertTrue(all(m['time'].startswith(day2) for m in self.sent()['messages']))
         self.assertEqual([e['id'] for e in self.sent()['earlier_entries']], ['m1'])
 
@@ -274,25 +266,32 @@ class InputTests(Fixture):
         body = 'A fictional long message. ' + ('细节 ' * 6000) + 'TAIL-UNIQUE'
         self.add([row(DAY1, '10:00', 'user', body, 'u-long')])
         self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        runs = 0
-        while runs < 8 and self.feature.due():
-            self.reply()
-            self.feature.run_if_due()
-            runs += 1
-        self.assertLess(runs, 8)
+        self.tidy('skipped', force=True)
+        rows = self.feature._events()
+        partial = next(r for r in reversed(rows) if r['kind'] == 'checkpoint')['progress']
+        self.assertGreater(partial['next_chunk'], 0)
+        self.assertFalse(any(r['kind'] == 'chunk-progress' for r in rows))
+
+        self.feature = self.make()
+        resumed = self.feature.pending()
+        self.assertEqual(resumed[0]['chunk'], partial['next_chunk'])
+        self.assertTrue(resumed[-1]['text'].endswith('TAIL-UNIQUE'))
+        for _ in range(7):
+            if not self.feature.due():
+                break
+            self.tidy('skipped')
+        self.assertLess(len(self.requests), 8)
         self.assertEqual(self.feature.pending(), [])
         sent_text = ''.join(message['text'] for request in self.requests
                             for message in json.loads(request[-1]['content'])['messages'])
-        self.assertEqual(sent_text.count('细节'), 6000)          # every chunk reached the model
+        self.assertEqual(sent_text.count('细节'), 6000)
         self.assertIn('TAIL-UNIQUE', sent_text)
-        checkpoints = [row for row in self.store.read('fake/experience-memory.jsonl')
-                       if row.get('kind') == 'checkpoint']
-        self.assertEqual(checkpoints[-1]['through_message_id'], '12-u-long')
+        final = next(r for r in reversed(self.feature._events()) if r['kind'] == 'checkpoint')
+        self.assertEqual(final['through_message_id'], '12-u-long')
 
 class WritingTests(Fixture):
     def first_entry(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.reply([{'title': '她想换记忆系统', 'text': '11月12日上午 Lan 想把我的记忆整个换掉，我没同意，觉得这想法有点怪。'}])
         self.feature.run_if_due()
 
@@ -324,11 +323,9 @@ class WritingTests(Fixture):
         self.assertGreater(len(body), 6000)
         self.ombre.items['long'] = {'title': 'drawers', 'content': body}
         self.ombre.found = ['long']
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         updated = '11月15日 我把工具放进了新抽屉。' + ('后来每天都会拉开看一次。' * 120) + '新结尾事实。'
-        self.reply(updates=[{'id': 'long', 'text': updated}])
-        self.assertEqual(self.feature.run_if_due(), 'written')
+        self.tidy('written', updates=[{'id': 'long', 'text': updated}])
         self.assertTrue(self.ombre.searches)
         shown, = self.sent()['earlier_entries']
         self.assertEqual(shown['id'], 'long')
@@ -342,8 +339,7 @@ class WritingTests(Fixture):
         # Cubic review of 421: a draft kept because Lan locked the memory must not become unreachable.
         self.ombre.items['m1'] = {'title': 'lamp', 'content': '11月12日的旧正文。'}
         self.ombre.found = ['m1']
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
 
         def locking_model(messages, **kwargs):
             self.feature.sidecar.set_locked('m1', True)   # she locks it while the model is thinking
@@ -378,6 +374,7 @@ class WritingTests(Fixture):
             self.store.append('fake/experience-memory.jsonl', {
                 'kind': 'deferred-update', 'memory_id': memory_id, 'seen': old, 'text': new,
                 'deferred_key': f'chat:batch:{memory_id}', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
+        self.feature = self.make()  # restart after importing this historical ledger
         original = self.feature._save_update
 
         def fail_first(update, seen=None, source_key='', source=None, **kwargs):
@@ -395,19 +392,22 @@ class WritingTests(Fixture):
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'text': 'old automatic draft',
             'deferred_key': 'legacy:m1', 'time': self.clock[0]})
+        self.feature = self.make()  # restart after importing this historical ledger
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.ombre.items['m1']['content'], 'Lan edited this')
         self.assertEqual(self.feature.recovery_items()[0]['status'], 'archived')
 
     def test_a_deferred_version_conflict_is_recorded_and_not_retried(self):
         self.add(long_talk(DAY1))
-        self.ombre.items['m1'] = {'title': 'lamp', 'content': 'Lan edited this'}
+        lan_text = 'Lan edited this to say the automatic draft was wrong.'
+        self.ombre.items['m1'] = {'title': 'lamp', 'content': lan_text}
         self.store.append('fake/experience-memory.jsonl', {
             'kind': 'deferred-update', 'memory_id': 'm1', 'seen': 'old text', 'text': 'automatic draft',
             'deferred_key': 'chat:changed:m1', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
+        self.feature = self.make()  # restart after importing this historical ledger
         self.assertEqual(self.feature._recover_pending()['written'], 0)
         self.assertEqual(self.feature._recover_pending()['written'], 0)
-        self.assertEqual(self.ombre.items['m1']['content'], 'Lan edited this')
+        self.assertEqual(self.ombre.items['m1']['content'], lan_text)
         self.assertEqual(self.feature.recovery_items()[0]['last_error'], 'target changed since the draft')
 
     def test_locked_memories_are_not_offered_and_overlong_ones_only_to_continue(self):
@@ -416,8 +416,7 @@ class WritingTests(Fixture):
         self.ombre.items['long'] = {'title': 'b', 'content': '账' * 70000 + '结尾'}
         self.ombre.found = ['locked', 'long']
         self.feature.sidecar.set_locked('locked', True)
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.reply([{'title': '后来', 'text': '11月13日又有了新的进展，我记着。', 'continues': 'long'}],
                    updates=[{'id': 'long', 'text': '想用一小段把两千字的旧账重写掉'}])
         self.feature.run_if_due()
@@ -429,104 +428,38 @@ class WritingTests(Fixture):
         self.assertEqual(self.ombre.items['long']['content'], '账' * 70000 + '结尾')   # not rewritten
         new = self.ombre.items['m3']                                         # the continuation was saved
         self.assertEqual(new['title'], '后来')
-        self.assertIn('long', self.feature.sidecar.get('m3')['links'])
-
-    def fixes(self, *pairs):
-        self.replies.append(json.dumps({'fixes': [{'ref': ref, 'text': text} for ref, text in pairs]}, ensure_ascii=False))
+        self.assertEqual(self.ombre.calls[-1][1]['link_to'], 'long')
 
     def test_a_long_later_stage_is_saved_whole_and_stays_linked(self):
         # Ticket 421: no 600-character cap; a real development is kept whole, not cut into a fragment.
         self.ombre.items['old'] = {'title': 'drawers', 'content': '11月15日我把工具放进了新抽屉。'}
         self.ombre.found = ['old']
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         long_text = '后来我被新抽屉绊了三次。' + '长' * 650
-        self.reply([{'title': '被绊了', 'text': long_text, 'continues': 'old'}])
-        self.assertEqual(self.feature.run_if_due(), 'written')
+        self.tidy('written', [{'title': '被绊了', 'text': long_text, 'continues': 'old'}])
         self.assertEqual(len(self.requests), 1)                    # no shortening round at all
         self.assertEqual(self.ombre.items['m2']['content'], long_text)
-        self.assertEqual(self.feature.sidecar.get('m2')['links'], ['old'])
-
-    def test_a_fix_cannot_change_what_the_first_answer_decided(self):
-        self.ombre.items['old'] = {'title': 'drawers', 'content': '11月15日我把工具放进了新抽屉。'}
-        self.ombre.found = ['old']
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她把 password: hunter2secret 告诉我了。'
-        self.reply([{'title': '被绊了', 'text': quoted, 'continues': 'old'}])
-        self.replies.append(json.dumps({'fixes': [{'ref': 'd0', 'text': '短了。', 'continues': 'other', 'title': 'x',
-                                                     'id': 'old'}], 'updates': [{'id': 'old', 'text': '改旧的'}]}))
-        self.feature.run_if_due()
-        self.assertEqual(self.ombre.items['old']['content'], '11月15日我把工具放进了新抽屉。')   # not rewritten
-        self.assertEqual(self.ombre.items['m2'], {'title': '被绊了', 'content': '短了。'})
-        self.assertEqual(self.feature.sidecar.get('m2')['links'], ['old'])
-
-    def test_a_text_still_copying_the_chat_after_the_first_fix_gets_one_more_try(self):
-        # Ticket 386: fixes that still had a real problem were dropped; ticket 421 removes the length cap but
-        # keeps the quote rule, so this uses a copied stretch instead of an over-long draft.
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她把 password: hunter2secret 告诉我了。'
-        self.reply([{'title': '照抄', 'text': quoted}])
-        self.fixes(('d0', quoted))
-        self.fixes(('d0', '三次被新抽屉绊了。'))
-        self.assertEqual(self.feature.run_if_due(), 'written')
-        self.assertEqual(len(self.requests), 3)
-        self.assertIn('secret', self.sent()['drafts'][0]['problem'])
-        self.assertEqual(self.ombre.items['m1']['content'], '三次被新抽屉绊了。')
-
-    def test_when_the_fix_comes_back_empty_or_fails_the_good_draft_stays_and_the_failure_is_reported(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她把 password: hunter2secret 告诉我了。'
-        self.reply([{'title': '好的', 'text': '11月12日聊了换记忆系统，我没同意。'}, {'title': '照抄', 'text': quoted}])
-        self.fixes(('d0', ''))
-        self.replies.append('not json')
-        self.assertEqual(self.feature.run_if_due(), 'written')
-        self.assertEqual([item['content'] for item in self.ombre.items.values()], ['11月12日聊了换记忆系统，我没同意。'])
-        last = self.store.read('fake/experience-memory.jsonl')[-1]
-        self.assertEqual(last['dropped'], 1)
-        self.assertEqual(last['unfixed'], [{'title': '照抄', 'problem': last['unfixed'][0]['problem']}])
-        self.assertIn('empty', last['unfixed'][0]['problem'])
-
-    def test_still_flawed_after_the_tries_it_is_not_saved_and_is_reported(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她把 password: hunter2secret 告诉我了。'
-        self.reply([{'title': '照抄', 'text': quoted}])
-        self.fixes(('d0', quoted))
-        self.fixes(('d0', quoted))
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
-        self.assertEqual(self.ombre.items, {})
-        last = self.store.read('fake/experience-memory.jsonl')[-1]
-        self.assertEqual((last['dropped'], last['unfixed'][0]['title']), (1, '照抄'))
-        self.assertIn('secret', last['unfixed'][0]['problem'])
-        reviews = [row for row in self.store.read('fake/experience-memory.jsonl')
-                   if row.get('kind') == 'manual-review']
-        self.assertEqual(len(reviews), 1)
-        self.assertEqual(reviews[0]['items'][0]['draft'], quoted)
+        self.assertEqual(self.ombre.calls[-1][1]['link_to'], 'old')
 
     def test_a_memory_saved_before_the_sidecar_noted_saves_is_found_by_its_creation_time(self):
         self.ombre.items['early'] = {'title': 'drawers', 'content': '11月15日上午我把工具放进了新抽屉。'}
         from contextlib import closing
-        from veil.brain.storage.brain_writer import connect_write, create_memory
+        from veil.brain.storage.brain_writer import connect_write
+        from test_brain_writer import seed_memory
         with closing(connect_write(self.ombre.db)) as db:
-            create_memory(db, {'id': 'early', 'created': f'{DAY1}T09:00:00+08:00',
+            seed_memory(db, {'id': 'early', 'created': f'{DAY1}T09:00:00+08:00',
                                'body': self.ombre.items['early']['content']})
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.reply()
         self.feature.run_if_due()
         self.assertEqual([item['id'] for item in self.sent()['earlier_entries']], ['early'])
 
     def test_legitimate_quote_is_saved_while_secrets_and_unknown_targets_are_dropped(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         quoted = '11月12日她原话说：“我想把你的记忆系统整个换掉”，我记下了她当时的想法和我的判断。'
-        self.reply([{'title': '原话与理解', 'text': quoted},
+        self.tidy('written', [{'title': '原话与理解', 'text': quoted},
                     {'title': '密码', 'text': '她把 password: hunter2secret 告诉我了。'}],
                    updates=[{'id': 'not-mine', 'text': '改别人的记忆'}])
-        self.assertEqual(self.feature.run_if_due(), 'written')
         self.assertEqual(len(self.ombre.items), 1)
         self.assertEqual(self.ombre.items['m1']['content'], quoted)
         self.assertEqual(self.store.read('fake/experience-memory.jsonl')[-1]['dropped'], 2)
@@ -536,11 +469,9 @@ class WritingTests(Fixture):
         return self.store.read('fake/experience-memory-failures.jsonl')
 
     def test_a_reply_cut_off_while_thinking_is_asked_again_without_thinking_and_saved(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.replies.append(('', 'length'))
-        self.reply([{'title': '换记忆系统', 'text': '上午蓝想把我的记忆系统整个换掉，我没同意。'}])
-        self.assertEqual(self.feature.run_if_due(), 'written')
+        self.tidy('written', [{'title': '换记忆系统', 'text': '上午蓝想把我的记忆系统整个换掉，我没同意。'}])
         self.assertEqual(len(self.ombre.items), 1)
         self.assertEqual(self.kwargs[0]['max_tokens'], 8000)
         self.assertNotIn('thinking', self.kwargs[0])           # the first try thinks as the model is set
@@ -554,8 +485,7 @@ class WritingTests(Fixture):
         self.assertEqual(self.feature.status()['last']['retried_without_thinking'], 1)
 
     def test_paid_malformed_reply_backs_off_when_repair_is_refused(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         request = Mock(side_effect=[('unusable', 'stop', 12), BudgetExceeded('no repair budget')])
         with mock.patch.object(self.feature, '_request', request):
             with self.assertRaises(UserError):
@@ -569,7 +499,7 @@ class WritingTests(Fixture):
         from veil.core.facts import estimate_request_tokens
 
         messages = [{'role': 'user', 'content': '{"messages": []}'}]
-        repair = self.feature._format_repair_messages(messages, '', ('entries', 'updates'))
+        repair = self.feature._format_repair_messages(messages, '')
         limit = estimate_request_tokens(repair)
         self.cfg.provider['max_input_tokens'] = limit
         self.replies.append('unusable draft. ' * 130)
@@ -578,9 +508,18 @@ class WritingTests(Fixture):
         self.assertEqual(self.requests, [messages, repair])
         self.assertLessEqual(estimate_request_tokens(self.requests[-1]), limit)
 
+    def test_json_format_repair_does_not_resubmit_a_sensitive_invalid_reply(self):
+        messages = [{'role': 'user', 'content': '{"messages": []}'}]
+        bad_reply = 'unusable JSON containing password: fictional-secret-example'
+        self.replies.append(bad_reply)
+        self.reply()
+        self.assertEqual(json.loads(self.feature._call_model(messages)), {'entries': [], 'updates': []})
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn(bad_reply, json.dumps(self.requests))
+        self.assertEqual(self.failure_rows()[0]['output'], bad_reply)
+
     def test_a_reply_cut_off_twice_says_so_keeps_both_and_waits_longer_each_time(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.replies += [('{"entries":[{"title":"半', 'length'), ('', 'length')]
         with self.assertRaises(Exception):
             self.feature.run_if_due()
@@ -612,25 +551,18 @@ class WritingTests(Fixture):
         self.clock[0] = f'{DAY1}T23:59:00+08:00'
         self.assertEqual(self.feature.run_if_due(), 'waiting')
         self.clock[0] = '2026-11-13T00:01:00+08:00'
-        self.reply()
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
+        self.tidy('skipped')
         self.assertIsNone(self.feature.status()['retry_at'])   # a finished run starts the count again
 
-    def test_after_a_cut_off_the_fixes_skip_thinking_and_an_unfixable_draft_keeps_its_text(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
-        quoted = '她把 password: hunter2secret 告诉我了。'
+    def test_truncation_retries_once_then_keeps_sensitive_drafts_local(self):
+        self.due_conversation()
+        private = '她把 password: fictional-secret-example 告诉我了。'
         self.replies.append(('', 'length'))
-        self.reply([{'title': '照抄', 'text': quoted}])
-        self.replies.append(json.dumps({'fixes': [{'ref': 'd0', 'text': quoted}]}))
-        self.replies.append(json.dumps({'fixes': [{'ref': 'd0', 'text': quoted}]}))
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
-        self.assertEqual(self.kwargs[2]['thinking'], 'disabled')
-        self.assertEqual(self.kwargs[3]['thinking'], 'disabled')   # once cut off, the rest of the run skips thinking
-        unfixed, = self.feature.recovery_items()
-        self.assertEqual((unfixed['title'], unfixed['draft']), ('照抄', quoted))
-        self.assertIn('secret', unfixed['problem'])
-        self.assertFalse(any(r['what'] == 'unfixed_draft' for r in self.failure_rows()))
+        self.tidy('skipped', [{'title': '照抄', 'text': private}])
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.kwargs[-1]['thinking'], 'disabled')
+        self.assertEqual(self.feature.recovery_items()[0]['draft'], private)
+        self.assertNotIn(private, json.dumps(self.requests, ensure_ascii=False))
         self.assertEqual(self.feature.status()['last']['unfixed'], 1)
 
     def test_only_the_newest_failures_are_kept(self):
@@ -643,16 +575,23 @@ class WritingTests(Fixture):
 
     def test_daily_ceiling_stops_the_request(self):
         self.feature = self.make(daily_budget_cny='0.01')
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.assertEqual(self.feature.run_if_due(), 'budget')
         self.assertEqual(self.requests, [])
         self.assertEqual(self.feature.due(), 'volume')   # the chat is still there for tomorrow
 
-    def test_fix_request_checks_its_own_cost_against_daily_ceiling(self):
+    def test_starting_one_role_cannot_settle_another_roles_live_reservation(self):
+        own, _ = self.budget.reserve_amount('fake', 'fake', Decimal('0.01'), 'experience-memory')
+        other, _ = self.budget.reserve_amount('other', 'fake', Decimal('0.01'), 'experience-memory')
+        self.make()
+        settled = {r['id'] for r in self.store.read('costs.jsonl') if r.get('type') == 'settle'}
+        self.assertIn(own, settled)
+        self.assertNotIn(other, settled)
+
+    def test_protocol_retry_checks_its_own_cost_against_daily_ceiling(self):
         self.feature = self.make(daily_budget_cny='0')
         with self.assertRaises(UserError):
-            self.feature._request([{'role': 'user', 'content': 'draft'}], 'fix')
+            self.feature._retry_unusable_reply([{'role': 'user', 'content': 'draft'}], 'first')
         self.assertEqual(self.requests, [])
 
     def test_cost_is_booked_under_its_own_category(self):
@@ -697,9 +636,9 @@ class ControlTests(Fixture):
 
         def tidy(events, source):
             self.assertEqual(source, 'tidy')
-            self.assertEqual(events._call_story_model(requests, 400)[0], 'First story.')
+            self.assertEqual(events.story._call_story_model(requests, 400)[0], 'First story.')
             feature.set_daily_budget(0)
-            events._call_story_model(requests, 400)
+            events.story._call_story_model(requests, 400)
             return 1
 
         with mock.patch.object(EventMemory, 'dream_pass', autospec=True, side_effect=tidy) as dream:
@@ -708,8 +647,7 @@ class ControlTests(Fixture):
         self.assertEqual(sum(row.get('type') == 'reserve' for row in self.store.read('costs.jsonl')), 1)
 
     def write_one(self):
-        self.add(long_talk(DAY1))
-        self.clock[0] = f'{DAY1}T12:00:00+08:00'
+        self.due_conversation()
         self.reply([{'title': '她想换记忆系统', 'text': '11月12日 Lan 想换掉我的记忆，我没同意。'}])
         self.feature.run_if_due()
 
@@ -746,8 +684,7 @@ class ControlTests(Fixture):
         self.assertIsNone(self.feature.context())
         self.add(long_talk('2026-11-13', 14))
         self.clock[0] = '2026-11-13T16:00:00+08:00'
-        self.reply(updates=[{'id': 'm1', 'text': '想把删掉的写回来。'}])
-        self.assertEqual(self.feature.run_if_due(), 'skipped')
+        self.tidy('skipped', updates=[{'id': 'm1', 'text': '想把删掉的写回来。'}])
         self.assertEqual(self.sent()['earlier_entries'], [])
         self.assertEqual(self.ombre.items, {})
 
@@ -782,7 +719,7 @@ class ChatPlacementTests(Fixture):
         self.assertEqual(third[:head_third], second[:head])
         self.assertIn(second[position], third)
 
-class RealMemoryTests(unittest.TestCase):
+class RealMemoryTests(test_native_memory.Fixture):
     """The update path against real memory_agent.Memory (BrainAuthority SQLite)."""
     setUp = test_native_memory.MemoryToolGuardTests.setUp
 
@@ -800,7 +737,7 @@ class RealMemoryTests(unittest.TestCase):
         for item in long_talk('2026-11-20', 14):
             self.store.append('fake/chat.jsonl', item)
         self.assertEqual(feature.run_if_due(), 'written')
-        stored = self.memory.content_for('mem001', refresh=True)
+        stored = self.memory.content_for('mem001')
         self.assertEqual('后来觉得还不错。', stored)
         self.assertIn('old memory body', self.memory._brain_read(lambda r: r.versions('mem001'))[0]['old_content'])
         receipt = next(r for r in feature._events() if r.get('kind') == 'update')
@@ -808,10 +745,40 @@ class RealMemoryTests(unittest.TestCase):
         self.assertIn('后来觉得还不错', feature.context()['content'])
 
 
+    def test_committed_event_update_is_replayed_from_sqlite_after_receipt_write_fails(self):
+        from veil.brain.event_memory import EventMemory
+
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), None,
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        feature.events = EventMemory(self.memory, {'enabled': True}, sidecar=feature.sidecar)
+        saved = feature.events.record('We thought the blue lamp had gone missing.', 'Blue lamp')
+        mid = saved['memory_id']
+        old = self.memory.content_for(mid)
+        first = {'id': mid, 'text': 'The blue lamp had just been moved upstairs.'}
+        key = 'chat:test-batch:' + mid
+        append = self.store.append
+        def interrupt(name, row):
+            if name == feature.path and row.get('kind') == 'update':
+                raise OSError('fictional interruption after DB commit')
+            return append(name, row)
+        with mock.patch.object(self.store, 'append', side_effect=interrupt):
+            with self.assertRaises(OSError):
+                feature._save_update(first, seen=old, source_key=key)
+        self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
+        self.assertTrue(feature.events.revision_recorded(key))
+        self.assertTrue(feature._save_update({**first, 'text': 'A reworded answer from another model call.'},
+                                             seen=old, source_key=key))
+        self.assertEqual(self.memory.content_for(mid), first['text'])
+        self.assertEqual(len(feature.events.story.read_ledger('event-revision')), 1)
+        self.assertTrue(feature._save_update(first, seen=old, source_key=key))
+        self.assertEqual([(row['source_key'], row['memory_id']) for row in feature._events()
+                          if row.get('kind') == 'update'], [(key, mid)])
+
+
     def test_late_user_edit_wins_inside_the_same_brain_transaction(self):
         feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), None,
                                    'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
-        old = self.memory.content_for('mem001', refresh=True)
+        old = self.memory.content_for('mem001')
         trace = self.memory.call
         def edit_first(name, args, **kwargs):
             trace('trace', {'bucket_id': 'mem001', 'content': 'Lan edited just before the write'})
@@ -819,7 +786,7 @@ class RealMemoryTests(unittest.TestCase):
 
         with mock.patch.object(self.memory, 'call', side_effect=edit_first):
             self.assertFalse(feature._save_update({'id': 'mem001', 'text': 'older model draft'}, seen=old))
-        self.assertEqual(self.memory.content_for('mem001', refresh=True), 'Lan edited just before the write')
+        self.assertEqual(self.memory.content_for('mem001'), 'Lan edited just before the write')
         self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
 
 

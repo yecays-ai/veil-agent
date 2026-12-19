@@ -11,8 +11,16 @@ from unittest.mock import Mock, patch
 from veil.core.agent_types import UserError
 from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
-from veil.brain.memory_native import NativeMemoryTools, ToolSet, dates_in
+from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.core.veil_agent import Budget, Character, Store
+
+
+def memory_character():
+    provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
+                'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
+    return Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
+                     {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
+                     {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
 
 
 class Fixture(unittest.TestCase):
@@ -20,12 +28,10 @@ class Fixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.store = Store(Path(self.temp.name) / 'data')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
-            {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
-            {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
+        self.cfg = self.character()
+        self.budget = Budget(self.store)
+        self.model = Mock()
+        self.memory = Memory(self.cfg, self.store, self.budget, self.model)
         self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='files ',
@@ -33,6 +39,8 @@ class Fixture(unittest.TestCase):
                                 invoke=lambda n, a, ap: ('denied', '被拒绝', n), preview_summary=lambda n, a: n)
         self.native = NativeMemoryTools(self.memory)
         self.tools = ToolSet(files, self.native)
+
+    character = staticmethod(memory_character)
 
     def hold(self, **args):
         return self.tools.invoke('hold', args, None)
@@ -65,24 +73,18 @@ class NewSaveTests(Fixture):
         self.assertNotIn('Not saved yet', result)
         self.assertNotIn('先看相关记忆', summary)
 
-    def test_link_to_saves_a_later_stage_and_records_the_link(self):
-        old = self.saved('Fight', 'we fought at 5am on 11-04 about my stiff apology lines.')
-        self.tools.invoke('breath_search', {'query': 'fight'}, None)
-        result, state, summary = self.hold(title='Made up', content='we made up the next evening.', link_to=old)
-        self.assertEqual(state, '成功', result)
-        new = result.split('memory_id: ')[1].split()[0]
-        self.assertEqual(self.native.sidecar.get(new)['links'], [old])
-        self.assertIn('接着', summary)
+    def test_long_memory_saves_and_restores_exact_body(self):
+        text = ('fog tide, again and again. ' * 120).strip()
+        key = self.saved('Long', text)
+        self.assertEqual(self.memory.content_for(key), text)
+        self.assertTrue(self.native.panel_edit(key, {'content': 'Shortened draft'})[0])
+        version, = self.native.panel_versions(key)
+        self.assertEqual(version['body'].strip(), text)
+        ok, message = self.native.panel_restore_version(key, version['index'])
+        self.assertTrue(ok, message)
+        self.assertNotIn('memory_read', message)
+        self.assertEqual(self.memory.content_for(key).strip(), text)
 
-    def test_link_to_an_unseen_memory_is_refused(self):
-        self.assertEqual(self.hold(title='t', content='c', link_to='nope')[1], '被拒绝')
-
-    def test_a_memory_longer_than_the_old_cap_is_saved_whole(self):
-        text = 'x' * 2000
-        result, state, _ = self.hold(title='Long', content=text)
-        self.assertEqual(state, '成功', result)
-        memory_id = result.split('memory_id: ')[1].split()[0]
-        self.assertEqual(self.memory.content_for(memory_id, refresh=True), text)
 
 class RewriteTests(Fixture):
     def setUp(self):
@@ -128,18 +130,17 @@ class RewriteTests(Fixture):
         self.assertIn(self.b, self.tools.invoke('breath_search', {'query': 'fog'}, None)[0])
         self.assertEqual(library(hub, {'status': ['archived']})['items'], [])
 
-    def test_dropping_a_date_is_asked_once_and_sending_it_again_confirms(self):
-        before = self.memory.content_for(self.a, refresh=True)
-        result, state, _ = self.hold(target_id=self.a, content='i bet her a week on fog tide.')
-        self.assertEqual(state, '待选择')
-        self.assertIn('11-6', result)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True), before)
-        result, state, _ = self.hold(target_id=self.a, content='i bet her a week on fog tide.')
+    def test_rewrite_can_drop_a_date_and_the_original_remains_restorable(self):
+        before = self.memory.content_for(self.a)
+        result, state, _ = self.hold(target_id=self.a, content='i bet her a week on fog tide.', title='[one,two]')
         self.assertEqual(state, '成功', result)
-
-    def test_a_date_written_another_way_still_counts(self):
-        result, state, _ = self.hold(target_id=self.a, content='on nov 6 i bet her a week on fog tide.')
-        self.assertEqual(state, '成功', result)
+        self.assertIn(before.strip(), [row['body'].strip() for row in self.native.panel_versions(self.a)])
+        ok, message = self.native.panel_edit(self.a, {'title': 'A later title'})
+        self.assertTrue(ok, message)
+        saved = next(v for v in self.native.panel_versions(self.a) if v['title'] == '[one,two]')
+        ok, message = self.native.panel_restore_version(self.a, saved['index'])
+        self.assertTrue(ok, message)
+        self.assertEqual(self.memory.title_for(self.a), '[one,two]')
 
     def test_lock_blocks_rewrite_merge_and_trace_but_not_lans_edit(self):
         self.assertTrue(self.native.panel_lock(self.a, True)[0])
@@ -148,37 +149,30 @@ class RewriteTests(Fixture):
         result, state, _ = self.native._trace({'bucket_id': self.a, 'content': 'changed'}, None)
         self.assertEqual(state, '被拒绝')
         self.assertIn('locked', result)
+        for edit in ({'resolved': 0}, {'pinned': 0}):
+            self.assertEqual(self.tools.invoke('trace', {'bucket_id': self.a, **edit})[1], '被拒绝')
         ok, message = self.native.panel_edit(self.a, {'content': 'Lan fixed this: 11-06, fog tide.'})
         self.assertTrue(ok, message)
         self.native.panel_lock(self.a, False)
         self.assertEqual(self.native._trace({'bucket_id': self.a, 'content': 'on 11-06 mine'}, None)[1], '成功')
-
-    def test_lock_also_blocks_zero_and_false_values(self):
-        self.native.panel_lock(self.a, True)
-        self.assertEqual(self.native._trace({'bucket_id': self.a, 'resolved': 0}, None)[1], '被拒绝')
-        self.assertEqual(self.native._trace({'bucket_id': self.a, 'pinned': 0}, None)[1], '被拒绝')
 
     def test_a_damaged_sidecar_does_not_read_as_unlocked(self):
         self.native.panel_lock(self.a, True)
         with patch.object(self.native.sidecar, 'locked', side_effect=UserError('damaged sidecar')):
             with self.assertRaises(UserError):
                 self.native._trace({'bucket_id': self.a, 'content': 'changed'}, None)
-        self.assertNotEqual(self.memory.content_for(self.a, refresh=True), 'changed')
+        self.assertNotEqual(self.memory.content_for(self.a), 'changed')
 
-    def test_a_replacement_may_grow_a_memory(self):
-        result, state, _ = self.native._trace(
-            {'bucket_id': self.a, 'old_str': 'fog tide', 'new_str': 'z' * 2000}, None)
-        self.assertEqual(state, '成功', result)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True),
-                         'on 11-06 i bet her a week on ' + 'z' * 2000 + '.')
-
-    def test_a_failed_replacement_does_not_modify_the_memory(self):
-        before = self.memory.content_for(self.a, refresh=True)
+    def test_patch_and_whole_body_may_grow_but_failed_patch_keeps_original(self):
+        args = {'bucket_id': self.a, 'old_str': 'fog tide', 'new_str': 'z' * 2000}
+        before = self.memory.content_for(self.a)
         with patch.object(self.memory.brain_authority, 'call', side_effect=RuntimeError('fictional failure')):
-            result, state, _ = self.native._trace(
-                {'bucket_id': self.a, 'old_str': 'fog tide', 'new_str': 'z' * 2000}, None)
-        self.assertEqual(state, '出错', result)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True), before)
+            self.assertEqual(self.tools.invoke('trace', args)[1], '出错')
+        self.assertEqual(self.memory.content_for(self.a), before)
+        self.assertEqual(self.tools.invoke('trace', args)[1], '成功')
+        self.assertEqual(self.memory.content_for(self.a), before.replace('fog tide', 'z' * 2000))
+        self.assertEqual(self.tools.invoke('trace', {'bucket_id': self.a, 'content': 'y' * 2100})[1], '成功')
+        self.assertEqual(self.memory.content_for(self.a), 'y' * 2100)
 
     def test_peter_changing_what_lan_corrected_is_flagged_until_she_looks(self):
         self.native.panel_edit(self.a, {'content': 'Lan fixed this: on 11-06 fog tide.'})
@@ -190,26 +184,6 @@ class RewriteTests(Fixture):
         item = self.native.sidecar.get(self.a)
         self.assertIsNone(item['peter_after_lan'])
 
-    def test_lan_can_restore_an_earlier_version(self):
-        self.hold(target_id=self.a, content='on 11-06 something else entirely.')
-        versions = self.native.panel_versions(self.a)
-        self.assertIn('i bet her a week', versions[0]['body'])
-        ok, message = self.native.panel_restore_version(self.a, versions[0]['index'])
-        self.assertTrue(ok, message)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True), versions[0]['body'])
-
-    def test_a_long_old_version_is_restored_whole_not_refused_or_cut(self):
-        long_text = ('on 11-06 ' + 'fog tide, again and again. ' * 120).strip()
-        self.assertGreater(len(long_text), 1500)
-        self.hold(target_id=self.a, content='on 11-06 something else entirely.')
-        versions = self.native.panel_versions(self.a)
-        versions[0]['body'] = long_text
-        self.native.panel_versions = lambda memory_id: versions
-        ok, message = self.native.panel_restore_version(self.a, versions[0]['index'])
-        self.assertTrue(ok, message)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True).strip(), long_text)
-        self.assertNotIn('memory_read', message)
-
     def test_a_version_over_size_limit_is_not_restored(self):
         self.hold(target_id=self.a, content='on 11-06 something else entirely.')
         versions = self.native.panel_versions(self.a)
@@ -219,20 +193,7 @@ class RewriteTests(Fixture):
         self.assertFalse(ok)
         self.assertIn('没有恢复', message)
 
-    def test_peters_trace_may_grow_a_memory(self):
-        result, state, _ = self.native._trace({'bucket_id': self.a, 'content': 'y' * 2000}, None)
-        self.assertNotEqual(state, '被拒绝', result)
-        self.assertEqual(self.memory.content_for(self.a, refresh=True), 'y' * 2000)
-
-
 class SmallPieces(unittest.TestCase):
-    def test_dates_in_reads_the_usual_ways_of_writing_a_day(self):
-        self.assertEqual(dates_in('10-31, 2026-11-05, 10月25日, oct 3, 12 november'),
-                         {(10, 31), (11, 5), (10, 25), (10, 3), (11, 12)})
-        self.assertEqual(dates_in('no dates here, rank 12:30'), set())
-        self.assertEqual(dates_in('since 11-06 we'), {(11, 6)})
-
-
     def test_frontmatter_parses_lists_quotes_and_wrapped_scalars(self):
         from veil.brain.memory_native import parse_frontmatter
         parcel = (
