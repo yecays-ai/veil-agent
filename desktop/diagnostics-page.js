@@ -215,9 +215,14 @@
     if (chain.note || !chain.confirmed) box.append(node('p', 'muted', chain.note || '关联未经确认。'));
     for (const [label, text] of [
       ['请求', request], ['唤醒', run], ['自主活动', autonomy && [autonomy.result, autonomy.result_reason].join(' · ')],
-      ['模型', calls.map(call => call.sent === false ? '未发送' : call.usage_status || '已发送').join(' → ')],
-      ['记忆', recall && ('注入 ' + (recall.injected?.length || 0) + ' 条' + (recall.failure ? ' · ' + recall.failure : ''))],
-      ...tools.map(tool => [tool.tool, tool.state]),
+      ...calls.map((call, index) => ['模型请求 ' + (call.step || index + 1), [
+        call.sent === false ? '未发送' : call.usage_status || '已发送',
+        call.latency_seconds != null && call.latency_seconds + ' 秒', call.finish_reason,
+      ].filter(Boolean).join(' · ')]),
+      ['记忆', recall && ['注入 ' + (recall.injected?.length || 0) + ' 条',
+        recall.budget_dropped?.length && ('预算裁掉 ' + recall.budget_dropped.length + ' 条'),
+        recall.failure].filter(Boolean).join(' · ')],
+      ...tools.map(tool => [tool.tool, [tool.state, tool.call_id].filter(Boolean).join(' · ')]),
     ]) if (text) box.append(node('div', 'meta', label + '：' + text));
     if (request) box.append(button('请求快照', () => window.veilWorkspace.go('instructions', 'request:' + request)));
     box.append(button('收起', () => { box.replaceChildren(); trigger.focus(); }));
@@ -306,7 +311,7 @@
     openWorkspaceModal('诊断报告', '不含聊天或记忆正文', async body => {
       try {
         const hours = $('diag-hours')?.value || '72';
-        const {text} = await fetchJson('/api/diagnostics/report?hours=' + encodeURIComponent(hours));
+        const {text} = await fetchJson('/api/diagnostics/report?scope=overview&hours=' + encodeURIComponent(hours));
         body.append(button('复制', () => copy(text)), node('pre', 'report-preview-box', text));
       } catch (error) {
         body.append(node('p', 'muted', error.message));

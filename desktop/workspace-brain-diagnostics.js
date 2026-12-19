@@ -262,7 +262,7 @@ window.createVeilBrainDiagnostics = function ({
 
   async function renderHealthWorkspace(host, req) {
     host.replaceChildren(el('p', '', '正在加载只读健康报告与巡检设置…'));
-    const healthRes = await reqJson(req, '/api/brain/health');
+    const healthRes = await reqJson(req, '/api/brain/health?format=markdown');
     if (!healthRes.ok) {
       host.replaceChildren(renderEmptyState('暂时无法读取健康巡检', healthRes.data?.error || '请稍后重新打开本页。'));
       return;
@@ -315,7 +315,7 @@ window.createVeilBrainDiagnostics = function ({
       schedBar.append(el('p', 'muted', '暂时无法读取巡检设置，原设置未改动。'));
     }
 
-    function drawHealth(report, periodLines = []) {
+    function drawHealth(report, periodLines = [], markdown) {
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
       const checks = report.checks || [];
       const healthWarnFlag = Boolean(sum.warn_count || sum.error_count);
@@ -416,10 +416,10 @@ window.createVeilBrainDiagnostics = function ({
         try {
           const {ok, data} = await reqJson(req, '/api/brain/health/scan', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ from: filterFrom, to: filterTo }),
+            body: JSON.stringify({ from: filterFrom, to: filterTo, format: 'markdown' }),
           });
           if (!ok || !data?.report) bannerMsg.textContent = data?.error || '巡检失败，请稍后重试。';
-          else drawHealth(data.report, data.period_lines);
+          else drawHealth(data.report, data.period_lines, data.markdown);
         } catch (error) {
           bannerMsg.textContent = error?.message || '巡检失败，请稍后重试。';
         } finally {
@@ -428,22 +428,16 @@ window.createVeilBrainDiagnostics = function ({
       }
       scanBtn.addEventListener('click', () => runScan(false));
       rangeScanBtn.addEventListener('click', () => runScan(true));
-      if (report.scanned_at) {
+      if (markdown) {
         const view = btn('查看巡检报告', 'sm');
-        view.addEventListener('click', () => openWorkspaceModal('健康巡检报告', '只读报告，不含记忆正文', async body => {
-          try {
-            const {ok, data} = await reqJson(req, '/api/brain/health/export?format=markdown');
-            if (!ok || !data?.text) throw new Error(data?.error || '暂时无法读取报告。');
-            const copy = btn('复制', 'sm'), save = btn('下载 Markdown', 'sm');
-            copy.addEventListener('click', async () => {
-              copy.textContent = await copyText(data.text) ? '已复制' : '复制失败';
-            });
-            save.addEventListener('click', () => downloadMarkdown(data.text,
-              'veil-brain-health-' + new Date().toISOString().slice(0, 10) + '.md'));
-            body.append(copy, save, el('pre', 'report-preview-box', data.text));
-          } catch (error) {
-            body.append(el('p', 'muted', error?.message || '暂时无法读取报告。'));
-          }
+        view.addEventListener('click', () => openWorkspaceModal('健康巡检报告', '只读报告，不含记忆正文', body => {
+          const copy = btn('复制', 'sm'), save = btn('下载 Markdown', 'sm');
+          copy.addEventListener('click', async () => {
+            copy.textContent = await copyText(markdown) ? '已复制' : '复制失败';
+          });
+          save.addEventListener('click', () => downloadMarkdown(markdown,
+            'veil-brain-health-' + report.scanned_at.slice(0, 10) + '.md'));
+          body.append(copy, save, el('pre', 'report-preview-box', markdown));
         }));
         btnGroup.append(view);
       }
@@ -452,7 +446,7 @@ window.createVeilBrainDiagnostics = function ({
       host.replaceChildren(wrap);
     }
 
-    drawHealth(healthRes.data.report || {}, healthRes.data.period_lines);
+    drawHealth(healthRes.data.report || {}, healthRes.data.period_lines, healthRes.data.markdown);
   }
 
   return {renderRecallWorkspace, renderHealthWorkspace};

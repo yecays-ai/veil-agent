@@ -539,11 +539,16 @@ def _recent(rows, cutoff, *keys):
 
 
 def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
-                  *, history=None, health=None, now=None, state=None, consolidation=None):
+                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
     _, runtime_status, unconfirmed = state or _state_files(root, role)
-    consolidation = _consolidation_snapshot(root, role) if consolidation is None else consolidation
+    if hub is not None:
+        mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
+        mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
+        mcp_error_times = dict(getattr(mcp, 'error_times', {}) or {})
+    if consolidation is None:
+        consolidation = _consolidation_snapshot(root, role, hub=hub)
     cutoff = now - timedelta(hours=_clamp_hours(hours))
     base = _role_dir(root, role)
     issues = list(failure_issues(_rows(base / FAILURE_LOG, 200), cutoff, _parse_time, _issue))
@@ -740,8 +745,13 @@ def _offline_report_data(root, role, hours):
 def report_text(root, role, hub=None, hours=72, issue_id=''):
     """Plain text for the clipboard: no chat text, no memory text, no API key."""
     now = _now()
-    data = (overview(root, role, hub=hub, hours=hours, issue_limit=ISSUE_LIMIT if issue_id else 60)
-            if hub is not None else _offline_report_data(root, role, hours))
+    if hub is None:
+        data = _offline_report_data(root, role, hours)
+    elif issue_id:
+        rows = recent_issues(root, role, hours=hours, now=now, hub=hub)
+        data = {'service': service_info(root, role, hub), 'issues': rows}
+    else:
+        data = overview(root, role, hub=hub, hours=hours)
     return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)
 
 

@@ -363,6 +363,13 @@ window.veilDesktop = new Proxy({
             'request_id': 'log-request', 'call_id': 'log-call', 'time': now(),
             'detail': 'Fictional read failure',
         })
+        fixture.store.append(f'{role}/context-log.jsonl', {
+            'kind': 'tool_step_context', 'request_id': 'log-request', 'sent': True, 'step': 1,
+            'usage_status': 'reported', 'latency_seconds': 3.25, 'finish_reason': 'tool_calls', 'time': now(),
+        })
+        fixture.store.append(f'{role}/recall-diagnostics.jsonl', {
+            'request_id': 'log-request', 'injected': ['fake-a'], 'budget_dropped': ['fake-b'], 'time': now(),
+        })
         hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
                                    experience=worker,
@@ -405,6 +412,9 @@ window.veilDesktop = new Proxy({
         issue.get_by_text('详情与操作', exact=True).click()
         issue.get_by_role('button', name='查看这一轮').click()
         expect(issue.get_by_role('heading', name='这一轮发生了什么')).to_be_visible()
+        expect(issue.get_by_text('3.25 秒 · tool_calls', exact=False)).to_be_visible()
+        expect(issue.get_by_text('出错 · log-call', exact=False)).to_be_visible()
+        expect(issue.get_by_text('预算裁掉 1 条', exact=False)).to_be_visible()
         status.tap()
         self.assertFalse(phone.evaluate("document.activeElement.matches('input, textarea, [contenteditable]')"))
         self.assertFalse(recovery.evaluate('(el) => el.scrollWidth > el.clientWidth'))
@@ -436,10 +446,23 @@ window.veilDesktop = new Proxy({
         expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_be_visible()
         self.assertEqual(load_latest_report(root, role)['from_date'], '2026-12-15')
         expect(health.get_by_text('期间新增记忆', exact=False)).to_be_visible()
+        other = browser.new_page()
+        self.addCleanup(other.close)
+        other.goto(f'http://127.0.0.1:{gateway.server_address[1]}/mobile/?t={phone_token}')
+        other.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
+        other.evaluate('window.veilWorkspace.go("brain-health")')
+        with other.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as other_scan:
+            other.get_by_role('button', name='立即全面检查').click()
+        self.assertTrue(other_scan.value.ok)
+        self.assertEqual(load_latest_report(root, role)['from_date'], '')
+        health.get_by_role('button', name='查看巡检报告').click()
+        expect(phone.locator('#veil-modal-body pre')).to_contain_text('2026-12-15 至 2026-12-16')
+        phone.locator('#veil-modal-close').click()
+        self.assertFalse(any('/api/brain/health/export' in url for _, url in requests))
         with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as full:
             scan.click()
         self.assertTrue(full.value.ok)
-        self.assertEqual(full.value.request.post_data_json, {'from': '', 'to': ''})
+        self.assertEqual(full.value.request.post_data_json, {'from': '', 'to': '', 'format': 'markdown'})
         expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_have_count(0)
         health.get_by_role('button', name='查看巡检报告').click()
         report = phone.locator('#veil-modal-body')
