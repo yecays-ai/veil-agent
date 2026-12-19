@@ -202,7 +202,7 @@ class Cooldown:
         return {'turn': self.turn, 'last': dict(self.last)}
 
 
-def select_blocks(normal, opening_visible, metas, vectors, ledger, stories, recall_cfg, *,
+def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
                   rotation, judge_status, widen, wake, make_directories):
     """Choose visible stories and their order without mutating recall or delivery state."""
     from veil.brain.recall.brain_retrieval import cosine, format_hit
@@ -211,22 +211,16 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, stories, reca
     if widen and not wake:
         candidates = rotate(candidates, metas, rotation)
     threshold = recall_cfg['dedup_similarity']
-    event_of, owners, own_ids = ledger['unique'], ledger['owners'], ledger['own']
+    event_of, owners = ledger.get('unique', {}), ledger.get('owners', {})
 
     def duplicate(key, kept):
         # Two events claiming the same fragment don't own its meaning unless a reviewed story covers it.
         if not recall_cfg['dedup']:
             return None
-        if key in own_ids:
-            event_id = event_of.get(key) or ''
-            if (stories.get(event_id) or {}).get('story') and any(
-                    other in own_ids and event_of.get(other) == event_id for other, _ in kept):
-                return 'same_event'
         mine = owners.get(key) or frozenset()
         for other, _ in kept:
             shared = mine & (owners.get(other) or frozenset())
-            if shared and any((stories.get(owner_id) or {}).get('authoritative')
-                              for owner_id in shared):
+            if shared and shared.intersection(ledger.get('reviewed', ())):
                 return 'same_event'
         if any(same_event(key, other, vectors, threshold, cosine) for other, _ in kept):
             return 'same_event'
@@ -263,26 +257,26 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, stories, reca
             text = f'[bucket_id:{key}]\n{current.strip()}'
         else:
             text = format_hit({'id': key, 'title': meta['title'] or meta['name'] or '', 'body': current})
-        if event_id:
-            story_row = stories.get(event_id) or {}
-            story = story_row.get('story') or ''
-            # Only an owner or a reviewed imported story can replace a fragment.
-            if story and (key in own_ids or story_row.get('authoritative')):
-                text = f'[bucket_id:{key}]\n{story}'
-                return text, event_id, story.split() == current.split()
-        return text, event_id, True
+        story = ledger.get('stories', {}).get(event_id)
+        if story and key in ledger.get('own', ()):
+            # The owning projection's current narrative; panel rewrites update it atomically.
+            return f'[bucket_id:{key}]\n{story}', event_id
+        if story and event_id in ledger.get('reviewed', ()):
+            # An imported source is still its own memory. Never hide its edits behind another ID.
+            text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
+        return text, event_id
 
     directories = make_directories(kept) if recall_cfg['directory'] else {}
     search_kind = 'relevant' if wake else ('rotation' if widen else 'search')
     blocks = []
     for group, entries in (('recall', kept), ('opening', opening_shown)):
         for index, (key, body) in enumerate(entries):
-            text, event_id, covers_current = resolved(key, body)
+            text, event_id = resolved(key, body)
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
             priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)
             blocks.append({'id': key, 'group': group, 'text': text, 'priority': priority,
                            'source': kind, 'event_id': event_id, 'limit': limit,
                            'directory': directories.get(key, ''), 'pinned': pinned,
-                           'covers_current': covers_current, 'kind': kind})
+                           'kind': kind})
     return blocks, dropped

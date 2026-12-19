@@ -53,23 +53,7 @@ window.veilDesktop = new Proxy({
         page.wait_for_function('() => !!window.veilWorkspace && !!window.veilBrain')
         return page, url, errors
 
-    def test_library_events_and_chat_use_one_memory_surface(self):
-        browser = self.start_browser()
-        from playwright.sync_api import expect
-
-        fixture = fixtures.EventMemoryTests()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        events = fixture.native.events
-        events.model = fixtures.StoryModel()
-        for day, text in enumerate(['We argued about the charcoal note.',
-                                    'Later the charcoal note said meh.',
-                                    'The charcoal note stayed on the desk.'], 20):
-            result = events.record(text, 'The charcoal note', at=f'2026-11-{day}T12:00:00+08:00')
-            self.assertTrue(result)
-        event_id = next(iter(events.events()))
-        memory_id = events.events()[event_id]['memory_id']
-        self.assertEqual(len(events.stages(event_id)), 3)
+    def serve_brain(self, fixture, memory_id):
         hub = Hub('Example', ActivityState(fixture.store.root / 'fake' / 'resident-state.json'))
         hub.memory_tools = fixture.native
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory,
@@ -99,6 +83,27 @@ window.veilDesktop = new Proxy({
                     edit_statuses.append(response.status)
                 return {'ok': response.status < 400, 'status': response.status,
                         'data': json.loads(response.read())}
+
+        return hub, request, requests, edit_statuses
+
+    def test_library_events_and_chat_use_one_memory_surface(self):
+        browser = self.start_browser()
+        from playwright.sync_api import expect
+
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        events = fixture.native.events
+        events.model = fixtures.StoryModel()
+        for day, text in enumerate(['We argued about the charcoal note.',
+                                    'Later the charcoal note said meh.',
+                                    'The charcoal note stayed on the desk.'], 20):
+            result = events.record(text, 'The charcoal note', at=f'2026-11-{day}T12:00:00+08:00')
+            self.assertTrue(result)
+        event_id = next(iter(events.events()))
+        memory_id = events.events()[event_id]['memory_id']
+        self.assertEqual(len(events.stages(event_id)), 3)
+        hub, request, requests, edit_statuses = self.serve_brain(fixture, memory_id)
 
         for detached in [False, True]:
             page, url, errors = self.open_page(browser, '', detached=detached, request=request)
@@ -141,7 +146,7 @@ window.veilDesktop = new Proxy({
                     memory_id,
                     {'content': 'Background correction', 'title': 'Updated title',
                      'why_remembered': 'Updated reason'},
-                    expected_sha256=memory_sha256(hub, memory_id))
+                    expected_sha256=memory_sha256(hub, memory_id, full=True))
                 self.assertTrue(ok, message)
                 page.get_by_role('button', name='保存修改', exact=True).click()
                 page.get_by_text('版本冲突 (409)', exact=False).wait_for()
@@ -168,7 +173,7 @@ window.veilDesktop = new Proxy({
                                  ('Updated title', 'Updated reason', 'My unsaved draft'))
                 title.fill('My stale title')
                 ok, message = fixture.native.panel_edit(memory_id, {'title': 'Newer title'},
-                                                        expected_sha256=memory_sha256(hub, memory_id))
+                                                        expected_sha256=memory_sha256(hub, memory_id, full=True))
                 self.assertTrue(ok, message)
                 page.get_by_role('button', name='保存修改', exact=True).click()
                 page.get_by_text('版本冲突 (409)', exact=False).wait_for()
@@ -194,7 +199,7 @@ window.veilDesktop = new Proxy({
             restore.wait_for()
             if not detached:
                 ok, message = fixture.native.panel_edit(memory_id, {'why_remembered': 'Newer reason'},
-                                                        expected_sha256=memory_sha256(hub, memory_id))
+                                                        expected_sha256=memory_sha256(hub, memory_id, full=True))
                 self.assertTrue(ok, message)
                 restore.click()
                 page.get_by_text('这段记忆在你编辑期间已被更新', exact=False).wait_for()
@@ -234,6 +239,91 @@ window.veilDesktop = new Proxy({
                             ('/api/memory/archived', {'id': ''})]:
             self.assertEqual(request(route, body)['status'], 404)
         self.assertFalse(any('/api/memory/panel' in path for path in requests[:-3]))
+
+    def test_undo_does_not_save_a_different_line_ending(self):
+        from test_memory import seed_brain_memory
+
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        original = 'historical first line\r\nhistorical second line'
+        seed_brain_memory(fixture.memory, 'crlf-card', original, title='Historical card')
+        _, request, _, edit_statuses = self.serve_brain(fixture, 'crlf-card')
+        page, _, _ = self.open_page(self.start_browser(), '', request=request)
+        page.evaluate("() => window.veilWorkspace.openMemory('crlf-card')")
+        editor = page.get_by_role('textbox', name='记忆正文', exact=True)
+        shown = editor.input_value()
+        self.assertEqual(shown, original.replace('\r\n', '\n'))
+        editor.fill('temporary edit')
+        editor.fill(shown)
+        page.get_by_role('button', name='保存修改', exact=True).click()
+        page.get_by_text('没有需要保存的修改。', exact=True).wait_for(timeout=3000)
+        self.assertEqual(edit_statuses, [])
+        item, = request('/api/memory/library?id=crlf-card')['data']['items']
+        self.assertEqual((item['body_exact'],item['version_count']), (original,0))
+
+    def test_full_event_story_edit_and_restore_do_not_use_the_short_search_projection(self):
+        browser = self.start_browser()
+        from playwright.sync_api import expect
+
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        events = fixture.native.events
+        events.settings['summary_chars'] = 120
+        tale = 'The familiar observatory open at night. ' + 'x' * 170 + (
+            '\n\nThe middle says indigo, not red.\n\n') + 'z' * 215 + ' The anniversary ended calmly.'
+        result = events.record(tale, '[one,two]')
+        memory_id, event_id = result['memory_id'], result['event_id']
+        full = events.events()[event_id]['story']
+        index = fixture.memory.content_for(memory_id)
+        self.assertNotIn('indigo', index)
+        self.assertIn('indigo', full)
+        _, request, _, _ = self.serve_brain(fixture, memory_id)
+
+        page, _, errors = self.open_page(browser, '', detached=True, request=request)
+        page.evaluate('(id) => window.veilWorkspace.openMemory(id)', memory_id)
+        editor = page.get_by_role('textbox', name='记忆正文', exact=True)
+        expect(editor).to_have_value(full)
+        from veil.brain.storage.brain_writer import memory_edit_revision
+        old = request('/api/memory/edit', {'id': memory_id, 'changes': {'content': index.replace('calmly', 'early')},
+                      'expected_sha256': memory_edit_revision(index, '[one,two]', '')})
+        self.assertEqual((409, True), (old['status'], old['data']['conflict']))
+        expect(editor).to_have_value(full)
+        title = page.get_by_role('textbox', name='记忆标题', exact=True)
+        title.fill('Observatory instance')
+        page.get_by_role('button', name='保存修改', exact=True).click()
+        page.wait_for_function("async id => (await window.fixtureRequest('/api/memory/library?id=' + id)).data.items[0].title === 'Observatory instance'", arg=memory_id)
+        expect(editor).to_have_value(full)
+        self.assertEqual(index, fixture.memory.content_for(memory_id))
+        self.assertEqual(full, events.events()[event_id]['story'])
+
+        # Another writer changes only the omitted middle, so the index and its hash stay the same.
+        newer = full.replace('indigo', 'purple')
+        self.assertEqual(events.revise(event_id, newer, why='Fictional simultaneous edit'), 'revised')
+        editor.fill(full.replace('indigo', 'silver'))
+        page.get_by_role('button', name='保存修改', exact=True).click()
+        page.get_by_text('版本冲突 (409)', exact=False).wait_for()
+        self.assertEqual(newer, events.events()[event_id]['story'])
+        page.get_by_role('button', name='刷新全库', exact=True).click()
+        page.get_by_role('button', name='丢弃我的草稿，改用服务器版本', exact=True).click()
+        expect(editor).to_have_value(newer)
+        edited = newer.replace('purple', 'teal')
+        editor.fill(edited)
+        page.get_by_role('button', name='保存修改', exact=True).click()
+        page.wait_for_function("async ([id, text]) => (await window.fixtureRequest('/api/memory/library?id=' + id)).data.items[0].body_exact === text", arg=[memory_id, edited])
+        expect(editor).to_have_value(edited)
+        versions = request('/api/memory/versions', {'id': memory_id})['data']['versions']
+        self.assertEqual(versions[0]['body'], newer)
+        page.get_by_role('button', name='查看历史版本', exact=True).click()
+        page.get_by_role('button', name='恢复成这个版本', exact=True).last.click()
+        expect(editor).to_have_value(full)
+        self.assertEqual(events.events()[event_id]['story'], full)
+        self.assertEqual(400, request('/api/memory/edit', {'id': memory_id, 'changes': {'content': 'not saved'}})['status'])
+        self.assertEqual(events.events()[event_id]['story'], full)
+        self.assertEqual(200, request('/api/memory/archive', {'id': memory_id})['status'])
+        self.assertTrue(fixture.memory.is_archived(memory_id))
+        self.assertFalse(errors, errors)
 
     def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
         browser = self.start_browser()

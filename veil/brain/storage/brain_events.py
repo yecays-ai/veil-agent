@@ -36,6 +36,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS event_ledger_source
 CREATE INDEX IF NOT EXISTS event_ledger_kind
     ON event_ledger(kind, ledger_seq, id);
 CREATE INDEX IF NOT EXISTS event_ledger_event ON event_ledger(event_id);
+CREATE INDEX IF NOT EXISTS event_ledger_stage ON event_ledger(stage_id) WHERE kind='stage-evidence';
 CREATE TABLE IF NOT EXISTS event_ledger_imports(
     source_file TEXT PRIMARY KEY, sha256 TEXT NOT NULL,
     row_count INTEGER NOT NULL, completed_at TEXT NOT NULL);
@@ -51,6 +52,51 @@ EVENT_COLUMNS = {
     'payload_json': 'TEXT', 'import_baseline': 'INTEGER', 'import_signature': 'TEXT',
 }
 STAGE_COLUMNS = {'text': 'TEXT', 'facts_json': 'TEXT', 'ord': 'INTEGER', 'payload_json': 'TEXT'}
+
+
+# Stage citations follow the stage, even when the event printed in an imported receipt is stale.
+# Old event-level citations have no stage to follow; they retain their recorded event.
+STAGE_EVIDENCE = """(
+    SELECT l.id,l.ledger_seq,l.stage_id,l.payload_json,s.event_id,e.memory_id FROM event_stages s
+    JOIN event_ledger l ON l.stage_id=s.stage_id LEFT JOIN events e ON e.event_id=s.event_id
+    WHERE l.kind='stage-evidence' UNION ALL
+    SELECT l.id,l.ledger_seq,l.stage_id,l.payload_json,l.event_id,coalesce(l.memory_id,e.memory_id)
+    FROM event_ledger l LEFT JOIN events e ON e.event_id=l.event_id
+    WHERE l.kind='stage-evidence' AND l.stage_id IS NULL
+)"""
+
+EVENT_FIELDS = ('event_id', 'memory_id', *(k for k in EVENT_COLUMNS if k != 'payload_json'))
+_EVENT_KEYS = tuple(k.removesuffix('_json') for k in EVENT_FIELDS)
+STAGE_FIELDS = ('stage_id', 'event_id', 'at', 'state', 'text', 'facts_json')
+_ARRAY_KEYS = {'related_events', 'previous_events', 'source_parts', 'sources', 'facts'}
+_STAGE_KEYS = tuple(k.removesuffix('_json') for k in STAGE_FIELDS)
+_BOOL_KEYS = {'approved', 'import_baseline'}
+
+
+NATIVE_EVENT_FIELDS_KEY = 'event_native_fields_v1'
+
+
+def legacy_event_value(column, alias=''):
+    field = column.removesuffix('_json')
+    types = ("'object','array'" if field in _ARRAY_KEYS else "'true','false','integer'" if field in _BOOL_KEYS
+             else "'real','integer'" if column == 'confidence' else "'text'")
+    raw = f'{alias}payload_json'
+    return (f"CASE WHEN json_valid({raw}) THEN CASE WHEN json_type({raw},'$.{field}') IN ({types}) "
+            f"THEN json_extract({raw},'$.{field}') END END")
+
+
+def event_columns(connection, cols=None, *, has_meta=True):
+    """The current database reads native columns. Only unmigrated files need fallback SQL."""
+    native = has_meta and connection.execute('SELECT 1 FROM meta WHERE key=?',
+                                             (NATIVE_EVENT_FIELDS_KEY,)).fetchone()
+
+    def field(column, alias=''):
+        value = f'{alias}{column}' if cols is None or column in cols else 'NULL'
+        if native or column in ('event_id', 'memory_id') or (cols is not None and 'payload_json' not in cols):
+            return value
+        return f'COALESCE({value},{legacy_event_value(column, alias)})'
+
+    return field
 
 
 def _columns(connection, table):
@@ -77,48 +123,52 @@ def _as_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True) if value is not None else None
 
 
-def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=None,
-                  ledger_seq=None):
-    """Append one lossless row. Legacy migration supplies source_seq so duplicate rows and
-    original order are preserved; live appends get the next per-ledger position. Callers must
-    have initialized the schema; this function deliberately never commits a caller's transaction."""
-    payload = json.dumps(dict(row), ensure_ascii=False, sort_keys=True)
-    if ledger_seq is None:
-        top = connection.execute(
-            'SELECT COALESCE(MAX(ledger_seq), -1) + 1 FROM event_ledger').fetchone()
-        ledger_seq = int(top[0] if top else 0)
-    connection.execute(
-        'INSERT INTO event_ledger(ledger_seq,kind,source_file,source_seq,at,event_id,'
-        'stage_id,memory_id,payload_json) VALUES(?,?,?,?,?,?,?,?,?)',
-        (int(ledger_seq), kind, source_file, source_seq,
-         row.get('at') or row.get('time'), row.get('event_id'), row.get('stage_id'),
-         row.get('memory_id'), payload))
+def _native_row(keys, values, payload, *, required=()):
+    for key, val in zip(keys, values):
+        if val is not None:
+            payload[key] = json.loads(val) if key in _ARRAY_KEYS else bool(val) if key in _BOOL_KEYS else val
+        elif key in required or key in payload:
+            payload[key] = None
     return payload
 
 
-def ledger_imported(connection, source_file, sha256=None):
-    try:
-        row = connection.execute(
-            'SELECT sha256,row_count,completed_at FROM event_ledger_imports WHERE source_file=?',
-            (source_file,)).fetchone()
-    except sqlite3.Error:
-        return False
-    if row is None or not row[2]:
-        return False
-    return sha256 is None or row[0] == sha256
+def append_ledger(connection, kind, row, *, source_file='__live__', source_seq=None,
+                  ledger_seq=None):
+    """Retain imported rows verbatim; live stage citations store their owner only in columns."""
+    stage_id = row.get('stage_id')
+    payload = (row if source_seq is not None or kind != 'stage-evidence' or not stage_id
+               else {k: v for k, v in row.items() if k != 'stage_id'})
+    connection.execute(
+        'INSERT INTO event_ledger(ledger_seq,kind,source_file,source_seq,at,event_id,stage_id,memory_id,payload_json) '
+        'VALUES(COALESCE(?,(SELECT COALESCE(MAX(ledger_seq),-1)+1 FROM event_ledger WHERE kind=?)),?,?,?,?,?,?,?,?)',
+        (ledger_seq, kind, kind, source_file, source_seq, row.get('at') or row.get('time'),
+         row.get('event_id'), stage_id, row.get('memory_id'), _as_json(payload)))
+
+
+def imported_row_count(connection, source_file, sha256):
+    row = connection.execute(
+        "SELECT row_count FROM event_ledger_imports WHERE source_file=? AND sha256=? AND completed_at!=''",
+        (source_file, sha256)).fetchone()
+    return row[0] if row else None
 
 
 def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
-    terms, params = ['kind=?'], [kind]
+    stage_owner = kind == 'stage-evidence' and (event_id is not None or stage_ids is not None)
+    terms, params = ([], []) if stage_owner else (['kind=?'], [kind])
     if event_id is not None:
         terms.append('event_id=?')
         params.append(event_id)
     if stage_ids is not None:
         if not stage_ids:
             return []
-        terms.append('stage_id IN (%s)' % ','.join('?' for _ in stage_ids))
-        params.extend(stage_ids)
-    sql = 'SELECT payload_json FROM event_ledger WHERE ' + ' AND '.join(terms)
+        terms.append('stage_id IN (SELECT value FROM json_each(?))')
+        params.append(_as_json(stage_ids))
+    payload = 'payload_json'
+    if kind == 'stage-evidence':
+        payload = ("json_set(payload_json,'$.event_id',event_id,'$.stage_id',stage_id)" if stage_owner else
+                   "CASE WHEN stage_id IS NULL THEN payload_json ELSE json_insert(payload_json,'$.stage_id',stage_id) END")
+    table = STAGE_EVIDENCE if stage_owner else 'event_ledger'
+    sql = f'SELECT {payload} FROM {table} WHERE ' + ' AND '.join(terms)
     if limit is None:
         sql += ' ORDER BY ledger_seq,id'
     else:
@@ -128,14 +178,12 @@ def read_ledger(connection, kind, limit=None, *, event_id=None, stage_ids=None):
     return rows if limit is None else list(reversed(rows))
 
 
-def write_state(connection, key, value, *, commit=True):
+def write_state(connection, key, value):
     connection.execute(
         'INSERT INTO event_state(key,payload_json,updated_at) VALUES(?,?,?) '
         'ON CONFLICT(key) DO UPDATE SET payload_json=excluded.payload_json, '
         'updated_at=excluded.updated_at',
         (str(key), json.dumps(value, ensure_ascii=False, sort_keys=True), value.get('updated_at') if isinstance(value, dict) else None))
-    if commit:
-        connection.commit()
 
 
 def read_state(connection, key):
@@ -149,28 +197,17 @@ def upsert_event(connection, row, *, commit=True, ensure=True):
     event_id = str(row.get('event_id') or '').strip()
     if not event_id:
         return
-    sources = row.get('sources') or []
-    payload = dict(row)
-    if isinstance(payload.get('story'), str):
-        payload.pop('story')  # The story is already stored in its own SQLite column.
-    connection.execute(
-        'INSERT INTO events(event_id, memory_id, source_count) VALUES(?,?,?) '
-        'ON CONFLICT(event_id) DO UPDATE SET memory_id=excluded.memory_id, '
-        'source_count=excluded.source_count',
-        (event_id, row.get('memory_id'), len(sources) if isinstance(sources, list) else 0))
-    connection.execute(
-        'UPDATE events SET story=?, title=?, status=?, first_at=?, last_at=?, story_source=?, '
-        'confidence=?, approved=?, created_at=?, updated_at=?, related_events_json=?, '
-        'previous_events_json=?, source_parts_json=?, sources_json=?, payload_json=?, '
-        'import_baseline=?, import_signature=? WHERE event_id=?',
-        (row.get('story'), row.get('title'), row.get('status'), row.get('first_at'),
-         row.get('last_at'), row.get('story_source'), row.get('confidence'),
-         int(bool(row.get('approved'))), row.get('created_at'), row.get('updated_at'),
-         _as_json(row.get('related_events')), _as_json(row.get('previous_events')),
-         _as_json(row.get('source_parts')), _as_json(sources), _as_json(payload),
-         int(bool(row.get('import_baseline'))), row.get('import_signature'), event_id))
+    values = [(_as_json(row[key]) if key in _ARRAY_KEYS else row[key]) if key in row else None for key in _EVENT_KEYS]
+    values[0] = event_id
+    columns = ','.join((*EVENT_FIELDS, 'payload_json'))
+    values.append(_as_json({k: v for k, v in row.items() if k not in _EVENT_KEYS and k != 'story_through'
+                            and not (k == 'belief_history' and v is None)}))
+    write = connection.execute(f"INSERT INTO events({columns}) VALUES({','.join('?' for _ in values)}) "
+                       "ON CONFLICT(event_id) DO UPDATE SET "
+                       + ','.join(f'{k}=excluded.{k}' for k in columns.split(',')[1:]), values)
     if commit:
         connection.commit()
+    return write.rowcount == 1
 
 
 def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
@@ -180,102 +217,92 @@ def upsert_stage(connection, row, index=None, *, commit=True, ensure=True):
     event_id = str(row.get('event_id') or '').strip()
     if not stage_id or not event_id:
         return
-    if index is None:
-        existing = connection.execute(
-            'SELECT ord FROM event_stages WHERE stage_id=?', (stage_id,)).fetchone()
-        if existing is not None:
-            index = existing[0]
-        else:
-            top = connection.execute(
-                'SELECT COALESCE(MAX(ord), -1) + 1 FROM event_stages').fetchone()
-            index = int(top[0] if top else 0)
-    connection.execute(
+    write = connection.execute(
         'INSERT INTO event_stages(stage_id, event_id, at, state, text, facts_json, ord, payload_json) '
-        'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(stage_id) DO UPDATE SET event_id=excluded.event_id, '
+        'VALUES(?,?,?,?,?,?,COALESCE(?,(SELECT ord FROM event_stages WHERE stage_id=?), '
+        '(SELECT COALESCE(MAX(ord),-1)+1 FROM event_stages)),?) '
+        'ON CONFLICT(stage_id) DO UPDATE SET event_id=excluded.event_id, '
         'at=excluded.at, state=excluded.state, text=excluded.text, '
         'facts_json=excluded.facts_json, ord=excluded.ord, payload_json=excluded.payload_json',
         (stage_id, event_id, row.get('at'), row.get('state'), row.get('text'),
-         _as_json(row.get('facts')), index, _as_json({k: v for k, v in row.items() if k not in ('text', 'facts')})))
+         _as_json(row.get('facts')), index, stage_id,
+         _as_json({k: v for k, v in row.items() if k not in _STAGE_KEYS})))
     if commit:
         connection.commit()
+    return write.rowcount == 1
 
 
 def relocate_stages(connection, source, target, stage_ids=None):
     """Change ownership without reading or rewriting stage text, facts or order."""
     selected = "" if stage_ids is None else " AND stage_id IN (SELECT value FROM json_each(?))"
-    args = (target, target, source)
+    args = (target, source)
     if stage_ids is not None:
         args += (_as_json(stage_ids),)
     return connection.execute(
-        "UPDATE event_stages SET event_id=?, payload_json=json_set(payload_json, '$.event_id', ?) "
+        "UPDATE event_stages SET event_id=? "
         "WHERE event_id=? AND state='committed'" + selected, args).rowcount
-
-
-def event_payload(raw, story):
-    # Rebuild the full event row without replacing an older embedded story.
-    payload = json.loads(raw) if raw else {}
-    if isinstance(payload, dict) and story is not None:
-        payload.setdefault('story', story)
-    return payload
 
 
 _DIRTY_EVENTS = "json_extract(payload_json, '$.dirty') NOT IN (0, '', '[]', '{}')"
 _UNFINISHED_STAGES = "state IS NOT 'committed' AND state IS NOT 'superseded'"
-_DUPLICATE_MEMORY_IDS = """
-    SELECT json_extract(payload_json, '$.memory_id') FROM events
-    WHERE json_type(payload_json, '$.memory_id')='text'
-      AND json_extract(payload_json, '$.status') IS NOT 'merged'
-    GROUP BY 1 HAVING COUNT(*) > 1
-"""
+def current_event_sql(status='status', reason="json_extract(payload_json,'$.closed_reason')"):
+    return f"{status} IS NOT 'merged' AND ({status} IS NOT 'closed' OR {reason}='finished')"
+
+
+def _duplicate_memories(status):
+    return ("SELECT memory_id FROM events WHERE memory_id IS NOT NULL AND "
+            + current_event_sql(status) + " GROUP BY memory_id HAVING COUNT(*) > 1")
 
 
 def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=None,
               stage_scope=None, event_scope=None, event_ids=None):
-    """JSONL-shaped rows, merging the lossless payload with the extracted columns."""
-    rows = []
-    where = ' WHERE event_id=?' if event_id is not None else ''
-    args = (event_id,) if event_id is not None else ()
+    """Read canonical rows, loading only the requested event or stages and their extensions."""
+    terms, args = (['event_id=?'], (event_id,)) if event_id is not None else ([], ())
+    headers, export = event_scope == 'headers', event_scope == 'export'
     if table == 'events':
+        field = event_columns(connection)
+        active = current_event_sql(field('status'))
         if memory_id is not None:
-            where = " WHERE memory_id=? AND status IS NOT 'merged'"
-            args = (memory_id,)
+            terms, args = ['memory_id=?', active], (memory_id,)
         elif event_ids is not None:
-            where = " WHERE event_id IN (SELECT value FROM json_each(?))"
-            args = (_as_json(event_ids),)
+            terms, args = ['event_id IN (SELECT value FROM json_each(?))'], (_as_json(event_ids),)
         elif event_scope == 'dirty':
-            where = ' WHERE ' + _DIRTY_EVENTS
+            terms, args = [_DIRTY_EVENTS], ()
         elif event_scope == 'duplicates':
-            where = (" WHERE json_extract(payload_json, '$.status') IS NOT 'merged'"
-                     " AND json_extract(payload_json, '$.memory_id') IN (" + _DUPLICATE_MEMORY_IDS + ")")
-        fields = "json_remove(payload_json, '$.story'), NULL" if event_scope == 'headers' else 'payload_json,story'
-        for item in connection.execute('SELECT ' + fields + ' FROM events' + where + ' ORDER BY event_id', args):
-            rows.append(event_payload(*item))
+            terms, args = [active, f"memory_id IN ({_duplicate_memories(field('status'))})"], ()
+        keys, required, order = _EVENT_KEYS, ('first_at', 'last_at'), 'event_id'
+        fields = ('NULL' if headers and col == 'story' else field(col) for col in EVENT_FIELDS)
     elif table == 'event-stages':
-        if stage_scope == 'committed':
-            where += (' AND ' if where else ' WHERE ') + "state='committed'"
-        elif stage_scope == 'unfinished':
-            where += (' AND ' if where else ' WHERE ') + _UNFINISHED_STAGES
+        table, keys, order = 'event_stages', _STAGE_KEYS, 'ord,stage_id'
+        fields = ("NULLIF(facts_json,'')" if col == 'facts_json' else col for col in STAGE_FIELDS)
+        required, headers, export = keys, False, False
+        if stage_scope in ('committed', 'unfinished'):
+            terms.append("state='committed'" if stage_scope == 'committed' else _UNFINISHED_STAGES)
         if record_stage is not None:
-            stage_id, source_key = record_stage
-            where = ' WHERE stage_id=?'
-            args = (stage_id,)
-            if source_key:
-                where += " OR (state IN ('pending', 'committed') AND json_extract(payload_json, '$.source_key')=?)"
-                args += (source_key,)
-        for item in connection.execute('SELECT text, facts_json, at, state, stage_id, event_id, '
-                                       'payload_json FROM event_stages' + where + ' ORDER BY ord, stage_id', args):
-            payload = json.loads(item[6]) if item[6] else {}
-            payload.update({'stage_id': item[4], 'event_id': item[5], 'at': item[2],
-                            'state': item[3], 'text': item[0],
-                            'facts': json.loads(item[1]) if item[1] else None})
-            rows.append(payload)
+            stage_id, key = record_stage
+            terms, args = ['stage_id=?'], (stage_id,)
+            if key:
+                terms[0] += " OR (state IN ('pending','committed') AND json_extract(payload_json,'$.source_key')=?)"
+                args += (key,)
+    else:
+        return []
+    if export:
+        fields = (*fields, '(SELECT COUNT(*) FROM event_sources WHERE event_sources.event_id=events.event_id)')
+    where = ' WHERE ' + ' AND '.join(terms) if terms else ''
+    rows = []
+    for *values, raw in connection.execute(f"SELECT {','.join(fields)},payload_json FROM {table}{where} ORDER BY {order}", args):
+        item = _native_row(keys, values, json.loads(raw or '{}'), required=required)
+        if headers:
+            item.pop('story', None)
+        rows.append({**{key: item.get(key) for key in keys}, 'source_count': values[-1],
+                     'payload': item if raw is not None else None} if export else item)
     return rows
 
 
 def retire_pending(connection, stage_ids):
     connection.execute(
         "UPDATE event_stages SET state='superseded', "
-        "payload_json=json_set(json_remove(payload_json, '$.event_row'), '$.state', 'superseded') "
+        "payload_json=json_remove(payload_json, '$.event_row', '$.state') "
         "WHERE stage_id IN (SELECT value FROM json_each(?)) AND " + _UNFINISHED_STAGES,
         (_as_json(list(stage_ids)),))
 
@@ -292,22 +319,30 @@ def journal_stage(connection, stage, event, *, supersede):
 
 def read_event(connection, event_id):
     """Full story plus stages, used by the export and by P2-B's read adapter."""
-    row = connection.execute(
-        'SELECT event_id, memory_id, source_count, story, title, status, first_at, last_at, '
-        'story_source, confidence, approved, created_at, updated_at, related_events_json, '
-        'previous_events_json, source_parts_json, sources_json, payload_json '
-        'FROM events WHERE event_id=?', (event_id,)).fetchone()
-    if row is None:
+    item = next(iter(read_rows(connection, 'events', event_id, event_scope='export')), None)
+    if item is None:
         return None
-    keys = ('event_id', 'memory_id', 'source_count', 'story', 'title', 'status', 'first_at',
-            'last_at', 'story_source', 'confidence', 'approved', 'created_at', 'updated_at',
-            'related_events', 'previous_events', 'source_parts', 'sources', 'payload')
-    item = dict(zip(keys, row))
-    item['payload'] = event_payload(item['payload'], item['story']) if item['payload'] is not None else None
-    for key in ('related_events', 'previous_events', 'source_parts', 'sources'):
-        item[key] = json.loads(item[key]) if isinstance(item[key], str) else item[key]
     item['stages'] = read_rows(connection, 'event-stages', event_id)
     return item
+
+
+def ordered_stages(rows):
+    from veil.brain.storage.brain_read import record_time
+
+    def instant(row):
+        stamp = record_time(row.get('at')) or record_time(row.get('saved_at'))
+        return stamp.astimezone().timestamp() if stamp else float('-inf')
+
+    return sorted(rows, key=instant)
+
+
+def stage_summary(stages):
+    ordered = ordered_stages(stages)
+    first, last = (ordered[0], ordered[-1]) if ordered else ({}, {})
+    return {'stage_count': len(ordered), 'belief_history': None,
+            'first_at': first.get('at'), 'last_at': last.get('at'),
+            'first_at_known': bool(first.get('at') and first.get('at_known', True)),
+            'last_at_known': bool(last.get('at') and last.get('at_known', True))}
 
 
 def belief_history(stages):
@@ -321,6 +356,16 @@ def belief_history(stages):
         history.append({'at': stage.get('at'), 'valid_from': stage.get('at') or stage.get('saved_at'),
                         'invalid_at': None, 'belief': belief, 'stage_id': stage.get('stage_id')})
     return history
+
+
+def revision_recorded(connection, source_key):
+    if not source_key:
+        return False
+    return connection.execute("""
+        SELECT 1 FROM event_ledger WHERE kind='event-revision'
+          AND json_extract(payload_json,'$.state')='done'
+          AND json_extract(payload_json,'$.source_key')=? LIMIT 1
+    """, (source_key,)).fetchone() is not None
 
 
 def pending_revisions(connection):
@@ -354,4 +399,5 @@ def has_pending_recovery(connection, *, check_duplicates=False):
     except sqlite3.OperationalError as exc:
         if str(exc) != 'malformed JSON':
             raise
-    return check_duplicates and connection.execute(_DUPLICATE_MEMORY_IDS).fetchone() is not None
+    return check_duplicates and connection.execute(
+        _duplicate_memories(event_columns(connection)('status'))).fetchone() is not None

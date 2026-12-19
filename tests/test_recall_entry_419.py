@@ -9,13 +9,14 @@ from unittest.mock import Mock
 import unittest
 
 from tests.test_free_reply import _text_message, _tool_message
-from test_recall_budget_419 import ChatAssemblyFixture
+from test_recall_budget_419 import CAT_STAGES, ChatAssemblyFixture, message_text, native_chat_tools
 
 
 class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
     def test_a_large_tool_result_does_not_push_out_the_memory_or_the_recent_exchange(self):
         self.seed_history()
         chat, model, memory = self.build(9000)
+        chat.tool_aliases = {'memory_read': 'open_card'}
         first = _tool_message(('call-1', 'lab_file_digest', {'path': 'lab/x.txt'}))
         final = _text_message('Done with the fictional file.')
         model.side_effect = [(first, 100, 20, 0), (final, 120, 5, 0)]
@@ -34,8 +35,7 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         chat.send("你还记得第一次挑视频 video 那次吗", message_id='tool-q')
         self.assertGreaterEqual(len(model.call_args_list), 2)
         second = model.call_args_list[-1].args[0]
-        joined = '\n'.join(message.get('content') if isinstance(message.get('content'), str) else ''
-                           for message in second)
+        joined = message_text(second)
         self.assertIn('[bucket_id:', joined)                 # memory still in the follow-up request
         self.assertIn('是灯的事情让你累了', joined)            # recent exchange still present
         tool_results = [message.get('content') or '' for message in second
@@ -44,6 +44,9 @@ class ToolFollowUpTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertIn('BIG-RESULT', tool_results[0])
         self.assertGreater(tool_results[0].count('Z'), 0)
         self.assertLess(tool_results[0].count('Z'), 30000)     # real result survived, trimmed
+        self.assertTrue(chat.turn_memory_refs)
+        self.assertEqual(chat.turn_memory_kinds, memory.last_context_kinds)
+        self.assertTrue(set(chat.turn_memory_refs) <= memory.surfaced_ids.keys())
         self.assertTrue(memory.last_memory_budget)
 
 
@@ -61,7 +64,6 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
                   'content': 'I copied the notation:\n\n[bucket_id:a] a quotation, not another hit.'},
         }
         chat, model, memory = self.build(30000)
-        self.addCleanup(memory.__exit__, None, None, None)
         memory.judge.close()
         memory.judge = None
         chat.opening_pending = False
@@ -73,16 +75,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
 
 
     def test_chat_receives_the_pointer_calls_timeline_and_answers_with_the_ending(self):
-        self.rows = {
-            's1': {'content': 'we met the stray cat at the station on a rainy night', 'title': 'The cat',
-                   'created': '2026-10-01T20:00:00'},
-            's2': {'content': 'I thought she had abandoned the cat because she left early', 'title': 'The misunderstanding',
-                   'created': '2026-10-02T20:00:00'},
-            's3': {'content': 'she explained she had gone to buy a carrier and we both cried',
-                   'title': 'The correction', 'created': '2026-10-03T20:00:00'},
-            's4': {'content': 'the cat now lives with us and sleeps on the windowsill',
-                   'title': 'The result', 'created': '2026-10-20T20:00:00'},
-        }
+        self.rows = CAT_STAGES
         chat, model, memory = self.build(30000)
         chat.opening_pending = False
         from veil.brain.memory_sidecar import Sidecar
@@ -108,7 +101,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         memory.judge = None
         memory.cfg.memory['events'] = {'enabled': True}
         memory.cfg.memory.setdefault('recall', {})['association_enabled'] = False
-        native = NativeMemoryTools(memory)
+        native, chat.tools = native_chat_tools(memory)
         first = _tool_message(('timeline-1', 'memory_timeline', {'event_id': 'cat'}))
         final = _text_message('It ended with the cat living with us.')
         requests = []
@@ -122,15 +115,9 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
             return final, 120, 5, 0
 
         model.side_effect = reply
-        chat.tools = SimpleNamespace(
-            tools=native.tools, invoke=Mock(wraps=native.invoke), description='Native memory tools.',
-            capability_event=None, capability_event_model=None, capability_record=None,
-            consume_capability_event=Mock())
         chat.send('misunderstanding', message_id='read-through')
         self.assertGreaterEqual(len(model.call_args_list), 2)
-        first_request = '\n'.join(
-            message.get('content') if isinstance(message.get('content'), str) else ''
-            for message in requests[0])
+        first_request = message_text(requests[0])
         self.assertIn('memory_timeline', first_request)
         self.assertIn('[bucket_id:s2]', first_request)
         self.assertIn('cat', first_request)
@@ -142,9 +129,7 @@ class ToolReadThroughChatTests(ChatAssemblyFixture, unittest.TestCase):
         self.assertNotIn('unavailable', tool_results[0])
         for row in self.rows.values():
             self.assertIn(row['content'], tool_results[0])
-        second_request = '\n'.join(
-            message.get('content') if isinstance(message.get('content'), str) else ''
-            for message in requests[-1])
+        second_request = message_text(requests[-1])
         self.assertIn('the cat now lives with us and sleeps on the windowsill', second_request)
         self.assertIn('she explained she had gone to buy a carrier', second_request)
         self.assertEqual(memory.last_context_refs, ['s2'])
@@ -178,8 +163,6 @@ class RealChatRestartSequenceTests(ChatAssemblyFixture, unittest.TestCase):
         # Reopen the store without repopulating it. Search and exact read must find Peter's own write.
         self.store = Store(self.root / 'data')
         chat2, _, memory2 = self.build(9000, cooldown=3, seed=False)
-        self.addCleanup(memory2.__exit__, None, None, None)
-        self.addCleanup(chat2.mcp_services.close)
         native = NativeMemoryTools(memory2)
         found, state, _ = native.invoke('breath_search', {'query': 'silverleaf'})
         self.assertEqual(state, '成功', found)

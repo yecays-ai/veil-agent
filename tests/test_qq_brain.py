@@ -82,7 +82,7 @@ class QQBrainTest(QQFixture):
             ('mcp__qq__browse', browse_source, check_recall),
             ('hold', lambda: {'target_id': memory_id, 'content': body(after)}, check_source),
         ])
-        self.assertEqual(self.chat.memory.content_for(memory_id, refresh=True).strip(), body(after))
+        self.assertEqual(self.chat.memory.content_for(memory_id).strip(), body(after))
         versions = self.chat.memory._brain_read(lambda reader: reader.versions(memory_id))
         self.assertEqual(len(versions), 1)
         self.assertIn(body(before), versions[0]['old_content'])

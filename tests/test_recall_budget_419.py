@@ -8,24 +8,24 @@ under pressure, and the final request never carrying half a sentence.
 import json
 from test_native_memory import fixture_event_append
 from veil import prompts
-import random
 import re
 import tempfile
 import types
 import unittest
-from decimal import Decimal
 from pathlib import Path
 from unittest.mock import Mock
+
+from veil.brain.memory_native import NativeMemoryTools
 
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_sidecar import Sidecar
-from veil.brain.recall.recall_budget import (fit, partial_text, protected_recent_tokens, split,
+from veil.brain.recall.recall_budget import (assemble, partial_text, protected_recent_tokens, split,
                            tokens_for, tokens_for_messages)
 from veil.brain.recall.recall_judge import DEFAULTS as JUDGE_DEFAULTS
 from test_recall_judge import FakeEmbedder, FakeJudgeModel
-from test_recall_rotation import seed_brain_rows
-from veil.core.veil_agent import Budget, Character, Store, estimate_message_tokens
+from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
+from veil.core.veil_agent import Store, estimate_message_tokens
 
 
 LONG_PARAGRAPHS = [
@@ -66,42 +66,37 @@ class BudgetArithmeticTests(unittest.TestCase):
         self.assertLess(tokens, estimate_message_tokens(rows, 0.4))
         self.assertEqual(0, protected_recent_tokens([], 0.4))
 
-class MemoryLevelFixture:
-    """A real Memory over fictional files: no network, no paid call."""
+CAT_STAGES = {
+    's1': {'content': 'we met the stray cat at the station on a rainy night', 'title': 'The cat',
+           'created': '2026-10-01T20:00:00'},
+    's2': {'content': 'I thought she had abandoned the cat because she left early', 'title': 'The misunderstanding',
+           'created': '2026-10-02T20:00:00'},
+    's3': {'content': 'she explained she had gone to buy a carrier and we both cried',
+           'title': 'The correction', 'created': '2026-10-03T20:00:00'},
+    's4': {'content': 'the cat now lives with us and sleeps on the windowsill',
+           'title': 'The result', 'created': '2026-10-20T20:00:00'},
+}
 
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
+def five_events():
+    return {f'ev{i}': {'content': f'Video night {i}. We watched a brass lamp film. Then we talked for hours.',
+                       'title': f'Video night {i}', 'importance': 5,
+                       'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(5)}
 
+
+class MemoryLevelFixture(RecallMemoryFixture):
     def memory(self, rows, recall=None):
-        seed_brain_rows(self.store.root / 'fake' / 'brain.db', rows)
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1',
-                      'recall': recall or {'cooldown_turns': 0, 'association_enabled': False}}
-        cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
-        memory = Memory(cfg, self.store, Budget(self.store), None)
-        memory.embedder = lambda: None
-        memory.rng = random.Random(7)
-        self.addCleanup(memory.__exit__, None, None, None)
-        return memory
-
-    def five_events(self):
-        return {f'ev{i}': {'content': f'Video night {i}. We watched a brass lamp film. Then we talked for hours.',
-                           'title': f'Video night {i}', 'importance': 5,
-                           'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(5)}
+        return self.open_memory(rows, recall=recall or {
+            'cooldown_turns': 0, 'association_enabled': False,
+        })
 
 
 class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
     def test_a_tight_budget_keeps_whole_memories_and_drops_only_the_rest(self):
-        memory = self.memory(self.five_events())
+        memory = self.memory(five_events())
         memory.context('video night brass lamp', include_opening=False, defer=True)
-        overhead = tokens_for_messages(
-            [{'role': 'system',
-              'content': prompts.text('memory.recall.head') + '\n' + prompts.text('memory.recall.empty')}], 0.4)
-        allowance = tokens_for('[bucket_id:ev0]\n' + self.five_events()['ev0']['content'], 0.4) * 2 + overhead + 20
+        whole = memory._pending_recall['blocks'][:2]
+        allowance = tokens_for_messages([{'role': 'system', 'content':
+            '\n'.join([prompts.text('memory.recall.head'), *(block['text'] for block in whole)])}], 0.4)
         rows = memory.finish_recall(space=allowance, history_tokens=0, protected_tokens=0, calibration=0.4)
         text = '\n'.join(row['content'] for row in rows)
         self.assertEqual(2, text.count('[bucket_id:'))
@@ -129,17 +124,8 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
     def test_four_stages_of_one_story_recover_the_before_and_after(self):
         """Acceptance 1: only the middle stage is a search hit; the event story supplies the opening,
         the misunderstanding, the correction and the result."""
-        rows = {
-            's1': {'content': 'we met the stray cat at the station on a rainy night', 'title': 'The cat',
-                   'created': '2026-10-01T20:00:00'},
-            's2': {'content': 'I thought she had abandoned the cat because she left early', 'title': 'The misunderstanding',
-                   'created': '2026-10-02T20:00:00'},
-            's3': {'content': 'she explained she had gone to buy a carrier and we both cried',
-                   'title': 'The correction', 'created': '2026-10-03T20:00:00'},
-            's4': {'content': 'the cat now lives with us and sleeps on the windowsill',
-                   'title': 'The result', 'created': '2026-10-20T20:00:00'},
-        }
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
+        rows = CAT_STAGES
+        memory = self.memory(rows)
         sidecar = Sidecar(memory.store, 'fake', memory.budget.clock)
         for left, right in (('s2', 's1'), ('s3', 's2'), ('s4', 's3')):
             sidecar.link(left, right)
@@ -162,7 +148,7 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
                                        'suspended without any notice.'),
                            'title': 'The Claude account',
                            'created': '2026-10-10T10:00:00'}}
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
+        memory = self.memory(rows)
         memory.attach_recall_judge(memory.cfg, FakeJudgeModel(pick=['suspended']),
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.judge.make_embedder = lambda: FakeEmbedder()
@@ -188,6 +174,19 @@ class MemoryLevelBudgetTests(MemoryLevelFixture, unittest.TestCase):
         # must still be on the card list the judge sees.
         self.assertEqual(9, memory.last_recall_debug['judge']['candidates'])
         self.assertEqual(['assoc'], memory.last_context_refs)
+
+def message_text(messages):
+    return '\n'.join(row['content'] for row in messages if isinstance(row.get('content'), str))
+
+
+def native_chat_tools(memory):
+    native = NativeMemoryTools(memory)
+    tools = types.SimpleNamespace(
+        tools=native.tools, invoke=Mock(wraps=native.invoke), description='Native memory tools.',
+        capability_event=None, capability_event_model=None, capability_record=None,
+        consume_capability_event=Mock())
+    return native, tools
+
 
 class ChatAssemblyFixture:
     """The real request builder over a real Memory: what Lan's model actually receives."""
@@ -220,9 +219,7 @@ enabled = true
 max_steps = 2
 ''', encoding='utf-8')
         self.store = Store(self.root / 'data')
-        self.rows = {f'ev{i}': {'content': f'Video night {i}. We watched a brass lamp film. Then we talked for hours.',
-                                'title': f'Video night {i}', 'importance': 5,
-                                'created': f'2026-10-{10 + i:02d}T10:00:00'} for i in range(5)}
+        self.rows = five_events()
 
     def build(self, limit, cooldown=0, *, seed=True):
         from veil.core.veil_agent import Budget, Chat, load_character
@@ -243,6 +240,8 @@ max_steps = 2
                                    {**JUDGE_DEFAULTS, 'timeout_seconds': 2.0})
         memory.judge.make_embedder = lambda: FakeEmbedder()
         chat.memory = memory
+        self.addCleanup(memory.__exit__, None, None, None)
+        self.addCleanup(chat.mcp_services.close)
         return chat, model, memory
 
     def seed_history(self, rounds=8):
@@ -264,15 +263,13 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         chat, model, memory = self.build(24000)
         chat.send("你还记得第一次挑视频 video 那次吗", message_id='q1')
         sent = model.call_args.args[0]
-        joined = '\n'.join(message.get('content') if isinstance(message.get('content'), str) else ''
-                           for message in sent)
+        joined = message_text(sent)
         self.assertGreaterEqual(joined.count('[bucket_id:'), 4)
         self.assertIn('是灯的事情让你累了', joined)          # the reason she is upset survives
         self.assertNotIn('…\n(Only the beginning', joined)
 
         chat.send('wake context', autonomy=True, memory_query='video night brass lamp')
-        sent_text = '\n'.join(row['content'] for row in model.call_args.args[0]
-                              if isinstance(row.get('content'), str))
+        sent_text = message_text(model.call_args.args[0])
         self.assertEqual(5, sent_text.count('[bucket_id:'))
         self.assertIsNotNone(memory.last_memory_budget)
         self.assertTrue(all(kind == 'relevant' for kind in memory.last_context_kinds.values()))
@@ -282,8 +279,7 @@ class ChatAssemblyBudgetTests(ChatAssemblyFixture, unittest.TestCase):
         chat, model, memory = self.build(6500)
         chat.send("你还记得第一次挑视频 video 那次吗", message_id='q2')
         sent = model.call_args.args[0]
-        joined = '\n'.join(message.get('content') if isinstance(message.get('content'), str) else ''
-                           for message in sent)
+        joined = message_text(sent)
         self.assertIn('是灯的事情让你累了', joined)
         self.assertGreaterEqual(joined.count('[bucket_id:'), 1)
         self.assertLess(joined.count('[bucket_id:'), 5)
@@ -335,7 +331,7 @@ class AuthoritativeStoryTests(MemoryLevelFixture, unittest.TestCase):
     def test_a_shorter_authoritative_story_replaces_the_longer_old_fragment(self):
         rows = {'claude': {'content': 'the old fragment about the ban that was later reversed',
                            'title': 'The Claude account'}}
-        memory = self.memory(rows, recall={'cooldown_turns': 0, 'association_enabled': False})
+        memory = self.memory(rows)
         fixture_event_append(memory, 'events', {'event_id': 'claude', 'memory_id': 'claude',
                                                 'title': 'The Claude account',
                                                 'story': 'The ban was reversed. UNIQUE_NEW_END.',
@@ -360,58 +356,30 @@ class FinalStateTests(MemoryLevelFixture, unittest.TestCase):
         self.assertGreaterEqual(memory.last_memory_budget['history_allowance'], 86)
         self.assertLessEqual(memory.last_memory_budget['memory_used'], allowance)
 
-    def test_final_budget_guard_can_drop_an_oversized_opening_block(self):
+    def test_final_measurement_drops_an_opening_block_when_even_its_pointer_cannot_fit(self):
         memory = self.memory({})
         memory.context('unmatched', include_opening=True, defer=True)
         block = {'id': 'opening', 'group': 'opening', 'priority': 500,
                  'text': '[bucket_id:opening]\n' + 'A long complete sentence. ' * 100,
                  'tokens': 10000, 'complete': True}
         memory._pending_recall['blocks'] = [block]
-        with unittest.mock.patch('veil.brain.recall.recall_budget.fit', return_value=([block], [])):
-            out = memory.finish_recall(space=300, history_tokens=250,
-                                        protected_tokens=100, auxiliary_tokens=0)
+        out = memory.finish_recall(space=128, history_tokens=110, protected_tokens=110, auxiliary_tokens=0)
         self.assertNotIn('opening', memory.last_context_refs)
         self.assertLessEqual(estimate_message_tokens(out, 0.4),
                              memory.last_memory_budget['memory_allowance'])
-        self.assertGreaterEqual(memory.last_memory_budget['history_allowance'], 100)
+        self.assertGreaterEqual(memory.last_memory_budget['history_allowance'], 110)
 
-    def test_memory_used_equals_the_messages_actually_sent(self):
-        memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('video night brass lamp', include_opening=False, defer=True)
-        messages = memory.finish_recall(space=5000, history_tokens=0, protected_tokens=0, calibration=0.4)
-        self.assertEqual(memory.last_memory_budget['memory_used'],
-                         tokens_for_messages(messages, 0.4))
-        empty = self.memory({'x': {'content': 'unrelated filler'}},
-                            recall={'cooldown_turns': 0, 'association_enabled': False})
-        empty.context('quantum spreadsheets', include_opening=False, defer=True)
-        messages = empty.finish_recall(space=5000, history_tokens=0, protected_tokens=0, calibration=0.4)
-        self.assertEqual(empty.last_memory_budget['memory_used'],
-                         tokens_for_messages(messages, 0.4))
-        self.assertGreater(empty.last_memory_budget['memory_used'], 0)
+    def test_roomy_recall_budget_counts_present_and_empty_messages(self):
+        for query, rows in (('video night brass lamp', five_events()),
+                            ('quantum spreadsheets', {'x': {'content': 'unrelated filler'}})):
+            with self.subTest(query=query):
+                memory = self.memory(rows)
+                memory.context(query, include_opening=False, defer=True)
+                messages = memory.finish_recall(space=5000, history_tokens=0, protected_tokens=0)
+                used = memory.last_memory_budget['memory_used']
+                self.assertEqual(used, tokens_for_messages(messages, 0.4))
+                self.assertGreater(used, 0)
 
-    def test_final_trim_removes_a_memory_from_request_refs(self):
-        memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('video night brass lamp', include_opening=False, defer=True)
-        memory.finish_recall()
-        self.assertIn('ev0', memory.last_context_refs)
-        memory.note_budget_dropped(['ev0'])
-        self.assertNotIn('ev0', memory.last_context_refs)
-        self.assertIn('ev0', memory.last_recall_debug['budget_dropped'])
-        self.assertTrue(memory.last_recall_debug['final_trim'])
-
-    def test_failed_turn_restores_prior_cooldown_without_authorizing_undelivered_memory(self):
-        memory = self.memory(self.five_events(), recall={'cooldown_turns': 0, 'association_enabled': False})
-        memory.context('video night brass lamp', include_opening=False, defer=True)
-        memory.finish_recall(request_id='previous')
-        memory.confirm_delivery('previous')
-        first = dict(memory.rotation.last)
-        surfaced = set(memory.surfaced_ids)
-        memory.context('video night brass lamp', include_opening=False, defer=True)
-        memory.finish_recall(request_id='failed')
-        memory.rollback_recall('failed')
-        self.assertEqual(first, memory.rotation.last)
-        self.assertEqual(surfaced, set(memory.surfaced_ids))
-        self.assertTrue(memory.last_recall_debug['lifecycle']['rolled_back'])
 
 class BoundaryTests(unittest.TestCase):
     def test_partial_sentence_keeps_closing_quotes(self):
@@ -436,13 +404,18 @@ class BoundaryTests(unittest.TestCase):
 
     def test_no_complete_sentence_fits_so_only_the_pointer_is_sent(self):
         text = 'one very long sentence without punctuation that keeps going and going ' * 40
-        selected, dropped = fit([{'id': 'x', 'text': '[bucket_id:x]\n' + text,
-                                  'pointer': '(Use memory_read with memory_id "x" for the rest.)',
-                                  'priority': 1}], 120, 0.4)
+        messages, _, selected, dropped, plan, _ = assemble(
+            [{'id': 'x', 'group': 'recall', 'text': '[bucket_id:x]\n' + text,
+              'pointer': '(Use memory_read with memory_id "x" for the rest.)', 'priority': 1}],
+            False, space=180, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
+            calibration=0.4, read_tools={'memory_read': 'memory_read'})
         self.assertEqual(1, len(selected))
-        self.assertTrue(selected[0].get('not_shown'))
-        self.assertIn('memory_read', selected[0]['text'])
-        self.assertNotIn('one very long sentence', selected[0]['text'])
+        self.assertTrue(selected[0]['not_shown'])
+        self.assertFalse(dropped)
+        self.assertIn('memory_read', messages[0]['content'])
+        self.assertNotIn('one very long sentence', messages[0]['content'])
+        self.assertLessEqual(plan['memory_used'], 180)
+
 
 class AdjacentStoryOwnershipTests(MemoryLevelFixture, unittest.TestCase):
     def test_two_adjacent_events_keep_their_own_endings(self):

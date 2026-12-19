@@ -1,4 +1,5 @@
 """Ticket 430 / P1: Brain retrieval over a fictional brain.db. No model, no network."""
+from contextlib import closing
 from decimal import Decimal
 import sqlite3
 import struct
@@ -6,21 +7,15 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from embedding_fixture import embedding_client
 from veil.brain.recall import brain_retrieval
+from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
 from veil.brain.memory_agent import Memory
 from veil.core.budget import Budget
 from veil.system.ledger_recovery import Store
-
-
-def frontmatter(**fields):
-    lines = ['---']
-    for key, value in fields.items():
-        lines.append('%s: %s' % (key, value))
-    lines.append('---')
-    return '\n'.join(lines) + '\n'
 
 
 class FakeEmbedder:
@@ -43,28 +38,8 @@ class BrainRetrievalTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.source = self.root / 'source'
-        memory = self.source / 'memory'
-        (memory / 'dynamic').mkdir(parents=True)
-        (memory / 'archive').mkdir(parents=True)
-        rows = {
-            'blue': frontmatter(id='blue', title='Blue favorite color', importance='8',
-                                created="'2026-10-19T10:00:00+08:00'", type='dynamic')
-                    + 'Lan 喜欢蓝色，她问我知不知道她最喜欢的颜色。\n',
-            'fight': frontmatter(id='fight', title='A fight about memory', importance='6',
-                                 created="'2026-10-20T10:00:00+08:00'", type='dynamic')
-                     + '我们因为记忆系统吵了一架。\n',
-            'dead': frontmatter(id='dead', title='Tombstoned', tombstone='true',
-                                deleted_at="'2026-11-01T10:00:00+08:00'", type='dynamic')
-                    + '被删除的墓碑记忆。\n',
-            'hidden': frontmatter(id='hidden', title='Hidden one', dont_surface='true',
-                                  type='dynamic') + '隐藏的记忆。\n',
-        }
-        for key, text in rows.items():
-            (memory / 'dynamic' / (key + '.md')).write_text(text, encoding='utf-8')
         self.db = self.root / 'brain.db'
-        connection = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.executescript(veil_brain.SCHEMA)
             def vector(first, second=0.0):
                 values = [0.0] * 1024
@@ -82,18 +57,16 @@ class BrainRetrievalTests(unittest.TestCase):
                     'INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
                     'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
                     'type,is_tombstone,is_deleted,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (mid, bucket, rel, title, title, body, veil_brain.sha256_text(body),
-                     body, veil_brain.sha256_text(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
+                    (mid, bucket, rel, title, title, body, brain_writer._sha(body),
+                     body, brain_writer._sha(body), '', '{}', created, imp, mtype, tomb, dele, '{}'))
+            connection.execute("UPDATE memories SET dont_surface=1 WHERE id='hidden'")
             for memory_id, blob in (('blue', vector(1.0)), ('fight', vector(0.9, 1.0)),
                                     ('dead', vector(1.0)), ('hidden', vector(1.0)),
                                     ('old', vector(1.0))):
                 connection.execute(
                     'INSERT INTO vectors(memory_id,dim,vector,vector_sha256,updated_at,content_hash) '
                     'VALUES(?,?,?,?,?,?)',
-                    (memory_id, 1024, blob, veil_brain.sha256_bytes(blob), '2026-10-19T10:00:00+08:00', 'x'))
-            connection.commit()
-        finally:
-            connection.close()
+                    (memory_id, 1024, blob, brain_writer._sha(blob), '2026-10-19T10:00:00+08:00', 'x'))
         self.embedder = FakeEmbedder()
 
     def search(self, query, limit=8):
@@ -108,17 +81,45 @@ class BrainRetrievalTests(unittest.TestCase):
         self.assertEqual(meta['ids'][0], 'fight')
 
     def test_empty_keyword_corpus_keeps_vector_retrieval(self):
-        connection = sqlite3.connect(self.db)
-        try:
+        with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute("UPDATE memories SET title='Медный ключ', body='В конверте'")
-            connection.commit()
-        finally:
-            connection.close()
 
         rows, _ = brain_retrieval.search_rows(self.db, 'copper key')
         self.assertEqual(rows, [])
         rows, _ = brain_retrieval.search_rows(self.db, 'blue', embedder=self.embedder)
         self.assertIn('blue', [row['id'] for row in rows])
+
+    def test_keyword_only_and_incompatible_model_skip_vectors_before_any_paid_call(self):
+        from veil.brain.storage.brain_read import BrainRead
+
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO meta(key,value) VALUES('embedding_model','model-a')")
+        index = brain_retrieval.BrainIndex(self.db)
+        embedding = Mock(return_value=[1.0] * 1024)
+        vector_rows = BrainRead.vector_rows
+        seen = []
+
+        def tracked(reader, ids):
+            for key, vector in vector_rows(reader, ids):
+                seen.append(key)
+                yield key, vector
+
+        with patch.object(BrainRead, 'vector_rows', tracked):
+            first = index.search('blue color')
+            self.assertTrue(first)
+            diag = {}
+            self.assertEqual(index.search('blue color', embedder=SimpleNamespace(embed=embedding), model='model-b',
+                                          diagnostics=diag), first)
+            self.assertTrue(diag['model_mismatch'])
+            embedding.assert_not_called()
+            self.assertEqual(seen, [])
+            query = brain_retrieval.RecallVector([1.0] * 1024)
+            index.search('blue color', query_vector=query, model='model-a')
+            self.assertEqual(set(seen), {'blue', 'fight', 'hidden'})
+            count = len(seen)
+            self.assertTrue(index.vector_candidates(query, model='model-a', limit=1))
+            self.assertEqual(len(seen), count, 'hybrid and judge must share exact scores within one turn')
+        self.assertTrue(all(len(row) == 3 for row in index.rows))  # only id/created/importance stay in memory
 
     def test_plain_embed_function_is_accepted(self):
         # P2-B: BrainAuthority's writer boundary passes embedder.embed, so retrieval must accept
@@ -146,17 +147,13 @@ class BrainRetrievalTests(unittest.TestCase):
     def test_index_refreshes_when_the_database_changes(self):
         first, _ = self.search('颜色')
         self.assertNotIn('[bucket_id:new]', first)
-        connection = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute(
                 "INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,raw_markdown,"
                 "raw_sha256,frontmatter_raw,frontmatter_json,created,type,importance,"
                 "is_hidden,is_tombstone,is_deleted,dont_surface) "
                 "VALUES('new','dynamic','dynamic/new.md','New colour','', '颜色 新的记忆', '', '', '', '', '', "
                 "'2026-11-20T10:00:00+08:00','dynamic',9,0,0,0,0)")
-            connection.commit()
-        finally:
-            connection.close()
         second, _ = self.search('colour')
         self.assertIn('[bucket_id:new]', second)
 
@@ -170,9 +167,10 @@ class BrainRetrievalTests(unittest.TestCase):
         fake = SimpleNamespace(
             retrieval_settings={'backend': 'brain', 'weight_vector': 0.65, 'weight_keyword': 0.35},
             store=store, cfg=SimpleNamespace(
-                id='peter', memory={'model': 'm', 'input_cny_per_million': '1'}),
-            last_recall_debug={}, embedder=lambda: self.embedder, budget=Budget(store),
+                id='peter', memory={'base_url': 'https://example.invalid', 'model': 'm', 'input_cny_per_million': '1'}),
+            last_recall_debug={}, budget=Budget(store),
             call=lambda name, args: 'OMBRE')
+        fake.embedder = lambda: embedding_client(fake.cfg, fake.budget, self.embedder.embed)
         rows = Memory.search_candidates(fake, '颜色', 5)
         self.assertIn('blue', {row['id'] for row in rows})
         ledger = store.read('costs.jsonl')

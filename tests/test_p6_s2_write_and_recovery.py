@@ -1,15 +1,7 @@
-"""P6-S2 unit tests: write contract, anti-silent-drop, evidence, backup bundle, and recovery.
-
-Coverage:
-1. commit_event_bundle atomic single-transaction + single versions row + rollback drill
-4. VERBATIM_RUN -> manual-review queue + event-review.jsonl
-5. _capture_evidence preserves chat user rows despite many tool rows + captures message_ids
-6. _merge_many passes existing story context
-7. backup_bundle + restore_bundle + reconcile_companion_state fault-recovery drill
-8. p6_s2_recover_history audit & idempotent dry-run/apply on isolated copy
-"""
+"""P6-S2 write, evidence and recovery regressions."""
 
 import json
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -77,132 +69,78 @@ def _count(conn, table):
     return conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
 
 
-# ---------------------------------------------------------------------------
-# Test 1: commit_event_bundle — single transaction, single versions row
-# ---------------------------------------------------------------------------
-
-class TestCommitEventBundle(unittest.TestCase):
-    """Verify that commit_event_bundle produces exactly one versions row
-    and that a mid-transaction crash leaves zero committed rows (rollback drill)."""
+class SqliteFixture(unittest.TestCase):
+    role = 'test-role'
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.role = 'test-role'
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         self.role_dir = self.root / self.role
-        self.role_dir.mkdir(parents=True, exist_ok=True)
+        self.role_dir.mkdir()
         self.db_path = self.role_dir / 'brain.db'
-        self.conn = _init_db(self.db_path)
-        _seed_memory(self.conn, 'mem-bundle-001', 'Peter discussed architecture')
-        self.conn.close()
 
+    def _open(self):
+        db = sqlite3.connect(self.db_path, timeout=30)
+        db.row_factory = sqlite3.Row
+        return closing(db)
+
+
+class TestCommitEventBundle(SqliteFixture):
+    def setUp(self):
         from types import SimpleNamespace
         from veil.brain.storage.brain_authority import BrainAuthority
         from veil.core.veil_agent import Store
+
+        super().setUp()
+        with closing(_init_db(self.db_path)) as db:
+            _seed_memory(db, 'mem-bundle-001', 'Peter discussed architecture')
         self.authority = BrainAuthority(SimpleNamespace(id=self.role, memory={}), Store(self.root))
 
-    def _open(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=30)
-        conn.row_factory = sqlite3.Row
-        return conn
-
     def test_single_versions_row_after_bundle_commit(self):
-        """commit_event_bundle should produce exactly one versions row (no double write)."""
-        auth = self.authority
-        conn = self._open()
-        versions_before = _count(conn, 'versions')
-        conn.close()
-        event = {
-            'event_id': 'evt-bundle-001',
-            'memory_id': 'mem-bundle-001',
-            'story': 'Architecture discussion story',
-            'title': 'Architecture discussion',
-            'status': 'active',
-            'sources': [],
-        }
-        stage = {
-            'stage_id': 'stg-bundle-001',
-            'event_id': 'evt-bundle-001',
-            'at': '2026-11-25T10:00:00+08:00',
-            'state': 'committed',
-            'text': 'First architecture discussion',
-        }
-        auth.commit_event_bundle(
-            event=event,
-            stage=stage,
-            projection='Peter discussed VEIL Brain architecture with Lan',
-            title='Architecture discussion',
-            operation_reason='test bundle',
-        )
-        conn = self._open()
-        versions_after = _count(conn, 'versions')
-        self.assertEqual(versions_after - versions_before, 1,
-                         'commit_event_bundle must produce exactly 1 versions row')
-        ev = conn.execute('SELECT * FROM events WHERE event_id=?',
-                               ('evt-bundle-001',)).fetchone()
-        self.assertIsNotNone(ev)
-        st = conn.execute('SELECT * FROM event_stages WHERE stage_id=?',
-                               ('stg-bundle-001',)).fetchone()
-        self.assertIsNotNone(st)
-        conn.close()
+        event = {'event_id': 'evt-bundle-001', 'memory_id': 'mem-bundle-001', 'story': 'Architecture discussion story',
+                 'title': 'Architecture discussion', 'status': 'active', 'sources': []}
+        stage = {'stage_id': 'stg-bundle-001', 'event_id': event['event_id'], 'at': '2026-11-25T10:00:00+08:00',
+                 'state': 'committed', 'text': 'First architecture discussion'}
+        with self._open() as db:
+            versions_before = _count(db, 'versions')
+        self.authority.commit_event_bundle(event=event, stage=stage, title=event['title'],
+                                          projection='Peter discussed VEIL Brain architecture with Lan',
+                                          operation_reason='test bundle')
+        with self._open() as db:
+            self.assertEqual(_count(db, 'versions') - versions_before, 1)
+            self.assertIsNotNone(db.execute('SELECT * FROM events WHERE event_id=?', (event['event_id'],)).fetchone())
+            self.assertIsNotNone(db.execute('SELECT * FROM event_stages WHERE stage_id=?', (stage['stage_id'],)).fetchone())
 
     def test_mid_transaction_crash_rollback(self):
-        """Simulate a crash mid-transaction: nothing should be committed."""
-        auth = self.authority
-        conn = self._open()
-        versions_before = _count(conn, 'versions')
-        events_before = _count(conn, 'events')
-        conn.close()
+        with self._open() as db:
+            before = (_count(db, 'versions'), _count(db, 'events'))
         with patch.object(brain_events, 'upsert_event', side_effect=RuntimeError('simulated crash')):
             with self.assertRaises(RuntimeError):
-                auth.commit_event_bundle(
-                    event={'event_id': 'evt-crash', 'memory_id': 'mem-bundle-001',
-                           'story': 'Should not persist', 'sources': []},
-                    projection='Should not persist',
-                    operation_reason='crash test',
-                )
-        conn = self._open()
-        self.assertEqual(_count(conn, 'versions'), versions_before)
-        self.assertEqual(_count(conn, 'events'), events_before)
-        conn.close()
+                self.authority.commit_event_bundle(event={'event_id': 'evt-crash', 'memory_id': 'mem-bundle-001',
+                                                        'story': 'Should not persist', 'sources': []},
+                                                   projection='Should not persist', operation_reason='crash test')
+        with self._open() as db:
+            self.assertEqual((_count(db, 'versions'), _count(db, 'events')), before)
 
-
-# ---------------------------------------------------------------------------
-# Test 3: _capture_evidence per-kind quota preserves chat user rows
-# ---------------------------------------------------------------------------
 
 class TestCaptureEvidence(unittest.TestCase):
     """Verify _capture_evidence reserves slots for chat user messages
     even when tool rows far outnumber them."""
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store_root = Path(self.temp.name) / 'data'
+        self.store_root = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'data'
         self.role = 'test-role'
-        self.role_dir = self.store_root / self.role
-        self.role_dir.mkdir(parents=True, exist_ok=True)
-        # Create a chat.jsonl with 3 chat user messages + 20 tool messages
-        chat_path = self.role_dir / 'chat.jsonl'
-        lines = []
-        for i in range(20):
-            lines.append(json.dumps({
-                'id': f'tool-msg-{i}', 'role': 'tool', 'time': f'2026-11-25T10:{i:02d}:00+08:00',
-                'content': f'Tool result {i}',
-            }))
-        for i in range(3):
-            lines.append(json.dumps({
-                'id': f'user-msg-{i}', 'role': 'user', 'time': f'2026-11-25T11:{i:02d}:00+08:00',
-                'content': f'User message {i}',
-            }))
-        chat_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        role_dir = self.store_root / self.role
+        role_dir.mkdir(parents=True)
+        rows = [{'id': f'{role}-msg-{i}', 'role': role, 'time': f'2026-11-25T{hour}:{i:02d}:00+08:00',
+                 'content': f'{label} {i}'} for role, hour, count, label in (
+                     ('tool', '10', 20, 'Tool result'), ('user', '11', 3, 'User message')) for i in range(count)]
+        (role_dir / 'chat.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
 
     def test_chat_user_messages_not_crowded_out(self):
         """Even with 20 tool rows, all 3 user chat rows must be in evidence."""
-        from veil.brain.event_memory import EventMemory
         from veil.core.veil_agent import Store
-        em = EventMemory.__new__(EventMemory)
+        from veil.brain.event_story import EventStory
+        em = EventStory.__new__(EventStory)
         em.store = Store(self.store_root)
         em.cfg = type('Cfg', (), {'id': self.role})()
         em.settings = {'evidence_minutes': 180, 'evidence_items': 8, 'evidence_chars': 500}
@@ -215,16 +153,12 @@ class TestCaptureEvidence(unittest.TestCase):
         self.assertLessEqual(len(evidence), 8)
 
 
-# ---------------------------------------------------------------------------
-# Test 4: _merge_many passes existing story
-# ---------------------------------------------------------------------------
-
 class TestMergeManyPassesStory(unittest.TestCase):
     """Verify that _merge_many passes the existing story text, not empty string."""
 
     def test_merge_story_chunk_receives_story(self):
-        from veil.brain.event_memory import EventMemory
-        em = EventMemory.__new__(EventMemory)
+        from veil.brain.event_story import EventStory
+        em = EventStory.__new__(EventStory)
         # Track what _merge_story_chunk receives
         calls = []
 
@@ -243,31 +177,27 @@ class TestMergeManyPassesStory(unittest.TestCase):
                          '_merge_story_chunk must receive the existing story, not empty string')
 
 
-# ---------------------------------------------------------------------------
-# Test 5: backup_bundle + restore_bundle + reconcile (fault-recovery drill #2)
-# ---------------------------------------------------------------------------
-
-
-
-# ---------------------------------------------------------------------------
-# Test 6: p6_s2_recover_history audit and idempotent recovery
-# ---------------------------------------------------------------------------
-
-class TestRecoverHistory(unittest.TestCase):
-    """Test the historical failure audit and idempotent recovery script."""
+class RecoveryHistoryFixture(SqliteFixture):
+    role = 'role'
+    original_body = 'Peter had a full day'
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.role_dir = self.root / 'role'
-        self.role_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path = self.role_dir / 'brain.db'
-        self.conn = _init_db(self.db_path)
-        self.addCleanup(lambda: self.conn.close())
-        _seed_memory(self.conn, 'mem-recover-001', 'Peter had a full day on Nov 25')
-        _seed_event(self.conn, 'evt-recover-001', 'mem-recover-001', 'Full day story')
+        super().setUp()
+        with closing(_init_db(self.db_path)) as db:
+            _seed_memory(db, 'mem-recover-001', self.original_body)
+            _seed_event(db, 'evt-recover-001', 'mem-recover-001', 'Full day story')
+        (self.role_dir / 'experience-memory.jsonl').write_text('', encoding='utf-8')
 
+    def _chat(self, rows):
+        (self.role_dir / 'chat.jsonl').write_text(
+            '\n'.join(json.dumps(row, ensure_ascii=False) for row in rows) + '\n',
+            encoding='utf-8')
+
+class TestRecoverHistory(RecoveryHistoryFixture):
+    original_body = 'Peter had a full day on Nov 25'
+
+    def setUp(self):
+        super().setUp()
         # Create experience-memory-failures.jsonl with unfixed_draft entries
         failures = [
             {
@@ -317,27 +247,17 @@ class TestRecoverHistory(unittest.TestCase):
         self.assertFalse(result['unfixed_drafts'][0]['already_recovered'])
 
     def test_recover_dry_run(self):
-        self.conn.close()
         before_bytes = self.db_path.read_bytes()
         result = self.recover(dry_run=True)
         self.assertEqual(result['status'], 'would_recover')
         self.assertTrue(result['preserves_existing_story'])
         self.assertGreater(result['message_count'], 0)
-        # Verify nothing was actually written
-        self.conn = sqlite3.connect(str(self.db_path), timeout=30)
-        self.conn.row_factory = sqlite3.Row
-        stages = self.conn.execute('SELECT COUNT(*) FROM event_stages').fetchone()[0]
-        self.assertEqual(stages, 0, 'Dry run must not create any stages')
-        self.conn.close()
-        self.assertEqual(self.db_path.read_bytes(), before_bytes,
-                         'Dry run must leave the database byte-for-byte unchanged')
-        self.conn = sqlite3.connect(str(self.db_path), timeout=30)
-        self.conn.row_factory = sqlite3.Row
+        with self._open() as db:
+            self.assertEqual(_count(db, 'event_stages'), 0)
+        self.assertEqual(self.db_path.read_bytes(), before_bytes)
 
     def test_recover_apply_idempotent(self):
         """Apply recovery, then apply again — second run should return already_recovered."""
-        self.conn.close()
-
         result1 = self.recover()
         self.assertEqual(result1['status'], 'recovered')
         self.assertTrue(audit_failures(self.role_dir)['unfixed_drafts'][0]['already_recovered'])
@@ -348,39 +268,21 @@ class TestRecoverHistory(unittest.TestCase):
         self.assertEqual(result2['status'], 'already_recovered')
         self.assertEqual(result2['source_key'], result1['source_key'])
 
-        # Verify versions was bumped exactly once
-        self.conn = sqlite3.connect(str(self.db_path), timeout=30)
-        self.conn.row_factory = sqlite3.Row
-        versions = _count(self.conn, 'versions')
-        self.assertEqual(versions, 1, 'Recovery must write exactly one version row')
-        story = self.conn.execute(
-            'SELECT story FROM events WHERE event_id=?', ('evt-recover-001',)).fetchone()[0]
-        body = self.conn.execute(
-            'SELECT body FROM memories WHERE id=?', ('mem-recover-001',)).fetchone()[0]
-        self.assertIn('Chat message 0 from Peter', story)
-        self.assertIn('Chat message 0 from Peter', body)
-        vector_state = self.conn.execute(
-            'SELECT vector_state FROM memories WHERE id=?', ('mem-recover-001',)).fetchone()[0]
-        self.assertEqual(vector_state, 'pending')
-        quote_count = self.conn.execute(
-            'SELECT COUNT(*) FROM quotes WHERE memory_id=? AND speaker=?',
-            ('mem-recover-001', 'user')).fetchone()[0]
-        self.assertEqual(quote_count, 5)
+        with self._open() as db:
+            self.assertEqual(_count(db, 'versions'), 1)
+            story = db.execute("SELECT story FROM events WHERE event_id='evt-recover-001'").fetchone()[0]
+            body, state = db.execute("SELECT body,vector_state FROM memories WHERE id='mem-recover-001'").fetchone()
+            self.assertIn('Chat message 0 from Peter', story)
+            self.assertIn('Chat message 0 from Peter', body)
+            self.assertEqual(state, 'pending')
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM quotes WHERE memory_id='mem-recover-001' AND speaker='user'")
+                               .fetchone()[0], 5)
 
     def test_recover_locked_event_refused(self):
-        """Cannot recover into a locked event."""
-        # Mark memory as locked in sidecar_state
-        self.conn.execute(
-            'INSERT OR REPLACE INTO sidecar_state(memory_id, locked, links_json, sources_json) '
-            'VALUES(?, 1, \'[]\', \'[]\')',
-            ('mem-recover-001',))
-        self.conn.commit()
-        self.conn.close()
-        result = self.recover()
-        self.assertEqual(result['status'], 'target_locked')
-        # Reopen for cleanup
-        self.conn = sqlite3.connect(str(self.db_path), timeout=30)
-        self.conn.row_factory = sqlite3.Row
+        with self._open() as db, db:
+            db.execute("INSERT OR REPLACE INTO sidecar_state(memory_id,locked,links_json,sources_json) "
+                       "VALUES('mem-recover-001',1,'[]','[]')")
+        self.assertEqual(self.recover()['status'], 'target_locked')
 
     def test_audit_recovery_reads_the_runtime_pending_state(self):
         """Ticket 478: the existing audit tool consumes the same durable recovery ledger as the runtime."""

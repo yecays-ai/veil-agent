@@ -2,7 +2,6 @@
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 import queue
 import random
@@ -12,10 +11,10 @@ import uuid
 
 from veil.brain.memory_lookup import MemoryCandidateMixin
 from veil.brain.recall.recall_delivery import RecallDelivery
-from veil.core.agent_types import UserError
+from veil.core.agent_types import RequestNotSent, UserError
+from veil.paths import atomic_write_bytes
 from veil.brain.recall.brain_retrieval import load_settings as retrieval_settings
-from veil.brain.storage.brain_authority import (plan_vector_billing, reconcile_write_ledger,
-                                                settle_vector_billing)
+from veil.brain.storage.brain_authority import prepare_write_receipts
 
 RECALL_DIAGNOSTICS_KEEP = 200
 
@@ -28,20 +27,6 @@ def memory_dir(root, character):
     if directory.resolve() != directory or not directory.is_relative_to(root):
         raise ValueError('memory directory redirects outside its role')
     return directory
-
-
-class MemoryToolError(RuntimeError):
-    """Safe diagnostic codes, never server text, credentials or memory contents."""
-    def __init__(self, code):
-        self.code = code
-        messages = {
-            'connection': 'The memory connection is unavailable; the safe read still failed after reconnect, so try again later.',
-            'tool': 'The memory service rejected this tool call; it was not retried.',
-            'unknown': 'The memory operation outcome is unconfirmed; it was not retried, so verify its state before repeating changes.',
-            'timeout': 'The memory call timed out with an unconfirmed result; check its state before retrying.',
-            'closed': 'The memory connection is closed; this operation was not submitted.',
-        }
-        super().__init__(messages[code])
 
 
 ERASE_NOTE = '记忆文件和程序保存的旧版本都已从硬盘抹掉。'
@@ -66,23 +51,18 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         except Exception as exc:
             raise UserError('事件附账本迁移失败，已停止；原文件仍保留：%s' % exc) from exc
         self.runtime_monitor = runtime_monitor
-        role_dir = memory_dir(store.root, cfg.id)
+        memory_dir(store.root, cfg.id)
         self.diagnostics = f'{cfg.id}/memory/_agent/diagnostics.jsonl'
-        self.write_reconciliation = f'{cfg.id}/memory/_agent/write-reconciliation.jsonl'
-        self.write_fingerprint_key = role_dir / '_agent' / 'write-reconciliation.key'
-        self._fingerprint_key = self._load_fingerprint_key()
         self.delete_asked = None  # number shown by /delete, waiting for its 确认
         if budget is not None:
             budget.reconcile_unsettled({'ombre-model-estimate', 'embedding-estimate',
                                         'memory-extraction'})
         self.mutex = threading.RLock()
-        self.pending_writes = []
-        self._reconcile_pending_writes()
+        self._fingerprint_key = prepare_write_receipts(self)
         self.messages = queue.Queue()
         self._turn_notice_local = threading.local()
-        self._pending_deliveries = {}
-        self._pending_recall_request_id = ''
-        self.last_context_refs = []
+        self._delivery = None
+        self.last_context_sources = {}
         # Ticket 183: IDs Peter was shown (automatic recall or his own search), newest last.
         self.surfaced_ids = {}
         # Ticket 353: automatic-recall cooldown and rotation, by memory ID only; survives restarts.
@@ -96,14 +76,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             saved = []  # a damaged cooldown file only means memories may return sooner
         self.rotation = Cooldown(saved[-1] if saved else None)
         self.rng = random.Random()
-        self.last_context_kinds = {}
-        self.last_recall_marks = None
-        self._last_newly_surfaced = []
-        # Ticket 419: the memories the previous turn actually injected (for an immediate follow-up)
-        # and the budget report of the last finished recall.
-        self.last_memory_budget = None
         self._pending_recall = None
-        self.bucket_details_cache = {}
         self.native_hidden = self._brain_read(lambda reader: reader.hidden_lifecycle_ids(), default=set())
         self.judge = None   # ticket 382: attached by the running app only (attach_recall_judge)
         try:
@@ -148,116 +121,35 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         if embedder is not None and hasattr(embedder, 'close'):
             embedder.close()
 
-    def _load_fingerprint_key(self):
-        """Keep the dedupe secret out of the readable operation ledger."""
-        self.write_fingerprint_key.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            key = self.write_fingerprint_key.read_bytes()
-        except FileNotFoundError:
-            key = os.urandom(32)
-            try:
-                with self.write_fingerprint_key.open('xb') as handle:
-                    handle.write(key)
-                try:
-                    os.chmod(self.write_fingerprint_key, 0o600)
-                except OSError:
-                    pass
-            except FileExistsError:
-                key = self.write_fingerprint_key.read_bytes()
-        if len(key) != 32:
-            raise ValueError('invalid write reconciliation key')
-        return key
-
     def write_fingerprint(self, args):
         """Local duplicate guard only."""
         payload = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
-    def _reconcile_pending_writes(self):
-        reconcile_write_ledger(self)
-
-    def begin_write(self, args):
-        """Durably claim one local write before it reaches the store."""
-        fingerprint = self.write_fingerprint(args)
-        with self.mutex:
-            prior = next((row for row in self.pending_writes
-                          if row['fingerprint'] == fingerprint), None)
-            if prior:
-                return None, prior['operation_id']
-            operation_id = uuid.uuid4().hex
-            self.pending_writes.append({'operation_id': operation_id,
-                                        'fingerprint': fingerprint, 'submitted': False})
-            # Record this durable claim before writing to Brain.
-            self.store.append(self.write_reconciliation, {
-                'operation_id': operation_id, 'fingerprint': fingerprint, 'status': 'submitted'})
-            self.pending_writes[-1]['submitted'] = True
-        return operation_id, None
-
-    def finish_write(self, operation_id, status, *, memory_id=None, error=None):
-        """Close only proven outcomes; unknown results intentionally stay pending."""
-        if status not in {'confirmed', 'not_submitted', 'unconfirmed'}:
-            raise ValueError('invalid write status')
-        row = {'operation_id': operation_id, 'status': status}
-        if memory_id is not None:
-            row['memory_id'] = memory_id
-        if error is not None:
-            row['error_type'] = self.safe_error_type(error)
-            if error_code := self.safe_error_code(error):
-                row['error_code'] = error_code
-        # The terminal ledger event comes first.  A crash before the local
-        # guard is removed is repaired from that event at next startup; doing
-        # it in the opposite order could replay a committed write.
-        self.store.append(self.write_reconciliation, row)
-        if status in {'confirmed', 'not_submitted'}:
-            with self.mutex:
-                self.pending_writes = [row for row in self.pending_writes
-                                       if row['operation_id'] != operation_id]
-
-    def write_failure(self, operation_id, exc):
-        # A proven local rollback or preflight rejection never committed anything; these two MCP
-        # codes mean a request did not enter its operation queue.  Every other transport/service
-        # failure can be after the store committed the write.
-        proven_local = getattr(exc, 'not_sent', False) is True
-        status = ('not_submitted' if proven_local or getattr(exc, 'code', None) in {'closed', 'connection'}
-                  else 'unconfirmed')
-        self.finish_write(operation_id, status, error=exc)
-        return status
-
-    def call(self, name, args, *, write_operation=None, search_rows=False):
-        authority = getattr(self, 'brain_authority', None)
-        budget = getattr(self, 'budget', None)
-        cfg = getattr(self, 'cfg', None)
-        writes_memory = name in {'hold', 'trace'}
+    def call(self, name, args, *, search_rows=False):
+        authority = self.brain_authority
+        op_id = uuid.uuid4().hex if name in ('hold', 'trace') else None
         try:
-            reservation, meter, rate, call_embedder = plan_vector_billing(
-                self, name, args, budget=budget, cfg=cfg, writes_memory=writes_memory)
-        except Exception:
-            if writes_memory and write_operation is not None and hasattr(self, 'finish_write'):
-                self.finish_write(write_operation, 'not_submitted')
-            raise
+            embedder = self.embedder() if name in {'hold', 'trace', 'breath_search'} else None
+        except (AttributeError, RequestNotSent):
+            embedder = None
         try:
-            if authority is None:
-                raise MemoryToolError('closed')
-            result = authority.call(name, args, embedder=call_embedder, operation_id=write_operation,
-                                    **({'search_rows': True} if search_rows else {}))
+            if not op_id:
+                return authority.call(name, args, embedder=embedder, **({'search_rows': True} if search_rows else {}))
+            legacy = None
+            if name == 'hold' and args.get('link_to'):
+                # This used to claim only the body, then link separately.
+                legacy = self.write_fingerprint({k: v for k, v in args.items() if k != 'link_to'})
+            elif name == 'trace' and args.get('_panel_edit') is False:
+                # Older ordinary trace claims excluded the internal owner-mode flag.
+                legacy = self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
+            reply, seq, op_id = authority.call(name, args, embedder=embedder,
+                                               claim=(op_id, self.write_fingerprint(args), legacy))
+            authority.acknowledge(seq, op_id)
+            return reply
         except Exception as exc:
-            if hasattr(self, 'tool_failure'):
-                self.tool_failure(name, exc, write_operation)
-            if writes_memory and write_operation is not None and hasattr(self, 'write_failure'):
-                self.write_failure(write_operation, exc)
+            self.tool_failure(name, exc, getattr(exc, 'operation_id', op_id))
             raise
-        finally:
-            settle_vector_billing(budget, reservation, meter, rate)
-        if name in {'hold', 'trace'} and write_operation is not None and hasattr(self, 'finish_write'):
-            try:
-                memory_id = args.get('bucket_id') if name == 'trace' else self.created_id(result)
-            except ValueError:
-                self.finish_write(write_operation, 'unconfirmed')
-                error = MemoryToolError('unknown')
-                self.tool_failure(name, error, write_operation)
-                raise error
-            self.finish_write(write_operation, 'confirmed', memory_id=memory_id)
-        return result
 
     def visible(self, candidates):
         with self.mutex:
@@ -276,105 +168,19 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
                 on_error(exc)
             return default
 
-    def bucket_details(self, memory_id, *, refresh=False):
-        """Resolve a memory title and exact body from Brain."""
-        if not refresh and memory_id in self.bucket_details_cache:
-            return self.bucket_details_cache[memory_id]
-        def _read(reader):
-            row = reader.memory(memory_id)
-            return ((row.get('title') or row.get('name'), row.get('body')) if row else (None, None))
-        details = self._brain_read(_read, default=(None, None))
-        self.bucket_details_cache[memory_id] = details
-        return details
-
     def title_for(self, memory_id):
-        return self.bucket_details(memory_id)[0]
+        return self._brain_read(lambda reader: next(reader.connection.execute(
+            "SELECT COALESCE(NULLIF(title,''),name) FROM memories WHERE id=?", (memory_id,)), (None,))[0])
 
-    def content_for(self, memory_id, *, refresh=False):
-        """Return exact stored content, never a rendered search snippet."""
-        _, content = self.bucket_details(memory_id, refresh=refresh)
-        return content
-
-    def raw_content_for(self, memory_id):
-        """Return the complete role-local Markdown record for an exact memory ID."""
-        if not isinstance(memory_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', memory_id):
-            return None
-        return self._brain_read(lambda reader: reader.raw(memory_id), default=None)
+    def content_for(self, memory_id):
+        return self._brain_read(lambda reader: next(reader.connection.execute(
+            'SELECT body FROM memories WHERE id=?', (memory_id,)), (None,))[0])
 
     def deleted_for(self, memory_id):
         def _read(reader):
             row = reader.memory(memory_id)
             return reader.tombstoned(memory_id) or bool(row and (row.get('is_deleted') or row.get('is_tombstone')))
         return self._brain_read(_read, default=False)
-
-    def _event_ledger(self, rows):
-        """Ticket 407/424: ownership read from the event ledger, rebuilt whenever the file changes.
-
-        `unique` maps a memory to the single event that owns it, and an event's own `memory_id` always
-        belongs to itself. A memory claimed by two events is deliberately absent from `unique`: without
-        evidence of which story covers it, a shared old fragment keeps its own text instead of borrowing
-        one arbitrary event's story. `owners` keeps every claim, for the duplicate check only.
-
-        The ledger is a long-lived data boundary: `source_memory_ids` is accepted only as a list of
-        non-empty strings, other shapes are ignored row-locally so one bad row cannot disable recall.
-        A failed read is never cached as an empty ledger — it fails closed for this turn and is retried."""
-        claims, own, latest = {}, {}, {}
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            event_id = row.get('event_id')
-            if not isinstance(event_id, str) or not event_id:
-                continue
-            latest[event_id] = row
-            memory_id = row.get('memory_id')
-            if isinstance(memory_id, str) and memory_id:
-                own[memory_id] = event_id
-                event_ids = claims.setdefault(memory_id, [])
-                if event_id not in event_ids:
-                    event_ids.append(event_id)
-            sources = row.get('source_memory_ids')
-            if not isinstance(sources, list):
-                continue
-            for source in sources:
-                if isinstance(source, str) and source:
-                    event_ids = claims.setdefault(source, [])
-                    if event_id not in event_ids:
-                        event_ids.append(event_id)
-        unique = {memory_id: event_ids[0] for memory_id, event_ids in claims.items()
-                  if len(event_ids) == 1}
-        unique.update(own)
-        # Phase 4 M3: a matter Peter let rest (event status closed / closed_reason finished) is cold. It is not
-        # archived: automatic recall and the opening skip it, breath_search and the memory page still find it.
-        finished = {event_id for event_id, row in latest.items()
-                    if row.get('status') == 'closed' and row.get('closed_reason') == 'finished'}
-        active = {event_id for event_id, row in latest.items()
-                  if row.get('status') not in ('closed', 'merged')}
-        cold = frozenset(memory_id for memory_id, event_ids in claims.items()
-                         if own.get(memory_id) in finished
-                         or (finished.intersection(event_ids) and not active.intersection(event_ids)))
-        ledger = {'unique': unique,
-                  'owners': {memory_id: frozenset(event_ids)
-                             for memory_id, event_ids in claims.items()},
-                  'own': frozenset(own), 'cold': cold}
-        return ledger
-
-    def _event_stories(self, rows):
-        stories = {}
-        imported = 'final-import'
-        try:
-            for row in rows:
-                if not isinstance(row, dict) or not isinstance(row.get('event_id'), str):
-                    continue
-                story = row.get('story')
-                if isinstance(story, str) and story.strip():
-                    stories[row['event_id']] = {'story': story.strip(),
-                                                'title': row.get('title') or '',
-                                                'first_at': row.get('first_at') or '',
-                                                'source': row.get('story_source') or '',
-                                                'authoritative': (row.get('story_source') or '') == imported}
-        except Exception:
-            return {}
-        return stories
 
     def hidden_ids(self):
         return set(self.native_hidden)
@@ -410,9 +216,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         visible = {key for key, row in (rows or {}).items() if recall_visible(row)}
         with self.mutex:
             self.native_hidden.difference_update(visible)
-            for key in ids - visible:
-                self.native_hidden.add(key)
-                self.bucket_details_cache.pop(key, None)
+            self.native_hidden.update(ids - visible)
         if rows is None:
             self._notice_once('visibility', 'Memory visibility could not be confirmed; affected memories were withheld this turn.')
         return visible
@@ -502,36 +306,26 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
                 list(debug.get('budget_dropped') or []) + gone))
             debug['final_trim'] = reason
         dropped = set(gone)
-        self.last_context_refs = [key for key in self.last_context_refs if key not in dropped]
-        self.last_context_kinds = {key: value for key, value in self.last_context_kinds.items()
-                                   if key not in dropped}
+        if self._pending_recall and 'selected' in self._pending_recall:
+            self._pending_recall['selected'] = [item for item in self._pending_recall['selected'] if item['id'] not in dropped]
+        self.last_context_sources = {
+            message: (label, {key: kind for key, kind in items.items() if key not in dropped})
+            for message, (label, items) in self.last_context_sources.items()
+        }
+
     def _association_switch_path(self):
         return f'{self.cfg.id}/recall-association.json'
 
-    def _load_association_switches(self):
-        """Read the persisted candidate-expansion switch."""
-        store = getattr(self, 'store', None)
-        cfg = getattr(self, 'cfg', None)
-        if store is None or cfg is None:
-            return {}
-        try:
-            raw = (Path(store.root) / self._association_switch_path()).read_text(encoding='utf-8')
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                return {}
-            out = {}
-            if type(data.get('association_enabled')) is bool:
-                out['association_enabled'] = data['association_enabled']
-            return out
-        except (OSError, ValueError):
-            return {}
-
     def effective_recall_settings(self):
-        """Current recall settings with persisted association switches applied (next-turn effective)."""
-        base = dict(getattr(self, 'recall_settings', None) or {})
-        overrides = self._load_association_switches()
-        if overrides:
-            base.update(overrides)
+        base = dict(self.recall_settings)
+        try:
+            path = self.store.root / self._association_switch_path()
+            data = json.loads(path.read_text(encoding='utf-8'))
+            enabled = data.get('association_enabled') if isinstance(data, dict) else None
+            if type(enabled) is bool:
+                base['association_enabled'] = enabled
+        except (OSError, ValueError):
+            pass
         return base
 
     def association_status(self):
@@ -548,39 +342,19 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             'persistence_path': self._association_switch_path(),
         }
 
-    def _save_association_switches(self, **updates):
-        with self.mutex:
-            current = self._load_association_switches()
-            for key, value in updates.items():
-                if key == 'association_enabled' and type(value) is bool:
-                    current[key] = value
-            self.store.replace(self._association_switch_path(), current)
-            if isinstance(getattr(self, 'recall_settings', None), dict):
-                self.recall_settings.update(current)
-        return self.association_status()
-
     def set_association_enabled(self, enabled):
-        return self._save_association_switches(association_enabled=bool(enabled))
-
-    def bind_recall_request(self, request_id):
-        """P6-S5: bind the active turn's pending delivery/rollback state to an explicit request_id."""
-        req_id = str(request_id or '').strip()
-        if not req_id:
-            return
+        state = {'association_enabled': bool(enabled)}
         with self.mutex:
-            old_key = self._pending_recall_request_id
-            self._pending_recall_request_id = req_id
-            if old_key != req_id:
-                pending = self._pending_deliveries.pop(old_key, None)
-                if pending is not None:
-                    self._pending_deliveries[req_id] = pending
+            self.store.replace(self._association_switch_path(), state)
+            self.recall_settings.update(state)
+        return self.association_status()
 
     def save_recall_debug(self, request_id):
         """Append one read-only diagnostics row for this turn; IDs and reasons only, never text."""
         debug = getattr(self, 'last_recall_debug', None)
-        if not isinstance(debug, dict):
+        if not request_id or not isinstance(debug, dict) or debug.get('request_id') != request_id:
             return
-        row = {'time': self.budget.clock(), 'request_id': request_id, **debug}
+        row = {'time': self.budget.clock(), **debug}
         name = f'{self.cfg.id}/recall-diagnostics.jsonl'
         try:
             self.store.append(name, row)
@@ -588,9 +362,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             with self.store.mutex:
                 lines = path.read_bytes().splitlines(keepends=True)
                 if len(lines) > RECALL_DIAGNOSTICS_KEEP + RECALL_DIAGNOSTICS_KEEP // 5:
-                    temporary = path.with_suffix('.tmp')
-                    temporary.write_bytes(b''.join(lines[-RECALL_DIAGNOSTICS_KEEP:]))
-                    os.replace(temporary, path)
+                    atomic_write_bytes(path, b''.join(lines[-RECALL_DIAGNOSTICS_KEEP:]))
         except (OSError, UserError):
             pass
 
@@ -607,13 +379,10 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
                         or row.get('delete_pending') or row.get('type') == 'archived')
         return self._brain_read(_read, default=True)
 
-    def record_native_update(self, memory_id, content):
-        self.bucket_details_cache.pop(memory_id, None)
-
     def embedder(self):
         if getattr(self, '_embedder', None) is None:
             from veil.brain.recall.brain_retrieval import QueryEmbedder
-            self._embedder = QueryEmbedder.configured(self.cfg)
+            self._embedder = QueryEmbedder(self.cfg, self.budget)
         return self._embedder
 
     def context(self, query, *, include_opening=True, recent=None, rotate=False, wake=False,
@@ -628,21 +397,16 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         """
         from veil.brain.recall.recall_rotation import select_blocks
         self._turn_notice_local.seen = set()
-        self.last_context_refs = []
-        self.last_context_sources = {}
-        self.last_context_kinds = {}
-        self.last_recall_marks = None
-        self.last_memory_budget = None
+        self.last_context_sources.clear()
         self._pending_recall = None
-        self._pending_recall_request_id = ''
         # Ticket 391: one read-only record of where each candidate went. IDs and reasons only, never text.
         self.last_recall_debug = {'query_chars': len(query or ''), 'query_hash': hashlib.sha256(
             (query or '').encode('utf-8')).hexdigest()[:12], 'ombre': [], 'hidden': [], 'vector': [],
             'judge': {'status': 'skipped', 'candidates': 0, 'picked': []}, 'dropped': [],
             'injected': [], 'opening': [], 'budget_dropped': [], 'failure': '',
-            'reused': [], 'items': [], 'budget': {},
+            'items': [],
             'relationship_base': {}, 'relevant_recall': [],
-            'association': {}, 'carried': [], 'retrieval': {}, 'degraded': '',
+            'association': {}, 'retrieval': {}, 'degraded': '',
             'lifecycle': {}}
         recall_cfg = self.effective_recall_settings()
         widen = (rotate or wake) and recall_cfg['rotation_candidates'] > 3
@@ -651,7 +415,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         normal, breath_blocks, pool, judged = self._find_recall_candidates(
             query, recent, recall_cfg, rotate=rotate, widen=widen, wake=wake)
         opening_candidates = breath_blocks if include_opening else []
-        eligible, metas, vectors, chains, ledger, stories, unjudged_pool = self._recall_snapshot(
+        eligible, metas, vectors, chains, ledger, unjudged_pool = self._recall_snapshot(
             normal, opening_candidates, recall_cfg, unjudged=not judged)
         if unjudged_pool is not None:
             pool = normal = unjudged_pool
@@ -663,7 +427,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         blocks_out, dropped = select_blocks(
             self.visible([(key, body) for key, body in normal if key in eligible]),
             self.visible([(key, body) for key, body in opening_candidates if key in eligible]),
-            metas, vectors, ledger, stories, recall_cfg, rotation=self.rotation.last,
+            metas, vectors, ledger, recall_cfg, rotation=self.rotation.last,
             judge_status=debug['judge'].get('status'), widen=widen, wake=wake,
             make_directories=lambda kept: self._experience_directories(
                 kept, metas, chains, recall_cfg['directory_members']))
@@ -674,7 +438,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         return self.finish_recall()
 
     def finish_recall(self, *, space=None, history_tokens=0, protected_tokens=0, auxiliary_tokens=0,
-                      calibration=0.4, request_id='', recent=(), read_tools=None):
+                      calibration=0.4, request_id='', read_tools=None):
         """Apply the whole-round budget and build this turn's memory messages.
 
         ``space`` is the tokens left after the required request blocks; it is split between the
@@ -698,9 +462,15 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             protected_tokens=protected_tokens, auxiliary_tokens=auxiliary_tokens,
             calibration=calibration, read_tools=read_tools)
         pending['selected'] = opening_items + recall_items
-        self.last_context_sources, self.last_context_refs, self.last_context_kinds = recall_budget.label_context(
+        self.last_context_sources = recall_budget.label_context(
             messages, opening_items, recall_items, include_opening, emit_empty)
-        self._prepare_recall_delivery(request_id)
+        request_id = str(request_id or '')
+        receipt = self._delivery
+        if not request_id or not receipt or receipt['id'] != request_id:
+            receipt = self._delivery = {'id': request_id, 'seen': {}}
+        else:
+            receipt.pop('attempt', None)
+        debug['request_id'] = request_id
         debug['injected'] = [item['id'] for item in recall_items]
         debug['opening'] = [item['id'] for item in opening_items]
         debug['dropped'] = list(debug.get('dropped') or []) + dropped
@@ -709,22 +479,12 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
                            'tokens': item.get('tokens'), 'complete': item.get('complete'),
                            'paragraphs': item.get('paragraphs'), 'not_shown': bool(item.get('not_shown')),
                            'read_id': item['id'], 'event': item.get('event_id') or '',
-                           'covers_current': item.get('covers_current', True),
-                           'story': bool(item.get('story'))}
+                           'story': bool(item.get('event_id'))}
                           for item in opening_items + recall_items]
         debug['relevant_recall'] = [item['id'] for item in recall_items
                                     if item.get('kind') in ('search', 'context', 'relevant', 'rotation')]
-        debug['carried'] = [item['id'] for item in recall_items
-                            if item.get('source') == 'followup']
-        debug['lifecycle'] = {
-            'retrieved': list(debug.get('ombre') or []),
-            'judged': list((debug.get('judge') or {}).get('picked') or []),
-            'injected': [item['id'] for item in recall_items],
-            'delivered': False,
-            'rolled_back': False,
-        }
+        debug['lifecycle'] = {'delivered': False, 'rolled_back': False, 'received': list(receipt['seen'])}
         debug['budget'] = plan
-        self.last_memory_budget = dict(debug['budget'])
         return messages
 
     SURFACED_LIMIT = 40
@@ -764,12 +524,6 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             result.append(self.messages.get_nowait())
         return result
 
-    def record_native(self, args, text):
-        memory_id = self.created_id(text)
-        kind = re.search(r'(新建|feel|合并|钉选)→', text).group(1)
-        self.bucket_details_cache.pop(memory_id, None)
-        return '新建' if kind in ('feel', '钉选') else kind
-
     @staticmethod
     def created_id(text):
         match = re.search(r'(?:新建|feel|合并|钉选)→([\w-]+)', text)
@@ -777,52 +531,18 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             raise ValueError('memory save not confirmed')
         return match.group(1)
 
-    def _purge_rows(self, name, memory_id, scrub):
-        """Rewrite one local ledger without this memory's text (Lan's explicit erase decision)."""
-        path = self.store.root / name
-        with self.store.mutex:
-            if not path.exists():
-                return
-            rows = self.store.read(name)
-            kept = [row for row in (scrub(row) if row.get('memory_id') == memory_id else row
-                                    for row in rows) if row is not None]
-            if kept == rows:
-                return
-            temporary = path.with_suffix(path.suffix + '.tmp')
-            with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-                for row in kept:
-                    handle.write(json.dumps(row, ensure_ascii=False) + '\n')
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, path)
-
-    def _purge_experience_text(self, memory_id):
-        """Erase this memory's drafts from the experience ledger; the row stays as a tombstone."""
-        def scrub(row):
-            kept = dict(row)
-            for key in ('text', 'title', 'draft', 'seen'):
-                if key in kept:
-                    kept[key] = ''
-            if 'items' in kept:
-                kept['items'] = []
-            return kept
-        self._purge_rows(f'{self.cfg.id}/experience-memory.jsonl', memory_id, scrub)
-
     def erase(self, memory_id):
         """Physically remove a deleted memory and VEIL's own copies of its text."""
         from veil.brain.storage.brain_lock import write_lock
+        from veil.brain.recent_experiences import erase_experience_drafts
         from veil.brain.storage import brain_writer
-        with write_lock(self.store, self.cfg.id):
-            connection = brain_writer.connect_write(self.brain_authority.db_path)
-            try:
-                brain_writer.hard_delete(connection, memory_id, 'erase after confirmed delete')
-            finally:
-                connection.close()
-        # The experience ledger keeps complete drafts of the story; erase them too.
-        self._purge_experience_text(memory_id)
+        from contextlib import closing
+        self._mark_delete_retry(memory_id)  # durable before touching any draft; hard_delete clears it last
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as connection:
+            erase_experience_drafts(self.store, self.cfg.id, memory_id)
+            brain_writer.hard_delete(connection, memory_id, 'erase after confirmed delete')
         with self.mutex:
             self.native_hidden.add(memory_id)
-            self.bucket_details_cache.pop(memory_id, None)
             self.rotation.forget(memory_id)
         self._save_rotation()
         return True
@@ -854,10 +574,10 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         from veil.brain.storage.brain_lock import write_lock
         from veil.brain.storage.brain_writer import connect_write, save_delete_request
 
-        self.native_hidden.add(memory_id)
         with write_lock(self.store, self.cfg.id), closing(connect_write(self.brain_authority.db_path)) as db:
             save_delete_request(db, {'request_id': 'confirmed:' + memory_id,
                                      'memory_id': memory_id, 'status': 'pending'})
+        self.native_hidden.add(memory_id)
 
     def command(self, text):
         if text == '/memory':
@@ -891,10 +611,6 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         try:
             self.erase(key)
         except Exception:
-            try:
-                self._mark_delete_retry(key)
-            except Exception:
-                pass
             return f'这次没能确认记忆库的删除。请稍后再输入 /delete {key} 查看并重试。'
         self.messages.put(f'🗑 {self.cfg.name} 的记忆已删除：{title[:40]}')
         return f'已删除：{title}。不能恢复。{ERASE_NOTE}'

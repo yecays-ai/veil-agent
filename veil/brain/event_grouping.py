@@ -6,9 +6,10 @@ import json
 from datetime import datetime
 
 from veil import prompts
-from veil.brain.event_story import is_retired, preview
 from veil.brain.json_response import parse_json_object
-from veil.brain.storage.brain_read import record_time
+from veil.brain.event_story import is_retired, preview, render_stages
+from veil.brain.storage import brain_events
+from veil.brain.storage.brain_read import BrainRead, record_time
 
 
 MIN_MERGE_CONFIDENCE = 0.6
@@ -24,54 +25,51 @@ def _first_sentence(text, limit=140):
     return text[:limit]
 
 
-def _candidate_scores(service, stage, title, events):
+def rank(stage, events, hits):
+    owners = {event.get('memory_id'): event['event_id'] for event in events}
     scores = {}
-    now = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
-
-    def add(event_id, points, reason):
-        row = scores.setdefault(event_id, {'score': 0.0, 'reasons': []})
-        row['score'] += points
-        row['reasons'].append(reason)
-
-    ids = []
-    try:
-        # Ticket 421: the whole stage is the query up to the embedding budget; a long development
-        # must not be grouped from its opening only. The grouping model still sees the full text.
-        query = f'{title}\n{stage["text"]}'
-        cap = int(service.settings.get('search_query_chars') or 0)
-        if cap > 0:
-            query = query[:cap]
-        hits = service.memory.call('breath_search', {'query': query, 'max_results': 8}, search_rows=True)
-        ids = [hit['id'] for hit in hits]
-    except Exception:
-        ids = []
-    owners = {event['memory_id']: event['event_id'] for event in events
-              if isinstance(event.get('memory_id'), str)}
-    for memory_id in ids:
-        if memory_id in owners:
-            add(owners[memory_id], 4, 'memory search hit')
+    for hit in hits:
+        if owner := owners.get(hit['id']):
+            score, reasons = scores.get(owner, (0, []))
+            scores[owner] = score + 4, [*reasons, 'memory search hit']
+    now = record_time(stage['at']) or record_time(stage['saved_at'])
     for event in events[:5]:
         last = record_time(event.get('last_at'))
-        if last is not None and abs((now - last).total_seconds()) <= 3 * 86400:
-            add(event['event_id'], 1, 'recent event')
-    return scores
+        if last and abs((now - last).total_seconds()) <= 3 * 86400:
+            key = event['event_id']
+            score, reasons = scores.get(key, (0, []))
+            scores[key] = score + 1, [*reasons, 'recent event']
+    return sorted(scores.items(), key=lambda pair: pair[1][0], reverse=True)
 
 
-def _model_choose(service, stage, ranked, title, events):
-    """One structured decision over the candidate events and the raw evidence. None on any failure."""
+def candidates(db_path, ranked):
+    """Grouping only owns a read snapshot. It cannot modify the role or its memory."""
+    ids = [key for key, _ in ranked]
     candidates = []
-    for event_id, info in ranked[:5]:
-        event = events.get(event_id)
-        if not event or is_retired(event):
-            continue
-        recent = [f"{str(row.get('at'))[:16]} {preview(str(row.get('text') or ''), 800)}"
-                  for row in service.stages(event_id)[-2:]]
-        # Ticket 421: the existing story is part of the comparison. Deciding from two recent stages
-        # alone made different discussions look alike.
-        story = preview(str(event.get('story') or service._story(event_id) or ''), 800)
-        candidates.append({'event_id': event_id, 'title': event.get('title'),
-                           'span': [event.get('first_at'), event.get('last_at')],
-                           'story': story, 'recent': recent, 'signals': info['reasons']})
+    with BrainRead(db_path) as reader:
+        db = reader.connection
+        db.execute('BEGIN')
+        rows = {r['event_id']: r for r in brain_events.read_rows(db, 'events', event_ids=ids)}
+        for key, (_, signals) in ranked:
+            row = rows.get(key)
+            if not row or is_retired(row):
+                continue
+            # Use the same snapshot for the story and its two most recent stages.
+            recent = db.execute(
+                "SELECT at,text FROM event_stages WHERE event_id=? AND state='committed' "
+                "ORDER BY julianday(COALESCE(at,json_extract(payload_json,'$.saved_at'))) DESC,"
+                "ord DESC,stage_id DESC LIMIT 2", (key,)).fetchall()
+            story = row.get('story') or render_stages(brain_events.ordered_stages(
+                brain_events.read_rows(db, 'event-stages', key, stage_scope='committed')))
+            candidates.append({'event_id': key, 'title': row.get('title'), 'signals': signals,
+                               'span': [row.get('first_at'), row.get('last_at')],
+                               'story': preview(story, 800), 'recent': [
+                                   f'{str(at)[:16]} {preview(text or "", 800)}' for at, text in reversed(recent)]})
+    return rows, candidates
+
+
+def decide(stage, title, candidates, evidence, model):
+    """One relationship decision, using only the supplied candidates and their evidence."""
     new_text = str(stage.get('text') or '')
     grouping_text = new_text
     if len(new_text) > 4000:
@@ -83,9 +81,7 @@ def _model_choose(service, stage, ranked, title, events):
                              **({'text_truncated': True, 'full_chars': len(new_text)}
                                 if len(new_text) > 4000 else {}),
                              'at': stage['at']},
-               'evidence': service._evidence_preview(record_time(stage.get('at')) or record_time(stage.get('saved_at'))
-                                                  or datetime.now().astimezone(), stage.get('source')),
-               'candidates': candidates}
+               'evidence': evidence, 'candidates': candidates}
     content = json.dumps(payload, ensure_ascii=False)
     while len(content) > 24000 and candidates:
         # Keep the request bounded without cutting the JSON itself.
@@ -99,7 +95,7 @@ def _model_choose(service, stage, ranked, title, events):
         {'role': 'user', 'content': content},
     ]
     try:
-        output = service._event_model(messages, 'event-group', 400)[0]
+        output = model(messages, 'event-group', 400)[0]
         payload = parse_json_object(output)
     except Exception:
         return None
@@ -115,7 +111,7 @@ def _model_choose(service, stage, ranked, title, events):
     return {'event_id': chosen, 'confidence': confidence}
 
 
-def _new_event(stage, title, candidate_ids, status):
+def new_event(stage, title, candidate_ids, status):
     when = record_time(stage.get('at')) or record_time(stage.get('saved_at')) or datetime.now().astimezone()
     event_id = 'e-' + when.strftime('%Y%m%d') + '-' + hashlib.sha1(
         f'{stage["stage_id"]}|{title}'.encode('utf-8')).hexdigest()[:6]
@@ -124,32 +120,3 @@ def _new_event(stage, title, candidate_ids, status):
             'first_saved_at': stage.get('saved_at'), 'last_saved_at': stage.get('saved_at'),
             'stage_count': 0, 'dirty': False,
             'candidate_links': candidate_ids}
-
-
-def attach(service, stage, title):
-    active = service.visible_events()
-    scores = _candidate_scores(service, stage, title, active)
-    if not scores:
-        status = 'uncertain' if active else 'open'
-        return _new_event(stage, title, [], status), False, 0.4
-    ranked = sorted(scores.items(), key=lambda item: item[1]['score'], reverse=True)
-    # Similar words/day only produce candidates. The merge itself must be an event-relationship decision;
-    # a high score alone never merges (review of #407).
-    events = {}
-    decision = None
-    if service.model is not None:
-        ids = [event_id for event_id, _ in ranked[:5]]
-        events = {row['event_id']: row for row in service._read_events('events', event_ids=ids)}
-        decision = _model_choose(service, stage, ranked, title, events)
-    if decision is not None and decision['confidence'] >= MIN_MERGE_CONFIDENCE:
-        if decision['event_id'] is None:
-            # The model saw the candidates and judged this a separate event: create it normally
-            # instead of parking it as "uncertain" like a failed model call.
-            return _new_event(stage, title, [], 'open'), False, decision['confidence']
-        event = events.get(decision['event_id'])
-        if event is None or is_retired(event) or not service._visible(event):
-            return _new_event(stage, title, [], 'uncertain'), False, decision['confidence']
-        return event, True, decision['confidence']
-    links = [event_id for event_id, _ in ranked[:3]]
-    confidence = decision['confidence'] if decision else round(min(0.9, ranked[0][1]['score'] / 8), 2)
-    return _new_event(stage, title, links, 'uncertain'), False, confidence

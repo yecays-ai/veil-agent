@@ -5,7 +5,10 @@ All direct database queries open brain.db with ?mode=ro URI.
 """
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
+import json
+import re
 from pathlib import Path
 
 from veil.brain.brain_growth import (compute_line_diff, growth_report_data, growth_statistics, memory_changes,
@@ -13,7 +16,8 @@ from veil.brain.brain_growth import (compute_line_diff, growth_report_data, grow
 from veil.brain.brain_health import load_latest_report, load_snapshots, period_state
 from veil.brain.profile_maintenance import cognition_budget_for
 from veil.brain.storage.brain_writer import memory_edit_revision
-from veil.brain.storage.brain_read import connect_readonly as _ro_connect, library_events
+from veil.brain.storage.brain_read import (connect_readonly as _ro_connect, event_choice_sql, memory_story, continuations_sql,
+                                          stage_reason_sql, stage_reasons)
 
 
 def _as_number(value, default=0.0):
@@ -85,14 +89,14 @@ def memory_sha256(hub, memory_id, *, full=False):
         return None
     conn = _ro_connect(db)
     try:
-        row = conn.execute('SELECT body, body_sha256, title, why_remembered FROM memories WHERE id=?',
+        conn.execute('BEGIN DEFERRED')
+        row = conn.execute('SELECT body, title, why_remembered FROM memories WHERE id=?',
                            (memory_id,)).fetchone()
         if row is None:
             return None
-        body = row['body'] or ''
-        if full:
-            return memory_edit_revision(body, row['title'], row['why_remembered'])
-        return row['body_sha256'] or hashlib.sha256(body.encode('utf-8')).hexdigest()
+        event = memory_story(conn, memory_id)
+        body = (event[1] if event else None) or row['body'] or ''
+        return memory_edit_revision(body, row['title'], row['why_remembered']) if full else hashlib.sha256(body.encode('utf-8')).hexdigest()
     finally:
         conn.close()
 
@@ -118,14 +122,19 @@ def library(hub, query_params):
     if db is None or not db.is_file():
         return {'items': [], 'total': 0, 'filtered': 0, 'source': 'unavailable'}
 
-    recalled_counts = {}
+    recalled_counts = Counter()
     chat = getattr(hub, 'chat', None)
     if chat is not None and getattr(chat, 'store', None) and getattr(chat, 'cfg', None):
         try:
-            for row in chat.store.read_tail(f'{chat.cfg.id}/context-log.jsonl', 200):
-                for mid in row.get('memory_ids') or []:
-                    recalled_counts[mid] = recalled_counts.get(mid, 0) + 1
-        except Exception:
+            # New preflight rows are estimates; only the actual completed delivery counts.
+            root = chat.cfg.id
+            recalled_counts.update(key for row in chat.store.read_tail(f'{root}/context-log.jsonl', 200)
+                                   if row.get('recall_basis') != 'preflight' for key in row.get('memory_ids') or ())
+            for row in chat.store.read_tail(f'{root}/recall-diagnostics.jsonl', 200):
+                delivery = row.get('lifecycle') or {}
+                if delivery.get('delivered'):
+                    recalled_counts.update(delivery.get('received') or ())
+        except (OSError, ValueError):
             pass
 
     conn = _ro_connect(db)
@@ -133,169 +142,117 @@ def library(hub, query_params):
         conn.execute('BEGIN DEFERRED')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         live = ' FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id WHERE m.is_tombstone=0 AND m.is_deleted=0'
-        target = (exact_id,) if exact_id else ()
-        # Search and fragment filtering need the body. A normal page only needs the selected bodies.
-        read_bodies = bool(exact_id or q or kind == 'fragment')
-        rows = conn.execute(
-            'SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, '
-            'm.importance, m.pinned, m.why_remembered, m.vector_state, '
-            + ('m.body, m.body_sha256, ' if read_bodies else '') +
-            's.locked, s.links_json, s.sources_json, s.merged_into, s.lan_edited, s.peter_after_lan'
-            + live + (' AND m.id=?' if exact_id else ''), target
-        ).fetchall()
-        # Cross-page links need titles, not the bodies, sources or versions of other cards.
-        link_rows = conn.execute('SELECT m.id, m.title, m.name, s.links_json' + live).fetchall() if exact_id else rows
+        total = conn.execute('SELECT COUNT(*) FROM memories WHERE is_tombstone=0 AND is_deleted=0').fetchone()[0]
+        params = dict(id=exact_id, limit=limit, offset=offset)
+        title = "coalesce(nullif(m.title,''),nullif(m.name,''),m.id)"
+        latest = "(SELECT MAX(time) FROM versions WHERE memory_id=m.id)" if 'versions' in tables else 'NULL'
+        versions = "(SELECT COUNT(*) FROM versions WHERE memory_id=m.id)" if 'versions' in tables else '0'
+        pending = "EXISTS(SELECT 1 FROM delete_requests WHERE memory_id=m.id AND status='pending')" if 'delete_requests' in tables else '0'
+        updated = f"max(coalesce(m.created,''),coalesce({latest},''),coalesce(CASE WHEN json_valid(s.sources_json) THEN CAST(json_extract(s.sources_json,'$[#-1].time') AS TEXT) END,''))"
+        def channel(edited, after, raw):
+            sources = _json_load(raw, [])
+            return 'lan' if edited and not after else 'experience' if isinstance(sources, list) and any(
+                isinstance(r, dict) and r.get('via') in ('experience', 'experience-rewrite') for r in sources) else 'chat'
+        conn.create_function('channel', 3, channel, deterministic=True)
+        conn.create_function('recalled', 1, lambda mid: recalled_counts[mid], deterministic=True)
+        conn.create_function('importance_value', 1, _as_number, deterministic=True)
+        event_schema = dict(cols={r[1] for r in conn.execute('PRAGMA table_info(events)')}, has_meta='meta' in tables)
+        if exact_id:
+            ids, filtered = [exact_id], 1
+        else:
+            terms = [condition for condition in (
+                {'active': "m.bucket IS NOT 'archive'", 'archived': "m.bucket='archive'", 'locked': 's.locked',
+                 'pending_vector': "coalesce(nullif(m.vector_state,''),'ready')!='ready'"}.get(status),
+                'm.pinned' if kind == 'pinned' else None,
+                'channel(s.lan_edited,s.peter_after_lan,s.sources_json)=:source' if source != 'all' else None) if condition]
+            params['source'] = source
+            if q or kind in ('event_link', 'fragment'):
+                def selected(field):
+                    if 'events' not in tables:
+                        return 'NULL'
+                    return '(' + event_choice_sql(conn, (field,), 'memory_id=m.id', **event_schema) + ' LIMIT 1)'
+                eid = selected('event_id')
+                if kind == 'event_link':
+                    terms.append(f'{eid} IS NOT NULL')
+                if kind == 'fragment' or q:
+                    conn.create_function('trimmed', 1, lambda v: (v or '').strip(), deterministic=True)
+                if kind == 'fragment':
+                    terms.extend(('NOT coalesce(m.pinned,0)', "trimmed(m.why_remembered)=''",
+                                  f'{eid} IS NULL', 'length(trimmed(m.body))<40'))
+                if q:
+                    conn.create_function('matches', 4, lambda t, w, b, i: q in f"{t} {(w or '').strip()} {(b or '').strip()} {i}".casefold(), deterministic=True)
+                    why = f"coalesce(nullif(trimmed(m.why_remembered),''),{stage_reason_sql(conn,eid)})"
+                    # Search the very same visible text the selected page will render.
+                    body = f"coalesce(nullif({selected('story')},''),m.body)"
+                    terms.append(f'matches({title},{why},{body},m.id)')
+                    # ASCII letters with Unicode casefold expansions and characters that
+                    # can span fields are not safe trigram witnesses. The final predicate stays exact.
+                    anchor = re.search(r'[bcdegmopqruvxz0-9\u3400-\u4dbf\u4e00-\u9fff]{3}', q)
+                    if anchor and 'library_memories' in tables:
+                        params['anchor'] = '"' + anchor[0] + '"'
+                        terms.append("""m.id IN (
+                            SELECT m.id FROM library_memories f JOIN memories m ON m.rowid=f.rowid WHERE library_memories MATCH :anchor
+                            UNION SELECT e.memory_id FROM library_events f JOIN events e ON e.rowid=f.rowid WHERE library_events MATCH :anchor
+                            UNION SELECT e.memory_id FROM library_event_stages f JOIN event_stages s ON s.rowid=f.rowid
+                                  JOIN events e ON e.event_id=s.event_id WHERE library_event_stages MATCH :anchor)""")
+            matched = live + ''.join(' AND ' + term for term in terms)
+            order = {'created': "coalesce(m.created,'') DESC", 'importance': f'importance_value(m.importance) DESC,{updated} DESC',
+                     'recalled': f'recalled(m.id) DESC,{updated} DESC'}.get(sort, updated + ' DESC')
+            found = conn.execute('SELECT m.id,count(*) OVER()' + matched
+                                 + f' ORDER BY {order},m.rowid LIMIT :limit OFFSET :offset', params).fetchall()
+            ids = [row[0] for row in found]
+            filtered = found[0][1] if found else 0
+            if not found and offset:
+                filtered = conn.execute('SELECT count(*)' + matched, params).fetchone()[0]
 
-        ver_meta = {}
-        if 'versions' in tables:
-            for vr in conn.execute(
-                'SELECT memory_id, COUNT(*) AS cnt, MAX(time) AS last_ver_time FROM versions'
-                + (' WHERE memory_id=?' if exact_id else '') + ' GROUP BY memory_id', target
-            ):
-                ver_meta[vr['memory_id']] = (vr['cnt'], vr['last_ver_time'])
-
-        pending_del = set()
-        if 'delete_requests' in tables:
-            for dr in conn.execute("SELECT memory_id FROM delete_requests WHERE status='pending'"
-                                   + (' AND memory_id=?' if exact_id else ''), target):
-                pending_del.add(dr['memory_id'])
-
-        event_by_mem, stage_reasons = library_events(conn, tables, exact_id) if 'events' in tables else ({}, {})
-
-        titles = {r['id']: (r['title'] or r['name'] or r['id']) for r in link_rows}
-        continued_by = {}
-        parsed_links = {}
-        for r in link_rows:
-            mid = r['id']
-            links = _json_load(r['links_json'], [])
-            if not isinstance(links, list):
-                links = []
-            parsed_links[mid] = links
-            for lid in links:
-                continued_by.setdefault(lid, []).append({'memory_id': mid, 'title': titles.get(mid, mid)})
-
+        arg = json.dumps(ids)
+        in_page = ' IN (SELECT value FROM json_each(?))'
+        rows = conn.execute(f"""SELECT m.id, m.title, m.name, m.created, m.type, m.bucket, m.importance,
+            m.pinned, m.why_remembered, m.vector_state, m.body, m.body_sha256, s.locked, s.sources_json,
+            s.merged_into, s.lan_edited, s.peter_after_lan, {updated} AS updated,
+            {versions} AS versions,{pending} AS pending""" + live + ' AND m.id' + in_page, (arg,)).fetchall()
+        by_id = {row['id']: row for row in rows}
+        events = {}
+        if ids and 'events' in tables:
+            sql = event_choice_sql(conn, ('memory_id','event_id','title','story'), 'memory_id' + in_page, **event_schema)
+            for mid, eid, label, story in conn.execute(sql, (arg,)):
+                events.setdefault(mid, (eid, label or eid, story))
+        reasons = stage_reasons(conn, [event[0] for event in events.values()])
+        links, back = {}, {}
+        if rows:
+            edges = continuations_sql(conn, has_meta='meta' in tables)
+            for mid, label, dest, dest_label in conn.execute(f'''WITH page AS (SELECT value FROM json_each(?)),
+                edges AS NOT MATERIALIZED ({edges}), adjacent AS (
+                    SELECT * FROM edges WHERE memory_id IN page
+                    UNION ALL
+                    SELECT * FROM edges WHERE target_id IN page AND memory_id NOT IN page)
+                SELECT m.id,{title},d.id,coalesce(nullif(d.title,''),nullif(d.name,''),d.id)
+                FROM adjacent a JOIN memories m ON m.id=a.memory_id JOIN memories d ON d.id=a.target_id
+                WHERE NOT (m.is_deleted OR m.is_tombstone OR d.is_deleted OR d.is_tombstone)
+                ORDER BY m.rowid,a.ord''', (arg,)):
+                if mid in by_id:
+                    links.setdefault(mid, []).append({'memory_id': dest, 'title': dest_label})
+                if dest in by_id:
+                    back.setdefault(dest, []).append({'memory_id': mid, 'title': label})
         items = []
-        for r in rows:
-            mid = r['id']
-            title = r['title'] or r['name'] or mid
-            archived = r['bucket'] == 'archive'
-            locked = bool(r['locked'])
-            vstate = r['vector_state'] or 'ready'
-            pinned = bool(r['pinned'])
-            body = (r['body'] or '').strip() if read_bodies else ''
-            why = (r['why_remembered'] or '').strip() or stage_reasons.get(
-                (event_by_mem.get(mid) or {}).get('event_id'), '')
+        for mid in ids:
+            if (r := by_id.get(mid)) is None:
+                continue
+            eid, label, story = events.get(mid, (None,None,None))
+            body = story or r['body'] or ''
             sources = _json_load(r['sources_json'], [])
-            if not isinstance(sources, list):
-                sources = []
-
-            src_kind = 'chat'
-            if r['lan_edited'] and not r['peter_after_lan']:
-                src_kind = 'lan'
-            elif any(isinstance(s, dict) and s.get('via') in ('experience', 'experience-rewrite') for s in sources):
-                src_kind = 'experience'
-
-            vcnt, last_ver_time = ver_meta.get(mid, (0, ''))
-            last_src_time = ''
-            if sources and isinstance(sources[-1], dict):
-                last_src_time = str(sources[-1].get('time') or '')
-            updated_at = max((t for t in (r['created'] or '', last_ver_time or '', last_src_time or '')
-                              if t), default='')
-            ev_info = event_by_mem.get(mid)
-
-            # Filtering
-            if not exact_id and status == 'active' and archived:
-                continue
-            if not exact_id and status == 'archived' and not archived:
-                continue
-            if not exact_id and status == 'locked' and not locked:
-                continue
-            if not exact_id and status == 'pending_vector' and vstate == 'ready':
-                continue
-
-            if not exact_id and kind == 'pinned' and not pinned:
-                continue
-            if not exact_id and kind == 'event_link' and not ev_info:
-                continue
-            if not exact_id and kind == 'fragment' and not (len(body) < 40 and not pinned and not why and not ev_info):
-                continue
-
-            if not exact_id and source != 'all' and src_kind != source:
-                continue
-
-            if not exact_id and q:
-                hay = f"{title} {why} {body} {mid}".casefold()
-                if q not in hay:
-                    continue
-
-            items.append((r, title, why, sources, src_kind, vcnt, updated_at,
-                          ev_info, archived, locked, vstate, pinned))
-
-        def project(match):
-            r, title, why, sources, src_kind, vcnt, updated_at, ev_info, archived, locked, vstate, pinned = match
-            mid = r['id']
-            raw_body, body_sha = (r['body'], r['body_sha256']) if read_bodies else bodies[mid]
-            raw_body = raw_body or ''
-            # Hash the stored body exactly as the edit endpoint does; a stripped copy would
-            # produce a permanent 409 for memories whose stored body ends with whitespace.
-            sha = body_sha or hashlib.sha256(raw_body.encode('utf-8')).hexdigest()
-            return {
-                'memory_id': mid,
-                'title': title,
-                'created': r['created'] or '',
-                'updated_at': updated_at,
-                'kind': r['type'] or '',
-                'bucket': r['bucket'] or 'dynamic',
-                'importance': r['importance'] if r['importance'] is not None else '',
-                'pinned': pinned,
-                'archived': archived,
-                'locked': locked,
-                'vector_state': vstate,
-                'merged_into': r['merged_into'],
-                'delete_pending': mid in pending_del,
-                'lan_edited': r['lan_edited'],
-                'peter_after_lan': r['peter_after_lan'],
-                'why': why,
-                'body': raw_body.strip(),
-                'body_exact': raw_body,
-                'sha256': sha,
-                'edit_revision': memory_edit_revision(raw_body, r['title'], r['why_remembered']),
-                'recalled': recalled_counts.get(mid, 0),
-                'version_count': vcnt,
-                'source_channel': src_kind,
-                'event': ev_info,
-                'links': [{'memory_id': k, 'title': titles.get(k, k)} for k in parsed_links.get(mid, []) if k in titles],
-                'continued_by': continued_by.get(mid, []),
-                'sources': sources[-5:],
-            }
-
-
-        def sort_key(match):
-            row, updated = match[0], match[6]
-            if sort == 'importance':
-                return _as_number(row['importance']), updated
-            if sort == 'recalled':
-                return recalled_counts.get(row['id'], 0), updated
-            if sort == 'created':
-                return (row['created'] or '',)
-            return (updated,)
-
-        items.sort(key=sort_key, reverse=True)
-        page = items if exact_id else items[offset:offset + limit]
-        bodies = {}
-        if page and not read_bodies:
-            ids = [match[0]['id'] for match in page]
-            marks = ','.join('?' for _ in ids)
-            bodies = {key: (body, sha) for key, body, sha in conn.execute(
-                f'SELECT id, body, body_sha256 FROM memories WHERE id IN ({marks})', ids)}
-        return {
-            'items': [project(match) for match in page],
-            'total': len(link_rows),
-            'filtered': len(items),
-            'offset': 0 if exact_id else offset,
-            'limit': 1 if exact_id else limit,
-            'source': 'brain.db',
-        }
+            items.append(dict(memory_id=mid, title=r['title'] or r['name'] or mid, created=r['created'] or '',
+                updated_at=r['updated'], kind=r['type'] or '', bucket=r['bucket'] or 'dynamic', importance=r['importance'] if r['importance'] is not None else '',
+                pinned=bool(r['pinned']), archived=r['bucket']=='archive', locked=bool(r['locked']), vector_state=r['vector_state'] or 'ready',
+                merged_into=r['merged_into'], delete_pending=bool(r['pending']), lan_edited=r['lan_edited'], peter_after_lan=r['peter_after_lan'],
+                why=(r['why_remembered'] or '').strip() or reasons.get(eid,''), recalled=recalled_counts[mid],
+                version_count=r['versions'], source_channel=channel(r['lan_edited'],r['peter_after_lan'],r['sources_json']),
+                event={'event_id':eid,'title':label} if eid else None, links=links.get(mid,[]), continued_by=back.get(mid,[]),
+                sources=sources[-5:] if isinstance(sources,list) else [], body=body.strip(), body_exact=body,
+                sha256=r['body_sha256'] if r['body_sha256'] and not story else hashlib.sha256(body.encode()).hexdigest(),
+                edit_revision=memory_edit_revision(body,r['title'],r['why_remembered'])))
+        return dict(items=items, total=total, filtered=len(items) if exact_id else filtered,
+                    offset=0 if exact_id else offset, limit=1 if exact_id else limit, source='brain.db')
     finally:
         conn.close()
 
@@ -314,28 +271,20 @@ def _overview_database(db):
         try:
             conn.execute('BEGIN')
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            mem_rows = conn.execute(
-                'SELECT id, title, created, type, bucket, pinned, vector_state, is_tombstone, is_deleted '
-                'FROM memories'
-            ).fetchall() if 'memories' in tables else []
-            tomb_cnt = conn.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0] if 'tombstones' in tables else 0
-            counts['tombstones'] = tomb_cnt
-
-            for r in mem_rows:
-                if r['is_tombstone'] or r['is_deleted']:
-                    continue
-                if r['bucket'] == 'archive':
-                    counts['archived'] += 1
-                    continue
-                counts['active'] += 1
-                if r['pinned']:
-                    counts['pinned'] += 1
-                if (r['vector_state'] or 'ready') != 'ready':
-                    counts['pending_vector'] += 1
-                b = r['bucket'] or 'dynamic'
-                t = r['type'] or 'memory'
-                counts['by_bucket'][b] = counts['by_bucket'].get(b, 0) + 1
-                counts['by_type'][t] = counts['by_type'].get(t, 0) + 1
+            if 'tombstones' in tables:
+                counts['tombstones'] = conn.execute('SELECT COUNT(*) FROM tombstones').fetchone()[0]
+            growth = growth_statistics(db, '30d', connection=conn)
+            summary = growth['summary']
+            counts.update(active=summary['total_active'], archived=summary['total_archived'],
+                          by_bucket=summary['by_bucket'], by_type=summary['by_type'])
+            if 'memories' in tables:
+                pinned, pending = conn.execute("""
+                    SELECT count(*) FILTER (WHERE pinned),
+                           count(*) FILTER (WHERE coalesce(nullif(vector_state,''),'ready')!='ready')
+                    FROM memories WHERE NOT coalesce(is_tombstone,0) AND NOT coalesce(is_deleted,0)
+                                         AND bucket IS NOT 'archive'
+                """).fetchone()
+                counts.update(pinned=pinned, pending_vector=pending)
 
             if 'events' in tables:
                 for er in conn.execute('SELECT event_id, payload_json FROM events'):
@@ -448,7 +397,9 @@ def _overview_database(db):
             activities = activities[:15]
         finally:
             conn.close()
-    return counts, activities
+    else:
+        growth = growth_statistics(db, '30d')
+    return counts, activities, growth
 
 
 def overview(hub):
@@ -458,8 +409,7 @@ def overview(hub):
     store = getattr(chat, 'store', None)
     db = _brain_db_path(hub)
 
-    counts, activities = _overview_database(db)
-    growth = growth_analysis(hub, range_key='30d')
+    counts, activities, growth = _overview_database(db)
     g_days = growth.get('days') or []
     last7 = g_days[-7:]
     trend_7d = [

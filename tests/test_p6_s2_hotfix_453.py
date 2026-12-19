@@ -16,7 +16,6 @@ is committed.
 import json
 import sqlite3
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -28,8 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 from test_native_memory import fixture_event_append
 from veil.brain.event_memory import EventMemory
 from veil.brain.memory_sidecar import Sidecar
-from test_p6_s2_review_fixes import _brain_memory
-from test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+from test_p6_s2_review_fixes import BrainMemoryFixture
+from test_p6_s2_write_and_recovery import RecoveryHistoryFixture
 
 
 class LengthEmbedder:
@@ -39,13 +38,9 @@ class LengthEmbedder:
         return [float(len(text) % 97) / 97.0] * 1024
 
 
-class LockRecheckFixture(unittest.TestCase):
+class LockRecheckFixture(BrainMemoryFixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.memory = _brain_memory(self.root)
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        self.memory = self.open_brain()
         self.sidecar = Sidecar(self.memory.store, self.memory.cfg.id, self.memory.budget.clock)
         self.events = EventMemory(self.memory, settings={'enabled': True}, sidecar=self.sidecar)
         self.events.locked = self.sidecar.locked
@@ -88,7 +83,7 @@ class LockRecheckFixture(unittest.TestCase):
 
 class TestLockedRecordRecheck(LockRecheckFixture):
     def test_a_lock_taken_before_the_bundle_never_overwrites_the_body(self):
-        body_before = self.memory.content_for(self.memory_id, refresh=True)
+        body_before = self.memory.content_for(self.memory_id)
         title_before = self.memory.title_for(self.memory_id)
         event_before = self.events.events()[self.event_id]
         versions_before = self._scalar('SELECT COUNT(*) FROM versions')
@@ -101,7 +96,7 @@ class TestLockedRecordRecheck(LockRecheckFixture):
                                         at='2026-11-25T11:05:00+08:00', event_id=self.event_id,
                                         source={'kind': 'chat', 'message_ids': ['m-ferry-1']})
         self.assertTrue(result.get('locked'), result)
-        self.assertEqual(self.memory.content_for(self.memory_id, refresh=True), body_before,
+        self.assertEqual(self.memory.content_for(self.memory_id), body_before,
                          'an automatic story must never overwrite a body locked before the bundle')
         self.assertEqual(self.memory.title_for(self.memory_id), title_before,
                          'a locked body keeps its panel title')
@@ -132,14 +127,14 @@ class TestLockedRecordRecheck(LockRecheckFixture):
 
 class TestLockedReviseRecheck(LockRecheckFixture):
     def test_a_lock_taken_before_the_bundle_makes_revise_refuse(self):
-        body_before = self.memory.content_for(self.memory_id, refresh=True)
+        body_before = self.memory.content_for(self.memory_id)
         event_before = self.events.events()[self.event_id]
         with self._race():
             ok = self.events.revise(self.event_id,
                                     'we walked to the old harbour and saw the ferry timetable',
                                     'Old harbour', seen=body_before)
         self.assertEqual(ok, 'locked')
-        self.assertEqual(self.memory.content_for(self.memory_id, refresh=True), body_before)
+        self.assertEqual(self.memory.content_for(self.memory_id), body_before)
         self.assertEqual(self.events.events()[self.event_id].get('story'),
                          event_before.get('story'))
         self.assertEqual(self._scalar("SELECT COUNT(*) FROM event_ledger "
@@ -160,14 +155,14 @@ class TestLockedRetryPending(LockRecheckFixture):
         return stage
 
     def test_a_locked_retry_stays_pending_and_commits_after_unlock(self):
-        body_before = self.memory.content_for(self.memory_id, refresh=True)
+        body_before = self.memory.content_for(self.memory_id)
         event_before = self.events.events()[self.event_id]
         self._journal_pending_stage(event_before)
         self.sidecar.set_locked(self.memory_id, True)
         self.assertEqual(self.events.retry_pending(), 0)
         self.assertEqual(len(self.events.pending_stages()), 1,
                          'a locked target must leave the stage retryable, not drop or commit it')
-        self.assertEqual(self.memory.content_for(self.memory_id, refresh=True), body_before)
+        self.assertEqual(self.memory.content_for(self.memory_id), body_before)
         self.assertEqual(self.events.events()[self.event_id].get('story'),
                          event_before.get('story'),
                          'a locked retry must not replace the reviewed event story')
@@ -180,7 +175,7 @@ class TestLockedRetryPending(LockRecheckFixture):
         self.assertTrue(self.events.events()[self.event_id]['story_pending'])
         self.events.model = ComposingModel()
         self.events.retry_dirty()
-        self.assertIn('ferry timetable', self.memory.content_for(self.memory_id, refresh=True),
+        self.assertIn('ferry timetable', self.memory.content_for(self.memory_id),
                       'the unlocked retry must be able to project the recovered stage')
 
 
@@ -235,7 +230,7 @@ class TestLockedRetryDirty(LockRecheckFixture):
         self.assertIn('ferry timetable', unlocked.get('story') or '')
         self.assertFalse(unlocked.get('pending_review'))
         self.assertFalse(unlocked.get('dirty'))
-        self.assertIn('ferry timetable', self.memory.content_for(self.memory_id, refresh=True))
+        self.assertIn('ferry timetable', self.memory.content_for(self.memory_id))
 
 
 class TestLockedRetryPendingBatch(LockRecheckFixture):
@@ -270,25 +265,7 @@ class TestLockedRetryPendingBatch(LockRecheckFixture):
                       'an unlocked pending stage behind locked ones must still recover')
 
 
-class RecoveryTimestampFixture(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.role_dir = self.root / 'role'
-        self.role_dir.mkdir(parents=True)
-        self.db_path = self.role_dir / 'brain.db'
-        connection = _init_db(self.db_path)
-        _seed_memory(connection, 'mem-recover-001', 'Peter had a full day')
-        _seed_event(connection, 'evt-recover-001', 'mem-recover-001', 'Full day story')
-        connection.close()
-        (self.role_dir / 'experience-memory.jsonl').write_text('', encoding='utf-8')
-
-    def _chat(self, rows):
-        (self.role_dir / 'chat.jsonl').write_text(
-            '\n'.join(json.dumps(row, ensure_ascii=False) for row in rows) + '\n',
-            encoding='utf-8')
-
+class RecoveryTimestampFixture(RecoveryHistoryFixture):
     def _recover(self, dry_run=True):
         from p6_s2_recover_history import recover_slice
         return recover_slice(self.role_dir, self.db_path, memory_id='mem-recover-001',

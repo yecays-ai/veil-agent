@@ -1,8 +1,11 @@
 """VEIL Brain schema, canonical digest, check_db, and inspect tests."""
+import json
 import shutil
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from veil.brain.storage import brain_events, brain_writer, veil_brain
@@ -14,8 +17,7 @@ class VeilBrainTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.db = self.root / 'brain.db'
-        conn = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(str(self.db))) as conn:
             conn.executescript(veil_brain.SCHEMA)
             brain_writer.ensure_schema(conn)
             brain_events.ensure_schema(conn)
@@ -24,12 +26,10 @@ class VeilBrainTests(unittest.TestCase):
                 "INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,"
                 "raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,extra_json) "
                 "VALUES('m1','dynamic','dynamic/m1.md','First','First','Alpha body.',?,'raw',?,'','{}','2026-10-19',7,'{}')",
-                (veil_brain.sha256_text('Alpha body.'), veil_brain.sha256_text('raw')))
+                (brain_writer._sha('Alpha body.'), brain_writer._sha('raw')))
             digest = veil_brain.canonical_digest(conn)
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)", (digest,))
             conn.commit()
-        finally:
-            conn.close()
 
     def test_check_db_and_portable_copy(self):
         res = veil_brain.check_db(self.db)
@@ -43,16 +43,12 @@ class VeilBrainTests(unittest.TestCase):
         self.assertEqual(res2['digest'], res['digest'])
 
     def test_check_notices_changed_rows_and_experience_recoveries(self):
-        conn = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(str(self.db))) as conn:
             conn.execute("UPDATE memories SET body='tampered' WHERE id='m1'")
             conn.commit()
-        finally:
-            conn.close()
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
-        conn = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(str(self.db))) as conn:
             conn.execute("UPDATE memories SET body='Alpha body.' WHERE id='m1'")
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)",
                          (veil_brain.canonical_digest(conn),))
@@ -62,13 +58,9 @@ class VeilBrainTests(unittest.TestCase):
                 "INSERT INTO experience_recoveries(source_key,memory_id,event_id,stage_id,created_at) "
                 "VALUES('k1','m1','e1','s1','now')")
             conn.commit()
-        finally:
-            conn.close()
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_small_write_only_updates_its_table_and_check_keeps_other_baselines(self):
-        from contextlib import closing
-
         with closing(brain_writer.connect_write(self.db)) as db:
             sql = []
             db.set_trace_callback(sql.append)
@@ -88,8 +80,6 @@ class VeilBrainTests(unittest.TestCase):
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_tamper_in_touched_table_is_not_blessed_by_normal_write(self):
-        from contextlib import closing
-
         with closing(brain_writer.connect_write(self.db)) as db:
             brain_writer.save_delete_request(db, {
                 'request_id': 'r1', 'memory_id': 'm1', 'status': 'pending'})
@@ -104,8 +94,6 @@ class VeilBrainTests(unittest.TestCase):
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_streaming_preserves_existing_fingerprints_for_older_backups(self):
-        from contextlib import closing
-
         with closing(sqlite3.connect(':memory:')) as db:
             db.execute('CREATE TABLE memories(name TEXT, body BLOB, score REAL)')
             db.execute('CREATE TABLE vectors(id TEXT)')
@@ -119,9 +107,49 @@ class VeilBrainTests(unittest.TestCase):
             }
             self.assertEqual(veil_brain.table_fingerprints(db, expected), expected)
 
-    def test_legacy_digest_must_verify_before_upgrade(self):
-        from contextlib import closing
+    def test_legacy_upgrade_reads_each_canonical_table_once_without_changing_its_proof(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            legacy = veil_brain.canonical_digest(db)
+            expected = veil_brain.table_fingerprints(db)
+        with patch.object(veil_brain, '_digest_table', wraps=veil_brain._digest_table) as stream:
+            with closing(brain_writer.connect_write(self.db)) as db:
+                self.assertEqual(veil_brain.canonical_digest(db), legacy)
+                self.assertEqual(json.loads(db.execute(
+                    "SELECT value FROM meta WHERE key='digest'").fetchone()[0]), expected)
+        scans = [call.args[1] for call in stream.call_args_list]
+        self.assertEqual(scans, list(expected) * 2)  # one upgrade pass, one explicit verification
 
+    def test_receipt_write_does_not_resave_or_scan_canonical_digest(self):
+        with closing(brain_writer.connect_write(self.db)) as db:
+            sql = []
+            db.set_trace_callback(sql.append)
+            with brain_writer._write_tx(db):
+                brain_writer._journal(db, 'receipt', None, {}, 'saved')
+            self.assertEqual(db.execute('SELECT count(*) FROM write_journal').fetchone()[0], 1)
+        self.assertFalse(any('INTO meta' in query or query.startswith('SELECT * FROM ') for query in sql))
+        self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+
+    def test_integrity_check_uses_one_snapshot_even_when_external_edit_commits_mid_check(self):
+        from veil.brain.storage.brain_read import connect_readonly
+
+        with closing(sqlite3.connect(self.db)) as writer:
+            self.assertEqual(writer.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+            committed = []
+            def traced_readonly(path):
+                db = connect_readonly(path)
+                def trace(query):
+                    if query == "SELECT value FROM meta WHERE key='digest'" and not committed:
+                        with writer:
+                            writer.execute("UPDATE memories SET body='external change' WHERE id='m1'")
+                        committed.append(True)
+                db.set_trace_callback(trace)
+                return db
+            with patch('veil.brain.storage.brain_read.connect_readonly', traced_readonly):
+                self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+        self.assertEqual(committed, [True])
+        self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
+
+    def test_legacy_digest_must_verify_before_upgrade(self):
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("UPDATE memories SET body='out-of-band' WHERE id='m1'")
             db.commit()

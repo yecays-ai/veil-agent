@@ -288,6 +288,8 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
                      calibration, image_tokens, cache_prefix, sent):
     """Save diagnostics for this request without changing its outcome."""
     try:
+        attempt = getattr(getattr(chat, 'memory', None), 'recall_attempt', None)
+        refs = attempt(request_id) if callable(attempt) else None
         sources = turn_sources(
             chat.cfg.id, chat.cfg.persona_path, getattr(chat, 'user_persona', None),
             getattr(chat.cfg, 'voice_style', None))
@@ -298,7 +300,7 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
             estimated_tokens=estimate_request_tokens(messages, tools, calibration,
                                                      image_tokens=image_tokens),
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
-            memory_ids=getattr(chat, 'turn_memory_refs', []), tools=tools,
+            memory_ids=refs if isinstance(refs, list) else getattr(chat, 'turn_memory_refs', []), tools=tools,
             created_at=now(), sources=sources, cfg=chat.cfg,
             thought_alias=chat.tool_aliases.get('thought')))
     except Exception:
@@ -405,14 +407,11 @@ def for_request(root, role, request_id, *, include_unsent=False):
     return {'request_id': str(request_id), 'steps': steps} if steps else None
 
 
-def recent(root, role, limit=12, *, include_unsent=False):
-    try:
-        files = sorted(folder(root, role).glob('*.json'),
-                       key=lambda item: item.stat().st_mtime, reverse=True)
-    except OSError:
-        return []
+def recent(root, role, limit=12, *, include_unsent=False, raw=False):
+    files = sorted(((mtime, path) for path in folder(root, role).glob('*.json')
+                    if (mtime := _mtime_ns(path)) is not None), key=lambda row: row[0], reverse=True)
     grouped = {}
-    for path in files:
+    for _, path in (files[:limit] if raw else files):
         request_id = _request_of(path)
         if request_id not in grouped:
             if len(grouped) >= max(1, limit):
@@ -421,14 +420,17 @@ def recent(root, role, limit=12, *, include_unsent=False):
         grouped[request_id].append(path)
     rows = []
     for request_id, paths in grouped.items():
-        records = [record for record in (_read(path) for path in paths) if record]
+        records = [record for path in paths if isinstance(record := _read(path), dict) and record]
         if not records:
             continue
-        records.sort(key=lambda item: item.get('step') or 0)
         sent = [item for item in records if _sent(item)]
         if not sent and not include_unsent:
             continue
-        latest = (sent or records)[-1]
+        if raw:
+            latest = (sent or records)[0]  # reports keep the newest persisted attempt
+            rows.append({**latest, 'request_id': latest.get('request_id') or request_id})
+            continue
+        latest = max(sent or records, key=lambda item: item.get('step') or 0)
         rows.append({'request_id': request_id, 'kind': latest.get('kind'),
                      'model': latest.get('model'), 'created_at': latest.get('created_at'),
                      'estimated_tokens': max(int(item.get('estimated_tokens') or 0) for item in (sent or records)),

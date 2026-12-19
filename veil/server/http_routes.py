@@ -508,13 +508,12 @@ class ApiRoutes:
         try:
             tools = self.hub.memory_tools
             extra = {}
-            if url.path == '/api/memory/edit':
-                # Ticket 456 review: an edit without a concurrency token could silently
-                # overwrite a background update, so the token is now mandatory.
+            if url.path in ('/api/memory/edit', '/api/memory/restore-version'):
                 expected_sha = body.get('expected_sha256')
                 if not isinstance(expected_sha, str) or not expected_sha:
                     self._send(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
                     return
+            if url.path == '/api/memory/edit':
                 from veil.brain.brain_p4_api import memory_sha256
                 current_sha = memory_sha256(self.hub, body['id'], full=expected_sha.startswith('v2:'))
                 if not current_sha:
@@ -536,21 +535,13 @@ class ApiRoutes:
             elif url.path == '/api/memory/delete':
                 ok, message = tools.panel_delete(body['id'])
             elif url.path == '/api/memory/versions':
-                versions = tools.panel_versions(body['id'])
-                if versions is not None:
-                    from veil.brain.brain_p4_api import compute_line_diff, memory_sha256
-                    cur_body = tools.memory.content_for(body['id']) or '' if hasattr(tools, 'memory') else ''
-                    for v in versions:
-                        v['diff'] = compute_line_diff(v.get('body', ''), cur_body)
-                    extra = {'versions': versions, 'current_sha256': memory_sha256(self.hub, body['id'])}
-                else:
-                    extra = {'versions': []}
+                versions = tools.panel_versions(body['id'], compare=True)
+                extra = {'versions': versions or []}
                 ok, message = versions is not None, '这条记忆不存在或已经删除。'
             elif url.path == '/api/memory/restore-version':
                 index = body.get('index')
-                expected_sha = body.get('expected_sha256', '')
                 ok, message = (tools.panel_restore_version(body['id'], index, expected_sha256=expected_sha)
-                               if type(index) is int and isinstance(expected_sha, str)
+                               if type(index) is int
                                else (False, '无效请求。'))
             elif url.path == '/api/memory/archive':
                 ok, message = tools.panel_archive(body['id'])

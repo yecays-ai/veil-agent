@@ -177,8 +177,6 @@ ENTRIES = (
     _text('memory.experience.prompt', 'memory', '经历记忆整理的提示词',
           '旁路请求：攒够聊天后写「他会记得的事」', max_bytes=6000, placeholders=('example_date', 'max_entries'),
           note='可改写法；保留日期、条数占位符和 JSON 输出格式。'),
-    _text('memory.experience.fix', 'memory', '经历记忆的修稿提示词',
-          '旁路请求：草稿不合格时只改正文', max_bytes=2500, note='可改修稿方式；保留 fixes 输出格式。'),
     _text('memory.experience.format_repair', 'memory', '经历记忆的格式修复提示词',
           '旁路请求：非截断的坏 JSON 只修一次格式', max_bytes=800, note='可改格式修复措辞；程序会另附所需的 JSON 键。'),
     _text('life.calendar.agreement', 'runtime', '聊天约定写入日历的判断提示词',

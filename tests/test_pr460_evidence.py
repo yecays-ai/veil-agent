@@ -19,8 +19,9 @@ class Pr460EvidenceTests(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE memories (id TEXT, is_tombstone INTEGER, is_deleted INTEGER);
             CREATE TABLE events (event_id TEXT, memory_id TEXT);
+            CREATE TABLE event_stages (stage_id TEXT PRIMARY KEY, event_id TEXT);
             CREATE TABLE event_ledger (id INTEGER PRIMARY KEY, ledger_seq INTEGER, kind TEXT,
-                                       event_id TEXT, payload_json TEXT);
+                                       event_id TEXT, payload_json TEXT,stage_id TEXT,memory_id TEXT);
             CREATE TABLE quotes (memory_id TEXT, ord INTEGER, speaker TEXT, text TEXT);
             CREATE TABLE sources (memory_id TEXT, ord INTEGER, kind TEXT, ref TEXT, status TEXT);
             INSERT INTO memories VALUES ('m1', 0, 0);
@@ -34,7 +35,7 @@ class Pr460EvidenceTests(unittest.TestCase):
         ), encoding='utf-8')
 
     def ledger(self, mid, text):
-        self.db.execute("INSERT INTO event_ledger VALUES (NULL, 1, 'stage-evidence', 'e1', ?)",
+        self.db.execute("INSERT INTO event_ledger VALUES (NULL, 1, 'stage-evidence', 'e1', ?,NULL,NULL)",
                         (json.dumps({'kind': 'chat', 'role': 'user', 'message_id': mid,
                                      'text': text}),))
         self.db.commit()

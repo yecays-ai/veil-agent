@@ -5,6 +5,8 @@ G1 S2: a local save that never calls the vector service books no vector cost, an
         limit must not block the local body save.
 G1 S3: the real image rejection closes only the dispatched reservation.
 """
+from test_brain_writer import seed_memory
+from contextlib import closing
 import base64
 import json
 import sqlite3
@@ -16,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from embedding_fixture import embedding_client
 from veil.brain.memory_agent import Memory
 from veil.brain.storage import brain_authority, brain_writer
 from veil.core.agent_types import RequestFailed, RequestNotSent
@@ -23,20 +26,6 @@ from veil.core.veil_agent import (ActivityState, Budget, Chat, Character, Store,
                                   load_character)
 from veil.life.lab_preview import LabPreviewResult
 from veil.system.runtime_monitor import RuntimeMonitor
-
-
-class FakeEmbedder:
-    """Local stand-in for the paid embeddings provider; records reported usage."""
-
-    def __init__(self, tokens):
-        self.usage_tokens = None
-        self._tokens = tokens
-        self.calls = []
-
-    def embed(self, text):
-        self.calls.append(text)
-        self.usage_tokens = self._tokens
-        return [0.1] * 8
 
 
 def create_brain(store, role='fake'):
@@ -75,50 +64,45 @@ class MemoryFailureClassificationTests(unittest.TestCase):
                              runtime_monitor=self.monitor)
         self.addCleanup(self.memory.__exit__, None, None, None)
 
-    def test_local_rejection_is_not_sent_and_keeps_autonomy(self):
-        args = {'content': 'rejected body', 'title': 'Rejected'}
-        operation, duplicate = self.memory.begin_write(args)
-        self.assertIsNone(duplicate)
-        original = self.memory.brain_authority.call
-        self.memory.brain_authority.call = Mock(
-            side_effect=brain_authority.LocalWriteNotSent('memory writes are frozen for cutover'))
-        self.addCleanup(setattr, self.memory.brain_authority, 'call', original)
+    def test_empty_local_write_is_not_sent_and_keeps_autonomy(self):
         with self.assertRaises(brain_authority.LocalWriteNotSent):
-            self.memory.call('hold', args, write_operation=operation)
+            self.memory.call('hold', {'content': ''})
         self.assertTrue(self.activity.enabled())
-        status = self.monitor.snapshot()
-        self.assertEqual((status['module'], status['classification'], status['code']),
-                         ('memory', 'safe_to_retry', 'memory_operation_not_sent'))
-        self.assertEqual(self.memory.pending_writes, [])
-        journal = self.store.read('fake/memory/_agent/write-reconciliation.jsonl')
-        self.assertEqual([row['status'] for row in journal[-2:]],
-                         ['submitted', 'not_submitted'])
-        self.memory.brain_authority.call = original
-        text = self.memory.call('hold', {'content': 'after thaw', 'title': 'Thawed'})
-        self.assertTrue(text.startswith('新建→'))
+        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_not_sent')
 
-    def test_unknown_remote_failure_keeps_no_replay_without_pausing(self):
-        args = {'content': 'lost reply body', 'title': 'Lost'}
-        operation, _ = self.memory.begin_write(args)
-        original = self.memory.brain_authority.call
-        self.memory.brain_authority.call = Mock(side_effect=RuntimeError('timeout after send'))
-        self.addCleanup(setattr, self.memory.brain_authority, 'call', original)
-        with self.assertRaises(RuntimeError):
-            self.memory.call('hold', args, write_operation=operation)
-        self.assertTrue(self.activity.enabled())
-        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        self.assertEqual([row['operation_id'] for row in self.memory.pending_writes],
-                         [operation])
+    def test_linked_hold_rolls_back_body_and_receipt_together(self):
+        key = self.memory.created_id(self.memory.call('hold', {'content': 'earlier memory'}))
+        path = self.memory.brain_authority.db_path
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TRIGGER reject_link BEFORE INSERT ON sidecar_events WHEN NEW.kind='link' "
+                       "BEGIN SELECT RAISE(ABORT,'stop at link'); END")
+        args = {'content': 'later memory', 'link_to': key}
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.memory.call('hold', args)
+        self.assertEqual(self.monitor.snapshot()['classification'], 'safe_to_retry')
+        with closing(sqlite3.connect(path)) as db, db:
+            self.assertEqual(db.execute('SELECT body FROM memories').fetchall(), [('earlier memory',)])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0], 1)
+            db.execute('DROP TRIGGER reject_link')
+        later = self.memory.created_id(self.memory.call('hold', args))
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(path) as reader:
+            self.assertEqual(reader.state(later)['links'], [key])
 
-    def test_failed_transaction_leaves_no_write_and_does_not_pause(self):
-        args = {'content': 'transaction rolls back', 'title': 'Rolled back'}
-        operation, _ = self.memory.begin_write(args)
-        with patch.object(brain_writer, 'apply_digest', side_effect=sqlite3.OperationalError('write failed')):
-            with self.assertRaises(sqlite3.OperationalError):
-                self.memory.call('hold', args, write_operation=operation)
-        self.assertFalse(brain_writer.committed_write_claim(self.memory.brain_authority.db_path, operation))
-        self.assertEqual(self.memory.pending_writes, [])
-        self.assertTrue(self.activity.enabled())
+    def test_state_only_commit_has_proof_and_is_not_applied_again(self):
+        key = self.memory.created_id(self.memory.call('hold', {'content': 'mutable state'}))
+        for changes in ({'archive': True}, {'restore': True}, {'content': 'mutable state'}):
+            with self.subTest(changes=changes):
+                args = {'bucket_id': key, **changes}
+                with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=SystemExit):
+                    with self.assertRaises(SystemExit):
+                        self.memory.call('trace', args)
+                with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+                    before = db.execute('SELECT count(*) FROM write_journal').fetchone()[0]
+                reply = self.memory.call('trace', args)
+                self.assertIn(key, reply)
+                with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+                    self.assertEqual(db.execute('SELECT count(*) FROM write_journal').fetchone()[0], before)
 
     def test_failed_rollback_has_no_proof_of_no_write(self):
         connection = Mock(in_transaction=True)
@@ -127,30 +111,21 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         brain_writer._rolled_back(connection, error)
         self.assertFalse(getattr(error, 'not_sent', False))
 
-    def test_committed_claim_is_verified_by_the_local_write_journal(self):
-        args = {'content': 'provable body', 'title': 'Provable'}
-        operation, _ = self.memory.begin_write(args)
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            other = {'body': args['content'], 'title': 'Another operation'}
-            brain_writer.create_memory(connection, other, operation_id='unrelated')
-            self.assertFalse(brain_writer.committed_write_claim(
-                self.memory.brain_authority.db_path, operation))
-            self.memory.brain_authority.call('hold', args, operation_id=operation)
-            self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
-                                         'error_code': 'unknown', 'operation_id': operation})
-        finally:
-            connection.close()
-        self.memory.__exit__(None, None, None)
-        reopened = Memory(self.cfg, self.store, self.budget, Mock(),
-                          runtime_monitor=self.monitor)
+    def test_lost_commit_ack_recovers_exact_result_and_only_original_monitor_fault(self):
+        args = {'content': 'commit was durable', 'title': 'Lost acknowledgment'}
+        with patch.object(self.memory.brain_authority, 'acknowledge', side_effect=OSError('unavailable')):
+            with self.assertRaises(OSError):
+                self.memory.call('hold', args)
+        self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
+        reopened = Memory(self.cfg, self.store, self.budget, Mock(), runtime_monitor=self.monitor)
         self.addCleanup(reopened.__exit__, None, None, None)
-        self.assertEqual(reopened.pending_writes, [])
-        journal = self.store.read('fake/memory/_agent/write-reconciliation.jsonl')
-        self.assertEqual([row['status'] for row in journal[-2:]], ['submitted', 'confirmed'])
-        status = self.monitor.snapshot()
-        self.assertEqual((status['classification'], status['code']),
-                         ('safe_recovery', 'memory_operation_verified'))
+        self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_verified')
+        reply = reopened.call('hold', args)
+        with closing(sqlite3.connect(reopened.brain_authority.db_path)) as db:
+            rows = db.execute('SELECT id FROM memories').fetchall()
+            self.assertEqual(rows, [(reopened.created_id(reply),)])
+            self.assertEqual(db.execute('SELECT count(*) FROM write_journal').fetchone()[0], 1)
+        self.assertFalse((self.store.root / 'fake/memory/_agent/write-reconciliation.jsonl').exists())
 
     def test_verified_event_clears_only_the_unknown_write_state(self):
         self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',
@@ -166,134 +141,135 @@ class MemoryFailureClassificationTests(unittest.TestCase):
         self.assertEqual((status['classification'], status['code']),
                          ('safe_recovery', 'memory_operation_verified'))
 
-    def test_local_save_without_an_embedder_books_no_vector_cost(self):
-        self.budget.daily = Decimal('0.00001')  # an old vector preflight would refuse the save
-        text = self.memory.call('hold', {'content': 'local only body', 'title': 'Local'})
-        self.assertTrue(text.startswith('新建→'))
-        rows = self.store.read('costs.jsonl')
-        self.assertFalse([row for row in rows
-                          if str(row.get('accounting', '')).startswith('embedding')])
+    def embedding_sender(self, *, tokens=17, error=None, response=None):
+        send = Mock(return_value=[1.0, 0.0], side_effect=error or response)
+        self.memory._embedder = embedding_client(self.cfg, self.budget, send, tokens=tokens)
+        return send
+
+    def remember(self, body):
+        return self.memory.call('hold', {'content': body})
+
+    def query(self, sql, *args):
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            return db.execute(sql, args).fetchall()
+
+    def seed_pending(self, *bodies):
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+            return [seed_memory(db, {'body': body})['memory_id'] for body in bodies]
+
+    def settle_log(self, count, *, start=0):
+        rows = self.store.read('costs.jsonl')[start:]
+        self.assertEqual([row['type'] for row in rows], ['reserve', 'dispatch', 'settle'] * count)
+        self.assertEqual(len({row['id'] for row in rows}), count)
         self.assertEqual(self.budget.totals()[2], 0)
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            state = connection.execute('SELECT vector_state FROM memories').fetchone()[0]
-        finally:
-            connection.close()
-        self.assertEqual(state, 'pending')
+        out = []
+        for reserve, dispatch, settled in zip(rows[::3], rows[1::3], rows[2::3]):
+            self.assertEqual({row['id'] for row in (reserve, dispatch, settled)}, {reserve['id']})
+            out.append((reserve, settled))
+        return out
 
-    def test_pending_vector_retry_records_its_actual_cost(self):
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            pending = brain_writer.create_memory(connection, {'body': 'pending old body'},
-                                                 embedder=None)
-        finally:
-            connection.close()
-        self.assertEqual(pending['vector_state'], 'pending')
-        embedder = FakeEmbedder(700)
-        self.memory._embedder = embedder
-        self.memory.call('hold', {'content': 'new body', 'title': 'New'})
-        self.assertEqual(embedder.calls, ['new body', 'pending old body'])
-        rows = self.store.read('costs.jsonl')
-        reserve = next(row for row in rows if row['type'] == 'reserve')
-        settle = next(row for row in rows
-                      if row['type'] == 'settle' and row['id'] == reserve['id'])
-        self.assertEqual(Decimal(settle['amount']), Decimal('0.0014'))
-        self.assertEqual(settle['usage_tokens'], 1400)
-        self.assertEqual(settle['accounting'], 'embedding-usage')
-        self.assertEqual(Decimal(settle['released_amount']), Decimal(reserve['amount']) - Decimal('0.0014'))
-        self.assertEqual(self.budget.totals()[2], 0)
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            states = {row[0] for row in connection.execute('SELECT vector_state FROM memories')}
-        finally:
-            connection.close()
-        self.assertEqual(states, {'ready'})
-
-
-    def test_pending_vector_retry_stops_before_going_past_its_reservation(self):
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            for i in range(15):
-                brain_writer.create_memory(connection, {'body': f'pending body {i}'})
-        finally:
-            connection.close()
-        embedder = FakeEmbedder(8192)
-        self.memory._embedder = embedder
-        self.memory.call('hold', {'content': 'one new memory'})
-        self.assertEqual(len(embedder.calls), 12)
-        rows = self.store.read('costs.jsonl')
-        self.assertEqual([row['type'] for row in rows], ['reserve', 'dispatch', 'settle'])
-        reserve, dispatch, settle = rows
-        self.assertEqual(dispatch['id'], reserve['id'])
-        self.assertEqual(settle['id'], reserve['id'])
-        self.assertEqual(settle['usage_tokens'], 12 * 8192)
-        self.assertEqual(Decimal(settle['amount']), Decimal(reserve['amount']))
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            self.assertEqual(connection.execute(
-                "SELECT count(*) FROM memories WHERE vector_state='pending'").fetchone()[0], 4)
-        finally:
-            connection.close()
-
-    def test_embedding_preflight_rejection_is_not_charged(self):
-        self.memory._embedder = SimpleNamespace(
-            embed=Mock(side_effect=RequestNotSent('no request was sent')))
-        self.assertTrue(self.memory.call('hold', {'content': 'still saved'}).startswith('新建→'))
-        settlements = [row for row in self.store.read('costs.jsonl') if row['type'] == 'settle']
-        self.assertEqual(len(settlements), 1)
-        self.assertEqual(Decimal(settlements[0]['amount']), Decimal(0))
-
-    def test_interrupted_embedding_after_dispatch_keeps_conservative_charge(self):
-        self.memory._embedder = SimpleNamespace(embed=Mock(side_effect=KeyboardInterrupt))
-        with self.assertRaises(KeyboardInterrupt):
-            self.memory.call('hold', {'content': 'interrupted after dispatch'})
-        rows = self.store.read('costs.jsonl')
-        self.assertEqual([row['type'] for row in rows], ['reserve', 'dispatch', 'settle'])
-        reserve, dispatch, settle = rows
-        self.assertEqual(dispatch['id'], reserve['id'])
-        self.assertEqual(settle['id'], reserve['id'])
-        self.assertEqual(settle['accounting'], 'embedding-estimate')
-        self.assertEqual(Decimal(settle['amount']), Decimal('0.008192'))
-        self.assertEqual(self.budget.totals()[2], 0)
-
-    def test_tight_vector_budget_still_saves_the_body_locally(self):
-        self.memory._embedder = FakeEmbedder(1000)
+    def test_local_write_without_key_or_budget_then_metered_backfill(self):
         self.budget.daily = Decimal('0.00001')
-        text = self.memory.call('hold', {'content': 'body without index budget',
-                                         'title': 'Broke'})
-        self.assertTrue(text.startswith('新建→'))
-        rows = self.store.read('costs.jsonl')
-        self.assertFalse([row for row in rows
-                          if str(row.get('accounting', '')).startswith('embedding')])
-        connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
-        try:
-            state = connection.execute('SELECT vector_state FROM memories').fetchone()[0]
-        finally:
-            connection.close()
-        self.assertEqual(state, 'pending')
-        self.assertEqual(self.budget.totals()[2], 0)
+        self.assertTrue(self.remember('no key').startswith('新建→'))
+        send = self.embedding_sender(tokens=400)
+        self.assertTrue(self.remember('no budget').startswith('新建→'))
+        send.assert_not_called()
+        self.assertEqual(self.query('SELECT body,vector_state FROM memories ORDER BY rowid'),
+                         [('no key', 'pending'), ('no budget', 'pending')])
+        self.settle_log(0)
 
-    def test_sent_embedding_with_unknown_usage_keeps_conservative_charge(self):
-        class BrokenEmbedder:
-            usage_tokens = None
+        self.budget.daily = Decimal('0.000912')
+        self.remember('new write')
+        self.assertEqual([c.args[0] for c in send.call_args_list], ['new write', 'no key'])
+        for reserve, settled in self.settle_log(2):
+            self.assertEqual((settled['accounting'], settled['usage_tokens']), ('embedding-usage', 400))
+            self.assertEqual(Decimal(settled['amount']), Decimal('0.0004'))
+            self.assertEqual(Decimal(settled['released_amount']), Decimal(reserve['amount']) - Decimal('0.0004'))
+        self.assertEqual(self.budget.totals(), (Decimal('0.0008'), Decimal('0.0008'), 0))
+        self.assertEqual(self.query('SELECT body,vector_state FROM memories ORDER BY rowid'),
+                         [('no key', 'ready'), ('no budget', 'pending'), ('new write', 'ready')])
 
-            def embed(self, text):
-                raise RuntimeError('connection lost after send')
+    def eligible_rounds(self, *ticks):
+        clock = Mock(wraps=brain_authority.time)
+        clock.monotonic.side_effect = ticks
+        self.enterContext(patch.object(brain_authority, 'time', clock))
 
-        args = {'content': 'sent but unconfirmed body', 'title': 'Unknown'}
-        self.memory._embedder = BrokenEmbedder()
-        normal_tokens = max(8192, len(json.dumps(args, ensure_ascii=False).encode('utf-8')) + 2048)
-        text = self.memory.call('hold', args)
-        self.assertIn('检索索引待重试', text)
-        rows = self.store.read('costs.jsonl')
-        reserve = next(row for row in rows if row['type'] == 'reserve')
-        settle = next(row for row in rows
-                      if row['type'] == 'settle' and row['id'] == reserve['id'])
-        self.assertEqual(settle['accounting'], 'embedding-estimate')
-        # The first save attempt and the pending-vector retry both left the machine.
-        self.assertEqual(Decimal(settle['amount']),
-                         2 * Decimal(normal_tokens) / Decimal(1_000_000))
-        self.assertEqual(self.budget.totals()[2], 0)
+    def test_unindexable_pending_rows_do_not_starve_later_memories(self):
+        *_, later = self.seed_pending(*(f'unindexable {i}' for i in range(13)), 'viable backlog')
+        send = self.embedding_sender(response=lambda text: [] if text.startswith('unindexable') else [1.0, 0.0])
+        self.eligible_rounds(100, 160, 220)
+        sends = [0]
+        for i in range(3):
+            self.remember(f'foreground {i}')
+            sends.append(send.call_count)
+        attempted = [c.args[0] for c in send.call_args_list]
+        self.assertEqual([b - a for a, b in zip(sends, sends[1:])], [12, 4, 12])
+        self.assertEqual(attempted.index('viable backlog'), 15)
+        self.assertEqual(attempted.count('viable backlog'), 1)
+        self.assertEqual(self.query('SELECT vector_state FROM memories WHERE id=?', later), [('ready',)])
+        self.settle_log(len(attempted))
+
+    def test_backfill_pauses_on_provider_outage_but_resumes_forward(self):
+        self.seed_pending('outage hits here', 'waiting while provider is unavailable')
+
+        def response(text):
+            if text == 'outage hits here':
+                raise ConnectionError('provider offline')
+            return [1.0, 0.0]
+
+        send = self.embedding_sender(response=response)
+        self.eligible_rounds(100, 160)
+        self.remember('foreground now')
+        self.assertEqual([c.args[0] for c in send.call_args_list], ['foreground now', 'outage hits here'])
+        self.remember('foreground when reconnected')
+        self.assertEqual([c.args[0] for c in send.call_args_list][2:],
+                         ['foreground when reconnected', 'waiting while provider is unavailable'])
+
+    def test_event_projection_repair_and_dream_revision_use_the_same_budget(self):
+        from veil.brain.event_memory import EventMemory
+
+        send = self.embedding_sender()
+        self.budget.daily = Decimal('0.00001')
+        events = EventMemory(self.memory, settings={'enabled': True})
+        first = events.record('The teal whale print.', 'Whale', at='2026-10-01')
+        self.assertTrue(first['index_pending'])
+        self.assertEqual(send.call_count, 0)
+        self.budget.daily = Decimal('1')
+        second = events.record('Biked home in the rain.', 'Cycling', at='2026-11-15')
+        self.assertNotEqual(first['event_id'], second['event_id'])
+        self.assertFalse(second['index_pending'])
+        self.assertEqual(self.query("SELECT count(*) FROM memories WHERE vector_state='ready'"), [(2,)])
+        mem = {'id': second['memory_id'], 'event_id': second['event_id'], 'whole': True, 'stage_count': 1,
+               'event_story': events._event(second['event_id'])['story'],
+               'body': self.memory.content_for(second['memory_id'])}
+        result = events.apply_dream_revision(mem, {'story': 'Rain made the ride home feel quiet.', 'reason': 'tidy'})
+        self.assertEqual(result, 'revised')
+        self.assertEqual([c.args[0] for c in send.call_args_list], [
+            'Cycling\nBiked home in the rain.', 'Biked home in the rain.',  # grouping query, current projection
+            'The teal whale print.', 'Rain made the ride home feel quiet.'])  # backlog, Dream projection
+        self.assertEqual([settled['usage_tokens'] for _, settled in self.settle_log(4)], [17] * 4)
+        self.assertEqual(self.budget.totals(), (Decimal('0.000068'), Decimal('0.000068'), 0))
+
+    def test_embedding_uncertainty_keeps_exact_reservation_identity_and_no_replay(self):
+        for i, (error, accounting, charged) in enumerate((
+            (RequestNotSent('no request was sent'), 'embedding-not-sent', False),
+            (KeyboardInterrupt(), 'embedding-estimate', True),
+            (RuntimeError('connection lost after send'), 'embedding-estimate', True),
+        )):
+            with self.subTest(error=type(error).__name__):
+                send = self.embedding_sender(error=error)
+                if isinstance(error, KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.remember(f'body {i}')
+                else:
+                    self.assertIn('索引待重试', self.remember(f'body {i}'))
+                send.assert_called_once_with(f'body {i}')
+                [(reserve, settled)] = self.settle_log(1, start=i * 3)
+                self.assertEqual(settled['accounting'], accounting)
+                self.assertEqual(Decimal(settled['amount']), Decimal(reserve['amount']) if charged else 0)
+                if charged:
+                    self.assertEqual(Decimal(reserve['amount']), Decimal('0.000512'))
+        self.assertEqual(self.query('SELECT body FROM memories ORDER BY rowid'), [('body 0',), ('body 2',)])
 
 
 class ImageRejectionBudgetIdentityTests(unittest.TestCase):
