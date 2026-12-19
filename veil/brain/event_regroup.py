@@ -1,7 +1,7 @@
 """Correct event membership and lifecycle, without a second memory write path."""
 from __future__ import annotations
 
-import hashlib
+import uuid
 from datetime import datetime
 
 from veil.brain.event_story import CLOSED_EMPTIED, CLOSED_FINISHED, is_finished, is_retired, reopened, story_edited_after_save
@@ -102,8 +102,7 @@ def split_event(service, event_id, stage_ids, title='', why='纠正归组'):
         return None
     first, last = stages[stage_ids[0]].get('at'), stages[stage_ids[-1]].get('at')
     when = record_time(first) or datetime.now().astimezone()
-    new_id = 'e-' + when.strftime('%Y%m%d') + '-' + hashlib.sha1(
-        f'{event_id}|{",".join(stage_ids)}'.encode('utf-8')).hexdigest()[:6]
+    new_id = f"e-{when:%Y%m%d}-{uuid.uuid4().hex[:12]}"
     new_event = {'event_id': new_id, 'title': (title or event.get('title') or 'Event')[:100],
                  'status': 'open', 'first_at': first, 'last_at': last,
                  'stage_count': len(stage_ids), 'dirty': True, 'story': '',

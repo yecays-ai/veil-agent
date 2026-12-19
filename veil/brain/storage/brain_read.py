@@ -173,12 +173,11 @@ class BrainRead:
         ids = tuple(dict.fromkeys(ids))
         if not ids:
             return {}
-        marks = ','.join('?' for _ in ids)
         fields = 'm.id,m.is_deleted,m.is_tombstone,m.bucket,m.type' if visibility_only else 'm.*'
         query = (f"SELECT {fields}, EXISTS(SELECT 1 FROM delete_requests d "
                  "WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending "
-                 f"FROM memories m WHERE m.id IN ({marks})")
-        return {row['id']: dict(row) for row in self.connection.execute(query, ids)}
+                 "FROM memories m WHERE m.id IN (SELECT value FROM json_each(?))")
+        return {row['id']: dict(row) for row in self.connection.execute(query, (json.dumps(ids),))}
 
     def recently_created(self, since, limit=8):
         from veil.brain.recall.recall_rotation import created_key

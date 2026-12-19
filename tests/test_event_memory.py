@@ -559,6 +559,28 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.native.events.event_map(self.rows())), 1)
         self.assertEqual(len(self.native.events.stages(event_id)), 2)
 
+    def test_hold_merge_keeps_target_snapshot_when_search_cache_evicts_it(self):
+        events = self.native.events
+        target = events.record('The charcoal note started an argument.', 'The charcoal note',
+                               at='2026-10-01')['memory_id']
+        source = events.record('A spare telescope lens turned up after the Oslo trip.', 'The spare lens',
+                               at='2026-10-15')['memory_id']
+        self.assertNotEqual(target, source)
+        self.assertIsNotNone(self.native.events.event_for_memory(target))
+        old = self.memory.content_for(target, refresh=True)
+        self.native.search_results[target] = old
+        self.native.search_results.update({f'other-{i}': 'Other visible search result'
+                                           for i in range(self.native.SEARCH_RESULTS_LIMIT - 1)})
+        self.memory.mark_surfaced([source])
+
+        text, state, _ = self.native.invoke('hold', {
+            'target_id': target, 'merge_ids': [source],
+            'content': 'We settled the argument and found the spare lens.',
+        })
+        self.assertEqual('成功', state, text)
+        self.assertTrue(self.memory.is_archived(source), text)
+        self.assertIn('spare lens', self.memory.content_for(target, refresh=True))
+
     def test_target_id_allows_omitting_old_details_and_keeps_history(self):
         self.use_brain()
         self.save('On Dec 1 she paid 30 yuan and ran step 7 on the charcoal note.', 'The charcoal note')
@@ -687,6 +709,32 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(len(self.native.events.event_map(self.rows())), 2)
         detail = restarted.events.detail(new_id)
         self.assertTrue(detail['story'])
+
+    def test_recall_directory_batch_can_exceed_sqlite_placeholder_limit(self):
+        event = self.native.events.record('A single lantern.', 'Lantern')
+        key = event['memory_id']
+
+        def read(reader):
+            import sqlite3
+            # The supported rotation setting can contribute 10,000 groups of 12.
+            limit = reader.connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER)
+            return reader.memories([key, *(f'other-{i}' for i in range(limit))],
+                                   visibility_only=True)
+
+        self.assertIn(key, self.memory._brain_read(read, on_error=self.fail) or {})
+
+    def test_a_stage_can_be_split_again_after_moving_it_back(self):
+        events = self.native.events
+        event_id = events.record('The first lantern went out.', 'Lantern walk')['event_id']
+        events.record('We found another in the shed.', 'Lantern walk', event_id=event_id)
+        stage_id = events.stages(event_id)[-1]['stage_id']
+        first = events.split_event(event_id, [stage_id], 'The shed')
+        self.assertTrue(events.move_stage(stage_id, event_id))
+        second = events.split_event(event_id, [stage_id], 'The shed again')
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first, second)
+        self.assertEqual('emptied', events.events()[first]['closed_reason'])
+        self.assertEqual([stage_id], [row['stage_id'] for row in events.stages(second)])
 
     def test_move_last_stage_retires_the_old_projection_and_lan_edit_blocks_moves(self):
         self.save('First part of the charcoal note day.', 'The charcoal note')
