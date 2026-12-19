@@ -4,6 +4,7 @@ All data and models here are fictional; no paid call is made. The tests go throu
 entry points (NativeMemoryTools.hold, ExperienceMemory.run_if_due, EventMemory.record/revise/retry)
 on the real local ledger, with only the model and Ombre transport faked.
 """
+from test_brain_writer import edit_seed
 import json
 import os
 import shutil
@@ -130,7 +131,6 @@ class Fixture(unittest.TestCase):
         return self.native.native.events
 
     def save(self, text, title='An experience', **extra):
-        self.native.native.pending_confirm = []
         args = {'content': text, 'title': title, **extra}
         return self.native.invoke('hold', args)
 
@@ -380,7 +380,8 @@ class ContinuationTests(Fixture):
         key = self.events.events()[event_id]['memory_id']
         before = self.rows()[key]['content']
         self.native.native.sidecar.set_locked(key, True)
-        result, state, _ = self.save('Later she moved the lamp to the desk.', 'The blue lamp')
+        with patch.object(self.events.story, 'compose', side_effect=AssertionError('must not buy a discarded story')):
+            result, state, _ = self.save('Later she moved the lamp to the desk.', 'The blue lamp')
         self.assertEqual(state, '成功', result)
         self.assertIn('locked', result)
         event = self.events.events()[event_id]
@@ -391,6 +392,12 @@ class ContinuationTests(Fixture):
         self.assertEqual(self.rows()[key]['content'], before, 'the reviewed projection was not rewritten')
         self.assertTrue(event.get('pending_review'))
         self.assertTrue(fixture_event_read(self.memory, 'event-review'))
+        self.native.native.sidecar.set_locked(key, False)
+        self.events.retry_dirty()
+        updated = self.events.detail(event_id)
+        self.assertFalse(updated['story_pending'])
+        self.assertIn('desk', updated['story'])
+        self.assertIn('desk', self.rows()[key]['content'])
 
     def test_a_version_written_during_the_story_call_is_not_overwritten(self):
         self.save('She asked me to keep the lamp by the bed.', 'The blue lamp')
@@ -440,7 +447,7 @@ class ContinuationTests(Fixture):
         stages = self.events.stages('e-20261120-test')
         self.assertEqual(len(stages), 1)
         self.assertEqual(stages[0]['text'], 'The newer wording.')
-        states = {row['stage_id']: row['state'] for row in self.events._stage_rows().values()}
+        states = {row['stage_id']: row['state'] for row in self.events.story.read_events('event-stages')}
         self.assertEqual(states['s-older'], 'superseded')
         self.assertEqual(states['s-newer'], 'committed')
 
@@ -566,8 +573,8 @@ class ContinuationTests(Fixture):
         self.assertNotIn('BED-ONLY', new['story'])
         self.assertEqual(old['story_coverage'], [first['stage_id']])
         self.assertEqual(new['story_coverage'], [second['stage_id']])
-        self.assertIn('BED-ONLY', self.memory.content_for(old['memory_id'], refresh=True))
-        self.assertIn('ACCOUNT-ONLY', self.memory.content_for(new['memory_id'], refresh=True))
+        self.assertIn('BED-ONLY', self.memory.content_for(old['memory_id']))
+        self.assertIn('ACCOUNT-ONLY', self.memory.content_for(new['memory_id']))
         reopened = self.open_tools().native.events
         self.assertEqual(reopened.stages(new_id)[0]['source']['message_ids'], ['u2', 'a2'])
 
@@ -649,6 +656,10 @@ class ContinuationTests(Fixture):
         key = self.events.events()[event_id]['memory_id']
         ok, message = self.native.native.panel_edit(key, {'content': 'Lan rewrote this memory herself.'})
         self.assertTrue(ok, message)
+        detail = self.events.detail(event_id)
+        self.assertEqual(detail['story'], 'Lan rewrote this memory herself.')
+        self.assertEqual(detail['memory_id'], key)
+        self.assertIn('lamp by the bed', detail['stages'][0]['text'])
         result, state, _ = self.save('Later the lamp moved to the desk.', 'The blue lamp')
         self.assertEqual(state, '成功', result)
         self.assertEqual(self.rows()[key]['content'], 'Lan rewrote this memory herself.')
@@ -659,6 +670,84 @@ class ContinuationTests(Fixture):
         self.assertTrue(event.get('pending_review'))
         self.assertTrue(any(row.get('event_id') == event_id
                             for row in fixture_event_read(self.memory, 'event-review')))
+
+    def test_old_timeline_original_and_short_card_version_become_one_restorable_history(self):
+        import sqlite3
+        from contextlib import closing
+        from veil.brain.event_story import story_projection
+        from veil.brain.storage import brain_events, brain_migrate, brain_writer
+
+        self.events.settings['summary_chars'] = 120
+        text = 'Lamp window. ' + 'old wool ' * 28 + 'EXACT HIDDEN PHRASE ' + 'wind ' * 30 + 'End.'
+        saved = self.events.record(text, 'Lamp')
+        eid, mid = saved['event_id'], saved['memory_id']
+        story = self.events.detail(eid)['story']
+        self.assertNotIn('EXACT HIDDEN PHRASE', story_projection(story, 120))
+        with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db:
+            edit_seed(db, mid, {'body': 'Later correction.'}, archive_raw=True)
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            db.execute("UPDATE events SET story='Later correction.' WHERE event_id=?", (eid,))
+            stamp = db.execute('SELECT time FROM versions WHERE memory_id=?', (mid,)).fetchone()[0]
+            brain_events.append_ledger(db, 'event-version', {
+                    'event_id': eid, 'memory_id': mid, 'at': stamp, 'old_story': story})
+            db.execute("DELETE FROM meta WHERE key='event_history_v1'")
+            brain_writer.apply_digest(db)
+        for _ in range(2):
+            brain_migrate.migrate_role(self.store, self.cfg.id)
+        history, = self.native.native.panel_versions(mid)
+        self.assertEqual((True, story), (history['restorable'], history['body']))
+        self.assertEqual([story], [v['old_story'] for v in self.events.detail(eid)['versions']])
+        self.assertTrue(self.native.native.panel_restore_version(mid, history['index'])[0])
+        self.assertEqual(story, self.events.detail(eid)['story'])
+
+    def test_upgrade_recognizes_pre660_panel_edit_without_rewriting_history(self):
+        import sqlite3
+        from contextlib import closing
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_migrate import migrate_role
+
+        self.events.settings['summary_chars'] = 120
+        self.model.merge = False
+        cases, version_times = [], []
+        for text, title in [('Blue lamp.', 'Lamp'), ('Blue observatory. ' + 'cold ' * 32 +
+                             'HIDDEN KEY ' + 'night ' * 32 + 'Telescope.', 'Observatory')]:
+            saved = self.events.record(text, title)
+            eid, mid = saved['event_id'], saved['memory_id']
+            full, previous = self.events.detail(eid)['story'], self.memory.content_for(mid)
+            saved_at = datetime.fromisoformat(self.events.story.event(eid)['last_story_at'])
+            edited_at = (saved_at.replace(microsecond=0) + timedelta(seconds=1)).isoformat()
+            if title == 'Observatory':
+                self.assertIn('HIDDEN KEY', full)
+                self.assertNotIn('HIDDEN KEY', previous)
+            edited = previous.replace('Blue', 'Red')
+            # The old editor only wrote the search card, preserving its previous raw version.
+            with closing(brain_writer.connect_write(self.memory.brain_authority.db_path)) as db:
+                edit_seed(db, mid, {'body': edited}, archive_raw=True,
+                                           operation_reason='Lan edited this memory in the memory page.')
+                brain_writer.save_sidecar(db, {'memory_id': mid, 'kind': 'lan_edit',
+                                              'time': edited_at})
+            version_times.append((edited_at, mid))
+            cases.append((eid, mid, text, full.replace('Blue', 'Red'), edited))
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            db.executemany("UPDATE versions SET time=? WHERE memory_id=?", version_times)
+            db.execute("DELETE FROM meta WHERE key IN ('panel_event_story_v1','experience_reviews_v1')")
+            brain_writer.apply_digest(db)
+        name = f'{self.cfg.id}/experience-memory.jsonl'
+        self.store.append(name, {'kind': 'deferred-update', 'deferred_key': 'pre-660',
+                                 'memory_id': cases[0][1], 'text': 'Lan’s original draft'})
+        migrate_role(self.store, self.cfg.id)
+        self.assertIn('manual-review', [r['kind'] for r in self.store.read(name)])
+        # This role has already migrated its old experience drafts. A normal later startup
+        # must not even scan those JSONL files again while reconciling an unrelated card.
+        for _ in range(2):
+            with patch('veil.brain.storage.brain_migrate.migrate_experience_reviews', side_effect=AssertionError):
+                migrate_role(self.store, self.cfg.id)
+            for eid, mid, original, story, edited in cases:
+                detail = self.events.detail(eid)
+                self.assertEqual(detail['stages'][0]['text'], original)
+                self.assertEqual(detail['story'], story)
+                self.assertEqual(self.memory.content_for(mid), edited)
+
 
 class RepairTests(Fixture):
     def test_a_projection_failure_keeps_the_stage_and_is_recovered_by_the_next_save(self):
@@ -767,8 +856,8 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(entry['memory_id'], saved['memory_id'])
         self.assertEqual(entry['stage_id'], stage['stage_id'])
         self.assertEqual(stage['source']['message_ids'], ['garden-source'])
-        self.assertEqual(entry['source'], stage['source'])
-        self.assertIsNone(entry['continues'])
+        self.assertNotIn('source', entry)
+        self.assertNotIn('continues', entry)
         self.assertNotIn('unrelated-memory', (feature.sidecar.all().get(saved['memory_id']) or {}).get('links', ()))
 
     def test_unconsumed_chat_becomes_one_experience_with_source_and_cursor(self):
@@ -808,7 +897,7 @@ class BackgroundFlowTests(Fixture):
         reopened = Memory(self.cfg, self.base_store, Budget(self.base_store), Mock())
         reopened.embedder = lambda: None
         self.addCleanup(reopened.__exit__, None, None, None)
-        self.assertIn('我没同意', reopened.content_for(event['memory_id'], refresh=True) or '')
+        self.assertIn('我没同意', reopened.content_for(event['memory_id']) or '')
         # A new session's recall (the same entry point chat uses) carries the whole story.
         recalled = reopened.context('what did she want to change about the memory system')
         self.assertTrue(any('我没同意' in str(message.get('content') or '') for message in recalled))
@@ -850,15 +939,17 @@ class BackgroundFlowTests(Fixture):
         self.model.entries = [{'title': 'Reworded lamp title',
                                'text': 'A different model wording for the same source batch.'}]
         self.assertEqual(feature.run_if_due(force=True), 'written')
-        stages = self.events.stages()
-        self.assertEqual(len(stages), 1)
-        self.assertEqual(stages[0]['text'], original_text)
-        entries = [row for row in self.store.read('fake/experience-memory.jsonl')
-                   if row.get('kind') == 'entry']
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]['stage_id'], stages[0]['stage_id'])
-        self.assertEqual(entries[0]['source'], stages[0].get('source'))
-        self.assertNotIn('text', entries[0])
+        stage, entry = self.assert_saved_digest_stage(original_text)
+        self.assertNotIn('source', entry)
+        self.assertTrue(stage.get('source'))
+
+    def assert_saved_digest_stage(self, original_text):
+        stage, = self.events.stages()
+        entry, = (row for row in self.store.read('fake/experience-memory.jsonl') if row.get('kind') == 'entry')
+        self.assertEqual(stage['text'], original_text)
+        self.assertEqual(entry['stage_id'], stage['stage_id'])
+        self.assertNotIn('text', entry)
+        return stage, entry
 
 
     def test_a_pending_stage_from_an_interrupted_batch_is_resumed_on_retry(self):
@@ -882,19 +973,9 @@ class BackgroundFlowTests(Fixture):
 
         self.model.entries = [{'title': 'Reworded lamp title', 'text': 'The reworded lamp story.'}]
         self.assertEqual(feature.run_if_due(force=True), 'written')
-        stages = self.events.stages()
-        self.assertEqual(len(stages), 1)
-        self.assertEqual(stages[0]['stage_id'], identity)
-        # The startup/tidy recovery may commit the journaled wording before the model rewords it; either
-        # way there is exactly one stage, and the ledger points to that same stage.
-        self.assertEqual(stages[0]['text'], 'The first wording of the lamp story.')
+        stage, _ = self.assert_saved_digest_stage('The first wording of the lamp story.')
+        self.assertEqual(stage['stage_id'], identity)
         self.assertEqual(self.events.pending_stages(), [])
-        entries = [row for row in self.store.read('fake/experience-memory.jsonl')
-                   if row.get('kind') == 'entry']
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]['stage_id'], identity)
-        self.assertNotIn('text', entries[0])
-
 
     def test_a_chunked_chat_message_reports_one_source_message(self):
         clock = ['2026-11-20T09:00:00+08:00']
@@ -998,11 +1079,9 @@ class OldAndNewTests(Fixture):
     def test_an_old_fragment_stays_readable_beside_a_new_experience(self):
         old_id = self.memory.created_id(self.memory.call('hold', {'title': 'An old lamp memory',
                                                                  'content': 'An old fragment about the lamp.'}))
-        self.memory.record_native({'title': 'An old lamp memory', 'content': 'An old fragment about the lamp.'},
-                                  f'新建→{old_id}')
         result, state, _ = self.save('A new experience about the lamp on the desk.', 'The lamp on the desk')
         self.assertEqual(state, '成功', result)
-        self.assertIn('old fragment', self.memory.content_for(old_id, refresh=True))
+        self.assertIn('old fragment', self.memory.content_for(old_id))
         event = next(iter(self.events.events().values()))
         self.assertNotEqual(event.get('memory_id'), old_id)
         rendered, _, _ = self.events.timeline(event['event_id'])

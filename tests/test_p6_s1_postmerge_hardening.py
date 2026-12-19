@@ -7,6 +7,7 @@ Covers the two blockers and the non-blocking diagnostics gaps found after #452 m
   3. the judge's failed request keeps its real candidate count and the shared embedding wait time;
   4. a keyword-only retrieval fallback keeps the vector failure reason in diagnostics.
 """
+from test_brain_writer import seed_memory
 import json
 import time
 import unittest
@@ -35,7 +36,7 @@ class FakeJudgeModel:
 class ModelSwitchRetryTests(MemoryFixture):
     def test_a_model_switch_blocks_paid_retry_until_the_explicit_reindex(self):
         with self.db_conn() as connection:
-            created = brain_writer.create_memory(
+            created = seed_memory(
                 connection, {'body': '第一条记忆'}, embedder=CountingEmbedder([1.0], 'model-a').embed)
             connection.execute("UPDATE memories SET vector_state='pending' WHERE id=?",
                                (created['memory_id'],))

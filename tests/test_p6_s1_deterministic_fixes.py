@@ -7,6 +7,7 @@ explicit degradation diagnostics (G-A12).
 
 All fixtures are fictional, local and zero-cost: fake embedders and fake judge models only.
 """
+from test_brain_writer import seed_memory, edit_seed
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -14,7 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,7 +68,7 @@ class BrainFixture(unittest.TestCase):
             brain_writer.ensure_schema(connection)
             provider = embedder or self.memory._embedder
             callable_embed = getattr(provider, 'embed', None) or provider
-            result = brain_writer.create_memory(
+            result = seed_memory(
                 connection, {'body': body, 'title': title or body[:40],
                              'created': created or brain_writer.now()},
                 embedder=callable_embed)
@@ -108,7 +109,7 @@ class CardAndMetadataTests(BrainFixture):
 
     def test_apply_update_syncs_crlf_metadata_without_rewriting_the_body(self):
         with self.db_conn() as connection:
-            created = brain_writer.create_memory(
+            created = seed_memory(
                 connection, {'body': 'body text', 'title': 'Old'}, embedder=None)
             memory_id = created['memory_id']
         with self.db_conn() as connection:
@@ -116,7 +117,7 @@ class CardAndMetadataTests(BrainFixture):
                                (CRLF_RAW, memory_id))
             connection.commit()
         with self.db_conn() as connection:
-            brain_writer.update_memory(connection, memory_id, {'title': 'New', 'importance': 9})
+            edit_seed(connection, memory_id, {'title': 'New', 'importance': 9})
         with BrainRead(self.db) as reader:
             raw = reader.raw(memory_id)
         self.assertIn('title: New\r\n', raw)
@@ -127,10 +128,10 @@ class CardAndMetadataTests(BrainFixture):
 class EmbeddingDimensionTests(BrainFixture):
     def test_mismatched_dimensions_are_skipped_with_a_diagnostic(self):
         with self.db_conn() as connection:
-            brain_writer.create_memory(
+            seed_memory(
                 connection, {'body': '蓝色风筝', 'title': '3D'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'tiny-3d').embed)
-            matching = brain_writer.create_memory(
+            matching = seed_memory(
                 connection, {'body': '别的记忆', 'title': '1024'},
                 embedder=CountingEmbedder([0.4] * 1024, 'tiny-3d').embed)['memory_id']
         text, meta = brain_retrieval.search_text(
@@ -145,7 +146,7 @@ class EmbeddingDimensionTests(BrainFixture):
 
     def test_a_different_embedding_model_is_never_mixed(self):
         with self.db_conn() as connection:
-            brain_writer.create_memory(
+            seed_memory(
                 connection, {'body': '蓝色风筝', 'title': '风筝'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-a').embed)
         text, meta = brain_retrieval.search_text(
@@ -160,10 +161,10 @@ class EmbeddingDimensionTests(BrainFixture):
 
     def test_writer_refuses_a_vector_from_another_embedding_model(self):
         with self.db_conn() as connection:
-            brain_writer.create_memory(
+            seed_memory(
                 connection, {'body': '第一条', 'title': 'A'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-a').embed)
-            refused = brain_writer.create_memory(
+            refused = seed_memory(
                 connection, {'body': '第二条', 'title': 'B'},
                 embedder=CountingEmbedder([1.0, 0.0, 0.0], 'model-b').embed)
             journal = connection.execute(
@@ -197,7 +198,7 @@ class ConfigAndDateTests(BrainFixture):
         with self.db_conn() as connection:
             for body, created in (('十一月一号的事', '2026-11-01T10:00:00+08:00'),
                                   ('十一月二十号的事', '2026-11-20T10:00:00+08:00')):
-                brain_writer.create_memory(
+                seed_memory(
                     connection, {'body': body, 'title': body, 'created': created},
                     embedder=CountingEmbedder([0.4] * 1024, 'fake-embedding').embed)
         authority = self.memory.brain_authority
@@ -245,35 +246,22 @@ class JudgeTimerTests(unittest.TestCase):
     """The judge's embedding and model calls keep separate clocks (G-A12)."""
 
     def _judge(self, model, timeout):
-        judge = RecallJudge.__new__(RecallJudge)
-        judge.cfg = SimpleNamespace(provider={'model': 'fake', 'max_input_tokens': 2000,
-                                              'input_cny_per_million': Decimal(0),
-                                              'output_cny_per_million': Decimal(0),
-                                              'cached_input_cny_per_million': Decimal(0)})
-        judge.model = model
-        judge.settings = {'timeout_seconds': timeout, 'ombre_candidates': 8,
-                          'vector_candidates': 8, 'enabled': True,
-                          'breaker_failures': 3, 'breaker_seconds': 60}
-        judge.memory = SimpleNamespace(
+        cfg = SimpleNamespace(provider={'model': 'fake', 'max_input_tokens': 2000,
+                                        'input_cny_per_million': Decimal(0),
+                                        'output_cny_per_million': Decimal(0),
+                                        'cached_input_cny_per_million': Decimal(0)})
+        memory = SimpleNamespace(
             cfg=SimpleNamespace(id='fake', memory={'model': 'fake-embedding'}),
             budget=SimpleNamespace(clock=time.monotonic),
             _brain_read=lambda read, default=None: default,
             store=SimpleNamespace(append=lambda *_a, **_k: None))
-        judge.clock = time.monotonic
-        judge.last = None
-        judge.last_choice = {'status': 'skipped', 'candidates': 0, 'picked': [], 'vector': []}
-        judge.failures, judge.open_until = 0, 0.0
-        judge._files, judge._brain_rows = {}, None
-        judge._lock = threading.Lock()
-        judge._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='p6s1-test')
-        self.addCleanup(judge._pool.shutdown, False)
-        judge._scan = lambda: {}
-        judge._vector_candidates = lambda *_a: []
-        judge._raw = lambda key: '---\ntitle: %s\n---\nbody' % key
+        judge = RecallJudge(memory, cfg, model, {'timeout_seconds': timeout, 'ombre_candidates': 8,
+                            'vector_candidates': 8, 'enabled': True, 'breaker_failures': 3, 'breaker_seconds': 60})
+        self.addCleanup(judge.close)
 
         def fake_ask(_messages):
             time.sleep(model.delay)
-            return json.dumps({'ids': []})
+            return json.dumps({'ids': []}), {}
         judge._ask = fake_ask
         return judge
 

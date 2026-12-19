@@ -1,8 +1,10 @@
 """P2-A: transaction, three-state feedback, tombstones and versioning. Fictional data only."""
 import json
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
@@ -10,6 +12,24 @@ from veil.brain.storage import veil_brain
 
 def vector(value=0.1):
     return [value] * 1024
+
+
+def seed_memory(db, record, *, vector=None, embedder=None):
+    brain_writer.ensure_schema(db)
+    vector, state = brain_writer._vector(record['body'], vector, embedder)
+    with brain_writer._write_tx(db):
+        return brain_writer.apply_create_memory(
+            db, record, vector=vector, state=state, embedder_model=brain_writer.embedding_model_of(embedder))
+
+
+def edit_seed(db, key, changes, *, vector=None, embedder=None, expected_sha256='', **kwargs):
+    brain_writer.ensure_schema(db)
+    vector, state = brain_writer._vector(changes['body'], vector, embedder) if 'body' in changes else (None, None)
+    with brain_writer._write_tx(db):
+        brain_writer._check_expected_sha(db, key, expected_sha256)
+        return brain_writer.apply_update_memory(
+            db, key, changes, vector=vector, state=state, embedder_model=brain_writer.embedding_model_of(embedder),
+            **kwargs)
 
 
 class WriterTests(unittest.TestCase):
@@ -28,11 +48,11 @@ class WriterTests(unittest.TestCase):
     def test_create_saved_and_pending_are_distinct(self):
         connection = self.connect()
         try:
-            first = brain_writer.create_memory(connection, {'body': 'one', 'title': 'One'},
+            first = seed_memory(connection, {'body': 'one', 'title': 'One'},
                                                embedder=lambda _: vector())
             self.assertEqual(first['status'], 'saved')
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 1)
-            second = brain_writer.create_memory(connection, {'body': 'two', 'title': 'Two'},
+            second = seed_memory(connection, {'body': 'two', 'title': 'Two'},
                                                 embedder=lambda _: (_ for _ in ()).throw(RuntimeError('down')))
             self.assertEqual(second['status'], 'saved_index_pending')
             self.assertEqual(connection.execute('SELECT vector_state FROM memories WHERE id=?',
@@ -44,19 +64,19 @@ class WriterTests(unittest.TestCase):
     def test_update_rejects_a_stale_hash_inside_the_write_transaction(self):
         connection = self.connect()
         try:
-            created = brain_writer.create_memory(connection, {'body': 'one', 'title': 'One'},
+            created = seed_memory(connection, {'body': 'one', 'title': 'One'},
                                                  embedder=lambda _: vector())
             memory_id = created['memory_id']
             row = connection.execute('SELECT body, body_sha256 FROM memories WHERE id=?',
                                      (memory_id,)).fetchone()
             current = row[1] or brain_writer._sha(row[0] or '')
             with self.assertRaises(brain_writer.WriteConflict):
-                brain_writer.update_memory(connection, memory_id, {'body': 'two'},
+                edit_seed(connection, memory_id, {'body': 'two'},
                                            embedder=lambda _: vector(),
                                            expected_sha256='0' * 64)
             self.assertEqual('one', connection.execute(
                 'SELECT body FROM memories WHERE id=?', (memory_id,)).fetchone()[0])
-            result = brain_writer.update_memory(connection, memory_id, {'body': 'two'},
+            result = edit_seed(connection, memory_id, {'body': 'two'},
                                                 embedder=lambda _: vector(),
                                                 expected_sha256=current)
             self.assertEqual('saved', result['status'])
@@ -68,10 +88,10 @@ class WriterTests(unittest.TestCase):
     def test_hard_delete_keeps_only_a_minimal_tombstone(self):
         connection = self.connect()
         try:
-            created = brain_writer.create_memory(connection, {'body': 'secret body', 'title': 'S'},
+            created = seed_memory(connection, {'body': 'secret body', 'title': 'S'},
                                                  embedder=lambda _: vector())
             # Trigger a state change so a sidecar_event row exists before hard delete.
-            brain_writer.set_state(connection, created['memory_id'], locked=True)
+            brain_writer.save_sidecar(connection, {'memory_id': created['memory_id'], 'kind': 'lock'})
             self.assertGreater(
                 connection.execute('SELECT COUNT(*) FROM sidecar_events').fetchone()[0], 0)
             brain_writer.hard_delete(connection, created['memory_id'], 'test reason')
@@ -95,7 +115,7 @@ class WriterTests(unittest.TestCase):
     def test_hard_delete_old_schema_without_event_tables(self):
         connection = self.connect()
         try:
-            created = brain_writer.create_memory(connection, {'body': 'old schema'}, embedder=None)
+            created = seed_memory(connection, {'body': 'old schema'}, embedder=None)
             for table in ('sidecar_events', 'event_sources', 'event_stages', 'events'):
                 connection.execute('DROP TABLE IF EXISTS %s' % table)
             connection.commit()
@@ -104,11 +124,14 @@ class WriterTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_hard_delete_keeps_shared_event_and_updates_source_count(self):
+    def test_hard_delete_keeps_shared_event_and_counts_real_sources(self):
+        from veil.brain.storage import brain_events
+
         connection = self.connect()
         try:
-            first = brain_writer.create_memory(connection, {'body': 'one'}, embedder=None)
-            second = brain_writer.create_memory(connection, {'body': 'two'}, embedder=None)
+            brain_events.ensure_schema(connection)
+            first = seed_memory(connection, {'body': 'one'}, embedder=None)
+            second = seed_memory(connection, {'body': 'two'}, embedder=None)
             connection.execute("INSERT INTO events(event_id,memory_id,source_count) VALUES('e1',?,2)",
                                (first['memory_id'],))
             connection.execute("INSERT INTO event_sources(event_id,ord,memory_id) VALUES('e1',0,?)",
@@ -117,7 +140,7 @@ class WriterTests(unittest.TestCase):
                                (second['memory_id'],))
             connection.commit()
             brain_writer.hard_delete(connection, first['memory_id'], 'shared')
-            self.assertEqual(connection.execute('SELECT source_count FROM events WHERE event_id="e1"').fetchone()[0], 1)
+            self.assertEqual(brain_events.read_event(connection, 'e1')['source_count'], 1)
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM event_sources WHERE event_id="e1"').fetchone()[0], 1)
         finally:
             connection.close()
@@ -127,7 +150,7 @@ class WriterTests(unittest.TestCase):
         try:
             from veil.brain.storage import brain_events
             brain_events.ensure_schema(connection)
-            created = brain_writer.create_memory(connection, {'body': 'secret body'}, embedder=None)
+            created = seed_memory(connection, {'body': 'secret body'}, embedder=None)
             memory_id = created['memory_id']
             connection.execute("INSERT INTO delete_requests(request_id,memory_id,reason,status,created_at,"
                                "raw_json) VALUES('r1',?,'she said secret words','pending','t','{}')",
@@ -153,7 +176,7 @@ class WriterTests(unittest.TestCase):
     def test_updating_the_body_leaves_the_frontmatter_untouched(self):
         connection = self.connect()
         try:
-            created = brain_writer.create_memory(connection, {'body': 'old body', 'title': 'One'},
+            created = seed_memory(connection, {'body': 'old body', 'title': 'One'},
                                                  embedder=None)
             memory_id = created['memory_id']
             from veil.brain.storage.brain_read import BrainRead
@@ -164,7 +187,7 @@ class WriterTests(unittest.TestCase):
             connection.execute("UPDATE memories SET raw_markdown=? WHERE id=?",
                                (old_raw.replace('title: One', 'title: old body title'), memory_id))
             connection.commit()
-            brain_writer.update_memory(connection, memory_id, {'body': 'new body'},
+            edit_seed(connection, memory_id, {'body': 'new body'},
                                        embedder=None)
             with BrainRead(self.db) as reader:
                 raw = reader.raw(memory_id)
@@ -175,18 +198,16 @@ class WriterTests(unittest.TestCase):
             connection.close()
 
     def test_native_card_is_rendered_from_sqlite_only_at_the_read_and_version_boundary(self):
-        from contextlib import closing
-        from unittest.mock import patch
         from veil.brain.storage.brain_read import BrainRead
 
         with closing(self.connect()) as db:
             with patch.object(brain_writer, '_with_metadata', side_effect=AssertionError('parsed native card')), \
                  patch.object(brain_writer, 'card_storage', side_effect=AssertionError('stored native card')):
-                brain_writer.create_memory(db, {'id': 'native', 'body': 'first', 'title': 'One'})
-                brain_writer.update_memory(db, 'native', {'body': 'second', 'title': 'Two'})
+                seed_memory(db, {'id': 'native', 'body': 'first', 'title': 'One'})
+                edit_seed(db, 'native', {'body': 'second', 'title': 'Two'})
                 with BrainRead(self.db) as reader:
                     before = reader.raw('native')
-                brain_writer.update_memory(db, 'native', {'title': 'Three'}, archive_raw=True)
+                edit_seed(db, 'native', {'title': 'Three'}, archive_raw=True)
             self.assertEqual(db.execute('SELECT raw_markdown,raw_sha256 FROM memories').fetchone(), (b'', ''))
             with BrainRead(self.db) as reader:
                 self.assertEqual(reader.versions('native')[0]['old_content'], before)
@@ -195,21 +216,19 @@ class WriterTests(unittest.TestCase):
             self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
 
     def test_native_card_multiline_metadata_round_trips_in_saved_version(self):
-        from contextlib import closing
         from veil.brain.storage.brain_read import BrainRead
 
         title = 'First line\n---\nSecond line'
         why = '["First line",\n"Second line"]'
         with closing(self.connect()) as db:
-            brain_writer.create_memory(db, {'id': 'native', 'body': 'original body',
+            seed_memory(db, {'id': 'native', 'body': 'original body',
                                             'title': title, 'why_remembered': why})
-            brain_writer.update_memory(db, 'native', {'title': 'Updated'}, archive_raw=True)
+            edit_seed(db, 'native', {'title': 'Updated'}, archive_raw=True)
             with BrainRead(self.db) as reader:
                 meta, body = veil_brain.parse_frontmatter(reader.versions('native')[0]['old_content'])
             self.assertEqual((title, why, 'original body'), (meta['title'], meta['why_remembered'], body))
 
     def test_compaction_preserves_bytes_history_and_exceptional_legacy_cards(self):
-        from contextlib import closing
         from veil.brain.storage import brain_events
         from veil.brain.storage.brain_migrate import compact_cards
         from veil.brain.storage.brain_read import BrainRead
@@ -221,9 +240,9 @@ class WriterTests(unittest.TestCase):
             brain_events.ensure_schema(db)
             db.commit()
             for key, default_body in (('sample', body), ('separate', 'normalized body')):
-                brain_writer.create_memory(db, {'id': key, 'body': default_body, 'title': 'Old'})
+                seed_memory(db, {'id': key, 'body': default_body, 'title': 'Old'})
             db.execute('UPDATE memories SET raw_markdown=?, raw_sha256=?',
-                       (raw, veil_brain.sha256_text(raw)))
+                       (raw, brain_writer._sha(raw)))
             brain_writer.refresh_digest(db)
             compact_cards(db)
             self.assertEqual(db.execute(
@@ -236,10 +255,10 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(reader.catalog_snapshot()[0]['sample'][2], len(raw.encode('utf8')))
         revision = brain_writer.memory_edit_revision(body, 'Old', '')
         with closing(brain_writer.connect_write(self.db)) as stale, closing(brain_writer.connect_write(self.db)) as winner:
-            brain_writer.update_memory(winner, 'sample', {'title': 'New', 'body': body + '末尾'},
+            edit_seed(winner, 'sample', {'title': 'New', 'body': body + '末尾'},
                                        archive_raw=True, expected_sha256=revision)
             with self.assertRaises(brain_writer.WriteConflict):
-                brain_writer.update_memory(stale, 'sample', {'title': 'Stale edit'}, expected_sha256=revision)
+                edit_seed(stale, 'sample', {'title': 'Stale edit'}, expected_sha256=revision)
         with BrainRead(self.db) as reader:
             self.assertEqual(reader.versions('sample')[0]['old_content'], raw)
             self.assertEqual(reader.raw('sample'), header.replace('title: Old', 'title: New') + body + '末尾')
@@ -248,7 +267,7 @@ class WriterTests(unittest.TestCase):
     def test_pending_vector_retry_is_idempotent(self):
         connection = self.connect()
         try:
-            created = brain_writer.create_memory(connection, {'body': 'retry me'}, embedder=None)
+            created = seed_memory(connection, {'body': 'retry me'}, embedder=None)
             self.assertEqual(created['status'], 'saved_index_pending')
             first = brain_writer.retry_pending_vectors(connection, lambda _: vector())
             second = brain_writer.retry_pending_vectors(connection, lambda _: vector())
@@ -261,11 +280,11 @@ class WriterTests(unittest.TestCase):
     def test_failed_insert_rolls_back_without_journal(self):
         connection = self.connect()
         try:
-            brain_writer.create_memory(connection, {'body': 'one'}, embedder=lambda _: vector())
+            seed_memory(connection, {'body': 'one'}, embedder=lambda _: vector())
             before = connection.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0]
             with self.assertRaises(sqlite3.IntegrityError):
-                brain_writer.create_memory(connection, {'id': 'dup', 'body': 'a'}, embedder=lambda _: vector())
-                brain_writer.create_memory(connection, {'id': 'dup', 'body': 'b'}, embedder=lambda _: vector())
+                seed_memory(connection, {'id': 'dup', 'body': 'a'}, embedder=lambda _: vector())
+                seed_memory(connection, {'id': 'dup', 'body': 'b'}, embedder=lambda _: vector())
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM write_journal').fetchone()[0], before + 1)
         finally:
             connection.close()

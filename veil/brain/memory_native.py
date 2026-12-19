@@ -4,17 +4,16 @@ The model decides what is worth keeping; Brain SQLite stores memories, versions 
 Deleting is not offered to the model: /delete stays with the user.
 """
 import unicodedata
-import json
 import logging
-import hashlib
-import re
 from sqlite3 import Error as SQLiteError
 import uuid
 
 from veil.core.agent_types import identity_text, UserError
 from veil.tools import approvals
+from veil.brain.storage.brain_authority import (
+    AmbiguousMemoryPassage, EditedMemoryBody, ProjectionLocked, UnconfirmedWrite,
+)
 from veil.brain.storage.brain_writer import WriteConflict
-from veil.brain.memory_agent import MemoryToolError
 from veil.brain.recall.brain_retrieval import SEARCH_SPARE_HITS
 from veil.brain.event_story import is_retired
 from veil.brain.memory_sidecar import Sidecar
@@ -33,38 +32,6 @@ DESCRIPTION = ('Memory tools are separate from file access. Use hold to save las
                'for library status. Archived or deleted memories are withheld by the program. ')
 
 
-MONTHS = {name: index for index, names in enumerate(
-    ('jan january', 'feb february', 'mar march', 'apr april', 'may', 'jun june', 'jul july', 'aug august',
-     'sep sept september', 'oct october', 'nov november', 'dec december'), 1) for name in names.split()}
-_MONTH = (r'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?'
-          r'|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?')
-_DATE = re.compile(r'(?<!\d)(?:\d{4}-)?(\d{1,2})-(\d{1,2})(?!\d)|(\d{1,2})月(\d{1,2})[日号]'
-                   r'|\b(' + _MONTH + r')\.? (\d{1,2})(?:st|nd|rd|th)?\b'
-                   r'|\b(\d{1,2})(?:st|nd|rd|th)? (' + _MONTH + r')\b', re.I)
-
-
-def dates_in(text):
-    """(month, day) pairs written in a memory: 10-31, 2026-10-31, 10月31日, oct 31, 31 october."""
-    found = set()
-    for match in _DATE.finditer(text or ''):
-        groups = match.groups()
-        if groups[0]:
-            month, day = int(groups[0]), int(groups[1])
-        elif groups[2]:
-            month, day = int(groups[2]), int(groups[3])
-        elif groups[4]:
-            month, day = MONTHS.get(groups[4].casefold()), int(groups[5])
-        else:
-            month, day = MONTHS.get(groups[7].casefold()), int(groups[6])
-        if month and 1 <= month <= 12 and 1 <= day <= 31:
-            found.add((month, day))
-    return found
-
-
-
-from veil.brain.storage.brain_authority import EditedMemoryBody
-
-
 class NativeMemoryTools:
     def __init__(self, memory, max_result_bytes=8192, model=None):
         self.memory, self.max_result_bytes = memory, max_result_bytes
@@ -73,7 +40,6 @@ class NativeMemoryTools:
         self.search_results = {}
         self.description = DESCRIPTION
         self.autonomy_mode = False
-        self.pending_confirm = []
         self.events = memory.event_memory(self.model)
         self.sidecar = (self.events.sidecar if self.events is not None else
                         Sidecar(memory.store, memory.cfg.id, memory.budget.clock))
@@ -130,7 +96,9 @@ class NativeMemoryTools:
             if name == 'trace': return self._trace(args, approval, should_stop=should_stop)
             return ('This tool is not authorized for the current role. Choose an available tool; '
                     'permissions cannot be bypassed.'), '被拒绝', self.preview_summary(name, args)
-        except MemoryToolError as exc:
+        except ProjectionLocked as exc:
+            return str(exc), '被拒绝', self.preview_summary(name, args)
+        except UnconfirmedWrite as exc:
             return str(exc), '出错', self.preview_summary(name, args)
         except Exception:
             return 'The memory tool failed. Check the current memory state before retrying.', '出错', self.preview_summary(name, args)
@@ -146,17 +114,32 @@ class NativeMemoryTools:
         except Exception:
             return False
 
-    def panel_versions(self, memory_id):
+    def panel_versions(self, memory_id, *, compare=False):
         """Earlier versions of one memory, newest first, as plain text Lan can read and restore."""
-        if not self._visible_id(memory_id):
+        from veil.brain.storage.brain_read import memory_story, recall_visible
+
+        def read(reader):
+            reader.connection.execute('BEGIN')
+            card = reader.memory(memory_id)
+            if recall_visible(card):
+                event = memory_story(reader.connection, memory_id)
+                return reader.versions(memory_id), (event[1] if event else None), card['body']
+
+        snapshot = self.memory._brain_read(read)
+        if snapshot is None:
             return None
-        rows = [row for row in reversed(self.memory._brain_read(
-            lambda reader: reader.versions(memory_id), default=[])) if isinstance(row['old_content'], str)]
+        versions, story, current = snapshot
+        current = story or current
         out = []
-        for index, row in enumerate(rows):
+        for index, row in enumerate(row for row in reversed(versions) if isinstance(row['old_content'], str)):
             meta, body = parse_frontmatter(row['old_content'])
+            restorable = not story or 'story' in row['fields']
             out.append({'index': index, 'time': row.get('time', ''), 'reason': row.get('operation_reason') or '',
-                        'title': meta.get('title') or meta.get('name') or '', 'body': body})
+                        'title': meta.get('title') or meta.get('name') or '', 'body': body, 'restorable': restorable})
+        if compare:
+            from veil.brain.brain_growth import compute_line_diff
+            for row in out:
+                row['diff'] = compute_line_diff(row['body'], current)
         return list(reversed(out))
 
     def panel_restore_version(self, memory_id, index, *, expected_sha256=''):
@@ -164,6 +147,8 @@ class NativeMemoryTools:
         chosen = next((row for row in versions or [] if row['index'] == index), None)
         if chosen is None or not chosen['body']:
             return False, '找不到这个旧版本。'
+        if not chosen['restorable']:
+            return False, '这个旧版本只剩检索摘要，不能用它覆盖完整记忆。'
         fields = {'content': chosen['body']}
         if chosen['title']:
             fields['title'] = chosen['title']
@@ -184,10 +169,9 @@ class NativeMemoryTools:
         if not row or row.get('bucket') != 'archive' or row.get('is_deleted') or row.get('is_tombstone'):
             return False, '找不到这条已归档的记忆。'
         try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'restore': True})
+            self.memory.call('trace', {'bucket_id': memory_id, 'restore': True, '_panel_edit': True})
         except Exception:
             return False, '记忆服务这次没有恢复成功，记忆还在归档里。'
-        self.memory.bucket_details_cache.pop(memory_id, None)
         if not self.memory.refresh_visibility(memory_id):
             return False, '记忆服务回答了，但这条还没回到记忆里；稍后刷新再看。'
         return True, '已恢复，它会重新被想起。'
@@ -222,7 +206,13 @@ class NativeMemoryTools:
                 or any(not isinstance(value, str) or not value.strip() for value in fields.values())):
             return False, '没有可保存的修改。'
         limits = {'title': TITLE_LIMIT, 'content': CONTENT_LIMIT, 'why_remembered': WHY_LIMIT}
-        too_long = [key for key, value in fields.items() if len(value) > limits[key]]
+        if 'content' in fields and len(fields['content']) > CONTENT_LIMIT:
+            from veil.brain.storage.brain_read import memory_story
+            if self.memory._brain_read(lambda r: memory_story(r.connection, memory_id)):
+                limits['content'] = MERGED_MEMORY_LIMIT_BYTES
+        too_long = [key for key, value in fields.items()
+                    if (len(value.encode('utf-8')) if limits[key] == MERGED_MEMORY_LIMIT_BYTES
+                        else len(value)) > limits[key]]
         if too_long:
             names = {'title': '标题', 'content': '内容', 'why_remembered': '为什么记'}
             return False, '、'.join(names[key] for key in too_long) + '太长了，请删短一点再保存。'
@@ -236,14 +226,15 @@ class NativeMemoryTools:
 
     def panel_delete(self, memory_id):
         """Lan's delete from the memory page; same erase as /delete 编号 确认."""
-        retry = isinstance(memory_id, str) and self.memory._brain_read(
-            lambda reader: reader.confirmed_delete_pending(memory_id), default=False)
-        if not retry and not self._visible_id(memory_id):
+        def pending():
+            return self.memory._brain_read(lambda reader: reader.confirmed_delete_pending(memory_id), default=False)
+        if not isinstance(memory_id, str) or (not pending() and not self._visible_id(memory_id)):
             return False, '这条记忆不存在或已经删除。'
-        title = self.memory.title_for(memory_id) or memory_id
-        failure = self._delete(memory_id, title)
-        return (False, '这次没能确认删除结果；这条已经不会再被想起，稍后可以再删一次。') if failure \
-            else (True, '已删除。')
+        if self._delete(memory_id):
+            if pending():
+                return False, '已确认删除，这条记忆不再参与召回；尚未擦除完，可以重试。'
+            return False, '未确认删除，稍后可以重试。'
+        return True, '已删除。'
 
     def _pinned_ids(self):
         from veil.brain.storage.brain_read import BrainRead
@@ -288,12 +279,12 @@ class NativeMemoryTools:
             return f'A delete request must include a reason within the {WHY_LIMIT}-character limit.', '被拒绝', summary
         if delete and self.autonomy_mode:
             return self._queue_delete(memory_id, summary, reason)
-        old = self.memory.raw_content_for(memory_id)
+        old = self.memory.content_for(memory_id)
         if old is None:
             return 'The target memory could not be read, so it was not changed.', '被拒绝', summary
         old_str, new_str = args.get('old_str'), args.get('new_str')
         if not by_lan and isinstance(old_str, str) and old_str and isinstance(new_str, str):
-            body = (self.memory.content_for(memory_id, refresh=True) or '').replace(old_str, new_str, 1).strip()
+            body = old.replace(old_str, new_str, 1).strip()
             too_long = self._too_long(body)
             if too_long:
                 return (f'After that replacement the memory would be {too_long[0]} characters; the most this '
@@ -319,7 +310,7 @@ class NativeMemoryTools:
             except approvals.ApprovalDenied: return identity_text('{user_name} did not approve the deletion; the memory remains.', self.memory.cfg), '被拒绝', summary
             if callable(should_stop) and should_stop():
                 return 'Stopped before deletion; the memory remains.', '被拒绝', summary
-            failure = self._delete(memory_id, summary)
+            failure = self._delete(memory_id)
             if failure:
                 return 'Deletion was not confirmed. Check the memory state before retrying.', '出错', summary
             return identity_text('{user_name} approved; the memory and its saved old versions were erased.', self.memory.cfg), '成功', f'{summary}（已彻底删除）'
@@ -327,58 +318,53 @@ class NativeMemoryTools:
         patch = isinstance(old_str, str) and bool(old_str) and isinstance(new_str, str)
         body_edit = patch and old_str != new_str or (
             not patch and isinstance(replacement, str) and replacement.strip()
-            and replacement.strip() != parse_frontmatter(old)[1].strip())
+            and replacement.strip() != old.strip())
         if not by_lan and self.events is not None and body_edit:
             event_id = self.events.event_for_memory(memory_id)
             if event_id:
                 return self._trace_event_story(memory_id, event_id, args, summary, edit_reason, patch, should_stop)
         expected_sha = args.get('expected_sha256') if isinstance(args.get('expected_sha256'), str) else ''
-        brain_atomic = bool(expected_sha)
-        operation_id = None
         try:
             safe_args = {key: value for key, value in args.items()
-                         if key not in (*banned, 'edit_reason', 'delete', 'expected_sha256')}
+                         if not key.startswith('_') and key not in (*banned, 'edit_reason', 'delete', 'expected_sha256')}
             safe_args['delete'] = False
+            safe_args['_panel_edit'] = by_lan
+            if by_lan and self.events is not None:
+                safe_args['_panel_summary_chars'] = self.events.settings.get('summary_chars', 0)
             # BrainWriter archives the old version inside the same write transaction. Keep the
             # exact raw Markdown (title included) so Brain's restore_version can restore the title too.
             safe_args['edit_reason'] = edit_reason
             safe_args['archive_raw'] = True
-            if brain_atomic:
+            if expected_sha:
                 safe_args['expected_sha256'] = expected_sha
-            operation_id, duplicate_operation = self.memory.begin_write(safe_args)
-            if duplicate_operation is not None:
-                return ('This memory update is still unconfirmed after its earlier connection failure. '
-                        'It was not sent again; check the memory service before another edit.'), '出错', summary
-            result = self.memory.call('trace', safe_args, write_operation=operation_id)
+            result = self.memory.call('trace', safe_args)
         except WriteConflict:
-            if operation_id:
-                self.memory.finish_write(operation_id, 'not_submitted')
             return ('这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。',
                     '冲突', summary)
-        except MemoryToolError as exc:
-            suffix = 'Nothing was written.' if brain_atomic else 'The previous version was archived.'
-            return f'{exc} {suffix}', '出错', summary
-        except Exception:
-            suffix = 'Nothing was written.' if brain_atomic else 'The previous version was archived.'
-            return f'The memory update failed; {suffix}', '出错', summary
-        self.memory.bucket_details_cache.pop(memory_id, None)
+        except (AmbiguousMemoryPassage, ProjectionLocked) as exc:
+            return str(exc), '被拒绝', summary
+        except UnconfirmedWrite as exc:
+            return str(exc), '出错', summary
+        except Exception as exc:
+            if getattr(exc, 'not_sent', False):
+                return 'The memory update failed; nothing was written.', '出错', summary
+            return 'The memory update was not confirmed. Check this memory before retrying.', '出错', summary
         self.memory.refresh_visibility(memory_id)
         try:
-            if by_lan:
-                self.sidecar.lan_edited(memory_id)
-            elif any(args.get(key) not in (None, '') for key in ('content', 'title', 'old_str', 'new_str')):
+            if not by_lan and any(args.get(key) not in (None, '') for key in ('content', 'title', 'old_str', 'new_str')):
                 self.sidecar.peter_changed(memory_id)
         except Exception as exc:
             logging.getLogger(__name__).warning('memory edit metadata failed (%s)', type(exc).__name__)
-        feedback = (f'{result}\nComplete memory before the change (including metadata) has been saved. '
-                    f'Reason for this operation: {edit_reason.strip() or "not provided"}. '
+        version_note = (' Complete memory before the change (including metadata) has been saved.'
+                        if isinstance(result, EditedMemoryBody) else '')
+        feedback = (f'{result}{version_note}\nReason for this operation: {edit_reason.strip() or "not provided"}. '
                     'The content field and meaning_append/meaning_replace metadata are separate fields.')
         if (isinstance(result, EditedMemoryBody)
                 and not any(safe_args.get(key) for key in ('merge_into', 'archive', 'restore'))):
             feedback = MemoryToolResult(bound_memory_result(feedback, self.max_result_bytes), memory_id, edited=True)
         else:
             feedback = bound_memory_result(feedback, self.max_result_bytes)
-        return feedback, '成功', f'{summary}（旧版本已留档）'
+        return feedback, '成功', summary + ('（旧版本已留档）' if version_note else '')
 
     def _trace_event_story(self, memory_id, event_id, args, summary, why, patch, should_stop):
         # A projected body can be a shortened view, never a substitute for the full story.
@@ -389,13 +375,13 @@ class NativeMemoryTools:
         if any(name in args and args[name] is not None and (args[name] not in (False, '') or name == 'pinned')
                for name in ('pinned', 'importance', 'why_remembered', 'archive', 'restore', 'merge_into')):
             return 'Change story text and memory metadata separately; nothing was changed.', '被拒绝', summary
-        seen_body = self.memory.content_for(memory_id, refresh=True)
-        if patch and (seen_body or '').split() not in (story.split(), self.events._projection(story).split()):
+        seen_body = self.memory.content_for(memory_id)
+        if patch and (seen_body or '').split() not in (story.split(), self.events.projection(story).split()):
             return (f'The current memory already differs from this story. Compare memory_read with '
                     f'memory_timeline {event_id} before revising; nothing was changed.', '被拒绝', summary)
         if patch:
             before, full = ' '.join(args['old_str'].split()), ' '.join(story.split())
-            if full.count(before) != 1:
+            if (start := full.find(before)) < 0 or start != full.rfind(before):
                 return (f'The passage must appear exactly once in the full story. Read memory_timeline '
                         f'with event_id {event_id}, then retry; nothing was changed.', '被拒绝', summary)
             text = full.replace(before, args['new_str'], 1)
@@ -482,7 +468,7 @@ class NativeMemoryTools:
                 except approvals.ApprovalDenied: continue
                 if callable(should_stop) and should_stop():
                     break
-                failure = self._delete(memory_id, title)
+                failure = self._delete(memory_id)
                 if failure:
                     self.memory.messages.put(f'Deletion request #{memory_id} was not completed; check its state before retrying.')
                     continue
@@ -501,14 +487,10 @@ class NativeMemoryTools:
                          f'Request reason: {row.get("reason") or "not provided"}.')
         return notes
 
-    def _delete(self, memory_id, title):
+    def _delete(self, memory_id):
         try:
             self.memory.erase(memory_id)
         except Exception:
-            try:
-                self.memory._mark_delete_retry(memory_id)
-            except Exception:
-                pass
             return 'The deletion was not confirmed. Check its state before retrying with /delete.'
         return None
 
@@ -523,27 +505,13 @@ class NativeMemoryTools:
             return False
         if memory_id in self.search_results:
             return True
-        text = self.memory.content_for(memory_id, refresh=True)
+        text = self.memory.content_for(memory_id)
         if text is None:
             return False
         self.search_results[memory_id] = text
         while len(self.search_results) > self.SEARCH_RESULTS_LIMIT:
             self.search_results.pop(next(iter(self.search_results)))
         return True
-
-    def _signature(self, kind, args):
-        keep = {key: args.get(key) for key in ('content', 'title', 'target_id', 'merge_ids', 'link_to')}
-        return kind + hashlib.sha256(json.dumps(keep, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
-
-    def _confirmed(self, kind, args):
-        """True when this exact save was bounced once already: sending it again unchanged confirms it."""
-        signature = self._signature(kind, args)
-        if signature in self.pending_confirm:
-            self.pending_confirm.remove(signature)
-            return True
-        # Several saves can be bounced in one turn; remember the last few.
-        self.pending_confirm = [*self.pending_confirm[-7:], signature]
-        return False
 
     def _related(self, title, content, exclude=()):
         """Visible memories the program finds for a new save, recorded as shown so Peter can pick one."""
@@ -555,7 +523,7 @@ class NativeMemoryTools:
             return []  # Not finding candidates must never block a save.
         found = []
         for key, _ in visible:
-            body = self.memory.content_for(key, refresh=True)
+            body = self.memory.content_for(key)
             if key in exclude or body is None or not self.memory.refresh_visibility(key):
                 continue
             self.search_results.pop(key, None)
@@ -599,7 +567,6 @@ class NativeMemoryTools:
                     'Nothing was saved.'), '被拒绝', summary
         if len(why) > WHY_LIMIT or (isinstance(title, str) and len(title) > TITLE_LIMIT):
             return f'The title or why_remembered is too long. Shorten it and save again.', '被拒绝', summary
-        # Ticket 407: pinned/importance limits must run before the event branch creates the projection.
         importance, pinned = args.get('importance'), args.get('pinned')
         if (importance is not None or pinned is not None) and target_id is not None:
             return ('importance and pinned apply only to a new memory. Change an existing one with trace.',
@@ -619,28 +586,26 @@ class NativeMemoryTools:
                 if len(self._pinned_ids()) >= PINNED_LIMIT:
                     return (f'{PINNED_LIMIT} memories are already pinned. Unpin one with trace first, or save this '
                             'one without pinned.'), '被拒绝', summary
-        # Ticket 407: manual target_id/link_to must land on the event, not create a parallel fragment.
         if target_id is not None:
             return self._rewrite(args, summary)
+        interpretation = ' '.join(str(args.get('interpretation') or '').split())[:300]
         if self.events is not None and link_to is not None:
             event_id = self.events.event_for_memory(link_to)
             if event_id:
                 if not self._editable(link_to):
                     return ('link_to must be a memory you were shown and can still see; nothing was saved.'), '被拒绝', summary
                 try:
-                    saved = self.events.record(content.strip(), title.strip() if isinstance(title, str) else 'Event',
-                                       why=why, event_id=event_id,
-                                       interpretation=str(args.get('interpretation') or '')[:300])
+                    saved = self.events.record(content.strip(), title.strip(), why=why, event_id=event_id,
+                                               interpretation=interpretation)
                 except Exception:
                     return 'The experience could not be updated; nothing was saved.', '出错', summary
                 if saved.get('pending'):
                     return 'Stage journaled, awaiting recovery. Do not save again.', '出错', summary
                 return f'Added to experience {event_id}.{self._event_note(saved)}', '成功', summary
-        if self.events is not None and target_id is None and link_to is None:
+        if self.events is not None and link_to is None:
             try:
                 saved = self.events.record(content.strip(), title.strip(), why=why,
-                                           importance=args.get('importance'), pinned=args.get('pinned'),
-                                           interpretation=str(args.get('interpretation') or '')[:300])
+                                           importance=importance, pinned=pinned, interpretation=interpretation)
             except Exception:
                 return ('The event save failed before anything was written; nothing was saved.',
                         '出错', summary)
@@ -662,48 +627,24 @@ class NativeMemoryTools:
             return ('link_to must be a memory you were shown: an automatic recall, a breath_search result or one the '
                     'program offered. Search again and use its ID.'), '被拒绝', summary
         related = self._related(title.strip(), content.strip()) if link_to is None else []
-        hold_args = {'content': content.strip(), 'title': title.strip()}
-        if why.strip():
-            hold_args['why_remembered'] = why.strip()
-        if pinned:
-            hold_args['pinned'] = True
-        elif importance is not None:
-            hold_args['importance'] = importance
-        operation_id, duplicate_operation = self.memory.begin_write(hold_args)
-        if duplicate_operation is not None:
-            return ('This save is still unconfirmed after its earlier connection failure. '
-                    'It was not sent again; check the memory service before creating a new save.'), '出错', summary
-        try:
-            text = self.memory.call('hold', hold_args, write_operation=operation_id)
-        except MemoryToolError as exc:
-            if exc.code in {'closed', 'connection'}:
-                return ('The memory service was closed before this save was submitted. '
-                        'No memory was saved; retry only under the existing rules.'), '出错', summary
-            return ('The save result is unconfirmed. Do not claim the memory was saved; it was not sent again '
-                    'and will remain pending for safe review after recovery.'), '出错', summary
-        try:
-            kind = self.memory.record_native(hold_args, text)
-        except ValueError:
-            # Memory.call already records Brain's confirmed response before
-            # this local index update. Report the local failure without
-            # inviting a duplicate hold.
-            return 'The save was confirmed, but its local memory index could not be updated. Do not save it again; reopen the memory service before continuing.', '出错', summary
-        memory_id = self.memory.created_id(text)
+        hold_args = {key: value for key, value in dict(
+            content=content.strip(), title=title.strip(), why_remembered=why.strip(), meaning=interpretation,
+            pinned=pinned, importance=importance, link_to=link_to).items() if value}
+        memory_id = self.memory.created_id(self.memory.call('hold', hold_args))
         linked = ''
         try:
             if memory_id:
                 self.sidecar.source(memory_id, 'hold')
                 if link_to is not None and link_to != memory_id:
-                    self.sidecar.link(memory_id, link_to)
                     linked = f'，接着「{self.memory.title_for(link_to) or link_to}」'
         except Exception as exc:
             logging.getLogger(__name__).warning('memory hold metadata failed (%s)', type(exc).__name__)
         related_hint = ((' Related visible memories: ' + ', '.join(key for key, _ in related) +
                          '; use target_id or link_to on a later save if they belong together.')
                         if related else '')
-        return (('Merged into an existing memory.' if kind == '合并' else 'Memory saved.') + f' memory_id: {memory_id}'
+        return (f'Memory saved. memory_id: {memory_id}'
                 + (f' It continues {link_to}.' if linked else '') + related_hint,
-                '成功', f'{kind}：{summary}{linked}')
+                '成功', f'新建：{summary}{linked}')
 
     def _rewrite(self, args, summary):
         """hold(target_id): Peter rewrites the whole memory; same-event copies in merge_ids are archived."""
@@ -729,58 +670,38 @@ class NativeMemoryTools:
         refusal = self._locked_refusal([target_id, *source_ids])
         if refusal:
             return refusal, '被拒绝', summary
-        for source_id, seen in sources.items():
-            if self.memory.content_for(source_id, refresh=True) != seen:
-                self.search_results = {}
-                return 'A source memory changed after search, so nothing was updated. Run breath_search again before retrying.', '被拒绝', summary
         event_id = self.events.event_for_memory(target_id) if self.events is not None else None
         if event_id:
             return self._rewrite_event(event_id, args, summary, previous, sources)
-        current = self.memory.content_for(target_id, refresh=True)
-        if current != previous:
-            self.search_results = {}
-            return 'The target changed after search, so it was not updated. Run breath_search again before retrying.', '被拒绝', summary
-        if content == previous.strip() and not source_ids and not (isinstance(title, str) and title.strip()):
+        if (content == previous.strip() and not source_ids and not (isinstance(title, str) and title.strip())
+                and self.memory.content_for(target_id) == previous):
             return 'This is already exactly what the memory says; nothing was written.', '成功', f'已存在：{summary}'
-        dropped = sorted(dates_in(previous + ''.join(sources.values()))
-                         - dates_in(content))
-        if dropped and not self._confirmed('dates', args):
-            shown = ', '.join(f'{month}-{day}' for month, day in dropped)
-            return (f'Not saved yet. The old text mentions dates your rewrite leaves out: {shown}. If what happened '
-                    'then still matters, put it back. If leaving it out is right, send this same hold again '
-                    'unchanged.'), '待选择', f'核对日期：{summary}'
-        old_document = self.memory.raw_content_for(target_id)
-        if old_document is None:
-            return 'The complete target memory could not be read, so nothing was changed.', '被拒绝', summary
         trace_args = {'bucket_id': target_id, 'content': content,
                       'edit_reason': 'hold(target_id) 重写', 'archive_raw': True}
         if isinstance(title, str) and title.strip():
             trace_args['title'] = title.strip()[:TITLE_LIMIT]
         if why.strip():
             trace_args['why_remembered'] = why.strip()
-        self.memory.call('trace', trace_args)
-        self.memory.bucket_details_cache.pop(target_id, None)
-        stored = self.memory.content_for(target_id, refresh=True)
-        if stored is None or stored.strip() != content:
-            self.search_results = {}
-            return 'The rewrite could not be verified. Check this memory before continuing; its previous version was archived.', '出错', summary
-        self.memory.bucket_details_cache.pop(target_id, None)
-        self.search_results[target_id] = stored
+        trace_args['_seen_bodies'] = {target_id: previous, **sources}
+        try:
+            receipt = self.memory.call('trace', trace_args)
+        except WriteConflict as exc:
+            self.search_results.clear()
+            changed = 'The target' if exc.args == (target_id,) else 'A source memory'
+            return f'{changed} changed after search. Nothing was updated; search again before retrying.', '出错', summary
+        self.search_results[target_id] = content
         try:
             self.sidecar.source(target_id, 'rewrite')
             self.sidecar.peter_changed(target_id)
         except Exception as exc:
             logging.getLogger(__name__).warning('memory merge metadata failed (%s)', type(exc).__name__)
-        archived, failed = [], []
         for source_id in source_ids:
-            if self._archive(source_id, target_id):
-                archived.append(source_id)
-            else:
-                failed.append(source_id)
-        note = f'，并归档 {len(archived)} 条重复' if archived else ''
+            self.search_results.pop(source_id, None)
+        note = f'；归档 {len(source_ids)} 条重复' if source_ids else ''
         result = (identity_text('The memory was rewritten; its previous version was archived and {user_name} can restore it.', self.memory.cfg)
-                  + (f' Archived as copies of it: {", ".join(archived)}.' if archived else '')
-                  + (f' Could not archive: {", ".join(failed)}; they are unchanged.' if failed else ''))
+                  if isinstance(receipt, EditedMemoryBody) else 'The requested changes were saved.')
+        if source_ids:
+            result += f' Archived as copies of it: {", ".join(source_ids)}.'
         return result, '成功', f'重写：{summary}（{target_id}）{note}'
 
     def _rewrite_event(self, event_id, args, summary, seen, sources):
@@ -809,23 +730,12 @@ class NativeMemoryTools:
             return (identity_text('This experience was changed by {user_name} or is locked; nothing was rewritten.', self.memory.cfg),
                     '被拒绝', summary)
         for source_id in sources:
-            self.memory.bucket_details_cache.pop(source_id, None)
             self.search_results.pop(source_id, None)
-        refreshed = self.memory.content_for(target_id, refresh=True)
+        refreshed = self.memory.content_for(target_id)
         if refreshed is not None:
             self.search_results[target_id] = refreshed
         note = f' Archived duplicates: {", ".join(sources)}.' if sources else ''
         return f'Experience story rewritten (event {event_id}).{note}', '成功', summary
-
-    def _archive(self, memory_id, into):
-        """Move a duplicate memory to Brain's archive (not deleted: restorable on the memory page)."""
-        try:
-            self.memory.call('trace', {'bucket_id': memory_id, 'merge_into': into})
-        except Exception:
-            return False
-        self.memory.bucket_details_cache.pop(memory_id, None)
-        self.search_results.pop(memory_id, None)
-        return True
 
     def _search(self, args):
         query = args.get('query')

@@ -49,8 +49,8 @@ def seed_brain_rows(db_path, rows, vectors=None):
                 'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,'
                 'type,is_hidden,is_tombstone,is_deleted,extra_json) '
                 'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
-                 raw, veil_brain.sha256_text(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
+                (key, bucket, f'{bucket}/{key}.md', title, title, body, brain_writer._sha(body),
+                 raw, brain_writer._sha(raw), '', fm_json, row.get('created', '2026-10-20T10:00:00'),
                  row.get('importance', 5), mtype, 0, int(bool(row.get('tombstone'))),
                  int(bool(row.get('deleted'))), '{}'))
             for ord_num, (target, kind) in enumerate(row.get('links', ())):
@@ -63,7 +63,7 @@ def seed_brain_rows(db_path, rows, vectors=None):
                 conn.execute(
                     'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at) '
                     'VALUES(?,?,?,?,?)',
-                    (key, len(vector), blob, veil_brain.sha256_bytes(blob), 'x'))
+                    (key, len(vector), blob, brain_writer._sha(blob), 'x'))
         brain_writer.refresh_digest(conn)
     finally:
         conn.close()
@@ -82,15 +82,14 @@ ROWS = {
 }
 
 
-class RecallRotationTests(unittest.TestCase):
+class RecallMemoryFixture:
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.store = Store(Path(temp.name) / 'data')
 
-    def memory(self, rows=ROWS, drift=(), recall=None, vectors=None):
-        db_path = self.store.root / 'fake' / 'brain.db'
-        seed_brain_rows(db_path, rows, vectors)
+    def open_memory(self, rows, *, recall=None, vectors=None):
+        seed_brain_rows(self.store.root / 'fake' / 'brain.db', rows, vectors)
         provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
                     'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
         memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
@@ -103,6 +102,12 @@ class RecallRotationTests(unittest.TestCase):
         memory.rng = random.Random(7)
         self.addCleanup(memory.__exit__, None, None, None)
         return memory
+
+
+class RecallRotationTests(RecallMemoryFixture, unittest.TestCase):
+    def memory(self, rows=ROWS, **options):
+        return self.open_memory(rows, **options)
+
 
     def test_judge_receives_the_recent_exchange_and_bound_candidate_pool_once(self):
         from concurrent.futures import Future
@@ -169,7 +174,7 @@ class RecallRotationTests(unittest.TestCase):
         self.assertEqual(refs, ['long'])
         self.assertIn('memory_read with memory_id "long"', cut)
         self.assertLess(len(cut), len(ROWS['long']['content']) + 300)
-        stored = legacy.content_for('long', refresh=True)
+        stored = legacy.content_for('long')
         self.assertIn(ROWS['long']['content'], stored)  # the memory itself is untouched
 
     def test_opening_keeps_higher_importance_first_and_shows_all_equal_ones(self):

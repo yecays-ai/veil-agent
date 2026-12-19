@@ -114,15 +114,21 @@ class Phase4M2MemoryTests(unittest.TestCase):
         primary, copy = events['The charcoal note'], events['Oslo call duplicate']
         main_id, copy_id = primary['memory_id'], copy['memory_id']
         for key in (main_id, copy_id):
-            native.search_results[key] = memory.content_for(key, refresh=True)
+            native.search_results[key] = memory.content_for(key)
         story = 'It was a quick reminder, not anger.'
         merge = {'target_id': main_id, 'merge_ids': [copy_id], 'title': primary['title'], 'content': story}
         with patch.object(brain_writer, 'apply_merge_into', side_effect=OSError('test archive failure')):
             self.assertEqual(native.invoke('hold', merge)[1], '被拒绝')
-        self.assertIn('thought', memory.content_for(main_id, refresh=True))
+        self.assertIn('thought', memory.content_for(main_id))
         self.assertTrue(memory.refresh_visibility(copy_id))
         self.assertEqual([len(native.events.stages(e['event_id'])) for e in (primary, copy)], [1, 1])
 
+        # The source is surfaced, not in the explicit search results; resolving it evicts the target.
+        native.search_results.clear()
+        native.search_results[main_id] = memory.content_for(main_id)
+        native.search_results.update({f'other-{i}': 'Other visible search result'
+                                      for i in range(native.SEARCH_RESULTS_LIMIT - 1)})
+        memory.mark_surfaced([copy_id])
         result, state, _ = native.invoke('hold', merge)
         self.assertEqual(state, '成功', result)
         self.assertTrue(memory.is_archived(copy_id))
@@ -221,7 +227,7 @@ class OfficialStoryThinkingScopeTests(unittest.TestCase):
                 cfg.provider.update(max_input_tokens=20000, input_cny_per_million=1, output_cny_per_million=1)
                 events = EventMemory(SimpleNamespace(cfg=cfg, store=store), model=model, budget=Budget(store))
                 messages = [{'role': 'user', 'content': 'identical input'}]
-                events._call_story_model(messages, 1200)
+                events.story._call_story_model(messages, 1200)
                 options = {'thinking': 'disabled'} if scoped else {}
                 model.assert_called_once_with(messages, max_tokens=1200, detail=True, **options)
                 self.assertEqual(cfg.provider['thinking'], 'enabled')

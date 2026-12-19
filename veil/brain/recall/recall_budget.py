@@ -26,6 +26,7 @@ The token arithmetic mirrors ``veil_agent.estimate_message_tokens`` (UTF-8 bytes
 JSON + per-message framing, times the same safety calibration). A test asserts the two stay in
 step so a later change to one estimator cannot silently drift from the other.
 """
+import math
 import re
 
 from veil.core.facts import estimate_message_tokens, message_request_bytes
@@ -54,10 +55,8 @@ def label_context(messages, opening, recall, include_opening, emit_empty):
     groups = [(opening, 'memory.opening')] if include_opening and (opening or emit_empty) else []
     if recall or emit_empty:
         groups.append((recall, 'memory.recalled'))
-    sources = {id(msg): (label, tuple(item['id'] for item in items))
-               for msg, (items, label) in zip(messages, groups)}
-    kinds = {item['id']: item.get('kind', 'search') for item in opening + recall}
-    return sources, list(kinds), kinds
+    return {id(msg): (label, {item['id']: item.get('kind', 'search') for item in items})
+            for msg, (items, label) in zip(messages, groups)}
 
 
 def tokens_for_messages(messages, calibration):
@@ -140,11 +139,7 @@ def _paragraphs(text):
     return [part for part in _PARAGRAPH.split(text) if part.strip()]
 
 
-def _sentences(paragraph):
-    return list(sentence_parts(paragraph))
-
-
-def partial_text(text, allowance_tokens, calibration, pointer=''):
+def partial_text(text, allowance_tokens, calibration, pointer='', *, accepts=None):
     """The longest run of complete paragraphs/sentences that fits, plus an explicit pointer.
 
     Returns ``(body, pieces, continues)`` or ``(None, 0, False)`` when not even one whole sentence
@@ -152,7 +147,7 @@ def partial_text(text, allowance_tokens, calibration, pointer=''):
     message framing are counted), not by raw character count. Nothing is cut mid-sentence: when a
     single sentence is too long, only the caller's pointer (and the block's ID) is sent.
     """
-    if allowance_tokens <= 0 or not text:
+    if not text or accepts is None and allowance_tokens <= 0:
         return None, 0, False
     header = ''
     if text.startswith('[bucket_id:'):
@@ -164,7 +159,8 @@ def partial_text(text, allowance_tokens, calibration, pointer=''):
     pointer_tail = ('\n' + pointer) if pointer else ''
 
     def fits(candidate):
-        return tokens_for(prefix + candidate + pointer_tail, calibration) <= allowance_tokens
+        rendered = prefix + candidate + pointer_tail
+        return accepts(rendered) if accepts else tokens_for(rendered, calibration) <= allowance_tokens
 
     kept = []
     for paragraph in _paragraphs(text):
@@ -173,7 +169,7 @@ def partial_text(text, allowance_tokens, calibration, pointer=''):
             kept.append(paragraph)
             continue
         if not kept:
-            for sentence in _sentences(paragraph):
+            for sentence in sentence_parts(paragraph):
                 candidate = ('\n\n'.join(kept + [sentence])) if kept else sentence
                 if fits(candidate):
                     kept.append(sentence)
@@ -249,7 +245,7 @@ def recall_preview_cost(blocks, calibration):
 def without_recalled_notes(content, entries, pending):
     """A shared ID/version is insufficient when the fitted excerpt leaves out part of the note."""
     shown = {item['id']: ' '.join(item['text'].split()) for item in (pending or {}).get('selected', ())
-             if item.get('covers_current') and not item.get('not_shown')}
+             if not item.get('not_shown')}
     linked = [content.partition('\n')[0]]
     for key, body, line, pointer in entries:
         if key in shown and all(part.strip() in shown[key] for part in body.split('[…]')):
@@ -258,56 +254,58 @@ def without_recalled_notes(content, entries, pending):
     return '\n'.join(linked) if len(linked) > 1 else ''
 
 
-def fit(blocks, allowance, calibration):
-    """Pick blocks in priority order until ``allowance`` tokens are used.
+def fit(blocks, allowance, calibration, *, framing=None):
+    """Fit whole blocks first, then a useful excerpt or small read pointers."""
+    if allowance is None:
+        return ([dict(block, tokens=tokens_for(block['text'], calibration),
+                      complete=not block.get('partial')) for block in blocks], [])
+    ordered = sorted(enumerate(blocks), key=lambda pair: pair[1].get('priority', 0))
+    chosen, oversize = {}, []
+    used = sum(before for before, _ in framing.values())
+    grouped = set()
+    calibration = ratio(calibration)
+    blank = message_bytes('')
 
-    ``blocks`` is a list of dicts with at least ``id``, ``text``, ``pointer`` and ``priority``
-    (lower first). Whole blocks win over partial ones; a block too big for the remaining room is
-    offered as complete paragraphs only when at least one whole sentence fits. Otherwise it is
-    still represented by its ID and read pointer, so the fact remains reachable without cutting the
-    text. Returns ``(selected, dropped)``; ``selected`` keeps the input order of ``blocks``.
-    """
-    ordered = sorted(enumerate(blocks), key=lambda item: (item[1].get('priority', 0), item[0]))
-    remaining = max(0, int(allowance))
-    chosen = {}
-    dropped = []
-    oversize = []
+    def cost(block, text):
+        group = block['group']
+        empty, start = framing[group]
+        # Escaped UTF-8 bodies add linearly; a JSON newline costs two bytes.
+        return message_bytes(text) - blank + (2 if group in grouped else start - empty)
+
+    def fits(block, text):
+        return math.ceil((used + cost(block, text)) * calibration) <= allowance
+
+    def keep(index, block, text, **metadata):
+        nonlocal used
+        used += cost(block, text)
+        grouped.add(block['group'])
+        chosen[index] = {**block, 'text': text, 'tokens': tokens_for(text, calibration), **metadata}
+
     for index, block in ordered:
-        text = block.get('text') or ''
-        cost = tokens_for(text, calibration)
-        if cost <= remaining:
-            chosen[index] = {**block, 'tokens': cost, 'complete': not block.get('partial')}
-            remaining -= cost
+        if fits(block, block['text']):
+            keep(index, block, block['text'], complete=not block.get('partial'))
         else:
-            oversize.append((index, block, cost))
-    if oversize:
-        for index, block, cost in oversize:
-            pointer = block.get('pointer') or ''
-            if 'preview_body' in block:
-                header = _first_line(block['text'])
-                snippet = bookends(block['preview_body'], lambda part:
-                                   tokens_for('\n'.join((header, part, pointer)), calibration) <= remaining)
-                body, pieces = (header + '\n' + snippet if snippet else ''), None
-            else:
-                body, pieces, _ = partial_text(block.get('text') or '', remaining, calibration, pointer)
-            if body:
-                text = body + (('\n' + pointer) if pointer else '')
-                chosen[index] = {**block, 'text': text, 'tokens': tokens_for(text, calibration),
-                                 'complete': False, 'paragraphs': pieces, 'full_tokens': cost}
-                break
-            pointer_only = not_shown_text(block)
-            if pointer_only and tokens_for(pointer_only, calibration) <= remaining:
-                chosen[index] = {**block, 'text': pointer_only,
-                                 'tokens': tokens_for(pointer_only, calibration),
-                                 'complete': False, 'not_shown': True, 'full_tokens': cost}
-                remaining = max(0, remaining - chosen[index]['tokens'])
-                continue   # a pointer costs few tokens: keep room for later oversized memories
-        for index, block, cost in oversize:
-            if index in chosen:
-                continue
-            dropped.append({'id': block.get('id'), 'reason': 'budget', 'tokens': cost})
-    selected = [chosen[index] for index in sorted(chosen)]
-    return selected, dropped
+            oversize.append((index, block))
+    for index, block in oversize:
+        pointer = block.get('pointer') or ''
+        if 'preview_body' in block:
+            header = _first_line(block['text'])
+            snippet = bookends(block['preview_body'],
+                               lambda text: fits(block, '\n'.join((header, text, pointer))))
+            body, pieces = (header + '\n' + snippet if snippet else ''), None
+        else:
+            body, pieces, _ = partial_text(block['text'], allowance, calibration, pointer,
+                                           accepts=lambda text: fits(block, text))
+        if body:
+            keep(index, block, body + ('\n' + pointer if pointer else ''), complete=False,
+                 paragraphs=pieces)
+            break
+        text = not_shown_text(block)
+        if text and fits(block, text):
+            keep(index, block, text, complete=False, not_shown=True)
+    return ([chosen[index] for index in sorted(chosen)],
+            [{'id': block['id'], 'reason': 'budget', 'tokens': tokens_for(block['text'], calibration)}
+             for index, block in oversize if index not in chosen])
 
 
 def assemble(blocks_out, include_opening, *, space, history_tokens, protected_tokens, auxiliary_tokens,
@@ -315,39 +313,26 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
     """Render final recall messages, returning measured budget decisions alongside them."""
     from veil import prompts
 
-    recall_head = prompts.text('memory.recall.head')
-    opening_head = prompts.text('memory.opening.head')
-    recall_empty = prompts.text('memory.recall.empty')
-    opening_empty = prompts.text('memory.opening.empty')
-
+    groups = {name: (prompts.text(f'memory.{name}.head') + '\n', prompts.text(f'memory.{name}.empty'))
+              for name in (('opening', 'recall') if include_opening else ('recall',))}
     emit_empty = True
 
     def messages_for(selected):
-        recall = [item['text'] for item in selected if item['group'] == 'recall']
-        opening = [item['text'] for item in selected if item['group'] == 'opening']
-        groups = [(recall_head, recall, recall_empty)]
-        if include_opening:
-            groups.insert(0, (opening_head, opening, opening_empty))
-        return [{'role': 'system', 'content': head + '\n' + ('\n'.join(items) or empty)}
-                for head, items, empty in groups if items or emit_empty]
+        text_by_group = {name: [] for name in groups}
+        for item in selected:
+            text_by_group[item['group']].append(item['text'])
+        return [{'role': 'system', 'content': head + ('\n'.join(text_by_group[name]) or empty)}
+                for name, (head, empty) in groups.items() if text_by_group[name] or emit_empty]
 
     overhead = tokens_for_messages(messages_for([]), calibration)
     if space is not None and space < protected_tokens + overhead:
         # An empty memory notice must not displace the latest conversation.
         emit_empty = False
         overhead = 0
-    if read_tools is None:
-        read_tools = {'memory_read': 'memory_read', 'memory_timeline': 'memory_timeline'}
     blocks_out = project_blocks(blocks_out, space, read_tools)
-    if space is None:
-        selected = [dict(block, tokens=tokens_for(block.get('text') or '', calibration),
-                         complete=not block.get('partial')) for block in blocks_out]
-        dropped = []
-        plan = {'reason': 'unbudgeted'}
-        memory_allowance = None
-        history_allowance = None
-        auxiliary_allowance = None
-    else:
+    plan = {'reason': 'unbudgeted'}
+    memory_allowance = history_allowance = auxiliary_allowance = fitting = framing = None
+    if space is not None:
         full_messages = messages_for(blocks_out)
         full_need = tokens_for_messages(full_messages, calibration)
         # Reserve empty notices only when they fit alongside the protected exchange.
@@ -366,38 +351,19 @@ def assemble(blocks_out, include_opening, *, space, history_tokens, protected_to
         plan['history'] -= from_history
         plan['auxiliary'] -= increase - from_history
         memory_allowance = plan['memory'] = plan['memory'] + increase
-        fit_allowance = max(0, memory_allowance - overhead)
-        if full_need <= memory_allowance:
-            selected = [dict(block, tokens=tokens_for(block['text'], calibration),
-                             complete=not block.get('partial')) for block in blocks_out]
-            dropped = []
-        else:
-            selected, dropped = fit(blocks_out, fit_allowance, calibration)
-        # Measure the real messages and refit until the measured size fits the memory share.
-        for _ in range(3):
-            messages = messages_for(selected)
-            actual = tokens_for_messages(messages, calibration)
-            if actual <= memory_allowance:
-                break
-            fit_allowance = max(0, fit_allowance - (actual - memory_allowance) - 1)
-            selected, dropped = fit(blocks_out, fit_allowance, calibration)
-        # Last resort: every optional block obeys the same final budget.
-        while actual > memory_allowance and selected:
-            dropped_item = max(selected, key=lambda item: item.get('priority', 0))
-            selected = [item for item in selected if item is not dropped_item]
-            dropped = list(dropped) + [{'id': dropped_item['id'], 'reason': 'budget',
-                                        'tokens': dropped_item.get('tokens')}]
-            messages = messages_for(selected)
-            actual = tokens_for_messages(messages, calibration)
+        if full_need > memory_allowance:
+            fitting = memory_allowance
+            framing = {name: (message_bytes(head + empty) if emit_empty else 0, message_bytes(head))
+                       for name, (head, empty) in groups.items()}
+    selected, dropped = fit(blocks_out, fitting, calibration, framing=framing)
+    messages = messages_for(selected)
+    actual = tokens_for_messages(messages, calibration)
+    if space is not None:
         auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'],
                                   max(0, space - actual - protected_tokens))
         history_allowance = max(0, int(space) - actual - auxiliary_allowance)
     recall_items = [item for item in selected if item.get('group') == 'recall']
     opening_items = [item for item in selected if item.get('group') == 'opening']
-    for item in selected:
-        if item.get('event_id'):
-            item['story'] = True
-    messages = messages_for(selected)
-    plan.update(memory_allowance=memory_allowance, memory_used=tokens_for_messages(messages, calibration),
+    plan.update(memory_allowance=memory_allowance, memory_used=actual,
                 history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance)
     return messages, opening_items, recall_items, dropped, plan, emit_empty

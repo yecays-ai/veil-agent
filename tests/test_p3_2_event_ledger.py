@@ -1,5 +1,7 @@
 """P3-2: event auxiliary ledgers live in brain.db and survive export/backup."""
+from test_brain_writer import seed_memory
 import json
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -12,15 +14,22 @@ from veil.brain.storage.brain_authority_init import initialize
 from veil.core.veil_agent import Store
 
 
-class EventLedgerTests(unittest.TestCase):
+class LedgerFixture(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(self.temp.name + '/data')
+        self.store = Store(self.enterContext(tempfile.TemporaryDirectory()) + '/data')
         self.role_dir = self.store.root / 'fake'
         self.role_dir.mkdir(parents=True)
         self.db = self.role_dir / 'brain.db'
         initialize(self.db)
+
+    def _rows(self, kind):
+        with closing(sqlite3.connect(self.db)) as db:
+            return brain_events.read_ledger(db, kind)
+
+
+class EventLedgerTests(LedgerFixture):
+    def setUp(self):
+        super().setUp()
         (self.role_dir / 'stage-evidence.jsonl').write_text(
             json.dumps({'stage_id': 'S1', 'event_id': 'E1', 'kind': 'chat',
                         'text': 'proof'}, ensure_ascii=False) + '\n', encoding='utf-8')
@@ -33,12 +42,59 @@ class EventLedgerTests(unittest.TestCase):
         (self.role_dir / 'event-dream.json').write_text(
             json.dumps({'status': 'idle', 'last_outcome': 'succeeded'}, ensure_ascii=False), encoding='utf-8')
 
+    def test_state_import_never_commits_half_a_migration(self):
+        from veil.brain.storage import brain_writer
+
+        with mock.patch.object(brain_writer, 'apply_digest', side_effect=RuntimeError('after state import')):
+            with self.assertRaisesRegex(RuntimeError, 'after state import'):
+                migrate_role(self.store, 'fake')
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(brain_events.read_state(db, 'event-dream'), {})
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM event_ledger').fetchone()[0], 0)
+        self.assertTrue((self.role_dir / 'event-dream.json').is_file())
+        self.assertEqual(migrate_role(self.store, 'fake')['migrated_files'], 4)
+
+    def test_failed_archive_retry_keeps_later_story_edits_and_exact_original_bytes(self):
+        from veil.brain.storage import brain_writer, veil_brain
+
+        source = self.role_dir / 'events.jsonl'
+        original = b'{"event_id":"E1","story":"The initial draft","status":"open"}\n'
+        evidence_path = self.role_dir / 'stage-evidence.jsonl'
+        before_evidence = json.loads(evidence_path.read_text(encoding='utf-8'))
+        source.write_bytes(original)
+        unlink = Path.unlink
+
+        def fail_original(path, *args, **kwargs):
+            if path == source:
+                raise OSError('simulated failure retiring the original source')
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'unlink', fail_original):
+            with self.assertRaisesRegex(OSError, 'retiring the original source'):
+                migrate_role(self.store, 'fake')
+        self.assertEqual(source.read_bytes(), original)
+
+        with closing(brain_writer.connect_write(self.db)) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            event = brain_events.read_rows(db, 'events', 'E1')[0]
+            brain_events.upsert_event(db, {**event, 'story': 'Lan changed the current story.'},
+                                     commit=False, ensure=False)
+            brain_writer.apply_digest(db)
+
+        result = migrate_role(self.store, 'fake')
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(brain_events.read_event(db, 'E1')['story'], 'Lan changed the current story.')
+        self.assertTrue(veil_brain.check_db(self.db)['digest_ok'])
+        self.assertFalse(source.exists())
+        self.assertFalse(evidence_path.exists())
+        self.assertEqual(self._rows('stage-evidence'), [before_evidence])
+        self.assertEqual((Path(result['archive']) / 'events.jsonl').read_bytes(), original)
+
     def test_import_refuses_a_database_that_no_longer_matches_its_baseline(self):
-        from contextlib import closing
         from veil.brain.storage import brain_writer, veil_brain
 
         with closing(brain_writer.connect_write(self.db)) as db:
-            key = brain_writer.create_memory(db, {'body': 'original'})['memory_id']
+            key = seed_memory(db, {'body': 'original'})['memory_id']
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute('UPDATE memories SET body=? WHERE id=?', ('unexpected change', key))
         with self.assertRaisesRegex(sqlite3.DatabaseError, 'trusted fingerprint'):
@@ -47,8 +103,6 @@ class EventLedgerTests(unittest.TestCase):
         self.assertTrue((self.role_dir / 'stage-evidence.jsonl').exists())
         with closing(sqlite3.connect(self.db)) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM event_ledger').fetchone()[0], 0)
-
-
 
 
 class StartupMigrationTests(unittest.TestCase):
@@ -73,14 +127,11 @@ class StartupMigrationTests(unittest.TestCase):
         memory = Memory(cfg, store, Budget(store), object())
         self.addCleanup(memory.__exit__, None, None, None)
         self.assertFalse((role_dir / 'stage-evidence.jsonl').exists())
-        connection = sqlite3.connect(str(db))
-        try:
+        with closing(sqlite3.connect(str(db))) as connection:
             self.assertEqual(len(brain_events.read_ledger(connection, 'stage-evidence')), 1)
-        finally:
-            connection.close()
 
 
-class LosslessMigrationTests(unittest.TestCase):
+class LosslessMigrationTests(LedgerFixture):
     LEDGERS = (
         ('stage-evidence.jsonl', {'stage_id': 'S1', 'event_id': 'E1', 'text': 'proof'}),
         ('event-versions.jsonl', {'event_id': 'E1', 'memory_id': 'M1', 'why': 'v1'}),
@@ -92,13 +143,7 @@ class LosslessMigrationTests(unittest.TestCase):
     )
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(self.temp.name + '/data')
-        self.role_dir = self.store.root / 'fake'
-        self.role_dir.mkdir(parents=True)
-        self.db = self.role_dir / 'brain.db'
-        initialize(self.db)
+        super().setUp()
         self.expected = {}
         for name, row in self.LEDGERS:
             # A legal duplicate row plus a distinct row: order and duplicates both matter.
@@ -110,13 +155,6 @@ class LosslessMigrationTests(unittest.TestCase):
         self.expected['event-dream.json'] = {'status': 'idle', 'last_outcome': 'succeeded'}
         (self.role_dir / 'event-dream.json').write_text(
             json.dumps(self.expected['event-dream.json'], ensure_ascii=False), encoding='utf-8')
-
-    def _rows(self, kind):
-        connection = sqlite3.connect(str(self.db))
-        try:
-            return brain_events.read_ledger(connection, kind)
-        finally:
-            connection.close()
 
     def test_all_ledgers_keep_order_duplicates_and_state(self):
         (self.role_dir / 'events.jsonl').write_text(json.dumps({
@@ -133,7 +171,6 @@ class LosslessMigrationTests(unittest.TestCase):
         archive = Path(result['archive'])
         self.assertTrue((archive / 'manifest.json').is_file())
         self.assertEqual((archive / 'stage-evidence.jsonl').stat().st_mode & 0o444, 0o444)
-        from contextlib import closing
         with closing(sqlite3.connect(str(self.db))) as conn:
             item = brain_events.read_event(conn, 'V01')
             self.assertEqual(brain_events.read_rows(conn, 'event-stages')[0]['event_row'], {'kept': True})
@@ -143,14 +180,12 @@ class LosslessMigrationTests(unittest.TestCase):
             rows = self._rows(kind)
             self.assertEqual(rows, [json.loads(json.dumps(row)) for row in self.expected[name]],
                              name)
-        connection = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(str(self.db))) as connection:
             self.assertEqual(brain_events.read_state(connection, 'event-dream'),
                              self.expected['event-dream.json'])
-            self.assertEqual(connection.execute(
-                'SELECT COUNT(*) FROM event_ledger_imports').fetchone()[0], 8)
-        finally:
-            connection.close()
+            self.assertEqual({row[0] for row in connection.execute('SELECT source_file FROM event_ledger_imports')},
+                             set(brain_events.EVENT_LEDGER_FILES) | {
+                                 'events.jsonl', 'event-stages.jsonl', brain_events.EVENT_STATE_FILE})
         self.assertEqual(migrate_role(self.store, 'fake')['migrated_files'], 0)
         self.assertEqual(self._rows('stage-evidence'), self.expected['stage-evidence.jsonl'])
 
@@ -167,25 +202,13 @@ class LosslessMigrationTests(unittest.TestCase):
         with mock.patch.object(brain_events, 'append_ledger', side_effect=interrupt):
             with self.assertRaises(RuntimeError):
                 migrate_role(self.store, 'fake')
-        connection = sqlite3.connect(str(self.db))
-        try:
+        with closing(sqlite3.connect(str(self.db))) as connection:
             self.assertEqual(connection.execute(
                 'SELECT COUNT(*) FROM event_ledger').fetchone()[0], 0)
             self.assertEqual(connection.execute(
                 'SELECT COUNT(*) FROM event_ledger_imports').fetchone()[0], 0)
-        finally:
-            connection.close()
         self.assertTrue((self.role_dir / 'stage-evidence.jsonl').exists())
         migrate_role(self.store, 'fake')
-        self.assertEqual(self._rows('stage-evidence'), self.expected['stage-evidence.jsonl'])
-
-    def test_retry_after_database_commit_but_before_archive(self):
-        with mock.patch.object(Path, 'unlink', side_effect=OSError('fictional unlink failure')):
-            with self.assertRaises(OSError):
-                migrate_role(self.store, 'fake')
-        self.assertTrue((self.role_dir / 'stage-evidence.jsonl').exists())
-        migrate_role(self.store, 'fake')
-        self.assertFalse((self.role_dir / 'stage-evidence.jsonl').exists())
         self.assertEqual(self._rows('stage-evidence'), self.expected['stage-evidence.jsonl'])
 
 

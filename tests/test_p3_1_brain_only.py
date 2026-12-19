@@ -52,8 +52,8 @@ class BrainOnlyTests(BrainFixture):
         hits = self.memory.call('breath_search', args, search_rows=True)
         self.assertEqual((hits[0]['id'], hits[0]['body']), (memory_id, 'pineapple pizza evening'))
         self.assertEqual(self.memory.call('breath_search', args), render(hits))
-        for view in (self.memory.call('breath', {}), render(hits)):
-            self.assertIn('[bucket_id:' + memory_id + ']', view)
+        self.memory.refresh_opening()
+        self.assertIn(f'[bucket_id:{memory_id}]', str(self.memory.context('')))
         with BrainRead(self.db) as reader:
             self.assertEqual(reader.memory(memory_id)['vector_state'], 'ready')
         tools = NativeMemoryTools(self.memory, 8192, model=Mock())
@@ -69,8 +69,8 @@ class BrainOnlyTests(BrainFixture):
             row = reader.memory(memory_id)
         self.assertEqual(row['pinned'], 1)
         self.assertEqual(row['importance'], 10)
-        opening = self.memory.call('breath', {})
-        self.assertIn('Core', opening)
+        self.memory.refresh_opening()
+        self.assertIn('Core', str(self.memory.context('')))
         self.memory.call('trace', {'bucket_id': memory_id, 'pinned': False, 'importance': 4,
                                    'edit_reason': 'no longer a core promise'})
         with BrainRead(self.db) as reader:
@@ -109,13 +109,11 @@ class BrainOnlyTests(BrainFixture):
             self.memory.refresh_opening()
             self.assertEqual(reads.call_count, 1)
             self.assertEqual([row['id'] for row in self.memory.opening], [pin, low])
-        text = self.memory.call('breath', {})
-        self.assertEqual(text, f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'
-                               f'\n\n[bucket_id:{low}] Plain\nplain body')
-        with patch.object(self.memory.brain_authority, 'breath', side_effect=AssertionError('unexpected text round trip')), \
-                patch.object(self.memory, 'search_candidates', return_value=[]):
+        with patch.object(self.memory.brain_authority, 'opening_rows', side_effect=AssertionError('unexpected re-read')), \
+             patch.object(self.memory, 'search_candidates', return_value=[]):
             messages = self.memory.context('hello')
-        self.assertIn('full pin [bucket_id:literal] inside the body', str(messages))
+        self.assertIn(f'[bucket_id:{pin}] Pinned\nfull pin [bucket_id:literal] inside the body'
+                      f'\n[bucket_id:{low}] Plain\nplain body', messages[0]['content'])
         self.assertNotIn(hidden, str(messages))
         self.assertEqual(self.memory.last_recall_debug['opening'], [pin, low])
 
@@ -219,18 +217,18 @@ class BrainOnlyTests(BrainFixture):
     def test_event_caches_follow_brain_updates(self):
         from veil.brain.event_memory import EventMemory
         events = EventMemory(self.memory)
+        owner = self.memory.call('hold', {'content': 'current fiction', 'title': 'An event'}).split('→')[1]
         fixture_event_append(events.memory, 'events', {
-            'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'Old', 'story': 'old story',
+            'event_id': 'e-test', 'memory_id': owner, 'title': 'Old', 'story': 'old story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-01',
             'source_memory_ids': ['m-source']})
-        self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'old story')
-        self.assertIn('m-source', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
+        claims = lambda: self.memory._brain_read(lambda reader: reader.recall_ownership({'m-source', 'm-source-2'}))
+        self.assertEqual({'m-source': {'e-test'}}, claims()['owners'])
         fixture_event_append(events.memory, 'events', {
-            'event_id': 'e-test', 'memory_id': 'm-own', 'title': 'New', 'story': 'new story',
+            'event_id': 'e-test', 'memory_id': owner, 'title': 'New', 'story': 'new story',
             'status': 'open', 'first_at': '2026-01-01', 'last_at': '2026-01-02',
             'source_memory_ids': ['m-source', 'm-source-2']})
-        self.assertEqual(self.memory._event_stories(self.memory._brain_read(lambda reader: reader.recall_events()))['e-test']['story'], 'new story')
-        self.assertIn('m-source-2', self.memory._event_ledger(self.memory._brain_read(lambda reader: reader.recall_events()))['owners'])
+        self.assertEqual({'m-source': {'e-test'}, 'm-source-2': {'e-test'}}, claims()['owners'])
 
 class BrainInitializationTests(unittest.TestCase):
     """P3-1: a fresh role initializes Brain; a lost existing database stops loudly."""
@@ -255,7 +253,7 @@ class BrainInitializationTests(unittest.TestCase):
         (role_dir / 'capabilities.json').write_text('{"version": 1, "tools": []}', encoding='utf-8')
         with Memory(self.cfg, self.store, Budget(self.store), Mock()) as memory:
             self.assertTrue((role_dir / 'brain.db').is_file())
-            self.assertEqual(memory.call('breath', {}), '')
+            self.assertEqual(memory.opening, [])
             self.assertEqual(memory.search_candidates('nothing is saved yet', 5), [])
 
     def test_existing_role_without_brain_does_not_get_an_empty_database(self):

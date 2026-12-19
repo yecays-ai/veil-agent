@@ -42,7 +42,7 @@ class PlaceholderTests(unittest.TestCase):
             self.assertEqual(store.text('life.time_gap'), edited)
 
     def test_memory_writers_and_judges_allow_local_edits(self):
-        ids = ('memory.experience.prompt', 'memory.experience.fix', 'memory.experience.format_repair',
+        ids = ('memory.experience.prompt', 'memory.experience.format_repair',
                'memory.event.group', 'memory.event.story', 'memory.event.story.merge',
                'memory.consolidation.prompt', 'memory.judge.prompt', 'memory.judge.wake')
         with tempfile.TemporaryDirectory() as tmp:

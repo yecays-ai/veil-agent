@@ -223,6 +223,9 @@ class ToolTurn:
 
     def prepare_model_step(self, messages):
         chat = self.chat
+        stage = getattr(chat.memory, 'stage_recall_attempt', None)
+        if callable(stage):
+            stage(messages, self.request_id)
         model_messages = (alias_system_messages(messages, chat.tool_aliases, tuple(chat.tool_groups or ()))
                           if self.tools_enabled else messages)
         if self.thought_offer:
@@ -402,6 +405,10 @@ class ToolTurn:
                 self.final = self.report_continuation_failure(msg)
                 return None
             raise
+        receive = getattr(chat.memory, 'receive_recall', None)
+        received = receive(self.request_id) if callable(receive) else None
+        if isinstance(received, dict):
+            chat.turn_memory_refs, chat.turn_memory_kinds = list(received), received
         if self.shown_thoughts:
             try:
                 chat.thoughts.confirm_shown(*self.shown_thoughts)

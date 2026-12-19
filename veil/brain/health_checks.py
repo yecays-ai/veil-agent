@@ -97,7 +97,7 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
                     dangling_evidences.append({
                         'category': 'dangling', 'memId': mid, 'label': f"{mid} → {target}",
                         'note': 'sidecar 关联目标不存在或已删除（悬空引用，仅报告）',
-                        'basis': 'sidecar_state.links_json vs memories.id'})
+                        'basis': 'relations.target_id (legacy: sidecar_state.links_json) vs memories.id'})
         sources = _json_load(r['sources_json'], []) if 'sources_json' in r.keys() else []
         if ((isinstance(sources, list) and any(isinstance(item, str) and item.strip() for item in sources))
                 or (isinstance(sources, dict) and sources)):
@@ -134,7 +134,11 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
     if 'events' in tables:
         sources = [f'SELECT event_id FROM {table}' for table in ('event_sources', 'event_stages') if table in tables]
         if 'event_ledger' in tables:
-            sources.append("SELECT event_id FROM event_ledger WHERE kind='stage-evidence'")
+            if 'event_stages' in tables:
+                from veil.brain.storage.brain_events import STAGE_EVIDENCE
+                sources.append(f'SELECT event_id FROM {STAGE_EVIDENCE}')
+            else:
+                sources.append("SELECT event_id FROM event_ledger WHERE kind='stage-evidence'")
         query = "SELECT event_id, title, first_at, COUNT(*) OVER () AS total FROM events WHERE (memory_id IS NULL OR memory_id='')"
         if sources:
             query += " AND event_id NOT IN (SELECT event_id FROM (" + " UNION ALL ".join(sources) + ") WHERE event_id IS NOT NULL)"
@@ -160,7 +164,7 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
              if dangling_evidences else '未发现悬空引用；')
             + ('；'.join(notes) + '。' if notes else '所有可解析引用均指向有效对象。')
             + ' 无关联只表示当前没有可追溯连接，不等于无价值；本检查只报告，不自动删除、合并或归档。'),
-           obj='sidecar_state.links_json/merged_into、events.memory_id；memories × events/sources/quotes/sidecar_state',
+           obj='relations.target_id、sidecar_state.merged_into、events.memory_id；memories × events/sources/quotes/sidecar_state',
            basis='悬空引用=精确外键核验；无关联=反连接核验（不看正文质量，不做价值判断）',
            confidence='高可信（精确引用/反连接核验）；无关联为提示级',
            evidences=dangling_evidences[:ORPHAN_SAMPLE_LIMIT] + unlinked_memes + unlinked_events,
@@ -184,7 +188,7 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
         "SELECT COUNT(*) FROM event_ledger WHERE kind='stage-evidence'").fetchone()[0] if 'event_ledger' in tables else 0
     _guard(deadline)
     stage_rows = conn.execute(
-        "SELECT event_id, payload_json FROM event_ledger WHERE kind='stage-evidence' LIMIT ?",
+        "SELECT payload_json FROM event_ledger WHERE kind='stage-evidence' LIMIT ?",
         (STAGE_EVIDENCE_LIMIT,)).fetchall() if 'event_ledger' in tables else []
     chat_count = sum(1 for row in stage_rows if _json_load(row['payload_json'], {}).get('kind') == 'chat')
     checked = f"{len(event_rows)}/{event_total}"

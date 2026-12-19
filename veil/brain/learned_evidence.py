@@ -24,26 +24,6 @@ EVIDENCE_QUOTE_PAGES = 4
 EVIDENCE_SOURCE_PAGES = 4
 EVIDENCE_STAGE_PAGES = 5
 
-_BUSY_TIMEOUT_SQL = {
-    50: 'PRAGMA busy_timeout=50',
-    100: 'PRAGMA busy_timeout=100',
-    200: 'PRAGMA busy_timeout=200',
-    400: 'PRAGMA busy_timeout=400',
-    800: 'PRAGMA busy_timeout=800',
-    1000: 'PRAGMA busy_timeout=1000',
-}
-
-
-def _busy_timeout_sql(seconds):
-    """A complete PRAGMA statement. No formatted SQL: the millisecond value only selects one."""
-    ms = int(max(50, min(1000, float(seconds) * 1000)))
-    choice = 50
-    for edge in _BUSY_TIMEOUT_SQL:
-        if edge <= ms:
-            choice = edge
-    return _BUSY_TIMEOUT_SQL[choice]
-
-
 def _resolve_evidence_budget(settings, default_ms=EVIDENCE_BUDGET_MS):
     raw = settings.get('evidence_budget_ms') if isinstance(settings, dict) else None
     if type(raw) is int and 100 <= raw <= 10000:
@@ -133,9 +113,6 @@ def _lift_exact_veto(block, text):
 class LearnedEvidence:
     """Resolve and verify source records without changing the profile."""
 
-    def _chat_path(self):
-        return self.root / 'chat.jsonl'
-
     def _chat_user_index(self, budget=None, *, ids=None):
         """One read-only scan of complete lines in chat.jsonl for a verification pass.
 
@@ -143,11 +120,10 @@ class LearnedEvidence:
         completed. An empty dict means the file is absent. Duplicate IDs, recalled rows, and
         unfinished tail lines without a trailing newline are never admitted as evidence.
         """
-        path = self._chat_path()
+        path = self.root / 'chat.jsonl'
         if not path.exists():
             return {}
         seen = {}
-        dups = set()
         seq = 0
         try:
             with path.open('rb') as handle:
@@ -174,13 +150,9 @@ class LearnedEvidence:
                         mid = row.get('message_id') or row.get('id')
                         if not isinstance(mid, str) or not SOURCE_REF.fullmatch(f'chat:{mid}'):
                             continue
-                        if (ids is not None and mid not in ids) or mid in dups:
+                        if ids is not None and mid not in ids:
                             continue
-                        if mid in seen:
-                            seen.pop(mid, None)
-                            dups.add(mid)
-                            continue
-                        if row.get('recalled'):
+                        if mid in seen or row.get('recalled'):
                             seen[mid] = None
                             continue
                         text = row.get('content') if 'content' in row else row.get('text')
@@ -209,21 +181,6 @@ class LearnedEvidence:
             return None, 'missing'
         return dict(info), 'ok'
 
-    def _open_brain_ro(self, budget=None):
-        try:
-            timeout = 1.0
-            if budget is not None:
-                if budget.expired():
-                    return None, False
-                timeout = max(0.05, min(1.0, budget.remaining()))
-            uri = self.root.joinpath('brain.db').resolve().as_uri() + '?mode=ro'
-            conn = sqlite3.connect(uri, uri=True, timeout=timeout, isolation_level=None)
-            conn.row_factory = sqlite3.Row
-            conn.execute(_busy_timeout_sql(timeout))
-            return conn, True
-        except (OSError, sqlite3.Error, ValueError):
-            return None, False
-
     def _resolve_db_evidence(self, pointer_kind, pointer_id, chat_index, budget=None):
         """Resolve event and memory pointers with bounded pages and one shared wall-clock budget.
 
@@ -241,10 +198,12 @@ class LearnedEvidence:
             return {**result, 'unavailable': True}
         if budget is not None and budget.expired():
             return {**result, 'unavailable': True, 'reason': 'evidence_budget_exhausted'}
-        conn, ok = self._open_brain_ro(budget)
-        if not ok:
-            return {**result, 'unavailable': True}
+        from veil.brain.storage.brain_read import connect_readonly
+        remaining = budget.remaining() if budget is not None else 1.0
+        timeout = next((edge for edge in (1, .8, .4, .2, .1) if edge <= remaining), .05)
+        conn = None
         try:
+            conn = connect_readonly(self.root / 'brain.db', timeout=timeout)
             conn.execute('BEGIN')
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             memory_id = pointer_id
@@ -288,46 +247,22 @@ class LearnedEvidence:
                     return True
                 return False
 
-            if 'event_ledger' in tables and 'events' in tables:
+            def read_pages(sql, owner, pages, size=50):
                 cursor = None
-                pages = 0
-                ended_early = False
-                while pages < EVIDENCE_STAGE_PAGES:
+                for _ in range(pages):
                     if budget_stop():
-                        break
-                    if pointer_kind == 'event':
-                        if cursor is None:
-                            rows = conn.execute(
-                                "SELECT ledger_seq, rowid AS rid, payload_json FROM event_ledger "
-                                "WHERE kind='stage-evidence' AND event_id=? "
-                                "ORDER BY ledger_seq DESC, rowid DESC LIMIT ?",
-                                (pointer_id, EVIDENCE_PAGE_ROWS)).fetchall()
-                        else:
-                            rows = conn.execute(
-                                "SELECT ledger_seq, rowid AS rid, payload_json FROM event_ledger "
-                                "WHERE kind='stage-evidence' AND event_id=? "
-                                "AND (ledger_seq < ? OR (ledger_seq = ? AND rowid < ?)) "
-                                "ORDER BY ledger_seq DESC, rowid DESC LIMIT ?",
-                                (pointer_id, cursor[0], cursor[0], cursor[1], EVIDENCE_PAGE_ROWS)).fetchall()
-                    elif cursor is None:
-                        rows = conn.execute(
-                            "SELECT ledger_seq, rowid AS rid, payload_json FROM event_ledger "
-                            "WHERE kind='stage-evidence' AND event_id IN "
-                            "(SELECT event_id FROM events WHERE memory_id=?) "
-                            "ORDER BY ledger_seq DESC, rowid DESC LIMIT ?",
-                            (pointer_id, EVIDENCE_PAGE_ROWS)).fetchall()
-                    else:
-                        rows = conn.execute(
-                            "SELECT ledger_seq, rowid AS rid, payload_json FROM event_ledger "
-                            "WHERE kind='stage-evidence' AND event_id IN "
-                            "(SELECT event_id FROM events WHERE memory_id=?) "
-                            "AND (ledger_seq < ? OR (ledger_seq = ? AND rowid < ?)) "
-                            "ORDER BY ledger_seq DESC, rowid DESC LIMIT ?",
-                            (pointer_id, cursor[0], cursor[0], cursor[1], EVIDENCE_PAGE_ROWS)).fetchall()
-                    if not rows:
-                        ended_early = True
-                        break
-                    pages += 1
+                        return
+                    if cursor is None:
+                        cursor = conn.execute(sql + ' LIMIT ?', (owner, pages * size))
+                    yield cursor.fetchmany(size)
+
+            if 'event_ledger' in tables and 'events' in tables:
+                from veil.brain.storage.brain_events import STAGE_EVIDENCE
+                owner = 'event_id' if pointer_kind == 'event' else 'memory_id'
+                for rows in read_pages(
+                    f"SELECT payload_json FROM {STAGE_EVIDENCE} WHERE {owner}=? ORDER BY ledger_seq DESC,id DESC",
+                    pointer_id, EVIDENCE_STAGE_PAGES, EVIDENCE_PAGE_ROWS,
+                ):
                     result['scanned'] += len(rows)
                     for row in rows:
                         try:
@@ -337,105 +272,52 @@ class LearnedEvidence:
                         if (isinstance(payload, dict) and payload.get('kind') == 'chat'
                                 and payload.get('role') == 'user'):
                             verify(payload.get('message_id'), payload.get('text'))
-                    if result['origins']:
-                        ended_early = True
+                    if result['origins'] or len(rows) < EVIDENCE_PAGE_ROWS:
                         break
-                    if len(rows) < EVIDENCE_PAGE_ROWS:
-                        ended_early = True
-                        break
-                    cursor = (rows[-1]['ledger_seq'], rows[-1]['rid'])
-                if not ended_early and not result['origins']:
-                    result['truncated'] = True
-                    result['unavailable'] = True
-                    result['reason'] = 'evidence_window_truncated'
+                else:
+                    result.update(truncated=True, unavailable=True, reason='evidence_window_truncated')
 
             if memory_id and 'quotes' in tables:
-                quote_texts, quote_truncated, quote_found = set(), False, False
-                cursor = None
-                pages = 0
-                while pages < EVIDENCE_QUOTE_PAGES:
-                    if budget_stop():
-                        break
-                    if cursor is None:
-                        rows = conn.execute(
-                            "SELECT ord, rowid AS rid, text FROM quotes WHERE memory_id=? AND speaker='user' "
-                            "ORDER BY ord, rowid LIMIT 50", (memory_id,)).fetchall()
-                    else:
-                        rows = conn.execute(
-                            "SELECT ord, rowid AS rid, text FROM quotes WHERE memory_id=? AND speaker='user' "
-                            "AND (ord > ? OR (ord = ? AND rowid > ?)) "
-                            "ORDER BY ord, rowid LIMIT 50",
-                            (memory_id, cursor[0], cursor[0], cursor[1])).fetchall()
-                    if not rows:
-                        quote_found = True
-                        break
-                    pages += 1
-                    for row in rows:
-                        if isinstance(row['text'], str) and row['text'].strip():
-                            quote_texts.add(' '.join(row['text'].split()))
+                quote_texts, quote_truncated = set(), False
+                for rows in read_pages(
+                    "SELECT text FROM quotes WHERE memory_id=? AND speaker='user' ORDER BY ord,rowid",
+                    memory_id, EVIDENCE_QUOTE_PAGES,
+                ):
+                    quote_texts.update(' '.join(text.split()) for (text,) in rows if isinstance(text, str) and text.strip())
                     if len(rows) < 50:
-                        quote_found = True
                         break
-                    cursor = (rows[-1]['ord'], rows[-1]['rid'])
-                if pages >= EVIDENCE_QUOTE_PAGES and not quote_found:
+                else:
                     quote_truncated = True
-                # The quote projection has no message ID. A structured, live chat ref on
-                # this same memory can supply it; never search globally for similar text.
+                # A quote has no message ID; verify only the live chat refs of this same memory.
                 if quote_texts and 'sources' in tables:
-                    cursor = None
-                    pages = 0
-                    sources_ended = False
-                    while pages < EVIDENCE_SOURCE_PAGES:
-                        if budget_stop():
-                            break
-                        if cursor is None:
-                            rows = conn.execute(
-                                "SELECT ord, rowid AS rid, ref FROM sources WHERE memory_id=? AND kind='chat' "
-                                "AND (status IS NULL OR status IN ('', 'active', 'verified')) "
-                                "ORDER BY ord, rowid LIMIT 50", (memory_id,)).fetchall()
-                        else:
-                            rows = conn.execute(
-                                "SELECT ord, rowid AS rid, ref FROM sources WHERE memory_id=? AND kind='chat' "
-                                "AND (status IS NULL OR status IN ('', 'active', 'verified')) "
-                                "AND (ord > ? OR (ord = ? AND rowid > ?)) "
-                                "ORDER BY ord, rowid LIMIT 50",
-                                (memory_id, cursor[0], cursor[0], cursor[1])).fetchall()
-                        if not rows:
-                            sources_ended = True
-                            break
-                        pages += 1
-                        for row in rows:
-                            ref = row['ref']
+                    for rows in read_pages(
+                        "SELECT ref FROM sources WHERE memory_id=? AND kind='chat' "
+                        "AND (status IS NULL OR status IN ('', 'active', 'verified')) ORDER BY ord,rowid",
+                        memory_id, EVIDENCE_SOURCE_PAGES,
+                    ):
+                        for (ref,) in rows:
                             mid = ref.removeprefix('chat:') if isinstance(ref, str) else None
-                            raw, status = self._chat_lookup(mid, budget, chat_index=chat_index) if isinstance(mid, str) else (None, 'missing')
-                            if status == 'unavailable':
-                                result['unavailable'] = True
-                            elif raw and ' '.join(raw['text'].split()) in quote_texts:
+                            raw = chat_index.get(mid)
+                            if raw and ' '.join(raw['text'].split()) in quote_texts:
                                 result['origins'].add(mid)
                                 result['infos'][mid] = raw
                         if result['origins'] or len(rows) < 50:
-                            sources_ended = True
                             break
-                        cursor = (rows[-1]['ord'], rows[-1]['rid'])
-                    if pages >= EVIDENCE_SOURCE_PAGES and not sources_ended:
+                    else:
                         quote_truncated = True
                 if quote_texts and not result['origins']:
                     if quote_truncated or (budget is not None and budget.expired()):
-                        result['truncated'] = True
-                        result['unavailable'] = True
+                        result.update(truncated=True, unavailable=True)
                         result.setdefault('reason', 'evidence_window_truncated')
                     else:
                         result['missing_origin'] = True
             return result
-        except sqlite3.Error:
-            return {'exists': False, 'unavailable': True, 'missing_origin': False,
-                    'origins': set(), 'infos': {}, 'truncated': False, 'scanned': 0}
+        except (sqlite3.Error, OSError, ValueError):
+            return dict(exists=False, unavailable=True, missing_origin=False, origins=set(),
+                        infos={}, truncated=False, scanned=0)
         finally:
-            try:
-                conn.rollback()
-            except sqlite3.Error:
-                pass
-            conn.close()
+            if conn is not None:
+                conn.close()
 
     def _evaluate_sources(self, sources, claim_text='', data=None, *, chat_index=None, budget=None):
         """Unified strict evidence verification entry point.
@@ -451,7 +333,7 @@ class LearnedEvidence:
         if chat_index is None:
             chat_index = self._chat_user_index(budget)
         kept_refs, dropped, missing_refs = [], [], []
-        valid_origins, resolved_infos, provenance = set(), {}, {}
+        resolved_infos, provenance = {}, {}
         any_unavailable = chat_index is None
         for source in dict.fromkeys(s for s in (sources or []) if isinstance(s, str)):
             if not SOURCE_REF.fullmatch(source):
@@ -464,27 +346,18 @@ class LearnedEvidence:
                 kept_refs.append(source)
                 continue
             kind, _, value = source.partition(':')
+            if chat_index is None and kind != 'long_task':
+                kept_refs.append(source)
+                continue
             if kind == 'chat':
-                if chat_index is None:
-                    any_unavailable = True
-                    kept_refs.append(source)
-                    continue
-                info, status = self._chat_lookup(value, budget, chat_index=chat_index)
-                if status == 'unavailable':
-                    any_unavailable = True
-                    kept_refs.append(source)
-                    continue
-                if status != 'ok' or info is None:
+                info = chat_index.get(value)
+                if info is None:
                     dropped.append(source)
                     missing_refs.append(source)
                     continue
                 origins = {value}
                 resolved_infos[value] = info
             elif kind in ('event', 'memory'):
-                if chat_index is None:
-                    any_unavailable = True
-                    kept_refs.append(source)
-                    continue
                 resolved = self._resolve_db_evidence(kind, value, chat_index, budget)
                 any_unavailable |= resolved['unavailable']
                 origins = resolved['origins']
@@ -497,39 +370,19 @@ class LearnedEvidence:
                 continue
             kept_refs.append(source)
             provenance[source] = sorted(origins)
-            matched = set()
-            for mid in origins:
-                info = resolved_infos.get(mid)
-                if info is None:
-                    info, status = self._chat_lookup(mid, budget, chat_index=chat_index)
-                    if status == 'unavailable':
-                        any_unavailable = True
-                        continue
-                    if status != 'ok' or info is None:
-                        continue
-                    resolved_infos[mid] = info
-                matched.add(('chat', mid))
-            valid_origins.update(matched)
-
         rebutted = self._is_rebutted_by_lan(claim_text, data)
         if rebutted:
             evidence_state = 'rebutted'
-        elif any_unavailable and not valid_origins:
-            evidence_state = 'unavailable'
-        elif missing_refs and valid_origins:
-            evidence_state = 'partial_stale'
-        elif missing_refs and not valid_origins:
-            evidence_state = 'invalid'
-        elif valid_origins:
-            evidence_state = 'valid'
+        elif resolved_infos:
+            evidence_state = 'partial_stale' if missing_refs else 'valid'
         else:
-            evidence_state = 'none'
+            evidence_state = 'unavailable' if any_unavailable else ('invalid' if missing_refs else 'none')
 
         return {
             'kept_refs': kept_refs,
             'dropped': dropped,
             'missing_refs': missing_refs,
-            'valid_origin_count': len(valid_origins),
+            'valid_origin_count': len(resolved_infos),
             'raw_origins': [
                 {'id': 'chat:' + mid, 'text': resolved_infos[mid]['text'],
                  'seq': resolved_infos[mid].get('seq', 0),
@@ -538,11 +391,11 @@ class LearnedEvidence:
                 for mid in sorted(resolved_infos)
             ],
             'raw_provenance': provenance,
-            'source_unavailable': any_unavailable or chat_index is None,
+            'source_unavailable': any_unavailable,
             'chat_index': resolved_infos,
             'evidence_state': evidence_state,
             'rebutted': rebutted,
-            'budget_exhausted': bool(budget is not None and budget.expired()),
+            'budget_exhausted': budget.expired(),
         }
 
     def _is_rebutted_by_lan(self, claim_text, data, *, section=None):

@@ -472,6 +472,9 @@ class HostCommandExecutionTests(unittest.TestCase):
                    else f'"{sys.executable}" -c "{sleep}"')
         with execution_task('host-timeout-test'):
             job = json.loads(jobs.start(command, self.root, 3, None))['job_id']
+        active = jobs.active.get(job)
+        if active:
+            self.addCleanup(active.done.wait, 20)
         deadline = time.monotonic() + 20
         row = None
         while time.monotonic() < deadline:

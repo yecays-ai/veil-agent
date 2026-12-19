@@ -1,5 +1,5 @@
 """Tests for P4 Brain APIs, P5 strictly read-only health engine, and expanded diagnostics."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,14 +10,13 @@ import json
 import sqlite3
 
 from veil.brain.recall import recall_reports
-from veil.brain import brain_health
+from veil.brain import brain_health, brain_p4_api
 from veil.system import diagnostics
 from veil.system import request_snapshots
 from veil.server import web_agent
 
 
-def _build_fixture_db(db_path: Path):
-    conn = sqlite3.connect(str(db_path))
+def create_legacy_schema(conn):
     conn.executescript("""
     CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE memories(
@@ -43,6 +42,11 @@ def _build_fixture_db(db_path: Path):
     CREATE TABLE event_stages(stage_id TEXT PRIMARY KEY, event_id TEXT, at TEXT, text TEXT, facts_json TEXT, ord INTEGER, payload_json TEXT);
     CREATE TABLE event_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_seq INTEGER, kind TEXT, source_file TEXT, source_seq INTEGER, at TEXT, event_id TEXT, stage_id TEXT, memory_id TEXT, payload_json TEXT);
     """)
+
+
+def _build_fixture_db(db_path: Path):
+    conn = sqlite3.connect(db_path)
+    create_legacy_schema(conn)
     b1 = '雨天一起去旧书店看手绘地图，在二楼窗边待了一下午。'
     s1 = hashlib.sha256(b1.encode('utf-8')).hexdigest()
     conn.execute(
@@ -77,16 +81,14 @@ class P4P5BrainRoutesTest(TestCase):
         _build_fixture_db(self.db_path)
         self.before_db_bytes = self.db_path.read_bytes()
 
-        # Recall diagnostic row with expanded fields
-        with (self.role_dir / 'recall-diagnostics.jsonl').open('w', encoding='utf-8') as fh:
-            fh.write(json.dumps({
-                'request_id': 'req_1',
-                'time': '2026-11-25T16:00:00+08:00',
-                'ombre': ['m1'],
-                'judge': {'status': 'chosen', 'candidates': 1, 'picked': ['m1']},
-                'relationship_base': {'items': ['r1'], 'chars': 10},
-                'budget': {'space': 8000, 'memory_used': 200},
-            }, ensure_ascii=False) + '\n')
+        (self.role_dir / 'recall-diagnostics.jsonl').write_text(json.dumps({
+            'request_id': 'req_1',
+            'time': '2026-11-25T16:00:00+08:00',
+            'ombre': ['m1'],
+            'judge': {'status': 'chosen', 'candidates': 1, 'picked': ['m1']},
+            'relationship_base': {'items': ['r1'], 'chars': 10},
+            'budget': {'space': 8000, 'memory_used': 200},
+        }) + '\n', encoding='utf-8')
 
         store = SimpleNamespace(root=self.data_root, read_tail=lambda *_a: [])
         cfg = SimpleNamespace(id='peter')
@@ -108,7 +110,26 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(actual, status, payload)
         return payload
 
-    def test_overview_uses_previous_version_when_latest_matches_current_text(self):
+    def library(self, query, status=200):
+        return self.get('/api/memory/library?' + query, status)
+
+    @contextmanager
+    def library_reads(self):
+        connect = brain_p4_api._ro_connect
+        queries = []
+        def traced(path):
+            db = connect(path)
+            db.set_trace_callback(queries.append)
+            return db
+        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
+            yield queries
+
+    def test_overview_and_library_serve_real_db_use_previous_version_without_mutation(self):
+        lib = self.library('q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
+        self.assertEqual(1, lib['filtered'])
+        self.assertEqual('m1', lib['items'][0]['memory_id'])
+        self.assertEqual(1, lib['items'][0]['version_count'])
+        self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
         with closing(sqlite3.connect(self.db_path)) as conn:
             current = conn.execute("SELECT body FROM memories WHERE id = 'm1'").fetchone()[0]
             conn.execute(
@@ -123,23 +144,27 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(activity['content'], current)
         self.assertEqual(activity['diff'][-2:], ['-旧版内容', f'+{current}'])
         self.assertEqual(self.db_path.read_bytes(), before)
-
-    def test_brain_overview_and_library_serve_real_db_without_mutation(self):
-        overview = self.get('/api/brain/overview')
         self.assertEqual(1, overview['counts']['active'])
         self.assertEqual(1, overview['counts']['pinned'])
         self.assertEqual(1, overview['counts']['pending_vector'])
         self.assertEqual(1, overview['counts']['events_total'])
         self.assertEqual(5, len(overview['layers']))
 
-        lib = self.get('/api/memory/library?q=%E6%97%A7%E4%B9%A6%E5%BA%97&status=locked')
-        self.assertEqual(1, lib['filtered'])
-        self.assertEqual('m1', lib['items'][0]['memory_id'])
-        self.assertEqual(1, lib['items'][0]['version_count'])
-        self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
+    def test_library_counts_confirmed_recall_not_planned_or_rolled_back(self):
+        from veil.core.veil_agent import Store
+        store = Store(self.data_root)
+        self.hub.chat.store = store
+        store.append('peter/context-log.jsonl', {'request_id': 'legacy', 'memory_ids': ['m1']})
+        for request_id, delivered in [('finished', True), ('cancelled', False), ('not-sent', None)]:
+            store.append('peter/context-log.jsonl',
+                         {'request_id': request_id, 'recall_basis': 'preflight', 'memory_ids': ['m1']})
+            if delivered is not None:
+                store.append('peter/recall-diagnostics.jsonl', {'request_id': request_id,
+                             'lifecycle': {'received': ['m1'], 'delivered': delivered}})
+        item = self.get('/api/memory/library?id=m1')['items'][0]
+        self.assertEqual(2, item['recalled'])  # one historical receipt plus one modern completion
 
     def test_library_exact_id_ignores_search_page_and_keeps_real_source(self):
-        from veil.brain import brain_p4_api
 
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("UPDATE memories SET title=?, bucket='archive' WHERE id='m1'", ('原文来源',))
@@ -151,45 +176,61 @@ class P4P5BrainRoutesTest(TestCase):
                 [(f'decoy-{i}', '原文来源') for i in range(32)],
             )
 
-        def request(query, status=200):
-            return self.get('/api/memory/library?' + query, status)
-
         with patch.object(brain_p4_api, 'memory_edit_revision', wraps=brain_p4_api.memory_edit_revision) as revision:
-            listed = request('q=m1&status=all&limit=1')
+            listed = self.library('q=m1&status=all&limit=1')
             self.assertEqual(33, listed['filtered'])
             self.assertNotEqual('m1', listed['items'][0]['memory_id'])
             self.assertEqual(1, revision.call_count)
 
-        queries = []
-        open_ro = brain_p4_api._ro_connect
-
-        def traced(path):
-            conn = open_ro(path)
-            conn.set_trace_callback(queries.append)
-            return conn
-
-        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
-            exact = request('id=m1&q=decoy&offset=30')
+        with self.library_reads() as queries:
+            exact = self.library('id=m1&q=decoy&offset=30')
         body_queries = [sql for sql in queries if 'SELECT m.id' in sql and 'm.body,' in sql]
         self.assertEqual(1, len(body_queries))
-        self.assertIn("AND m.id='m1'", body_queries[0])
+        self.assertIn(json.dumps(["m1"]), body_queries[0])
         self.assertEqual('m1', exact['items'][0]['memory_id'])
         self.assertTrue(exact['items'][0]['archived'])
         self.assertEqual('experience', exact['items'][0]['source_channel'])
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             conn.execute("UPDATE memories SET type='note' WHERE id='decoy-0'")
-        queries.clear()
-        with patch.object(brain_p4_api, '_ro_connect', side_effect=traced):
-            ordinary = request('status=all&kind=all&limit=1')
+        with self.library_reads() as queries:
+            ordinary = self.library('status=all&kind=all&limit=1')
         selected = ordinary['items'][0]
-        relevant = [sql for sql in queries if 'SELECT id, body, body_sha256 FROM memories' in sql]
+        relevant = [sql for sql in queries if 'SELECT m.id,' in sql and 'm.body,' in sql]
         self.assertEqual(1, len(relevant))
-        self.assertIn("IN ('" + selected['memory_id'] + "')", relevant[0])
-        self.assertFalse(any('m.body,' in sql for sql in queries))
-        self.assertEqual('note', request('id=decoy-0')['items'][0]['kind'])
-        self.assertEqual('原文来源', request('id=decoy-0')['items'][0]['title'])
-        self.assertEqual(1, request('status=all&source=experience')['filtered'])
-        request('id=missing', status=404)
+        self.assertIn(json.dumps([selected['memory_id']]), relevant[0])
+        self.assertTrue(any('LIMIT 1 OFFSET 0' in sql for sql in queries))
+        self.assertEqual('note', self.library('id=decoy-0')['items'][0]['kind'])
+        self.assertEqual('原文来源', self.library('id=decoy-0')['items'][0]['title'])
+        self.assertEqual(1, self.library('status=all&source=experience')['filtered'])
+        self.library('id=missing', status=404)
+
+    def test_library_search_reaches_visible_full_event_not_a_retired_story(self):
+        from urllib.parse import urlencode
+        from veil.brain.storage.brain_migrate import index_library_text
+
+        def found(text, status='active'):
+            return self.library(urlencode(dict(q=text,status=status)))['filtered']
+
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("ALTER TABLE events ADD COLUMN story TEXT")
+            conn.execute("ALTER TABLE event_stages ADD COLUMN state TEXT")
+            conn.execute("UPDATE events SET story=? WHERE event_id='ev1'", ('长故事里的无词界检索点，文字I+🐦和Straße。',))
+            conn.execute("INSERT INTO events(event_id,memory_id,status,story,payload_json) "
+                         "VALUES ('obsolete','m1','merged','Retired detail.','{}')")
+            conn.execute("INSERT INTO event_stages(stage_id,event_id,state,ord,payload_json) VALUES('st','ev1','committed',0,?)",
+                         (json.dumps(dict(why='仍想留住画面')),))
+            conn.execute("UPDATE memories SET why_remembered='' WHERE id='m1'")
+        expected = {q: found(q) for q in ('词界检索','故事','I+🐦','STRASSE','Retired','留住画')}
+        self.assertEqual(list(expected.values()), [1,1,1,1,0,1])
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            index_library_text(conn)
+        self.assertEqual({q: found(q) for q in expected}, expected)
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("UPDATE events SET story='记忆改写后的颜色' WHERE event_id='ev1'")
+            conn.execute("UPDATE memories SET bucket='archive' WHERE id='m1'")
+        self.assertEqual(found('词界检索', 'all'), 0)
+        self.assertEqual(found('记忆改写'), 0)
+        self.assertEqual(found('记忆改写', 'archived'), 1)
 
     def test_state_transactions_match_growth_and_daily_details(self):
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
@@ -265,44 +306,30 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertEqual(500, status)
         self.assertIn('保存', payload['error'])
 
-    def test_memory_edit_requires_sha_and_archive_uses_the_write_path(self):
-        calls = []
-
-        class FixtureTools:
-            def panel_edit(self, memory_id, changes, expected_sha256=''):
-                calls.append(('edit', memory_id, changes))
-                return True, 'saved'
-
-            def panel_archive(self, memory_id):
-                calls.append(('archive', memory_id))
-                return True, 'archived'
-
-        self.hub.memory_tools = FixtureTools()
-        body_sha = hashlib.sha256('雨天一起去旧书店看手绘地图，在二楼窗边待了一下午。'.encode('utf-8')).hexdigest()
-
-        def call_post(path, body):
-            raw = json.dumps(body).encode('utf-8')
-            self.req.headers['Content-Length'] = str(len(raw))
-            self.req.rfile = __import__('io').BytesIO(raw)
-            self.req._post_memory_change(SimpleNamespace(path=path))
-            return self.req._send.call_args.args
-
-        self.assertEqual(400, call_post('/api/memory/edit', {'id': 'm1', 'changes': {'content': 'x'}})[0])
-        status, payload = call_post('/api/memory/edit', {'id': 'm1', 'changes': {'content': 'x'},
-                                                         'expected_sha256': '0' * 64})
-        self.assertEqual(409, status)
-        self.assertTrue(payload['conflict'])
-        status, _payload = call_post('/api/memory/edit', {'id': 'm1', 'changes': {'content': 'x'},
-                                                          'expected_sha256': body_sha})
-        self.assertEqual(200, status)
-        self.assertEqual(('edit', 'm1', {'content': 'x'}), calls[-1])
-        status, _payload = call_post('/api/memory/archive', {'id': 'm1'})
-        self.assertEqual(200, status)
-        self.assertEqual(('archive', 'm1'), calls[-1])
+    def test_library_hydrates_stage_reasons_and_stories_for_page_ids(self):
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("ALTER TABLE event_stages ADD COLUMN state TEXT")
+            conn.execute("ALTER TABLE events ADD COLUMN story TEXT")
+            conn.execute("UPDATE memories SET why_remembered='' WHERE id='m1'")
+            conn.execute("UPDATE events SET story='Full narrative for the chosen card.' WHERE event_id='ev1'")
+            conn.execute("INSERT INTO event_stages(stage_id,event_id,state,ord,payload_json) "
+                         "VALUES('s1','ev1','committed',1,?)", (json.dumps({'why': 'Copper motivation'}),))
+            conn.executemany("INSERT INTO memories(id,title,created,type,bucket,body) VALUES"
+                             "(?,?,'2025-01-01','memory','dynamic','Short index')",
+                             [(f'm{i}', str(i)) for i in range(2, 32)])
+            conn.executemany("INSERT INTO events(event_id,memory_id,status,story) VALUES(?,?,'active','Other narrative')",
+                             [(f'ev{i}', f'm{i}') for i in range(2, 32)])
+        with self.library_reads() as queries:
+            listed = self.get('/api/memory/library?sort=created&limit=1')['items'][0]
+        self.assertEqual((listed['body_exact'], listed['why']), ('Full narrative for the chosen card.', 'Copper motivation'))
+        reason_query = next(q for q in queries if 'stage_why(payload_json)' in q)
+        story_query = next(q for q in queries if 'SELECT memory_id,event_id' in q and 'story' in q)
+        self.assertIn('["ev1"]', reason_query)
+        self.assertIn('["m1"]', story_query)
+        self.assertEqual(self.get('/api/memory/library?q=copper')['items'][0]['memory_id'], 'm1')
 
     def test_growth_analysis_lifecycle_and_invalid_tx_filtering(self):
         from datetime import date, timedelta
-        from veil.brain import brain_p4_api
 
         today = date.today()
         yesterday = today - timedelta(days=1)
@@ -327,7 +354,6 @@ class P4P5BrainRoutesTest(TestCase):
 
     def test_growth_report_no_silent_truncation_and_event_only_day_and_health_date_match(self):
         from datetime import datetime
-        from veil.brain import brain_p4_api
         today = datetime.now().date().strftime('%Y-%m-%d')
         long_body = '这是一段超过六百字的长记忆正文。' * 50  # > 700 chars
         conn = sqlite3.connect(str(self.db_path))
@@ -430,26 +456,19 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertFalse(recall_reports.recall_turn_report(self.hub, 'w*')['ok'])
 
     def test_layer_toggle_persistence_and_shared_budget_consistency(self):
-        from veil.brain import brain_p4_api
-        # Unready association/judge/experience modules without real backend return 503 (no fake json fallback).
-        res = brain_p4_api.toggle_layer(self.hub, 'association', True)
-        self.assertFalse(res['ok'])
-        self.assertEqual(503, res['status_code'])
+        for layer, enabled in (('association', True), ('experience', False), ('judge', True)):
+            with self.subTest(layer=layer):
+                result = brain_p4_api.toggle_layer(self.hub, layer, enabled)
+                self.assertFalse(result['ok'])
+                self.assertEqual(503, result['status_code'])
         self.assertFalse((self.role_dir / 'brain-layer-switches.json').exists())
         # When memory.set_association_enabled is present, it persists through the real authority.
-        from types import SimpleNamespace
         self.hub.chat.memory = SimpleNamespace(set_association_enabled=lambda enabled: {
             'enabled': bool(enabled), 'effective_mode': 'auto', 'persistence_path': 'recall-rotation.json',
         })
         res_real = brain_p4_api.toggle_layer(self.hub, 'association', True)
         self.assertTrue(res_real['ok'])
         self.assertTrue(res_real['persisted'])
-        self.hub.chat.memory = None
-
-        # Unready experience module without set_enabled returns real error
-        res_err = brain_p4_api.toggle_layer(self.hub, 'experience', False)
-        self.assertFalse(res_err['ok'])
-        self.assertEqual(503, res_err['status_code'])
 
         # Shared budget authority matches UTF-8 calculation (including 'completed' status excluded)
         learned = {
@@ -476,7 +495,6 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertIn('context-log.jsonl', payload['error'])
 
     def test_pr459_review_threads_validation_events_and_removed_short_notes_layer(self):
-        from veil.brain import brain_p4_api
         # 1. Invalid pagination params return 400 instead of raising ValueError
         payload = self.get('/api/brain/recall-turns?page=abc&limit=xyz', 400)
         self.assertIn('整数', payload['error'])
@@ -493,8 +511,3 @@ class P4P5BrainRoutesTest(TestCase):
 
         # 4. Removed legacy layer can no longer be re-enabled through the API.
         self.assertEqual(404, brain_p4_api.toggle_layer(self.hub, 'short_notes', True)['status_code'])
-
-        # 5. Unready judge/association layers fail cleanly without writing brain-layer-switches.json.
-        res_judge = brain_p4_api.toggle_layer(self.hub, 'judge', True)
-        self.assertEqual(503, res_judge['status_code'])
-        self.assertFalse((Path(self.hub.chat.store.root) / 'peter' / 'brain-layer-switches.json').exists())

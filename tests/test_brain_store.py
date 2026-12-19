@@ -1,4 +1,5 @@
 """P2-A: legacy version/sidecar ledgers are redirected to Brain while the API stays intact."""
+from test_brain_writer import seed_memory
 import json
 import sqlite3
 import tempfile
@@ -46,16 +47,9 @@ class BrainStoreTests(unittest.TestCase):
     def test_sidecar_link_and_lock_are_folded(self):
         self.save_sidecar( {'memory_id': 'm1', 'kind': 'link', 'to': 'm2'})
         self.save_sidecar( {'memory_id': 'm1', 'kind': 'locked'})
-        connection = sqlite3.connect(self.db)
-        try:
-            links, locked = connection.execute(
-                'SELECT links_json,locked FROM sidecar_state WHERE memory_id=?', ('m1',)).fetchone()
-        finally:
-            connection.close()
-        self.assertEqual(json.loads(links), ['m2'])
-        self.assertEqual(locked, 1)
         from veil.brain.memory_sidecar import Sidecar
         sidecar = Sidecar(self.store, 'fake', lambda: 't')
+        self.assertEqual(sidecar.get('m1')['links'], ['m2'])
         self.assertTrue(sidecar.locked('m1'))
         self.save_sidecar({'memory_id': 'm1', 'kind': 'unlink', 'to': 'm2'})
         self.save_sidecar({'memory_id': 'm1', 'kind': 'unlocked'})
@@ -117,7 +111,7 @@ class BrainStoreTests(unittest.TestCase):
         from veil.brain.storage.brain_migrate import reconcile_sidecar_state
 
         with closing(sqlite3.connect(self.db)) as connection:
-            memory = brain_writer.create_memory(connection, {'body': 'original'})['memory_id']
+            memory = seed_memory(connection, {'body': 'original'})['memory_id']
             connection.execute(
                 "INSERT INTO sidecar_events(memory_id,kind,time,raw_json) VALUES(?,?,?,?)",
                 ('a', 'link', 't', json.dumps({'to': 'b'})))

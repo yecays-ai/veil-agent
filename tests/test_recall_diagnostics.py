@@ -1,14 +1,14 @@
 """Ticket 391: the read-only record of where each recall candidate went."""
-import random
-import tempfile
 import unittest
-from decimal import Decimal
-from pathlib import Path
-from unittest.mock import Mock
+from dataclasses import replace
+from unittest.mock import Mock, patch
 
+from test_free_reply import _text_message, _tool_message
+from test_recall_rotation import RecallMemoryFixture, seed_brain_rows
+from veil.brain.brain_p4_api import library
 from veil.brain.memory_agent import Memory
-from test_recall_rotation import seed_brain_rows
-from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store
+from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, Store
+from veil.server.web_agent import Hub
 
 
 ROWS = {
@@ -18,56 +18,211 @@ ROWS = {
 }
 
 
-class RecallDiagnosticsTests(unittest.TestCase):
+class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-        seed_brain_rows(self.store.root / 'fake' / 'brain.db', ROWS)
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        memory_cfg = {'model': 'fake-embedding', 'input_cny_per_million': '0', 'mode': 'native',
-                      'base_url': 'https://example.invalid/v1',
-                      'recall': {'association_enabled': False}}
-        cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake', memory_cfg)
-        self.memory = Memory(cfg, self.store, Budget(self.store), Mock())
-        self.memory.embedder = lambda: None
-        self.memory.rng = random.Random(7)
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        super().setUp()
+        self.memory = self.open_memory(ROWS, recall={'association_enabled': False})
 
-    def test_every_stage_records_ids_and_the_final_injection(self):
+    def chat(self, provider):
+        memory = self.memory
+        return Chat(memory.cfg, self.store, memory.budget, provider,
+                    memory=memory, output=lambda _: None)
+
+    def test_diagnostics_records_recall_lifecycle_without_query_or_memory_text(self):
         self.memory.context('garden roses')
         debug = self.memory.last_recall_debug
         self.assertTrue(debug['ombre'])
-        self.assertTrue(debug['injected'])
         self.assertEqual(debug['injected'], ['rose'])
         self.assertEqual(debug['judge']['status'], 'skipped')  # no judge attached
+        self.memory.bind_recall_request('r1')
+        self.memory.save_recall_debug('r1')
+        raw = (self.store.root / 'fake' / 'recall-diagnostics.jsonl').read_text(encoding='utf-8')
+        self.assertNotIn('garden', raw)
+        self.assertNotIn('roses', raw)
+        row = self.store.read('fake/recall-diagnostics.jsonl')[-1]
+        self.assertEqual(row['request_id'], 'r1')
+        self.assertEqual(row['injected'], ['rose'])
+        self.assertEqual(row['query_chars'], len('garden roses'))
+        self.memory.context('garden roses')
+        self.memory.note_budget_dropped(['rose', 'train'])
+        self.memory.save_recall_debug('r2')
+        self.assertEqual(len(self.store.read('fake/recall-diagnostics.jsonl')), 1)
+        self.memory.bind_recall_request('r2')
+        self.memory.save_recall_debug('r2')
+        persisted = self.store.read('fake/recall-diagnostics.jsonl')[-1]
+        self.assertEqual(persisted['budget_dropped'], ['rose', 'train'])
+        self.assertEqual(persisted['injected'], ['rose'])  # caller records the actual cut
+
+    def counts(self, hub):
+        return {item['memory_id']: item['recalled'] for item in library(hub, {'status': ['all']})['items']}
+
+    def test_glance_and_cancel_do_not_count_the_previous_chat_again(self):
+        stopped = False
+
+        def model(messages, **_):
+            if stopped:
+                chat.user_stop.set()
+            return 'Fictional reply', 100, 20, 0
+
+        chat = self.chat(model)
+        hub = Hub('Example', ActivityState(self.store.root / 'fake/state.json'))
+        hub.chat = chat
+        chat.send('garden roses')
+        self.assertEqual(self.counts(hub)['rose'], 1)
+        chat.glance_mode = True
+        for stopped in (False, False, True):
+            chat.send('generic glance', autonomy=True, persist_user=False)
+            self.assertEqual(self.counts(hub)['rose'], 1)
+        self.assertEqual(len(self.store.read('fake/recall-diagnostics.jsonl')), 1)
+        chat.glance_mode = stopped = False
+        self.memory.rotation.forget('rose')
+        chat.send('garden roses')
+        self.assertEqual(self.counts(hub)['rose'], 2)
+
+    def test_real_tool_followup_preserves_only_the_right_receipts(self):
+        for name, after_send, later, expected in (
+                ('empty', True, (), ['rose']),
+                ('different', True, ('train',), ['rose', 'train']),
+                ('same', True, ('rose',), ['rose']),
+                ('no_visible_reply_yet', False, ('train',), ['rose', 'train']),
+                ('no_final_delivery', False, ('train',), [])):
+            with self.subTest(name=name):
+                self._check_tool_followup(name, after_send, later, expected)
+
+    def _check_tool_followup(self, name, after_send, later, expected):
+        store = Store(self.store.root / name)
+        cfg = replace(self.memory.cfg, tools={'enabled': True, 'max_steps': 6})
+        seed_brain_rows(store.root / 'fake/brain.db', ROWS)
+        memory = Memory(cfg, store, Budget(store), Mock())
+        memory.embedder = lambda: None
+        self.addCleanup(memory.__exit__, None, None, None)
+        hub = Hub('Example', ActivityState(store.root / 'fake/state.json'))
+        footer = []
+
+        def model(messages, **_):
+            footer.append(str(messages))
+            if len(footer) == 1:
+                if not after_send:
+                    self.assertEqual(hub.submit('new input', 'followup'), 'accepted')
+                return _tool_message(('first-send', 'send_message', {'text': 'Initial bubble', 'done': False})), 100, 20, 0
+            if name == 'no_final_delivery':
+                raise RuntimeError('fixture model transport failed')
+            return _text_message('Final bubble'), 100, 20, 0
+
+        def output(row):
+            if after_send and str(row) == 'Example: Initial bubble':
+                self.assertEqual(hub.submit('new input', 'followup'), 'accepted')
+
+        chat = Chat(cfg, store, Budget(store), model, memory=memory, output=output)
+        hub.chat = chat
+        chat.claim_steer, chat.steer_pending = hub.claim_steer, hub.steer_pending
+        self.assertEqual(hub.submit('original question', 'first'), 'accepted')
+        initial = hub._chat_batch(hub.inbox.get_nowait())
+
+        batches = iter([('rose',), later])
+        def candidates(*_a, **_kw):
+            hits = [(key, ROWS[key]['content']) for key in next(batches)]
+            return hits, [], hits, True
+
+        with patch.object(hub, '_wait_for_complete_expression'), patch.object(
+                memory, '_find_recall_candidates', side_effect=candidates), patch.dict(
+                memory.recall_settings, {'cooldown_turns': 0}):
+            if name == 'no_final_delivery':
+                with self.assertRaises(RequestFailed):
+                    chat.send(str(initial), user_events=initial.user_events)
+            else:
+                chat.send(str(initial), user_events=initial.user_events)
+        self.assertEqual(len(footer), 2)
+        self.assertIn('new input', footer[1])
+        for key in ('rose', 'train'):
+            self.assertEqual(ROWS[key]['content'] in footer[1], key in later)
+        messages = store.read('fake/chat.jsonl')
+        self.assertEqual([r['message_id'] for r in messages if r['role'] == 'user'], ['first', 'followup'])
+        replies = [r for r in messages if r['role'] == 'assistant']
+        receipts = store.read('fake/recall-diagnostics.jsonl')
+        self.assertEqual(len(receipts), 1)
+        if name == 'no_final_delivery':
+            self.assertEqual(replies, [])
+            self.assertTrue(receipts[0]['lifecycle']['rolled_back'])
+            self.assertFalse(receipts[0]['lifecycle']['delivered'])
+            self.assertNotIn('rose', memory.surfaced_ids)
+        else:
+            self.assertEqual([r['content'] for r in replies],
+                             ['Initial bubble', 'Final bubble'] if after_send else ['Final bubble'])
+            self.assertEqual(replies[-1]['memory_refs'], expected)
+            self.assertEqual(receipts[0]['lifecycle']['received'], expected)
+            self.assertTrue(receipts[0]['lifecycle']['delivered'])
+            self.assertEqual(receipts[0]['request_id'], replies[-1]['request_id'])
+        self.assertEqual(self.counts(hub), {key: int(key in expected) for key in ROWS})
+
+        reopened = Memory(cfg, store, Budget(store), Mock())
+        self.addCleanup(reopened.__exit__, None, None, None)
+        self.assertEqual(set(reopened.rotation.last), set(expected))
 
     def test_failed_chat_turn_reverses_recall_marks_for_its_request(self):
+        self.chat(lambda *_a, **_kw: ('Safe reply', 100, 20, 0)).send('train trip')
+        before = dict(self.memory.rotation.last), set(self.memory.surfaced_ids)
+        self.assertIn('train', before[1])
+
         def fail_after_recall(messages, **_):
-            self.assertIn('rose', self.memory.rotation.last)
-            pending = self.memory._pending_deliveries
-            self.assertTrue(pending)
-            self.assertNotIn('', pending)
+            self.assertNotIn('rose', self.memory.rotation.last)
+            self.assertNotIn('rose', self.memory.surfaced_ids)
+            self.assertTrue(self.memory._delivery['id'])
             raise RuntimeError('fixture model transport failed')
 
-        chat = Chat(self.memory.cfg, self.store, self.memory.budget, fail_after_recall,
-                    memory=self.memory, output=lambda _: None)
         with self.assertRaises(RequestFailed):
+            self.chat(fail_after_recall).send('garden roses')
+        self.assertEqual(before, (dict(self.memory.rotation.last), set(self.memory.surfaced_ids)))
+        self.assertIsNone(self.memory._delivery)
+        self.assertTrue(self.memory.last_recall_debug['lifecycle']['rolled_back'])
+
+    def test_panel_edit_reaches_the_actual_chat_request_and_only_then_grants_access(self):
+        from test_native_memory import fixture_event_append
+        from veil.brain.memory_native import NativeMemoryTools
+
+        fixture_event_append(self.memory, 'events', {'event_id': 'garden', 'memory_id': 'rose',
+                                                    'story': 'OUTDATED_GARDEN_STORY'})
+        from veil.brain.storage.brain_writer import memory_edit_revision
+        title = self.memory.title_for('rose')
+        revision = memory_edit_revision('OUTDATED_GARDEN_STORY', title, '')
+        ok, reason = NativeMemoryTools(self.memory).panel_edit('rose', {'content': 'Garden roses: EDITED_GARDEN_TEXT'},
+                                                               expected_sha256=revision)
+        self.assertTrue(ok, reason)
+        captured = []
+        def provider(messages, **_):
+            self.assertNotIn('rose', self.memory.surfaced_ids)
+            captured.extend(m.get('content') for m in messages if isinstance(m.get('content'), str))
+            return 'Got it.', 100, 20, 0
+        chat = self.chat(provider)
+        chat.send('garden roses')
+        self.assertIn('EDITED_GARDEN_TEXT', '\n'.join(captured))
+        self.assertNotIn('OUTDATED_GARDEN_STORY', '\n'.join(captured))
+        self.assertIn('rose', self.memory.surfaced_ids)
+        self.assertIn('rose', self.memory.rotation.last)
+        self.assertIn('rose', chat.turn_memory_refs)
+
+    def test_final_fit_does_not_unlock_or_forget_a_trimmed_memory(self):
+        self.memory.rotation.last['rose'] = -5
+        def provider(messages, **_):
+            self.assertNotIn('garden roses planted', str(messages))
+            return 'Got it.', 100, 20, 0
+        chat = self.chat(provider)
+
+        def drop_recall(_, recalled, *args):
+            self.assertIn('rose', self.memory.last_context_refs)
+            recalled.clear()
+
+        with patch('veil.chat.request_context.fit_initial_context', side_effect=drop_recall):
             chat.send('garden roses')
-        self.assertNotIn('rose', self.memory.rotation.last)
+        self.assertNotIn('rose', self.memory.last_context_refs)
+        self.assertTrue(self.memory.last_recall_debug['final_trim'])
+        self.assertIn('rose', self.memory.last_recall_debug['budget_dropped'])
+        self.assertNotIn('rose', self.memory.last_recall_debug['lifecycle']['received'])
+        self.assertNotIn('rose', [item['id'] for item in self.memory._pending_recall['selected']])
         self.assertNotIn('rose', self.memory.surfaced_ids)
-        self.assertFalse(self.memory._pending_deliveries)
+        self.assertEqual(-5, self.memory.rotation.last['rose'])
 
     def test_an_archived_hit_is_explained_instead_of_silently_dropped(self):
-        import sqlite3
-        from unittest.mock import patch
-        conn = sqlite3.connect(str(self.memory.brain_authority.db_path), timeout=30)
-        try:
-            conn.execute("UPDATE memories SET type = 'archived' WHERE id = 'archived_rose'")
-            conn.commit()
-        finally:
-            conn.close()
         stale_hits = (
             [{'id': 'archived_rose', 'title': 'archived garden roses', 'body': ''},
              {'id': 'rose', 'title': 'garden roses', 'body': ''}],
@@ -78,32 +233,15 @@ class RecallDiagnosticsTests(unittest.TestCase):
         hidden = self.memory.last_recall_debug['hidden']
         self.assertIn({'id': 'archived_rose', 'reason': 'archived'}, hidden)
 
-    def test_the_file_has_ids_and_reasons_but_no_query_or_memory_text(self):
-        self.memory.context('garden roses')
-        self.memory.save_recall_debug('r1')
-        raw = (self.store.root / 'fake' / 'recall-diagnostics.jsonl').read_text(encoding='utf-8')
-        self.assertNotIn('garden', raw)
-        self.assertNotIn('roses', raw)
-        row = self.store.read('fake/recall-diagnostics.jsonl')[-1]
-        self.assertEqual(row['request_id'], 'r1')
-        self.assertEqual(row['injected'], ['rose'])
-        self.assertEqual(row['query_chars'], len('garden roses'))
-
-    def test_budget_drops_are_separate_from_relevance(self):
-        self.memory.context('garden roses')
-        self.memory.note_budget_dropped(['rose', 'train'])
-        self.memory.save_recall_debug('r2')
-        row = self.store.read('fake/recall-diagnostics.jsonl')[-1]
-        self.assertEqual(row['budget_dropped'], ['rose', 'train'])
-        self.assertEqual(row['injected'], ['rose'])  # still marked as injected; the caller owns the cut
-
     def test_the_diagnostics_file_is_rolling(self):
-        for index in range(230):
-            self.memory.context('garden roses')
+        self.memory.context('garden roses')
+        for index in range(250):
+            self.memory.bind_recall_request(f'r{index}')
             self.memory.save_recall_debug(f'r{index}')
         rows = self.store.read('fake/recall-diagnostics.jsonl')
         self.assertLessEqual(len(rows), 240)
-        self.assertEqual(rows[-1]['request_id'], 'r229')
+        self.assertNotEqual(rows[0]['request_id'], 'r0')
+        self.assertEqual(rows[-1]['request_id'], 'r249')
 
 
 if __name__ == '__main__':
