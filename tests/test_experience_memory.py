@@ -354,8 +354,16 @@ class WritingTests(Fixture):
         self.assertEqual(self.ombre.items['m1']['content'], '11月12日的旧正文。')
         deferred = [row for row in self.feature.recovery_items() if row.get('deferred')]
         self.assertEqual([(row['memory_id'], row['status']) for row in deferred], [('m1', 'pending')])
+        self.assertEqual(self.feature._events()[-1]['deferred'], 1)
+        self.assertEqual(self.feature.status()['last']['deferred'], 1)
+        self.assertFalse(any(row.get('kind') == 'recovery-state' for row in self.feature._events()))
         self.feature.sidecar.set_locked('m1', False)
-        self.feature.run_if_due()
+        model = Mock(side_effect=AssertionError('recovering a written draft must not call the model'))
+        restart_store = Store(self.store.root)
+        self.feature = ExperienceMemory(self.cfg, restart_store, self.feature.budget, model,
+                                        self.feature.chat_path, self.ombre, self.feature.settings)
+        self.assertEqual(self.feature.run_if_due(), 'written')
+        model.assert_not_called()
         self.assertEqual(self.ombre.items['m1']['content'], '11月12日的新正文，灯还在床边。')
         self.assertEqual(self.feature.recovery_items()[0]['status'], 'recovered')
         calls = len(self.ombre.calls)
@@ -372,10 +380,10 @@ class WritingTests(Fixture):
                 'deferred_key': f'chat:batch:{memory_id}', 'message_ids': [long_talk(DAY1)[0]['message_id']], 'time': self.clock[0]})
         original = self.feature._save_update
 
-        def fail_first(update, seen=None, source_key='', source=None):
+        def fail_first(update, seen=None, source_key='', source=None, **kwargs):
             if update['id'] == 'm1':
                 raise UserError('fictional failure')
-            return original(update, seen, source_key)
+            return original(update, seen, source_key, source, **kwargs)
 
         with mock.patch.object(self.feature, '_save_update', side_effect=fail_first):
             self.assertEqual(self.feature._recover_pending()['written'], 1)
@@ -798,6 +806,21 @@ class RealMemoryTests(unittest.TestCase):
         receipt = next(r for r in feature._events() if r.get('kind') == 'update')
         self.assertEqual(receipt['source']['message_ids'], ['20-a0'])
         self.assertIn('后来觉得还不错', feature.context()['content'])
+
+
+    def test_late_user_edit_wins_inside_the_same_brain_transaction(self):
+        feature = ExperienceMemory(self.cfg, self.store, Budget(self.store), None,
+                                   'fake/chat.jsonl', self.memory, load_settings({'enabled': True}))
+        old = self.memory.content_for('mem001', refresh=True)
+        trace = self.memory.call
+        def edit_first(name, args, **kwargs):
+            trace('trace', {'bucket_id': 'mem001', 'content': 'Lan edited just before the write'})
+            return trace(name, args, **kwargs)
+
+        with mock.patch.object(self.memory, 'call', side_effect=edit_first):
+            self.assertFalse(feature._save_update({'id': 'mem001', 'text': 'older model draft'}, seen=old))
+        self.assertEqual(self.memory.content_for('mem001', refresh=True), 'Lan edited just before the write')
+        self.assertFalse(any(row.get('kind') == 'update' for row in feature._events()))
 
 
 class BrowseByDateTests(unittest.TestCase):

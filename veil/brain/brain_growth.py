@@ -4,6 +4,7 @@ import json
 from contextlib import closing
 from datetime import datetime, timedelta
 
+from veil.brain.storage.brain_events import event_payload
 from veil.brain.storage.brain_read import connect_readonly as _ro_connect, record_wall_time as _parse_dt
 
 
@@ -363,8 +364,12 @@ def memory_changes(db, start, end, *, connection=None):
                             'reason': detail.get('reason') or '',
                         })
         if 'events' in tables:
-            for er in conn.execute('SELECT event_id, title, first_at, payload_json FROM events'):
-                p = _json_load(er['payload_json'], {})
+            columns = {row[1] for row in conn.execute('PRAGMA table_info(events)')}
+            story = 'story' if 'story' in columns else 'NULL'
+            for er in conn.execute("SELECT event_id,title,first_at,"
+                                   "CASE WHEN json_valid(payload_json) THEN payload_json END,"
+                                   f"{story} FROM events"):
+                p = event_payload(er[3], er[4])
                 cat = str(
                     er['first_at'] or p.get('first_saved_at') or p.get('first_at')
                     or p.get('created_at') or p.get('occurred_at') or ''

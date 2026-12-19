@@ -231,19 +231,6 @@ def new_id(connection):
     raise RuntimeError('could not allocate a memory id')
 
 
-def _frontmatter(record):
-    lines = ['---', 'id: %s' % record['id']]
-    for key in ('title', 'type', 'created', 'importance'):
-        if record.get(key) not in (None, ''):
-            lines.append('%s: %s' % (key, record[key]))
-    if record.get('pinned'):
-        lines.append('pinned: true')
-    if record.get('why_remembered'):
-        lines.append('why_remembered: %s' % record['why_remembered'])
-    lines.append('---')
-    return '\n'.join(lines) + '\n'
-
-
 def _split_raw_frontmatter(raw):
     """Split a card without normalizing its opening, header, or body bytes."""
     if not isinstance(raw, str):
@@ -388,12 +375,6 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
     memory_id = record.get('id') or new_id(connection)
     title = record.get('title') or ''
     created = record.get('created') or now()
-    frontmatter = _frontmatter({'id': memory_id, 'title': title,
-                                'type': record.get('type') or 'dynamic',
-                                'created': created, 'importance': record.get('importance'),
-                                'pinned': record.get('pinned'),
-                                'why_remembered': record.get('why_remembered')})
-    raw = frontmatter + body
     connection.execute(
         'INSERT INTO memories(id,bucket,file_rel,title,name,body,body_sha256,raw_markdown,'
         'raw_sha256,frontmatter_raw,frontmatter_json,created,last_active,type,importance,'
@@ -401,7 +382,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
         'pinned,extra_json,vector_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         (memory_id, record.get('bucket') or 'dynamic',
          record.get('file_rel') or ('dynamic/%s.md' % memory_id), title, title, body,
-         _sha(body), card_storage(raw, body), _sha(raw), '', '{}', created, created,
+         _sha(body), b'', '', '', '{}', created, created,
          record.get('type') or 'dynamic', record.get('importance') or 5,
          json.dumps(record.get('domain') or [], ensure_ascii=False),
          json.dumps(record.get('tags') or [], ensure_ascii=False),
@@ -409,11 +390,7 @@ def apply_create_memory(connection, record, *, vector=None, state='pending', emb
          int(bool(record.get('hidden'))), 0, 0,
          int(bool(record.get('pinned'))), '{}', state))
     if vector:
-        blob = _vector_blob(vector)
-        connection.execute(
-            'INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,updated_at,content_hash) '
-            'VALUES(?,?,?,?,?,?)',
-            (memory_id, len(vector), blob, _sha(blob), now(), _sha(body)))
+        _store_vector(connection, memory_id, body, vector)
     detail = {'body_sha256': _sha(body), 'vector_state': state}
     if rejected:
         detail['vector_rejected'] = rejected
@@ -428,11 +405,14 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
                         operation_reason='', why_remembered='', archive_raw=False,
                         embedder_model='', operation_id=None):
     """Update a memory + archive single version inside an already-open transaction."""
-    row = connection.execute('SELECT body,raw_markdown,file_rel,vector_state FROM memories WHERE id=? AND '
-                             'is_deleted=0 AND is_tombstone=0', (memory_id,)).fetchone()
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    row = cursor.execute('SELECT id,title,type,created,importance,pinned,why_remembered,body,raw_markdown,'
+                         'vector_state FROM memories WHERE id=? AND is_deleted=0 AND is_tombstone=0',
+                         (memory_id,)).fetchone()
     if row is None:
         raise KeyError(memory_id)
-    old_body, card, file_rel, old_state = row
+    old_body, card, old_state = row['body'], row['raw_markdown'], row['vector_state']
     changes = dict(changes)
     if changes.get('body') == old_body:
         changes.pop('body', None)
@@ -448,35 +428,31 @@ def apply_update_memory(connection, memory_id, changes, *, vector=None, state=No
         return {'status': 'saved' if old_state == 'ready' else 'saved_index_pending',
                 'memory_id': memory_id, 'vector_state': old_state, 'changed': False}
     fields = sorted(changes)
-    archived_old = (raw_markdown(old_body, card) or old_body) if archive_raw else old_body
+    archived_old = (raw_markdown(row) or old_body) if archive_raw else old_body
     connection.execute('INSERT INTO versions(memory_id,time,operation_reason,why_remembered,'
                        'fields_json,old_content,old_sha256) VALUES(?,?,?,?,?,?,?)',
                        (memory_id, now(), operation_reason[:500], why_remembered[:500],
                         json.dumps(fields), archived_old, _sha(archived_old)))
-    metadata = {key: changes[key] for key in ('title', 'importance', 'pinned') if key in changes}
-    if isinstance(card, bytes) and 'raw_markdown' not in changes:
-        if metadata:
-            raw = _with_metadata(card.decode('utf-8'), metadata, body=body)
-            card = card_storage(raw, body)
+    # Empty BLOB denotes a native SQLite card. Only imported originals need format preservation.
+    raw_hash = ''
+    if card != b'' or 'raw_markdown' in changes:
+        source = changes.get('raw_markdown', card)
+        metadata = {k: changes[k] for k in ('title', 'importance', 'pinned') if k in changes}
+        if isinstance(source, bytes) and not metadata:
+            raw_hash = hashlib.sha256(source + body.encode('utf-8')).hexdigest()
         else:
-            raw = raw_markdown(body, card)
-    else:
-        raw = _with_metadata(
-            changes.get('raw_markdown', raw_markdown(old_body, card)), metadata,
-            body=body if body_changed and 'raw_markdown' not in changes else None)
-        card = card_storage(raw, body)
+            raw = _with_metadata(source.decode('utf-8') if isinstance(source, bytes) else source, metadata,
+                                 body=body if isinstance(source, bytes) or (body_changed and 'raw_markdown' not in changes) else None)
+            card, raw_hash = card_storage(raw, body), _sha(raw)
     connection.execute('UPDATE memories SET body=?,body_sha256=?,raw_markdown=?,raw_sha256=?,'
                        'title=COALESCE(?,title),importance=COALESCE(?,importance),'
                        'pinned=COALESCE(?,pinned),why_remembered=COALESCE(?,why_remembered),'
                        'vector_state=COALESCE(?,vector_state) WHERE id=?',
-                       (body, _sha(body), card, _sha(raw), changes.get('title'),
+                       (body, _sha(body), card, raw_hash, changes.get('title'),
                         changes.get('importance'), changes.get('pinned'),
                         why_remembered or None, eff_state if body_changed else None, memory_id))
     if body_changed and eff_state == 'ready' and vector:
-        blob = _vector_blob(vector)
-        connection.execute('INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,'
-                           'updated_at,content_hash) VALUES(?,?,?,?,?,?)',
-                           (memory_id, len(vector), blob, _sha(blob), now(), _sha(body)))
+        _store_vector(connection, memory_id, body, vector)
     elif body_changed:
         connection.execute('DELETE FROM vectors WHERE memory_id=?', (memory_id,))
     detail = {'body_sha256': _sha(body), 'vector_state': eff_state}
@@ -503,9 +479,12 @@ def create_memory(connection, record, *, vector=None, embedder=None, operation_i
                                    embedder_model=model, operation_id=operation_id)
 
 
-def _vector_blob(values):
+def _store_vector(connection, memory_id, body, values):
     import array
-    return array.array('f', values).tobytes()
+    blob = array.array('f', values).tobytes()
+    connection.execute('INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,'
+                       'updated_at,content_hash) VALUES(?,?,?,?,?,?)',
+                       (memory_id, len(values), blob, _sha(blob), now(), _sha(body)))
 
 
 def _check_expected_sha(connection, memory_id, expected_sha256):
@@ -812,10 +791,7 @@ def retry_pending_vectors(connection, embedder, *, model=''):
             if not values:
                 connection.rollback()
                 continue
-            blob = _vector_blob(values)
-            connection.execute('INSERT OR REPLACE INTO vectors(memory_id,dim,vector,vector_sha256,'
-                               'updated_at,content_hash) VALUES(?,?,?,?,?,?)',
-                               (memory_id, len(values), blob, _sha(blob), now(), _sha(body)))
+            _store_vector(connection, memory_id, body, values)
             connection.execute("UPDATE memories SET vector_state='ready' "
                                "WHERE id=? AND body=? AND vector_state='pending'", (memory_id, body))
             apply_digest(connection)

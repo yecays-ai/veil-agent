@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from veil.brain.memory_agent import Memory, MemoryToolError
+from test_memory_363 import Fixture
 from veil.brain.memory_native import NativeMemoryTools, ToolSet
 from veil.tools.tools_agent import permitted_tools
 from veil.core.veil_agent import Budget, Character, Chat, RequestFailed, Store, pending_deletion_context
@@ -24,7 +25,9 @@ def fixture_event_append(memory, name, row):
     from veil.brain.event_memory import EventMemory
     events = EventMemory(memory)
     if name in ('events', 'event-stages'):
-        events._save_event_row(name, row)
+        from veil.brain.storage import brain_events
+        write = brain_events.upsert_event if name == 'events' else brain_events.upsert_stage
+        memory.brain_authority.write_event_rows(lambda db: write(db, row, commit=False, ensure=False))
     else:
         events.append_ledger(name, row)
 
@@ -38,46 +41,23 @@ def fixture_event_read(memory, name):
 
 
 def _seed_brain_md(memory, key, raw, bucket='dynamic'):
-    from veil.brain.storage import brain_events, brain_writer, veil_brain
-    from veil.brain.memory_native import parse_frontmatter
-    meta, body = parse_frontmatter(raw)
-    if meta:
-        body = raw.split('---', 2)[2].lstrip('\n')
-    mtype = meta.get('type') or ('archived' if bucket == 'archive' else 'dynamic')
+    from veil.brain.storage import brain_writer, veil_brain
+    meta, body = veil_brain.parse_frontmatter(raw)
     title = meta.get('title') or key
-    is_deleted = 1 if 'deleted_at:' in raw else 0
-    fm_lines = raw.split('---', 2)[1] if raw.startswith('---') and raw.count('---') >= 2 else ''
-    fm_extra = {}
-    for line in fm_lines.splitlines():
-        if ':' in line and not line.strip().startswith('-'):
-            k, v = line.split(':', 1)
-            fm_extra[k.strip()] = v.strip()
-    is_hidden = 1 if (
-        mtype in ('i', 'self', 'letter', 'plan', 'unknown')
-        or fm_extra.get('source_tool') == 'letter'
-        or '__letter__' in fm_extra.get('tags', '')
-        or fm_extra.get('original_type') == 'self'
-    ) else 0
-    db_path = memory.brain_authority.db_path
-    conn = sqlite3.connect(str(db_path))
-    try:
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
-            conn.executescript(veil_brain.SCHEMA)
-        brain_writer.ensure_schema(conn)
-        brain_events.ensure_schema(conn)
-        pinned_val = 1 if str(fm_extra.get('pinned', '')).lower() == 'true' else 0
-        conn.execute(
+    mtype = meta.get('type') or ('archived' if bucket == 'archive' else 'dynamic')
+    hidden = (mtype in ('i', 'self', 'letter', 'plan', 'unknown') or meta.get('source_tool') == 'letter'
+              or '__letter__' in meta.get('tags', ()) or meta.get('original_type') == 'self')
+    header = raw.split('---', 2)[1] if meta else ''
+    with closing(sqlite3.connect(memory.brain_authority.db_path)) as db, db:
+        db.execute(
             'INSERT OR REPLACE INTO memories(id,bucket,file_rel,title,name,body,body_sha256,'
             'raw_markdown,raw_sha256,frontmatter_raw,frontmatter_json,created,importance,pinned,'
-            'type,is_hidden,is_tombstone,is_deleted,extra_json) '
-            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'type,is_hidden,is_deleted,dont_surface,extra_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (key, bucket, f'{bucket}/{key}.md', title, title, body, veil_brain.sha256_text(body),
-             raw, veil_brain.sha256_text(raw), fm_lines, json.dumps(fm_extra, ensure_ascii=False),
-             fm_extra.get('created', ''), int(meta.get('importance') or 5), pinned_val,
-             mtype, is_hidden, 0, is_deleted, '{}'))
-        brain_writer.refresh_digest(conn)
-    finally:
-        conn.close()
+             raw, veil_brain.sha256_text(raw), header, json.dumps(meta, ensure_ascii=False),
+             meta.get('created', ''), int(meta.get('importance') or 5), meta.get('pinned') == 'true',
+             mtype, hidden, 'deleted_at' in meta, meta.get('dont_surface') == 'true', '{}'))
+        brain_writer.refresh_digest(db)
     memory.bucket_details_cache.pop(key, None)
 
 
@@ -379,25 +359,11 @@ class NativeMemoryTests(unittest.TestCase):
         result, state, _ = self.tools.invoke('trace', {'bucket_id': 'x', 'delete': True})
         self.assertEqual(state, '被拒绝')
 
-class MemoryToolGuardTests(unittest.TestCase):
+class MemoryToolGuardTests(Fixture):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.store = Store(Path(self.temp.name) / 'data')
-        provider = {'model': 'fake', 'max_input_tokens': 20000, 'input_cny_per_million': Decimal(2),
-                    'output_cny_per_million': Decimal(8), 'cached_input_cny_per_million': Decimal(1)}
-        self.cfg = Character('fake', 'Example', 'fictional persona', 20, 1024, provider, 'fake',
-            {'model': 'fake-embedding', 'input_cny_per_million': '0.07', 'mode': 'native'},
-            {'enabled': False, 'folder': 'data/fake/workspace', 'max_steps': 4, 'max_result_bytes': 8192})
-        self.memory = Memory(self.cfg, self.store, Budget(self.store), Mock())
-        self.memory.embedder = lambda: None
-        self.addCleanup(self.memory.__exit__, None, None, None)
+        Fixture.setUp(self)
         self.raw = '---\nid: mem001\ntitle: Old title\ntags: [keep]\n---\nold memory body\n'
         _seed_brain_md(self.memory, 'mem001', self.raw)
-        self.files = SimpleNamespace(tools=[], capability_event=None, description='files ',
-            consume_capability_event=lambda: None, announce_autonomy=lambda: None,
-            invoke=lambda n, a, ap: ('denied', '被拒绝', n), preview_summary=lambda n, a: n)
-        self.tools = ToolSet(self.files, NativeMemoryTools(self.memory))
 
     def call(self, name, args, approval=None):
         return self.tools.invoke(name, args, approval)

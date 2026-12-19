@@ -295,9 +295,9 @@ class BrainAuthority:
                         vector, state = brain_writer._vector(projection, None, embed)
                     connection.execute('BEGIN IMMEDIATE')
                     if seen_event is not ...:
-                        row = connection.execute('SELECT payload_json FROM events WHERE event_id=?',
+                        row = connection.execute('SELECT payload_json,story FROM events WHERE event_id=?',
                                                  (event['event_id'],)).fetchone()
-                        current = json.loads(row[0] or '{}') if row else None
+                        current = brain_events.event_payload(*row) if row else None
                         if current != seen_event:
                             raise ProjectionConflict('event changed concurrently')
                     if stage is not None and connection.execute(
@@ -412,10 +412,10 @@ class BrainAuthority:
             if source_id == target_id:
                 continue
             source = connection.execute(
-                "SELECT payload_json FROM events WHERE memory_id=? AND status!='merged' "
+                "SELECT payload_json,story FROM events WHERE memory_id=? AND status!='merged' "
                 "ORDER BY last_at DESC LIMIT 1", (source_id,)).fetchone()
             if source is not None:
-                payload = json.loads(source[0])
+                payload = brain_events.event_payload(*source)
                 old_id = payload['event_id']
                 if payload.get('status') == 'closed':
                     raise ProjectionConflict('merge source event is closed')
@@ -432,22 +432,15 @@ class BrainAuthority:
                         "SELECT 1 FROM event_stages WHERE event_id=? "
                         "AND state NOT IN ('committed','superseded')", (old_id,)).fetchone():
                     raise ProjectionConflict('merge source has an unfinished stage')
-                stages = connection.execute(
-                    "SELECT payload_json FROM event_stages WHERE event_id=? AND state='committed'",
-                    (old_id,)).fetchall()
-                for item in stages:
-                    brain_events.upsert_stage(
-                        connection, {**json.loads(item[0]), 'event_id': event_id},
-                        commit=False, ensure=False)
+                moved = brain_events.relocate_stages(connection, old_id, event_id)
                 payload.update(status='merged', merged_from=event_id)
                 brain_events.upsert_event(connection, payload, commit=False, ensure=False)
                 brain_events.append_ledger(connection, 'event-op', {
                     'at': brain_writer.now(), 'op': 'merge', 'from': old_id,
-                    'into': event_id, 'stages': len(stages),
+                    'into': event_id, 'stages': moved,
                 })
             brain_writer.apply_merge_into(connection, source_id, target_id, 'event merge')
-        stages = [json.loads(row[0]) for row in connection.execute(
-            "SELECT payload_json FROM event_stages WHERE event_id=? AND state='committed'", (event_id,))]
+        stages = brain_events.read_rows(connection, 'event-stages', event_id, stage_scope='committed')
         event['stage_count'] = len(stages)
         if not event.get('story_pending'):
             event['story_coverage'] = [row['stage_id'] for row in stages]

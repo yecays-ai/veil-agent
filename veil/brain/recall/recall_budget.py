@@ -308,3 +308,96 @@ def fit(blocks, allowance, calibration):
             dropped.append({'id': block.get('id'), 'reason': 'budget', 'tokens': cost})
     selected = [chosen[index] for index in sorted(chosen)]
     return selected, dropped
+
+
+def assemble(blocks_out, include_opening, *, space, history_tokens, protected_tokens, auxiliary_tokens,
+             calibration, read_tools):
+    """Render final recall messages, returning measured budget decisions alongside them."""
+    from veil import prompts
+
+    recall_head = prompts.text('memory.recall.head')
+    opening_head = prompts.text('memory.opening.head')
+    recall_empty = prompts.text('memory.recall.empty')
+    opening_empty = prompts.text('memory.opening.empty')
+
+    emit_empty = True
+
+    def messages_for(selected):
+        recall = [item['text'] for item in selected if item['group'] == 'recall']
+        opening = [item['text'] for item in selected if item['group'] == 'opening']
+        groups = [(recall_head, recall, recall_empty)]
+        if include_opening:
+            groups.insert(0, (opening_head, opening, opening_empty))
+        return [{'role': 'system', 'content': head + '\n' + ('\n'.join(items) or empty)}
+                for head, items, empty in groups if items or emit_empty]
+
+    overhead = tokens_for_messages(messages_for([]), calibration)
+    if space is not None and space < protected_tokens + overhead:
+        # An empty memory notice must not displace the latest conversation.
+        emit_empty = False
+        overhead = 0
+    if read_tools is None:
+        read_tools = {'memory_read': 'memory_read', 'memory_timeline': 'memory_timeline'}
+    blocks_out = project_blocks(blocks_out, space, read_tools)
+    if space is None:
+        selected = [dict(block, tokens=tokens_for(block.get('text') or '', calibration),
+                         complete=not block.get('partial')) for block in blocks_out]
+        dropped = []
+        plan = {'reason': 'unbudgeted'}
+        memory_allowance = None
+        history_allowance = None
+        auxiliary_allowance = None
+    else:
+        full_messages = messages_for(blocks_out)
+        full_need = tokens_for_messages(full_messages, calibration)
+        # Reserve empty notices only when they fit alongside the protected exchange.
+        # Nonempty messages are measured separately, since they can be cheaper than a notice.
+        memory_need = max(0, full_need - overhead)
+        plan = split(max(0, space - overhead), history_tokens, memory_need,
+                                   protected_tokens, auxiliary_tokens)
+        plan['space'] = space
+        plan['memory_need'] = memory_need + overhead
+        plan['memory'] += overhead
+        plan['fixed_overhead'] = overhead
+        floor = min(memory_need, max(0, space - overhead - protected_tokens),
+                    recall_preview_cost(blocks_out, calibration))
+        increase = max(0, overhead + floor - plan['memory'])
+        from_history = min(increase, max(0, plan['history'] - protected_tokens))
+        plan['history'] -= from_history
+        plan['auxiliary'] -= increase - from_history
+        memory_allowance = plan['memory'] = plan['memory'] + increase
+        fit_allowance = max(0, memory_allowance - overhead)
+        if full_need <= memory_allowance:
+            selected = [dict(block, tokens=tokens_for(block['text'], calibration),
+                             complete=not block.get('partial')) for block in blocks_out]
+            dropped = []
+        else:
+            selected, dropped = fit(blocks_out, fit_allowance, calibration)
+        # Measure the real messages and refit until the measured size fits the memory share.
+        for _ in range(3):
+            messages = messages_for(selected)
+            actual = tokens_for_messages(messages, calibration)
+            if actual <= memory_allowance:
+                break
+            fit_allowance = max(0, fit_allowance - (actual - memory_allowance) - 1)
+            selected, dropped = fit(blocks_out, fit_allowance, calibration)
+        # Last resort: every optional block obeys the same final budget.
+        while actual > memory_allowance and selected:
+            dropped_item = max(selected, key=lambda item: item.get('priority', 0))
+            selected = [item for item in selected if item is not dropped_item]
+            dropped = list(dropped) + [{'id': dropped_item['id'], 'reason': 'budget',
+                                        'tokens': dropped_item.get('tokens')}]
+            messages = messages_for(selected)
+            actual = tokens_for_messages(messages, calibration)
+        auxiliary_allowance = min(max(0, int(auxiliary_tokens)), plan['auxiliary'],
+                                  max(0, space - actual - protected_tokens))
+        history_allowance = max(0, int(space) - actual - auxiliary_allowance)
+    recall_items = [item for item in selected if item.get('group') == 'recall']
+    opening_items = [item for item in selected if item.get('group') == 'opening']
+    for item in selected:
+        if item.get('event_id'):
+            item['story'] = True
+    messages = messages_for(selected)
+    plan.update(memory_allowance=memory_allowance, memory_used=tokens_for_messages(messages, calibration),
+                history_allowance=history_allowance, auxiliary_allowance=auxiliary_allowance)
+    return messages, opening_items, recall_items, dropped, plan, emit_empty

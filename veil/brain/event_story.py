@@ -94,6 +94,23 @@ def is_retired(event):
                             or (event.get('status') == 'closed' and not is_finished(event)))
 
 
+CLOSED_EMPTIED = 'emptied'
+_CLOSED_FIELDS = ('closed_at', 'closed_reason', 'closed_why')
+
+
+def story_edited_after_save(edited_at, event):
+    edited, saved = record_time(edited_at), record_time(event.get('last_story_at'))
+    return bool(edited and (not saved or edited.astimezone() > saved.astimezone()))
+
+
+def reopened(event, **fields):
+    row = {key: value for key, value in event.items() if key not in _CLOSED_FIELDS}
+    row.update(fields)
+    row['status'] = 'open'
+    return row
+
+
+
 class EventStory:
     def _story(self, event_id, extra=None, *, rows=None):
         lines = []
@@ -424,9 +441,6 @@ class EventStory:
             return (output.strip() if isinstance(output, str) else ''), result[4] if len(result) > 4 else None
         except Exception:
             return '', None
-
-    def _belief_history(self, event_id, extra=None):
-        return brain_events.belief_history(self.stages(event_id) + ([extra] if extra else []))
 
     def _projection(self, story):
         text = ' '.join((story or '').split())

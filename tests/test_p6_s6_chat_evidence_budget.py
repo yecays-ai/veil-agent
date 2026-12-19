@@ -53,8 +53,8 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         index = self.lc._chat_user_index()
         self.assertNotIn('u1', index)
         self.assertNotIn('u2', index)
-        self.assertEqual('missing', self.lc._chat_lookup('u1', chat_index=index)[1])
-        info, status = self.lc._chat_lookup('u2', chat_index=index)
+        self.assertEqual('missing', self.lc._chat_lookup('u1')[1])
+        info, status = self.lc._chat_lookup('u2')
         self.assertEqual('missing', status)
         self.assertIsNone(info)
 
@@ -67,6 +67,7 @@ class ChatEvidenceIndexTests(unittest.TestCase):
         index = self.lc._chat_user_index()
         self.assertIn('u1', index)
         self.assertNotIn('u2', index)
+        self.assertEqual(self.lc._chat_user_index(ids={'u1', 'u2'}), index)
 
         class ExpiredBudget:
             def expired(self):
