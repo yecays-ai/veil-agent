@@ -5,7 +5,6 @@ import logging
 import sqlite3
 import time
 from decimal import Decimal
-from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from veil.chat import chat_search
@@ -220,82 +219,35 @@ class ApiRoutes:
         })
 
     def _health_context(self):
-        chat = getattr(self.hub, 'chat', None)
-        cfg = getattr(chat, 'cfg', None)
-        store = getattr(chat, 'store', None)
-        if chat is None or cfg is None or store is None:
-            return None, None, None, None
-        data_root = getattr(self.hub, 'data_root', None) or Path(store.root)
-        memory = getattr(chat, 'memory', None)
-        auth = getattr(memory, 'brain_authority', None)
-        db_path = Path(auth.db_path) if auth is not None and getattr(auth, 'db_path', None) else Path(data_root) / cfg.id / 'brain.db'
-        return chat, data_root, cfg.id, db_path
+        from veil.brain.brain_health import health_target
+        return health_target(self.hub) or (None, None, None, None)
 
-    def _get_brain_health(self, query):
+    def _get_brain_health(self, query, *, export=False):
         if not self._header_guard():
             return
-        chat, data_root, role_id, _db = self._health_context()
+        chat, root, role, _db = self._health_context()
         if chat is None:
-            self._send(503, {'error': '服务尚未就绪。'})
-            return
-        from veil.brain.brain_health import load_health_settings, load_latest_report, load_snapshots
-        from_date = (query.get('from') or [''])[0]
-        to_date = (query.get('to') or [''])[0]
+            return self._send(503, {'error': '服务尚未就绪。'})
+        from veil.brain.brain_health import export_report, load_health_settings, load_latest_report, load_snapshots
+        if export:
+            report = load_latest_report(root, role)
+            if report is None:
+                return self._send(404, {'error': '尚未生成健康检查报告，请先执行一次只读检查。'})
+            fmt = 'json' if query.get('format', [''])[0] == 'json' else 'markdown'
+            return self._send(200, {'schema_version': 1, 'format': fmt, 'text': export_report(report, fmt=fmt)})
         try:
-            settings = load_health_settings(data_root, role_id)
-            report = load_latest_report(data_root, role_id, from_date=from_date, to_date=to_date)
-            snapshots = load_snapshots(data_root, role_id, limit=30)
+            report = load_latest_report(root, role, query.get('from', [''])[0], query.get('to', [''])[0])
         except ValueError:
-            self._send(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
-            return
-        self._send(200, {
-            'schema_version': 1,
-            'read_only': True,
-            'settings': settings,
-            'report': report,
-            'snapshots': snapshots,
-        })
-
-    def _get_brain_health_export(self, query):
-        if not self._header_guard():
-            return
-        chat, data_root, role_id, _db = self._health_context()
-        if chat is None:
-            self._send(503, {'error': '服务尚未就绪。'})
-            return
-        from veil.brain.brain_health import export_report, load_latest_report
-        report = load_latest_report(data_root, role_id)
-        if report is None:
-            self._send(404, {'error': '尚未生成健康检查报告，请先执行一次只读检查。'})
-            return
-        fmt = 'json' if (query.get('format') or ['markdown'])[0] == 'json' else 'markdown'
-        self._send(200, {'schema_version': 1, 'format': fmt, 'text': export_report(report, fmt=fmt)})
+            return self._send(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
+        self._send(200, {'schema_version': 1, 'read_only': True, 'report': report,
+                         'settings': load_health_settings(root, role), 'snapshots': load_snapshots(root, role)})
 
     def _post_brain_health_scan(self, body):
-        chat, data_root, role_id, db_path = self._health_context()
-        if chat is None:
-            self._send(503, {'error': '服务尚未就绪。'})
-            return
-        from veil.brain.brain_health import run_health_scan
+        from veil.brain.brain_health import run_hub_health_scan
         from_date = str(body.get('from') or '')
         to_date = str(body.get('to') or '')
-        experience = getattr(chat, 'experience', None)
-        judge = getattr(getattr(chat, 'memory', None), 'judge', None)
-        authority = getattr(getattr(chat, 'memory', None), 'brain_authority', None)
-        configured_model = ''
-        if authority is not None and hasattr(authority, 'embedding_model'):
-            try:
-                configured_model = authority.embedding_model() or ''
-            except (OSError, UserError, ValueError, sqlite3.Error):
-                logger.exception('Cannot read embedding model')
         try:
-            report = run_health_scan(
-                data_root, role_id, db_path,
-                from_date=from_date, to_date=to_date,
-                experience_status=experience.status() if experience else None,
-                judge_status=judge.status() if judge else None,
-                configured_embedding_model=configured_model,
-            )
+            report = run_hub_health_scan(self.hub, from_date=from_date, to_date=to_date)
         except RuntimeError as exc:
             if str(exc) == 'health_scan_in_progress':
                 self._send(409, {'error': '只读健康检查正在进行中，请稍候。'})
@@ -310,6 +262,9 @@ class ApiRoutes:
             return
         except OSError:
             self._send(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
+            return
+        if report is None:
+            self._send(503, {'error': '服务尚未就绪。'})
             return
         self._send(200, {'schema_version': 1, 'read_only': True, 'report': report})
 
@@ -432,7 +387,7 @@ class ApiRoutes:
         elif path == '/api/brain/health':
             self._get_brain_health(query)
         elif path == '/api/brain/health/export':
-            self._get_brain_health_export(query)
+            self._get_brain_health(query, export=True)
         else:
             self._send(404, {'error': 'not found'})
 
@@ -803,132 +758,87 @@ class ApiRoutes:
             record['comparison'] = request_snapshots.comparison(record, previous)
         self._send(200, bundle)
 
-    def _diagnostic_context(self):
+    def _get_diagnostics(self, query):
+        if not self._header_guard():
+            return
         chat = self.hub.chat
         if chat is None:
-            return None, None, None
-        try:
-            stat = (chat.store.root / f'{chat.cfg.id}/tools.jsonl').stat()
-            key = (chat.cfg.id, stat.st_size, stat.st_mtime_ns, 240)
-        except OSError:
-            key = None
-        return chat, chat.cfg.id, chat_search.tool_inventory(self.hub, key)
+            return self._send(503, {'error': '服务还没准备好。'})
+        action = urlparse(self.path).path.rsplit('/', 1)[-1]
+        if action == 'links':
+            return self._send(200, {'items': maintenance_links()})
 
-    @staticmethod
-    def _hours(query):
-        raw = (query.get('hours') or [''])[0]
-        return max(1, min(24 * 30, int(raw))) if str(raw).isdigit() else 72
-
-    def _get_diagnostics_overview(self):
-        if not self._header_guard():
-            return
-        chat, role, inventory = self._diagnostic_context()
-        if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
+        role, root = chat.cfg.id, self.hub.data_root
+        params = {key: values[0] for key, values in query.items()}
+        hours = params.get('hours', '')
+        hours = diagnostics._clamp_hours(hours) if hours.isdecimal() else 72
+        failure = '诊断数据暂时读不到。'
         try:
-            data = diagnostics.overview(self.hub.data_root, role, hub=self.hub, inventory=inventory)
-            if getattr(chat, 'user_notices', None):
-                from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
-                data['maintenance'] = chat.user_notices.maintenance_items()
-                data['unverified_actions'] = list(unresolved_autonomous_actions(
-                    chat.store, role, getattr(chat, 'autonomy_run_id', None), recent_limit=20))
-                if not self.hub.busy:
-                    data['unverified_actions'].extend(unresolved_foreground_actions(chat.store, role))
-            diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
+            if action == 'trace':
+                ids = {k: params[k] for k in ('request_id', 'run_id', 'call_id') if params.get(k)}
+                if not ids:
+                    return self._send(400, {'error': '需要 request_id、run_id 或 call_id 之一。'})
+                if not all(map(diagnostics.valid_id, ids.values())):
+                    return self._send(400, {'error': '参数不对。'})
+                failure = '这一轮的诊断暂时读不到。'
+                from veil.system import request_snapshots
+                chain = diagnostics.trace(root, role, **ids)
+                fields = ('step', 'kind', 'model', 'created_at', 'estimated_tokens', 'request_structure_bytes',
+                          'cache_prefix_bytes', 'cache_prefix_sha256', 'tool_schema_sha256', 'module_chars', 'complete')
+                snapshots = []
+                request_id = chain['request_id']
+                if request_id and diagnostics.valid_id(request_id):
+                    folder = request_snapshots.folder(root, role)
+                    for path in sorted(folder.glob(request_id + '.*.json'))[:8]:
+                        record = request_snapshots._read(path) or {}
+                        if isinstance(record, dict):
+                            summary = {key: record.get(key) for key in fields}
+                            summary['blocks'] = len(record.get('blocks') or [])
+                            snapshots.append(summary)
+                data = {'chain': chain, 'snapshots': snapshots}
+            elif action == 'issues':
+                raw = params.get('limit', '')
+                limit = max(1, min(200, int(raw))) if raw.isdecimal() else 120
+                mcp = getattr(chat, 'mcp_services', None)
+                rows = diagnostics.recent_issues(root, role, hours=hours,
+                    mcp_errors=dict(getattr(mcp, 'errors', {}) or {}),
+                    mcp_error_times=dict(getattr(mcp, 'error_times', {}) or {}))
+                if params.get('module'):
+                    rows = [row for row in rows if row['module'] == params['module']]
+                data = {'items': rows[:limit], 'total': len(rows)}
+            else:
+                try:
+                    stat = (chat.store.root / role / 'tools.jsonl').stat()
+                    key = (role, stat.st_size, stat.st_mtime_ns, 240)
+                except OSError:
+                    key = None
+                inventory = chat_search.tool_inventory(self.hub, key)
+                if action == 'report':
+                    issue_id = params.get('id', '')
+                    if issue_id and not diagnostics.valid_id(issue_id):
+                        return self._send(400, {'error': '参数不对。'})
+                    failure = '报告暂时生成不了。'
+                    single = params.get('scope') == 'issue'
+                    text = diagnostics.report_text(root, role, hub=self.hub, inventory=inventory,
+                                                   hours=hours,
+                                                   issue_id=issue_id if single else '')
+                    if single and not text:
+                        return self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
+                    data = {'text': text, 'characters': len(text)}
+                else:
+                    data = diagnostics.overview(self.hub.data_root, role, hub=self.hub, inventory=inventory)
+                    if getattr(chat, 'user_notices', None):
+                        from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
+                        data['maintenance'] = chat.user_notices.maintenance_items()
+                        data['unverified_actions'] = list(unresolved_autonomous_actions(
+                            chat.store, role, getattr(chat, 'autonomy_run_id', None), recent_limit=20))
+                        if not self.hub.busy:
+                            data['unverified_actions'].extend(unresolved_foreground_actions(chat.store, role))
+                    diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
         except Exception:
-            logger.exception('diagnostics overview failed')
-            self._send(503, {'error': '诊断数据暂时读不到。'})
-            return
+            logger.exception('diagnostics %s failed', action)
+            return self._send(503, {'error': failure})
         self._send(200, data)
-
-    def _get_diagnostics_issues(self, query):
-        if not self._header_guard():
-            return
-        chat, role, _inventory = self._diagnostic_context()
-        if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
-        module = (query.get('module') or [''])[0]
-        limit = (query.get('limit') or ['120'])[0]
-        limit = max(1, min(200, int(limit))) if str(limit).isdigit() else 120
-        mcp_services = getattr(chat, 'mcp_services', None)
-        mcp_errors = dict(getattr(mcp_services, 'errors', {}) or {}) if mcp_services is not None else {}
-        mcp_error_times = dict(getattr(mcp_services, 'error_times', {}) or {}) if mcp_services is not None else {}
-        try:
-            rows = diagnostics.recent_issues(
-                self.hub.data_root, role, hours=self._hours(query),
-                mcp_errors=mcp_errors, mcp_error_times=mcp_error_times)
-        except Exception:
-            logger.exception('diagnostics issues failed')
-            self._send(503, {'error': '诊断数据暂时读不到。'})
-            return
-        if module:
-            rows = [row for row in rows if row.get('module') == module]
-        self._send(200, {'items': rows[:limit], 'total': len(rows)})
-
-    def _get_diagnostics_trace(self, query):
-        if not self._header_guard():
-            return
-        chat, role, _inventory = self._diagnostic_context()
-        if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
-        values = {}
-        for name in ('request_id', 'run_id', 'call_id'):
-            value = (query.get(name) or [''])[0]
-            if value and not diagnostics.valid_id(value):
-                self._send(400, {'error': '参数不对。'})
-                return
-            values[name] = value
-        if not any(values.values()):
-            self._send(400, {'error': '需要 request_id、run_id 或 call_id 之一。'})
-            return
-        try:
-            chain = diagnostics.trace(self.hub.data_root, role, **values)
-            # A wake id resolves to its own request ids; the snapshot list must
-            # come from the resolved turn, not from the (empty) parameter.
-            steps = diagnostics.snapshots(self.hub.data_root, role,
-                                          (chain or {}).get('request_id') or '')
-        except Exception:
-            logger.exception('diagnostics trace failed')
-            self._send(503, {'error': '这一轮的诊断暂时读不到。'})
-            return
-        self._send(200, {'chain': chain, 'snapshots': steps})
-
-    def _get_diagnostics_report(self, query):
-        if not self._header_guard():
-            return
-        chat, role, inventory = self._diagnostic_context()
-        if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
-        scope = (query.get('scope') or ['overview'])[0]
-        issue_id = (query.get('id') or [''])[0]
-        if issue_id and not diagnostics.valid_id(issue_id):
-            self._send(400, {'error': '参数不对。'})
-            return
-        try:
-            text = diagnostics.report_text(self.hub.data_root, role, hub=self.hub, inventory=inventory,
-                                           hours=self._hours(query),
-                                           issue_id=issue_id if scope == 'issue' else '')
-        except Exception:
-            logger.exception('diagnostics report failed')
-            self._send(503, {'error': '报告暂时生成不了。'})
-            return
-        if scope == 'issue' and not text:
-            self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
-            return
-        self._send(200, {'text': text, 'characters': len(text)})
-
-    def _get_diagnostics_links(self):
-        if not self._header_guard():
-            return
-        chat, _, _ = self._diagnostic_context()
-        if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
-        self._send(200, {'items': maintenance_links()})
 
     def _post_brain(self, url, body):
         path = url.path
@@ -1064,15 +974,15 @@ class ApiRoutes:
         '/api/windows-apps': ('_get_windows_apps', False),
         '/api/peter-page': ('_get_peter_page', False),
         '/api/instructions': ('_get_instructions', False),
-        '/api/diagnostics/overview': ('_get_diagnostics_overview', False),
-        '/api/diagnostics/links': ('_get_diagnostics_links', False),
+        '/api/diagnostics/overview': ('_get_diagnostics', True),
+        '/api/diagnostics/links': ('_get_diagnostics', True),
         '/api/desktop-icons/snapshots': ('_get_desktop_icon_snapshots', False),
         '/api/events': ('_get_events', True),
         '/api/mcp': ('_get_mcp', True),
         '/api/request-snapshots': ('_get_request_snapshots', True),
         '/api/request-snapshot': ('_get_request_snapshot', True),
-        '/api/diagnostics/issues': ('_get_diagnostics_issues', True),
-        '/api/diagnostics/trace': ('_get_diagnostics_trace', True),
-        '/api/diagnostics/report': ('_get_diagnostics_report', True),
+        '/api/diagnostics/issues': ('_get_diagnostics', True),
+        '/api/diagnostics/trace': ('_get_diagnostics', True),
+        '/api/diagnostics/report': ('_get_diagnostics', True),
         '/api/screen-pop/next': ('_get_screen_pop_next', True),
     }

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from veil.system import diagnostics
-from veil.system.diagnostics import (classify_denial, config_findings, module_states, overview,
+from veil.system.diagnostics import (classify_denial, config_findings, overview,
                          recent_issues, report_text)
 
 
@@ -246,7 +246,7 @@ class ModuleTests(Base):
             {'time': iso(30), 'tool': 'peek_screen', 'state': '成功', 'request_id': 'r'},
             {'time': iso(5), 'tool': 'peek_screen', 'state': '出错', 'detail': 'window',
              'request_id': 'r'}])
-        modules = {module['id']: module for module in module_states(self.root, self.role)}
+        modules = {module['id']: module for module in overview(self.root, self.role)['modules']}
         self.assertEqual(modules['tools']['state'], 'error')
         self.assertIn('peek_screen', modules['tools']['reason'])
         self.assertTrue(modules['tools']['last_ok_at'])
@@ -310,14 +310,20 @@ class ReviewFixTests(Base):
             {'time': iso(11), 'role': 'user', 'content': 'two', 'request_id': 'req-B'}])
         write_rows(self.root / self.role / 'context-log.jsonl', [
             {'time': iso(29), 'request_id': 'req-A', 'kind': 'chat', 'sent': True}])
+        write_rows(self.root / 'costs.jsonl', [
+            {'id': 'req-A', 'type': 'settle', 'amount': 0.02}, {'id': 'req-B', 'type': 'settle', 'amount': 0.03}])
         chain = diagnostics.trace(self.root, self.role, request_id='req-A')
+        self.assertEqual([row['amount'] for row in chain['costs']], [0.02])
+        self.assertEqual(chain['context'][0]['kind'], 'chat')
         self.assertEqual(chain['request_ids'], ['req-A'])
         self.assertEqual(len(chain['messages']), 1)
         self.assertEqual([tool['tool'] for tool in chain['tools']], ['tool-a'])
         chain = diagnostics.trace(self.root, self.role, call_id='call-only')
+        self.assertFalse(chain['confirmed'])
         self.assertEqual([tool['tool'] for tool in chain['tools']], ['standalone'])
         self.assertEqual(chain['context'], [])
         self.assertEqual(chain['messages'], [])
+        self.assertFalse(diagnostics.trace(self.root, self.role, call_id='missing')['confirmed'])
 
     def test_redaction_covers_key_values_and_url_credentials(self):
         text = diagnostics.redact_text(
@@ -411,10 +417,10 @@ class S2MaintenanceClosureTests(Base):
         write_json((self.role_root / 'mcp-services.json'), {
             'enabled': True, 'services': [{'id': 'garden', 'enabled': True}]})
 
-        empty = {m['id']: m['state'] for m in module_states(self.root, 'empty-role')}
+        empty = {m['id']: m['state'] for m in overview(self.root, 'empty-role')['modules']}
         self.assertEqual((empty['model'], empty['memory'], empty['tools']), ('unknown', 'unknown', 'unknown'))
         self.assertNotIn('running', set(empty.values()))
-        offline = {m['id']: m for m in module_states(self.root, self.role)}
+        offline = {m['id']: m for m in overview(self.root, self.role)['modules']}
         self.assertEqual(offline['model']['state'], 'observed')
         self.assertEqual(offline['memory']['state'], 'observed')
         self.assertEqual(offline['tools']['state'], 'observed')
@@ -427,7 +433,7 @@ class S2MaintenanceClosureTests(Base):
         # Upstream error in model propagates into autonomy's upstream_issues.
         write_rows(diagnostics.provider_path(self.root, self.role), [
             {'time': iso(5), 'model': 'm', 'status': 503, 'type': 'X', 'detail': 'down'}])
-        with_err = {m['id']: m for m in module_states(self.root, self.role)}
+        with_err = {m['id']: m for m in overview(self.root, self.role)['modules']}
         self.assertEqual(with_err['model']['state'], 'error')
         self.assertTrue(with_err['autonomy']['upstream_issues'])
 
@@ -451,7 +457,7 @@ class S2MaintenanceClosureTests(Base):
                 ),
             ),
         )
-        online = {m['id']: m for m in module_states(self.root, self.role, hub=fake_hub)}
+        online = {m['id']: m for m in overview(self.root, self.role, hub=fake_hub)['modules']}
         self.assertEqual(online['mcp']['state'], 'connected')
         self.assertEqual(online['desktop']['state'], 'connected')
         self.assertEqual(online['chat']['state'], 'running')

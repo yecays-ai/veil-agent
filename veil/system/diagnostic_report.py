@@ -1,5 +1,7 @@
 """Text projection of diagnostic facts for the clipboard and offline CLI."""
+from collections import Counter
 from datetime import datetime
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -85,17 +87,12 @@ def _issue_line(issue):
         when = ('时间未知 · 本次运行内 ' + observed[11:] + ' 看到') if observed else '时间未知'
     badge = ('未确认关联' if not issue.get('confirmed')
              else '已恢复' if issue.get('recovery') == 'confirmed' else '恢复未知')
-    ids = ' '.join(part for part in (
-        ('request=' + issue['request_id']) if issue.get('request_id') else '',
-        ('run=' + issue['run_id']) if issue.get('run_id') else '',
-        ('call=' + issue['call_id']) if issue.get('call_id') else '') if part)
+    ids = ' '.join(f'{key}={issue[key]}' for key in ('request_id', 'run_id', 'call_id') if issue.get(key))
     line = f"[{when}] {issue.get('module_label')} · {issue.get('title')} · {badge}"
     if ids:
         line += ' · ' + ids
     detail = ' '.join(_text(issue.get('detail')).split())
-    if detail:
-        line += '\n      ' + detail[:300]
-    return line
+    return line + (f'\n      {detail[:300]}' if detail else '')
 
 
 def format_report(data, now, *, online, hours, issue_id):
@@ -105,18 +102,15 @@ def format_report(data, now, *, online, hours, issue_id):
         blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
 
     if issue_id:
-        pool = data.get('issues') or []
-        issue = next((item for item in pool
+        issue = next((item for item in data.get('issues') or []
                       if isinstance(item, dict) and item.get('id') == issue_id), None)
         if issue is None:
             return ''
         blocks.append('\n[问题详情]\n  ' + _issue_line(issue))
         denial = issue.get('denial')
         if isinstance(denial, dict):
-            blocks.append('  分类：' + _text(denial.get('label')) + ' / '
-                          + _text(denial.get('subclass_label')) + '（'
-                          + _text(denial.get('confidence')) + '）　证据：'
-                          + _text(denial.get('evidence')))
+            blocks.append(f"  分类：{_text(denial.get('label'))} / {_text(denial.get('subclass_label'))}"
+                          f"（{_text(denial.get('confidence'))}）　证据：{_text(denial.get('evidence'))}")
 
     blocks.append('\n[1] 版本与系统\n' + '\n'.join([
         f"  本地提交：{service.get('commit') or '未知'}（{service.get('branch') or '?'}）",
@@ -130,28 +124,22 @@ def format_report(data, now, *, online, hours, issue_id):
 
     config = data.get('config') or []
     blocks.append('\n[3] 配置校验异常\n' + ('\n'.join(
-        f"  [{item.get('level')}] {item.get('title')}：{item.get('detail')}"
-        f"（{item.get('evidence')}）" for item in config if isinstance(item, dict))
+        f"  [{item.get('level')}] {item.get('title')}：{item.get('detail')}（{item.get('evidence')}）"
+        for item in config if isinstance(item, dict))
         if config else '  没有发现配置问题（或还没算过，见 [2] 的未知项）'))
 
     issues = [item for item in (data.get('issues') or []) if isinstance(item, dict)]
-    background = [item for item in issues if item.get('module') in
-                  ('autonomy', 'memory_tidy', 'consolidation', 'brain_health', 'mcp', 'memory')
-                  and item.get('kind') != 'denial']
+    background = [item for item in issues if item.get('module') in (
+        'autonomy', 'memory_tidy', 'consolidation', 'brain_health', 'mcp', 'memory') and item.get('kind') != 'denial']
     blocks.append('\n[4] 后台活动失败\n' + ('\n'.join('  ' + _issue_line(item)
                                                   for item in background[:12])
                                           if background else f'  最近 {hours} 小时没有记录'))
 
     denials = [item for item in issues if item.get('kind') == 'denial']
     if denials:
-        counts = {}
-        for item in denials:
-            key = (item.get('denial') or {}).get('label') or '未分类'
-            counts[key] = counts.get(key, 0) + 1
-        summary = '　'.join(f'{key} {value}' for key, value
-                            in sorted(counts.items(), key=lambda kv: -kv[1]))
-        unknown = [item for item in denials
-                   if (item.get('denial') or {}).get('code') == 'unknown'][:3]
+        counts = Counter((item.get('denial') or {}).get('label') or '未分类' for item in denials)
+        summary = '　'.join(f'{key} {value}' for key, value in counts.most_common())
+        unknown = [item for item in denials if (item.get('denial') or {}).get('code') == 'unknown'][:3]
         blocks.append('\n[5] 授权与拒绝分类\n  ' + summary +
                       ('\n  未分类样例：\n' + '\n'.join('    ' + _issue_line(item)
                                                      for item in unknown) if unknown else ''))
@@ -167,11 +155,10 @@ def format_report(data, now, *, online, hours, issue_id):
         f"  {item['name']}：{item['hint']}" for item in links()))
 
     rec = data['recovery']
-    auto_lines = [f"  - [自动恢复] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
-                  for item in (rec.get('auto_recovered') or [])[:10]]
-    manual_lines = [f"  - [待人工] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
-                    for item in (rec.get('manual_actions') or [])[:12]]
-    rec_lines = auto_lines + manual_lines
+    rec_lines = [f"  - [自动恢复] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
+                 for item in (rec.get('auto_recovered') or [])[:10]]
+    rec_lines += [f"  - [待人工] {item.get('module')} · {item.get('title')}：{item.get('detail')}"
+                  for item in (rec.get('manual_actions') or [])[:12]]
     blocks.append('\n[8] 自动恢复与待人工处理\n' + ('\n'.join(rec_lines) if rec_lines else '  暂无自动恢复或待人工处理项'))
 
     blocks.append('\n—— 这段可直接发给维护 agent；不含聊天正文、记忆正文和 API Key ——')
@@ -197,29 +184,24 @@ def _now():
 
 def _rows(path, limit=TAIL_ROWS):
     """Last rows of an append-only ledger; tolerant of damage."""
-    path = Path(path)
+    chunks = []
     try:
-        if not path.is_file():
-            return []
-        size = path.stat().st_size
-    except OSError:
-        return []
-    block = 64 * 1024
-    data = b''
-    position = size
-    newlines = 0
-    try:
-        with path.open('rb') as handle:
-            while position > 0 and newlines <= limit and len(data) < 8 * 1024 * 1024:
-                step = min(block, position)
-                position -= step
+        with Path(path).open('rb') as handle:
+            position = handle.seek(0, os.SEEK_END)
+            remaining = limit
+            for _ in range(128):  # At most 8 MiB, even for a damaged ledger without newlines.
+                if not position or remaining < 0:
+                    break
+                size = min(position, 64 * 1024)
+                position -= size
                 handle.seek(position)
-                data = handle.read(step) + data
-                newlines = data.count(b'\n')
+                chunk = handle.read(size)
+                chunks.append(chunk)
+                remaining -= chunk.count(b'\n')
     except OSError:
         return []
     rows = []
-    for raw in data.split(b'\n'):
+    for raw in reversed(b''.join(reversed(chunks)).split(b'\n')):
         if not raw.strip():
             continue
         try:
@@ -228,7 +210,10 @@ def _rows(path, limit=TAIL_ROWS):
             continue
         if isinstance(value, dict):
             rows.append(value)
-    return rows[-limit:]
+            if len(rows) == limit:
+                break
+    rows.reverse()
+    return rows
 
 
 def _json(path, default=None):
@@ -288,335 +273,218 @@ def _approvals(root, role):
     return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
-def recovery_and_actions(root, role, issues=None, config=None, modules=None, *, live=None, history=None):
-    """Collect verified auto-recovery results and explicit manual-action items."""
+def _approval_state(item, now=None):
+    """Effective approval status; an unread expired row must never look pending."""
+    status = _text(item.get('status'))
+    if status == 'pending':
+        expiry = _parse_time(item.get('expires_at'))
+        if expiry is not None and expiry <= (now or _now()):
+            return 'expired'
+    return status
+
+
+def _state_files(root, role):
+    base = _role_dir(root, role)
+    checkpoint = _json(base / CHECKPOINT, {})
+    evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
+    unconfirmed = [item for item in evidence or []
+                   if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES]
+    return _approvals(root, role), _json(base / RUNTIME_STATUS, {}) or {}, unconfirmed
+
+
+def _ledger_unverified(root, live):
+    if (isinstance(live, dict) and live.get('budget_root') is not None and 'budget_unverified' in live
+            and Path(live['budget_root']).resolve() == Path(root).resolve()):
+        return bool(live['budget_unverified'])
+    from veil.system.ledger_recovery import is_unverified
+    return bool(_guard(lambda: is_unverified(root)))
+
+
+def recovery_and_actions(root, issues, config, modules, live, tools, state):
+    approvals, runtime_row, unconfirmed = state
     auto_recovered = []
     manual_actions = []
 
-    for issue in issues or []:
-        if not isinstance(issue, dict):
-            continue
+    def recovered(module, title, detail, when=''):
+        auto_recovered.append({'module': module, 'title': title, 'detail': detail, 'time': when})
+
+    def action(module, severity, title, detail, when='', page=''):
+        manual_actions.append({'module': module, 'severity': severity, 'title': title,
+                               'detail': detail, 'time': when, 'page': page})
+
+    for issue in issues:
         if issue.get('recovery') == 'confirmed':
-            auto_recovered.append({
-                'module': issue.get('module_label') or issue.get('module') or '',
-                'title': f"{issue.get('title') or ''}（同 ID 后续已成功）",
-                'detail': redact_text(issue.get('detail'))[:160],
-                'time': issue.get('time') or '',
-            })
+            recovered(issue.get('module_label') or issue.get('module') or '',
+                      f"{issue.get('title') or ''}（同 ID 后续已成功）",
+                      redact_text(issue.get('detail'))[:160], issue.get('time') or '')
 
-    mcp_recovered = (live or {}).get('mcp_recovered', {})
-    for service_id, info in sorted(mcp_recovered.items()):
-        if not isinstance(info, dict):
-            continue
-        attempts = int(info.get('attempts') or 0)
-        auto_recovered.append({
-            'module': 'MCP 服务',
-            'title': f'MCP {service_id} 已自动重连',
-            'detail': f'程序自动重试 {attempts} 次后恢复连接',
-            'time': _time_text(info.get('wall_at')) if info.get('wall_at') else '',
-        })
+    for service_id, info in sorted((live.get('mcp_recovered') or {}).items()):
+        if isinstance(info, dict):
+            recovered('MCP 服务', f'MCP {service_id} 已自动重连',
+                      f"程序自动重试 {int(info.get('attempts') or 0)} 次后恢复连接",
+                      _time_text(info.get('wall_at')) if info.get('wall_at') else '')
 
-    exp_status = (live or {}).get('experience')
+    exp_status = live.get('experience')
     if isinstance(exp_status, dict):
         rec = exp_status.get('recovery') or {}
-        rec_done = int(rec.get('recovered') or 0) + int(rec.get('covered') or 0)
-        if rec_done > 0:
-            auto_recovered.append({
-                'module': '记忆后台整理',
-                'title': f'经历整理已自动恢复/覆盖 {rec_done} 条',
-                'detail': (f"已恢复 {int(rec.get('recovered') or 0)} 条 · "
-                           f"已覆盖 {int(rec.get('covered') or 0)} 条 · "
-                           f"待自动重整 {int(rec.get('pending') or 0)} 条"),
-                'time': _time_text(rec.get('last_terminal_time')),
-            })
-        needs_review = int(rec.get('needs-review') or 0)
-        needs_source = int(rec.get('needs-source') or 0)
-        if needs_review + needs_source > 0:
-            manual_actions.append({
-                'module': '记忆后台整理',
-                'severity': 'attention',
-                'title': f'经历整理有 {needs_review + needs_source} 条待人工核查',
-                'detail': f'待人工审核 {needs_review} 条 · 待补来源 {needs_source} 条（不自动覆盖正式记忆）',
-                'time': '',
-                'page': 'brain-health',
-            })
+        done = int(rec.get('recovered') or 0) + int(rec.get('covered') or 0)
+        if done > 0:
+            recovered('记忆后台整理', f'经历整理已自动恢复/覆盖 {done} 条',
+                      f"已恢复 {int(rec.get('recovered') or 0)} 条 · 已覆盖 {int(rec.get('covered') or 0)} 条 · "
+                      f"待自动重整 {int(rec.get('pending') or 0)} 条",
+                      _time_text(rec.get('last_terminal_time')))
+        review = int(rec.get('needs-review') or 0)
+        source = int(rec.get('needs-source') or 0)
+        if review + source > 0:
+            action('记忆后台整理', 'attention', f'经历整理有 {review + source} 条待人工核查',
+                   f'待人工审核 {review} 条 · 待补来源 {source} 条（不自动覆盖正式记忆）',
+                   page='brain-health')
 
-    runtime_row = _json(_role_dir(root, role) / RUNTIME_STATUS, {}) or {}
     if isinstance(runtime_row, dict):
-        rstate = runtime_row.get('state')
-        if rstate == 'recovered':
-            auto_recovered.append({
-                'module': '运行安全摘要',
-                'title': f"安全恢复：{runtime_row.get('module') or ''} {runtime_row.get('code') or ''}",
-                'detail': redact_text(runtime_row.get('action'))[:160],
-                'time': _time_text(runtime_row.get('time')),
-            })
-        elif rstate in ('attention', 'paused'):
-            manual_actions.append({
-                'module': '运行安全摘要',
-                'severity': 'error' if rstate == 'paused' else 'attention',
-                'title': f"需人工确认：{runtime_row.get('module') or ''} {runtime_row.get('code') or ''}",
-                'detail': redact_text(runtime_row.get('action'))[:180],
-                'time': _time_text(runtime_row.get('time')),
-                'page': '',
-            })
+        state = runtime_row.get('state')
+        title = f"{runtime_row.get('module') or ''} {runtime_row.get('code') or ''}"
+        if state == 'recovered':
+            recovered('运行安全摘要', f'安全恢复：{title}',
+                      redact_text(runtime_row.get('action'))[:160], _time_text(runtime_row.get('time')))
+        elif state in ('attention', 'paused'):
+            action('运行安全摘要', 'error' if state == 'paused' else 'attention',
+                   f'需人工确认：{title}', redact_text(runtime_row.get('action'))[:180],
+                   _time_text(runtime_row.get('time')))
 
     now = _now()
-    approvals = _approvals(root, role)
-    pending_approvals = [
-        item for item in approvals
-        if _text(item.get('status')) == 'pending'
-        and (_parse_time(item.get('expires_at')) is None or _parse_time(item.get('expires_at')) > now)
-    ]
-    if pending_approvals:
-        denied_tools = history[TOOLS_LOG][-400:] if history is not None else _rows(_role_dir(root, role) / TOOLS_LOG, 400)
-        for item in pending_approvals:
+    pending = [item for item in approvals if _approval_state(item, now) == 'pending']
+    if pending:
+        denied_tools = tools[-400:]
+        for item in pending:
             expiry = _parse_time(item.get('expires_at'))
             run_id = _text(item.get('run_id'))
             tool_name = _text(item.get('tool'))
             if not tool_name and run_id:
-                matched = next(
-                    (row for row in reversed(denied_tools)
-                     if _text(row.get('autonomy_run_id')) == run_id and row.get('state') == '被拒绝'),
-                    None,
-                )
-                if matched:
-                    tool_name = _text(matched.get('tool'))
-            detail_parts = ['状态：待批准']
+                matched = next((row for row in reversed(denied_tools)
+                                if _text(row.get('autonomy_run_id')) == run_id and row.get('state') == '被拒绝'), None)
+                tool_name = _text(matched.get('tool')) if matched else ''
+            details = ['状态：待批准']
             if item.get('created_at'):
-                detail_parts.append('发起 ' + _time_text(item.get('created_at')))
+                details.append('发起 ' + _time_text(item.get('created_at')))
             if expiry is not None:
-                detail_parts.append('截止 ' + _time_text(expiry))
-            detail_parts.append('原话留在本机审批界面')
-            manual_actions.append({
-                'module': '工具批准',
-                'severity': 'attention',
-                'title': f'待你批准：{tool_name}' if tool_name else '有待你批准的工具操作',
-                'detail': ' · '.join(detail_parts),
-                'time': _time_text(item.get('created_at')),
-                'page': 'activity',
-            })
+                details.append('截止 ' + _time_text(expiry))
+            details.append('原话留在本机审批界面')
+            action('工具批准', 'attention',
+                   f'待你批准：{tool_name}' if tool_name else '有待你批准的工具操作',
+                   ' · '.join(details), _time_text(item.get('created_at')), 'activity')
 
-    checkpoint = _json(_role_dir(root, role) / CHECKPOINT, {}) or {}
-    for item in (checkpoint.get('evidence') or []) if isinstance(checkpoint, dict) else []:
-        if isinstance(item, dict) and item.get('state') in UNCONFIRMED_STATES:
-            manual_actions.append({
-                'module': '工具副作用',
-                'severity': 'attention',
-                'title': f"{item.get('tool')} 副作用结果未确认",
-                'detail': '程序已阻止自动重放，需人工核对目标后再决定是否继续。',
-                'time': _time_text(item.get('time')),
-                'page': '',
-            })
+    for item in unconfirmed:
+        action('工具副作用', 'attention', f"{item.get('tool')} 副作用结果未确认",
+               '程序已阻止自动重放，需人工核对目标后再决定是否继续。', _time_text(item.get('time')))
 
-    from veil.system.ledger_recovery import is_unverified
-    if _guard(lambda: is_unverified(root)):
-        manual_actions.append({
-            'module': '费用账本',
-            'severity': 'error',
-            'title': '费用账本存在待核实记录（已暂停付费请求）',
-            'detail': '请运行 python -m veil.system.data_repair ledger-status 核对。',
-            'time': '',
-            'page': 'workspace-budget',
-        })
+    if _ledger_unverified(root, live):
+        action('费用账本', 'error', '费用账本存在待核实记录（已暂停付费请求）',
+               '请运行 python -m veil.system.data_repair ledger-status 核对。', page='workspace-budget')
 
     for item in config or []:
         if isinstance(item, dict) and item.get('level') == 'error':
             fid = _text(item.get('id'))
-            manual_actions.append({
-                'module': '配置与连接',
-                'severity': 'error',
-                'title': item.get('title') or '',
-                'detail': redact_text(item.get('hint') or item.get('detail'))[:160],
-                'time': '',
-                'page': 'mcp' if fid.startswith('mcp-') else ('more' if fid.startswith('model-') else ''),
-            })
+            action('配置与连接', 'error', item.get('title') or '',
+                   redact_text(item.get('hint') or item.get('detail'))[:160],
+                   page='mcp' if fid.startswith('mcp-') else ('more' if fid.startswith('model-') else ''))
 
     # Only surface persistent current module blocks (not historical unconfirmed-recovery turns).
-    for mod in modules or []:
-        if not isinstance(mod, dict) or mod.get('state') != 'error':
-            continue
-        mid = mod.get('id')
-        if mid in ('brain_health', 'consolidation'):
-            manual_actions.append({
-                'module': mod.get('name') or mid,
-                'severity': 'error',
-                'title': mod.get('evidence') or f"{mod.get('name', mid)} 当前处于异常状态",
-                'detail': redact_text(mod.get('reason'))[:160],
-                'time': mod.get('last_fail_at') or '',
-                'page': 'brain-health' if mid == 'brain_health' else 'brain-home',
-            })
+    for mod in modules:
+        if mod.get('state') == 'error' and mod.get('id') in ('brain_health', 'consolidation'):
+            mid = mod.get('id')
+            action(mod.get('name') or mid, 'error',
+                   mod.get('evidence') or f"{mod.get('name', mid)} 当前处于异常状态",
+                   redact_text(mod.get('reason'))[:160], mod.get('last_fail_at') or '',
+                   'brain-health' if mid == 'brain_health' else 'brain-home')
 
-    return {
-        'auto_recovered': auto_recovered[:20],
-        'manual_actions': manual_actions[:20],
-    }
-
-
-# ----------------------------------------------------------------- trace
+    return {'auto_recovered': auto_recovered[:20], 'manual_actions': manual_actions[:20]}
 
 def trace(root, role, request_id='', run_id='', call_id=''):
     request_id, run_id, call_id = _text(request_id), _text(run_id), _text(call_id)
     if not (request_id or run_id or call_id):
         return None
-    chats = _rows(_role_dir(root, role) / 'chat.jsonl', 2000)
-    tools = _rows(_role_dir(root, role) / TOOLS_LOG, TAIL_ROWS)
-    contexts = _rows(_role_dir(root, role) / CONTEXT_LOG, 400)
-    recalls = _rows(_role_dir(root, role) / 'recall-diagnostics.jsonl', 400)
-    autonomy = _rows(_role_dir(root, role) / AUTONOMY_LOG, 200)
+    base = _role_dir(root, role)
+    tools = _rows(base / TOOLS_LOG, TAIL_ROWS)
+    contexts = _rows(base / CONTEXT_LOG, 400)
 
     if call_id:
-        matched = next((row for row in reversed(tools)
-                        if _text(row.get('call_id')) == call_id), None)
+        matched = next((row for row in reversed(tools) if _text(row.get('call_id')) == call_id), None)
         if matched:
             request_id = request_id or _text(matched.get('request_id'))
             run_id = run_id or _text(matched.get('autonomy_run_id'))
 
-    request_ids = []
-
-    def remember(value):
-        value = _text(value)
-        if value and value not in request_ids:
-            request_ids.append(value)
-
-    if request_id:
-        remember(request_id)
+    ids = dict.fromkeys([request_id] if request_id else [])
     if run_id:
-        # A wake can make several requests (one per tool step); collect all of them
-        # so the chain is the whole wake, not just its last step.
-        for row in tools:
+        for row in (*tools, *contexts):
             if _text(row.get('autonomy_run_id')) == run_id:
-                remember(row.get('request_id'))
-        for row in contexts:
-            if _text(row.get('autonomy_run_id')) == run_id:
-                remember(row.get('request_id'))
+                rid = _text(row.get('request_id'))
+                if rid:
+                    ids[rid] = None
+    request_ids = list(ids)
     if not request_id and request_ids:
         request_id = request_ids[-1]
 
-    wake = None
-    if run_id:
-        wake = next((row for row in autonomy if _text(row.get('started_at')) == run_id), None)
-
+    wake = next((row for row in _rows(base / AUTONOMY_LOG, 200) if _text(row.get('started_at')) == run_id), None) if run_id else None
     chain = {'request_id': request_id, 'request_ids': request_ids, 'run_id': run_id,
              'call_id': call_id, 'confirmed': True, 'note': '',
              'messages': [], 'context': [], 'recall': None, 'tools': [],
              'model_calls': [], 'autonomy': None}
-    if not request_ids and not call_id and wake is None:
-        chain.update({'confirmed': False,
-                      'note': '这段记录没有可用的关联 id，无法确认属于哪一轮'})
-        return chain
-    if run_id and not request_ids and wake is None:
-        chain.update({'confirmed': False,
-                      'note': '这次唤醒在所有账本里都没有记录（可能没有发出请求）'})
-        return chain
 
-    ids = set(request_ids)
-    # A bare call id is not a turn: show only that call, never every ledger row
-    # whose (missing) run id happens to equal the empty string.
-    only_call = bool(call_id) and not ids and not run_id
-    # Never attach chat messages when only a wake id is known: that would mix in
-    # unrelated turns that merely happened nearby.
-    if ids:
-        for row in chats:
-            if _text(row.get('request_id')) not in ids:
-                continue
-            # Deliberately not a "role/content" dict: this module must never look
-            # like it builds a model request (tests/test_prompt_registry.py scans
-            # every root module for that shape).
-            chain['messages'].append({'time': _time_text(row.get('time')),
-                                      'user': row.get('role') == 'user',
-                                      'chars': len(_text(row.get('content'))),
-                                      'message_id': row.get('message_id') or ''})
-    for row in contexts:
-        if only_call:
-            continue
+    def matches(row):
         if ids:
-            if _text(row.get('request_id')) not in ids:
-                continue
-        elif _text(row.get('autonomy_run_id')) != run_id:
-            continue
-        chain['context'].append({key: row.get(key) for key in
-                                 ('time', 'kind', 'step', 'sent', 'usage_status',
-                                  'estimated_input_tokens', 'actual_input_tokens',
-                                  'completion_tokens', 'cached_tokens', 'latency_seconds', 'finish_reason',
-                                  'history_rounds', 'context_modules', 'p7_experience_hints',
-                                  'empty_memory_notices_omitted')})
-        chain['context'][-1]['trim_note'] = redact_text(row.get('trim_note'))
-    for row in recalls:
-        if ids and _text(row.get('request_id')) in ids:
-            keep = ('ombre', 'hidden', 'judge', 'dropped', 'injected',
-                    'budget_dropped', 'failure', 'query_chars',
-                    'retrieval', 'degraded',
-                    'association', 'opening', 'relevant_recall',
-                    'relationship_base',
-                    'vector', 'budget', 'items', 'final_trim', 'reused',
-                    'retrieval_mode')
-            chain['recall'] = {key: row.get(key) for key in keep if key in row}
-            break
-    # Also attach cost entries from costs.jsonl if present for these request_ids.
+            return _text(row.get('request_id')) in ids
+        return bool(run_id) and _text(row.get('autonomy_run_id')) == run_id
+
     if ids:
-        costs = []
-        for crow in _rows(_role_dir(root, role).parent / 'costs.jsonl', 400):
-            # Chat settlements store the request id in 'id' (Budget.settle); reserve rows do too,
-            # so both fields map to the same request and never to a different category.
-            cid = _text(crow.get('request_id') or crow.get('id'))
-            if cid and cid in ids:
-                costs.append({
-                    'type': crow.get('type'),
-                    'category': crow.get('category'),
-                    'amount': crow.get('amount'),
-                    'model': crow.get('model'),
-                })
+        chats = _rows(base / 'chat.jsonl', 2000)
+        chain['messages'] = [{'time': _time_text(row.get('time')), 'user': row.get('role') == 'user',
+                              'chars': len(_text(row.get('content'))), 'message_id': row.get('message_id') or ''}
+                             for row in chats if _text(row.get('request_id')) in ids]
+    context_keys = ('time', 'kind', 'step', 'sent', 'usage_status', 'latency_seconds', 'finish_reason',
+                    'estimated_input_tokens', 'actual_input_tokens', 'completion_tokens', 'cached_tokens',
+                    'history_rounds', 'context_modules', 'p7_experience_hints', 'empty_memory_notices_omitted')
+    for row in contexts:
+        if not matches(row):
+            continue
+        entry = {key: row.get(key) for key in context_keys}
+        entry['trim_note'] = redact_text(row.get('trim_note'))
+        chain['context'].append(entry)
+        if row.get('kind') in ('tool_step_context', 'chat', 'autonomy', 'glance', 'qq', 'codex'):
+            chain['model_calls'].append(entry)
+    if ids:
+        costs = [{key: row.get(key) for key in ('type', 'category', 'amount', 'model')}
+                 for row in _rows(base.parent / 'costs.jsonl', 400)
+                 if _text(row.get('request_id') or row.get('id')) in ids]
         if costs:
             chain['costs'] = costs
-    for row in tools:
-        if only_call:
-            if _text(row.get('call_id')) != call_id:
-                continue
-        elif ids:
-            if _text(row.get('request_id')) not in ids:
-                continue
-        elif _text(row.get('autonomy_run_id')) != run_id:
-            continue
-        chain['tools'].append({'time': _time_text(row.get('time')), 'tool': row.get('tool'),
-                               'state': row.get('state'), 'call_id': row.get('call_id') or '',
-                               'detail': redact_text(row.get('detail'))[:400],
-                               'arguments_hash': row.get('arguments_hash') or '',
-                               'result_hash': row.get('result_hash') or ''})
+        keep = ('ombre', 'hidden', 'judge', 'dropped', 'injected', 'budget_dropped', 'failure',
+                'query_chars', 'retrieval', 'degraded', 'relationship_base', 'budget', 'association',
+                'opening', 'relevant_recall', 'vector', 'items', 'final_trim', 'reused', 'retrieval_mode')
+        for row in _rows(base / 'recall-diagnostics.jsonl', 400):
+            if _text(row.get('request_id')) in ids:
+                chain['recall'] = {key: row.get(key) for key in keep if key in row}
+                break
+
+    def tool_row(row):
+        return {'time': _time_text(row.get('time')), 'tool': row.get('tool'), 'state': row.get('state'),
+                'call_id': row.get('call_id') or '', 'detail': redact_text(row.get('detail'))[:400],
+                'arguments_hash': row.get('arguments_hash') or '',
+                'result_hash': row.get('result_hash') or ''}
+
+    if ids or run_id:
+        chain['tools'] = [tool_row(row) for row in tools if matches(row)]
+    else:
+        chain['tools'] = [tool_row(row) for row in tools if _text(row.get('call_id')) == call_id]
+    if not ids and wake is None:
+        chain.update(confirmed=False, note='缺少关联请求和唤醒记录，无法确认属于哪一轮。' if chain['tools'] or chain['context']
+                     else '未找到对应的唤醒或工具调用记录，无法确认属于哪一轮。')
     if wake is not None:
-        chain['autonomy'] = {key: wake.get(key) for key in
-                             ('started_at', 'finished_at', 'decision', 'reason', 'result',
-                              'result_reason', 'current_focus', 'next_step', 'cost_cny')}
-        for key in ('decision', 'reason', 'result_reason', 'current_focus', 'next_step'):
-            chain['autonomy'][key] = redact_text(chain['autonomy'].get(key))
-    # Old traces stay readable even though those channels no longer write requests.
-    chain['model_calls'] = [row for row in chain['context']
-                            if row.get('kind') in ('tool_step_context', 'chat', 'autonomy',
-                                                   'glance', 'qq', 'codex')]
+        keys = ('started_at', 'finished_at', 'decision', 'reason', 'result', 'result_reason',
+                'current_focus', 'next_step', 'cost_cny')
+        redacted = ('decision', 'reason', 'result_reason', 'current_focus', 'next_step')
+        chain['autonomy'] = {key: redact_text(wake.get(key)) if key in redacted else wake.get(key)
+                             for key in keys}
     return chain
-
-
-def snapshots(root, role, request_id, limit=8):
-    if not request_id:
-        return []
-    folder = _role_dir(root, role) / 'request-snapshots'
-    out = []
-    try:
-        for path in sorted(folder.glob(str(request_id) + '.*.json'))[:limit]:
-            record = _json(path, {}) or {}
-            out.append({'step': record.get('step'), 'kind': record.get('kind'),
-                        'model': record.get('model'), 'created_at': record.get('created_at'),
-                        'estimated_tokens': record.get('estimated_tokens'),
-                        'request_structure_bytes': record.get('request_structure_bytes'),
-                        'cache_prefix_bytes': record.get('cache_prefix_bytes'),
-                        'cache_prefix_sha256': record.get('cache_prefix_sha256'),
-                        'tool_schema_sha256': record.get('tool_schema_sha256'),
-                        'module_chars': record.get('module_chars'),
-                        'blocks': len(record.get('blocks') or []),
-                        'complete': record.get('complete')})
-    except OSError:
-        return []
-    return out
 
 
 # -------------------------------------------------------------- overview
@@ -647,62 +515,34 @@ def _git_info(project_root):
 
 
 def _memory_bytes():
-    try:
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong),
-                        ('ullTotalPhys', ctypes.c_ulonglong), ('ullAvailPhys', ctypes.c_ulonglong),
-                        ('ullTotalPageFile', ctypes.c_ulonglong), ('ullAvailPageFile', ctypes.c_ulonglong),
-                        ('ullTotalVirtual', ctypes.c_ulonglong), ('ullAvailVirtual', ctypes.c_ulonglong),
-                        ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
-
-        status = Status()
-        status.dwLength = ctypes.sizeof(Status)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-            return {'total': int(status.ullTotalPhys), 'free': int(status.ullAvailPhys),
-                    'percent': int(status.dwMemoryLoad)}
-    except Exception:
-        pass
-    try:
-        return {'load1': round(os.getloadavg()[0], 2)}
-    except (AttributeError, OSError):
+    if os.name == 'nt':
+        try:
+            import win32api
+        except ImportError:
+            return {}
+        status = _guard(win32api.GlobalMemoryStatusEx)
+        if status:
+            return {'total': status['TotalPhys'], 'free': status['AvailPhys'], 'percent': status['MemoryLoad']}
         return {}
+    load = _guard(lambda: os.getloadavg()[0])
+    return {'load1': round(load, 2)} if load is not None else {}
 
 
 _DIR_CACHE = {}
 
 
 def _dir_size(root, limit=4000):
-    """(bytes, complete) for the data folder, cached for five minutes.
-
-    Ticket 432 review: stopping at the scan limit must be visible. A partial sum
-    shown as the total would understate how much disk the agent uses.
-    """
+    """Bound the walk and mark a capped total as a lower bound."""
     key = str(root)
     cached = _DIR_CACHE.get(key)
-    if cached and time.time() - cached[0] < 300:
-        return cached[1], cached[2]
-    total = 0
-    seen = 0
-    complete = True
-    try:
-        for base, _dirs, files in os.walk(root):
-            for name in files:
-                try:
-                    total += (Path(base) / name).stat().st_size
-                except OSError:
-                    continue
-                seen += 1
-                if seen >= limit:
-                    complete = False
-                    break
-            if not complete:
-                break
-    except OSError:
-        complete = False
-    _DIR_CACHE[key] = (time.time(), total, complete)
-    return total, complete
+    if cached and time.monotonic() - cached[0] < 300:
+        return cached[1]
+    files = (Path(base) / name for base, _, names in os.walk(root) for name in names)
+    sizes = (stat.st_size for path in files if (stat := _guard(path.stat)) is not None)
+    sample = list(islice(sizes, limit))
+    result = sum(sample), len(sample) < limit
+    _DIR_CACHE[key] = time.monotonic(), result
+    return result
 
 
 def service_info(root, role, hub=None):
@@ -726,8 +566,6 @@ def service_info(root, role, hub=None):
         provider = getattr(cfg, 'provider', None) if cfg is not None else None
         if isinstance(provider, dict):
             news['model'] = provider.get('label') or provider.get('model') or ''
-            news['model_host'] = provider.get('base_url') or ''
-        news['name'] = getattr(cfg, 'name', '') if cfg is not None else ''
     return news
 
 
