@@ -150,7 +150,7 @@ class ApiRoutes:
                 stamp = budget.clock()
                 keys = ('autonomy', 'glance', 'delegate', 'experience_memory', 'recall_judge',
                         'calendar_agreements', 'cognitive_consolidation')
-                (day, month, pending), (daily_cap, monthly_cap), totals, activity_spend, breakdown = (
+                (day, month, pending), (daily_cap, monthly_cap), totals, activity_spend, models, breakdown = (
                     budget.report_summary(stamp, keys, cfg.id))
                 caps = {'autonomy': budget.autonomy_daily, 'glance': budget.glance_daily}
                 categories = [{'id': key, 'spent_cny': format_cny(used), 'pending_cny': format_cny(reserved),
@@ -203,7 +203,7 @@ class ApiRoutes:
                         'base_limit_cny': format_cny(budget.monthly),
                         'remaining_cny': format_cny(monthly_cap - month - pending)},
             'pending_cny': format_cny(pending), 'ledger_unverified': unverified,
-            'categories': categories,
+            'categories': categories, 'model_summary': models,
             'autonomy_limits': {
                 'daily_max_runs': autonomy_limits['daily_max_runs'],
                 'wake_active': wake_active,

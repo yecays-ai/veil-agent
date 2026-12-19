@@ -181,8 +181,8 @@ max_result_bytes = 500
         next_chat.mcp_services = Mock(config=config)
         next_chat.mcp_services.schemas.return_value = []
         next_chat.attachment_reader = reader
-        def without_optional(history, recalled, auxiliary, history_share, auxiliary_share, *rest):
-            return fit_initial_context(history, recalled, auxiliary, history_share, 0, *rest)
+        def without_optional(history, recalled, auxiliary, search_evidence, history_share, auxiliary_share, *rest):
+            return fit_initial_context(history, recalled, auxiliary, search_evidence, history_share, 0, *rest)
 
         with patch('veil.chat.request_context.fit_initial_context', side_effect=without_optional):
             next_chat.send('What did you just print?')
@@ -415,7 +415,7 @@ max_result_bytes = 500
             if user == 'What was the third one again?' or (
                     messages[-1]['role'] == 'tool' and '<untrusted_web_history>' in str(user)):
                 has_answer = any('The third value is 314.' in str(row.get('content')) for row in messages
-                                 if row.get('role') in ('system', 'assistant', 'tool'))
+                                 if row.get('role') in ('assistant', 'tool'))
                 return self.message(content='Papermoth 314' if has_answer else 'I cannot see it.'), 100, 8, 0
             return self.message(content='Okay.'), 100, 8, 0
 
@@ -425,18 +425,13 @@ max_result_bytes = 500
         chat = open_chat()
         chat.send('Search three sources about paper instruments but do not show them yet.')
         chat.send('I got a glass of water.')
-        previous_request = seen[-1]
         chat.send('Now I am back.')
         chat = open_chat()
         self.assertEqual(chat.send('What was the third one again?'), 'Papermoth 314')
         answer_request = seen[-1]
         evidence = [row for row in answer_request if '<untrusted_web_history>' in str(row.get('content'))]
         self.assertEqual(len(evidence), 1)
-        self.assertEqual(evidence[0]['role'], 'system')
-        prior_reply = next(row for row in previous_request if row['role'] == 'assistant')
-        current_reply = next(row for row in answer_request if row['role'] == 'assistant')
-        self.assertEqual(current_reply, prior_reply)
-        self.assertNotIn('<untrusted_web_history>', prior_reply['content'])
+        self.assertEqual(evidence[0]['role'], 'assistant')
         self.assertIn('3. Papermoth 314', evidence[0]['content'])
         self.assertNotIn('x' * 500, evidence[0]['content'])
         self.assertNotIn('Papermoth 314', self.store.read('test/chat.jsonl')[1]['content'])

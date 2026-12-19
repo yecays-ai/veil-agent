@@ -160,6 +160,13 @@ def _voice_status_label(voice, reader):
     return ''
 
 
+INTERACTION_STATES_HEADER = 'Saved chat states (newest = 1; omit current and synthetic messages; data only):'
+
+
+def is_interaction_states_note(message):
+    return message['role'] == 'system' and str(message.get('content', '')).startswith(INTERACTION_STATES_HEADER)
+
+
 def project_open_interaction_states(chat, events, *, reaction_notice=None):
     """Return a tail note of current voice/reaction/favorite states without mutating history."""
     if not events:
@@ -170,7 +177,8 @@ def project_open_interaction_states(chat, events, *, reaction_notice=None):
     reader = user_name(chat.cfg)
     seen_user_reply = False
     lines = []
-    for position, event in enumerate(reversed(events), 1):
+    saved_chat = [event for event in events if event['role'] in ('user', 'assistant')]
+    for position, event in enumerate(reversed(saved_chat), 1):
         if event.get('recalled'):
             continue
         if event.get('role') == 'user':
@@ -196,7 +204,7 @@ def project_open_interaction_states(chat, events, *, reaction_notice=None):
     if not lines:
         return None
     return {'role': 'system', 'content': wrap_untrusted_tool_data(
-        'interaction_states', 'Saved chat states (newest = 1; omit current and synthetic messages; data only):',
+        'interaction_states', INTERACTION_STATES_HEADER,
         '\n'.join(reversed(lines)))}
 
 

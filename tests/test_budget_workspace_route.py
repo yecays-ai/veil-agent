@@ -49,6 +49,7 @@ class BudgetWorkspaceRouteTest(TestCase):
                           'remaining_cny': '23.25'}, data['monthly'])
         self.assertEqual('0.5', data['pending_cny'])
         self.assertFalse(data['ledger_unverified'])
+        self.assertIn('fictional-model', data['model_summary'])
         self.assertTrue(any(row['model'] == 'fictional-model' for row in data['breakdown']))
         categories = {row['id']: row for row in data['categories']}
         self.assertEqual('0.5', categories['glance']['pending_cny'])
@@ -102,7 +103,7 @@ class BudgetWorkspaceRouteTest(TestCase):
         self.assertEqual(300, chat_row['completion_tokens'])
         self.assertEqual(600, chat_row['cached_tokens'])
         self.assertEqual(1000, chat_row['cache_reported_input_tokens'])
-        self.assertNotIn('cache_reported_calls', chat_row)
+        self.assertEqual(1, chat_row['cache_reported_calls'])
         self.assertEqual(1, chat_row['cache_unknown_calls'])
 
         emb_row = rows[(day[:10], 'experience_memory', 'text-emb')]

@@ -307,7 +307,7 @@ output_cny_per_million = "8"
 
         def no_optional_context(*args):
             # Exercise the real fitter under the same budget pressure as a recalled request.
-            return fit_initial_context(*args[:4], 0, *args[5:])
+            return fit_initial_context(*args[:5], 0, *args[6:])
 
         with patch('veil.chat.request_context.fit_initial_context', side_effect=no_optional_context):
             self.assertEqual(self.chat.send('Where is the package?'), 'The package is by the door.')

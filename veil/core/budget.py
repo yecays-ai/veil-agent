@@ -916,7 +916,7 @@ class Budget:
         return (self._period_totals(run, stamp), self._effective_limits(stamp),
                 {key: self._category_from_totals(run, None, stamp, key) for key in categories},
                 self._category_from_totals(run, character, stamp, 'autonomy'),
-                self._breakdown(run, stamp))
+                self._model_display(run, stamp), self._breakdown(run, stamp))
 
     def _display(self, run, stamp, character):
         daily_cap, monthly_cap = self._effective_limits(stamp)
@@ -1015,6 +1015,7 @@ class Budget:
                         'completion_tokens': 0,
                         'cached_tokens': 0,
                         'cache_reported_input_tokens': 0,
+                        'cache_reported_calls': 0,
                         'cache_unknown_calls': 0,
                         'estimated_calls': 0,
                         'estimated_tokens': 0,
@@ -1044,6 +1045,7 @@ class Budget:
                         if (cached := _ledger_cache_tokens(settled)) is None:
                             bucket['cache_unknown_calls'] += 1
                         else:
+                            bucket['cache_reported_calls'] += 1
                             bucket['cache_reported_input_tokens'] += prompt
                             bucket['cached_tokens'] += cached
                 else:

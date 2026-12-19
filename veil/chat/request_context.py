@@ -7,9 +7,11 @@ import re
 from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
 from veil.brain.relationship_base import build as build_relationship_base, message as relationship_message
-from veil.chat.chat_search import recent_tool_facts_context, recent_web_search_context
+from veil.chat.chat_search import project_search_history, recent_tool_facts_context
 from veil.chat.history_compaction import compacted_history_context
-from veil.chat.interactions import autonomy_message_note, project_open_interaction_states, project_open_read_receipts
+from veil.chat.interactions import (
+    autonomy_message_note, is_interaction_states_note, project_open_interaction_states, project_open_read_receipts,
+)
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS, PRINT_PROOF_OMITTED, project_recent_print
 from veil.core.agent_types import identity_text, identity_names, SubagentResult, TooLong, UserError, now
 from veil.core.facts import (
@@ -202,12 +204,17 @@ def first_exchange_end(messages, start, stop):
     return end
 
 
-def fit_initial_context(history, recalled, auxiliary,
+def fit_initial_context(history, recalled, auxiliary, search_evidence,
                         history_allowance, auxiliary_allowance, ratio, image_tokens,
                         over_limit, degrade_photo):
     def trim_history():
+        for message in history:
+            if id(message) in search_evidence:
+                message['content'] = search_evidence.pop(id(message))
+                return
         if not degrade_photo(history):
             del history[:first_exchange_end(history, 0, len(history))]
+            auxiliary[:] = [message for message in auxiliary if not is_interaction_states_note(message)]
 
     if history_allowance is not None:
         while history and estimate_message_tokens(history, ratio, image_tokens) > history_allowance:
@@ -291,6 +298,8 @@ class ToolRequestContext:
 
     def fit_history(self, offered):
         removed = False
+        if self.request_size(offered) > self.limit:
+            self.loop_messages[:] = [message for message in self.loop_messages if not is_interaction_states_note(message)]
         while self.history_count and self.request_size(offered) > self.limit:
             if self.degrade_photo(self.loop_messages[self.history_start:self.history_start + self.history_count]):
                 continue
@@ -855,18 +864,15 @@ class InitialRequest:
             self.labels[id(message)] = 'private_print_history' if row.get('private_original') else 'history'
         # Keep ordinary chat stable; read receipts still attach in wake and replay.
         history_events = {id(message): row for message, row in zip(self.history, model_events)}
+        search_evidence = project_search_history(
+            self.history, model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
+            wrap_untrusted_tool_data) if self.history else {}
         if autonomy or not persist_user:
             project_open_read_receipts(chat, self.history, model_events)
         interaction_note = project_open_interaction_states(chat, model_events, reaction_notice=reaction_notice)
         if interaction_note:
             self.labels[id(interaction_note)] = 'interaction_states'
             self.auxiliary_context.append(interaction_note)
-        web_search_note = recent_web_search_context(
-            model_events, chat.store.read_tail(f'{chat.cfg.id}/tools.jsonl', 400),
-            wrap_untrusted_tool_data) if self.history else None
-        if web_search_note:
-            self.labels[id(web_search_note)] = 'web_history'
-            self.auxiliary_context.append(web_search_note)
         project_recent_print(chat, self.history, model_events, wrap_untrusted_tool_data, self.labels)
 
         # Split the available input between history, memory and optional context.
@@ -898,7 +904,7 @@ class InitialRequest:
         budgeted_messages = list(self.recalled_memories)
 
         fit_initial_context(
-            self.history, self.recalled_memories, self.auxiliary_context,
+            self.history, self.recalled_memories, self.auxiliary_context, search_evidence,
             history_allowance, auxiliary_allowance, self.calibration, self.image_tokens,
             lambda: self.bound() > self.limit, chat._degrade_oldest_history_photo)
         sources = getattr(chat.memory, 'last_context_sources', None)
@@ -1063,7 +1069,7 @@ class InitialRequest:
         def current():
             keep = {id(m) for m in (*history, *auxiliary)}
             return [m for m in messages if id(m) not in eligible or id(m) in keep]
-        fit_initial_context(history, [], auxiliary, None, None, self.calibration, self.image_tokens,
+        fit_initial_context(history, [], auxiliary, {}, None, None, self.calibration, self.image_tokens,
                             lambda: estimate_request_tokens(current(), calibration=self.calibration,
                                 image_tokens=self.image_tokens) > self.limit, self.chat._degrade_oldest_history_photo)
         messages[:] = current()
