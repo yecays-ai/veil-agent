@@ -218,12 +218,28 @@ class SharedEmbeddingTests(BrainFixture):
             self.cfg, FakeJudgeModel(),
             {**JUDGE_DEFAULTS, 'timeout_seconds': 1.0, 'enabled': True})
         judge.make_embedder = lambda: judge_embedder
-        self.memory.context('风筝')
+        with patch.object(brain_retrieval, 'cosine', wraps=brain_retrieval.cosine) as cosine:
+            self.memory.context('风筝')
+        self.assertEqual(cosine.call_count, 1)  # hybrid and judge share this row's score
         self.assertEqual(judge_embedder.calls, 1)          # exactly one embedding for the turn
         self.assertEqual(self.memory._embedder.calls, 0)   # the retrieval path reused it
         self.assertEqual(self.memory.last_recall_debug['retrieval'].get('embedding'), 'shared')
         self.assertIn(self.memory.last_recall_debug['judge']['status'], ('chosen', 'empty'))
         self.assertEqual(self.memory.last_recall_debug['judge']['embedding_seconds'] >= 0, True)
+
+    def test_scored_vector_does_not_cross_visibility_or_index_reload(self):
+        index = brain_retrieval.BrainIndex(self.db)
+        query = brain_retrieval.RecallVector([1.0, 0.0])
+        embed = CountingEmbedder(query, 'tiny')
+        a = self.create('first bird', created='2026-11-01', embedder=embed)
+        b = self.create('later bird', created='2026-12-01', embedder=embed)
+        index.search('bird', query_vector=query, date_to='2026-11-02')
+        self.assertEqual({k for k, _ in index.vector_candidates(query)}, {a, b})
+        with self.db_conn() as db:
+            db.execute('UPDATE memories SET is_deleted=1 WHERE id=?', (a,))
+            db.commit()
+        self.assertEqual([k for k, _ in index.vector_candidates(query)], [b])
+        self.assertEqual(index.vector_candidates(query, model='different'), [])
 
 class JudgeTimerTests(unittest.TestCase):
     """The judge's embedding and model calls keep separate clocks (G-A12)."""

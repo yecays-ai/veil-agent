@@ -17,7 +17,7 @@ from veil.brain.storage.brain_read import read_dream_memories
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -35,7 +35,7 @@ from veil.brain.recall.brain_retrieval import dream_anchors
 from veil.brain.profile_maintenance import ongoing_entries, relationship_entries
 from veil.brain.consolidation_state import (
     DEFAULTS, POLICY_VERSION, load_persisted, load_state, settings_from, settings_snapshot, update_settings,
-    _parse_dt,
+    _parse_dt, count_dispatch, record_failure,
     _sha, _redact_run_for_log, build_run_record, inputs_summary_for,
     parse_consolidation_output as parse_consolidation_output,
 )
@@ -52,8 +52,6 @@ MAX_OUTPUT_TOKENS = 2_048
 MAX_PROCESSED_MEMORIES = 4000
 MAX_PROCESSED_AUTONOMY = 2000
 MAX_PROCESSED_BATCHES = 500
-DREAM_WINDOW = timedelta(hours=8)
-MAX_COMMIT_ATTEMPTS = 3
 
 def _now():
     return datetime.now().astimezone().isoformat(timespec='seconds')
@@ -117,21 +115,15 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
     def _save_state(self, state, *, active_memory_ids=None, active_autonomy_ids=None, lock=True):
         # Bound auxiliary maps without evicting live active memory/autonomy fingerprints.
-        for key, cap in (
-            ('processed_batches', MAX_PROCESSED_BATCHES),
-        ):
-            mapping = state.get(key)
-            if isinstance(mapping, dict) and len(mapping) > cap:
-                keys = list(mapping.keys())[-cap:]
-                state[key] = {k: mapping[k] for k in keys}
-        pm = state.get('processed_memories')
-        if isinstance(pm, dict) and len(pm) > MAX_PROCESSED_MEMORIES and active_memory_ids is not None:
-            active_set = set(active_memory_ids)
-            state['processed_memories'] = {k: v for k, v in pm.items() if k in active_set}
-        pa = state.get('processed_autonomy')
-        if isinstance(pa, dict) and len(pa) > MAX_PROCESSED_AUTONOMY and active_autonomy_ids is not None:
-            active_set = set(active_autonomy_ids)
-            state['processed_autonomy'] = {k: v for k, v in pa.items() if k in active_set}
+        batches = state.get('processed_batches') or {}
+        if len(batches) > MAX_PROCESSED_BATCHES:
+            state['processed_batches'] = dict(list(batches.items())[-MAX_PROCESSED_BATCHES:])
+        for key, cap, live in (('processed_memories', MAX_PROCESSED_MEMORIES, active_memory_ids),
+                               ('processed_autonomy', MAX_PROCESSED_AUTONOMY, active_autonomy_ids)):
+            entries = state.get(key) or {}
+            if live is not None and len(entries) > cap:
+                live = set(live)
+                state[key] = {k: v for k, v in entries.items() if k in live}
 
         if lock:
             with write_lock(self.store, self.cfg.id):
@@ -190,12 +182,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             stamp = self._now()
             today = stamp[:10]
             if phase in ('dispatched', 'applying', 'apply_failed') and not in_flight.get('counted_run'):
-                if state.get('day') == today:
-                    state['runs_today'] = int(state.get('runs_today') or 0) + 1
-                else:
-                    state['day'] = today
-                    state['runs_today'] = 1
-            failures = int(state.get('consecutive_failures') or 0) + 1
+                count_dispatch(state, today)
             state['in_flight'] = None
             state['last_run_at'] = stamp
             state['last_status'] = 'pending_commit' if has_pending else 'interrupted'
@@ -203,12 +190,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 'interrupted_during_apply_resumable' if has_pending
                 else f'recovered_after_restart:{phase or "unknown"}'
             )
-            state['consecutive_failures'] = failures
-            if not has_pending:
-                backoff_min = min(120, 15 * (2 ** min(failures - 1, 3)))
-                now_dt = _parse_dt(stamp)
-                if now_dt is not None:
-                    state['cooldown_until'] = (now_dt + timedelta(minutes=backoff_min)).isoformat(timespec='seconds')
+            record_failure(state, 'consecutive_failures', stamp, backoff=not has_pending)
             state['totals']['runs'] += 1
             state['totals']['failed'] += 1
             rec = self._build_run_record(
@@ -321,7 +303,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
     def _read_autonomy_experiences(self):
         """Read autonomy history, admitting valid runs while excluding withdrawn or explicitly rejected rows."""
-        stats = {'audited_clean': 0, 'excluded_unclean': 0, 'excluded_unaudited': 0}
+        stats = dict.fromkeys(('excluded_unclean', 'excluded_unaudited'), 0)
         try:
             rows = self.store.read_incremental(f'{self.cfg.id}/autonomy.jsonl')
         except Exception:
@@ -355,13 +337,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             if not (ok_tools or lab_changed or decision or focus):
                 stats['excluded_unaudited'] += 1
                 continue
-            stats['audited_clean'] += 1
             aid = 'autonomy:' + started
             fp = _sha([started, result, decision[:120], len(ok_tools), lab_changed])[:16]
             out.append({
                 'id': aid,
                 'started_at': started,
-                'audit_status': 'audited_clean' if isinstance(audit, dict) and audit.get('clean') is True else 'verified_run',
                 'result': result,
                 'decision': _clip(decision, 240),
                 'focus': _clip(focus, 140),
@@ -413,11 +393,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         ids = {m['id']: m.get('source_chat_id') for m in memories if m.get('source_chat_id')}
         if not ids or self.profile is None:
             return {}
-        saved = self.profile._chat_user_index(_EvidenceBudget(self.profile.evidence_budget_ms)) or {}
+        saved = self.profile._chat_user_index(_EvidenceBudget(self.profile.evidence_budget_ms), ids=set(ids.values())) or {}
         return {mid: {'ref': f'chat:{cid}', 'text': _clip(saved[cid]['text'], 400), 'time': saved[cid]['time']}
                 for mid, cid in ids.items() if cid in saved and not _contains_secret(saved[cid]['text'])}
 
-    def select_batch(self, state, values):
+    def select_batch(self, state, values, *, min_items=0):
         """Incrementally select high-value new experiences + relevant historical anchors."""
         memories = self._read_db_memories()
         processed_mem = state.get('processed_memories') or {}
@@ -450,22 +430,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             else:
                 new_mems.append(mem)
 
-        # Balanced selection: ensure newest unprocessed experiences are always seen promptly
-        # (even on a mature 240+ memory database full of high-importance history), while also
-        # picking highest cognitive-value unprocessed experiences.
-        limit_new = int(values['max_new_memories'])
-        recent_quota = max(1, limit_new // 2)
-        by_recency = sorted(new_mems, key=lambda m: (m['created'], m['id']), reverse=True)
-        chosen_new = list(by_recency[:recent_quota])
-        chosen_ids = {m['id'] for m in chosen_new}
-        by_value = sorted(new_mems, key=lambda m: (-value_score(m), m['created'], m['id']))
-        for mem in by_value:
-            if len(chosen_new) >= limit_new:
-                break
-            if mem['id'] not in chosen_ids:
-                chosen_new.append(mem)
-                chosen_ids.add(mem['id'])
-
         auto_rows, auto_audit_stats = self._read_autonomy_experiences()
         new_auto = [
             row for row in auto_rows
@@ -476,6 +440,20 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         limit_auto = int(values['max_autonomy_items'])
         chosen_auto = new_auto[:limit_auto] if limit_auto > 0 else []
 
+        limit_new = int(values['max_new_memories'])
+        new_count = min(len(new_mems), limit_new) + len(chosen_auto)
+        if new_count < min_items:
+            return {'new_count': new_count}
+
+        # Take recent entries first; fill the rest by cognitive value.
+        chosen_new = sorted(new_mems, key=lambda m: (m['created'], m['id']),
+                            reverse=True)[:max(1, limit_new // 2)]
+        recent_ids = {m['id'] for m in chosen_new}
+        remaining = (m for m in new_mems if m['id'] not in recent_ids)
+        chosen_new.extend(sorted(remaining, key=lambda m: (-value_score(m), m['created'], m['id']))
+                          [:limit_new - len(chosen_new)])
+        chosen_ids = {m['id'] for m in chosen_new}
+
         old_mems.extend(m for m in new_mems if m['id'] not in chosen_ids)
         anchor_limit = int(values['max_anchor_memories'])
         sources = self._source_chats(chosen_new) if anchor_limit else {}
@@ -484,14 +462,12 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             int((state.get('totals') or {}).get('completed') or 0),
         ) if anchor_limit else []
 
-        existing = self._existing_cognition_snapshot()
         return self._build_sent_batch({
             'new_memories': chosen_new,
             'anchor_memories': chosen_anchors,
             'autonomy_items': chosen_auto,
-            'existing_cognition': existing,
+            'existing_cognition': self._existing_cognition_snapshot(),
             'source_chats': sources,
-            'new_count': len(chosen_new) + len(chosen_auto),
             'autonomy_audit_stats': auto_audit_stats,
             'active_memory_ids': [m['id'] for m in memories],
             'active_autonomy_ids': [a['started_at'] for a in auto_rows],
@@ -569,9 +545,9 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
     @staticmethod
     def _build_sent_batch(batch, cur_new, cur_anc, cur_auto):
         """Rebuild exact batch metadata matching the trimmed subset actually sent to the model."""
-        sent_new = list(batch['new_memories'][:cur_new])
-        sent_anc = list(batch['anchor_memories'][:cur_anc])
-        sent_auto = list(batch['autonomy_items'][:cur_auto])
+        sent_new = batch['new_memories'][:cur_new]
+        sent_anc = batch['anchor_memories'][:cur_anc]
+        sent_auto = batch['autonomy_items'][:cur_auto]
         existing = batch['existing_cognition']
         batch_refs = set()
         mem_by_id = {}
@@ -580,12 +556,10 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             batch_refs.add('memory:' + mem['id'])
             if mem['event_id']:
                 batch_refs.add('event:' + mem['event_id'])
-            for cref in mem['chat_refs']:
-                batch_refs.add(cref)
+            batch_refs.update(mem['chat_refs'])
         source_chats = batch.get('source_chats') or {}
         batch_refs.update(source_chats[m['id']]['ref'] for m in sent_new if m['id'] in source_chats)
-        for auto in sent_auto:
-            batch_refs.add(auto['id'])
+        batch_refs.update(auto['id'] for auto in sent_auto)
         for ongoing in existing.get('ongoing_items') or ():
             oid = str(ongoing.get('id') or '').strip()
             if oid:
@@ -819,10 +793,10 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                         return {'ok': False, 'status': 'skipped', 'reason': reason}
 
             if has_pending_commit:
-                return self._commit_pending(values, resumed=True, stopped=stopped)
+                return self._commit_pending(resumed=True)
 
-            batch = self.select_batch(state, values)
             min_items = 1 if force else int(values['min_new_items'])
+            batch = self.select_batch(state, values, min_items=min_items)
             if batch['new_count'] < min_items:
                 return {
                     'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
@@ -880,34 +854,16 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     state['last_reason'] = fail_reason
                     state['totals']['runs'] += 1
                     if model_res.get('dispatched'):
-                        if state.get('day') == today:
-                            state['runs_today'] = int(state.get('runs_today') or 0) + 1
-                        else:
-                            state['day'] = today
-                            state['runs_today'] = 1
+                        count_dispatch(state, today)
                     if fail_status == 'budget_exhausted':
                         state['totals']['budget_exhausted'] += 1
-                        streak = int(state.get('budget_backoff_streak') or 0) + 1
-                        state['budget_backoff_streak'] = streak
-                        backoff_min = min(120, 15 * (2 ** min(streak - 1, 3)))
-                        now_dt = _parse_dt(finished_at)
-                        if now_dt is not None:
-                            state['cooldown_until'] = (
-                                now_dt + timedelta(minutes=backoff_min)
-                            ).isoformat(timespec='seconds')
+                        record_failure(state, 'budget_backoff_streak', finished_at)
                         state['budget_exhausted_snapshot'] = self._budget_limits_snapshot(values, day=today)
                     elif fail_status == 'skipped':
                         state['totals']['skipped'] += 1
                     else:
                         state['totals']['failed'] += 1
-                        failures = int(state.get('consecutive_failures') or 0) + 1
-                        state['consecutive_failures'] = failures
-                        backoff_min = min(120, 15 * (2 ** min(failures - 1, 3)))
-                        now_dt = _parse_dt(finished_at)
-                        if now_dt is not None:
-                            state['cooldown_until'] = (
-                                now_dt + timedelta(minutes=backoff_min)
-                            ).isoformat(timespec='seconds')
+                        record_failure(state, 'consecutive_failures', finished_at)
                     run_record = self._build_run_record(
                         run_id=run_id, started_at=started_at, finished_at=finished_at,
                         trigger=trigger, status=fail_status, reason=fail_reason,
@@ -927,11 +883,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             # mid-apply crash or exception resumes applying without re-paying the model!
             with self.mutex:
                 state = self._load_state()
-                if state.get('day') == today:
-                    state['runs_today'] = int(state.get('runs_today') or 0) + 1
-                else:
-                    state['day'] = today
-                    state['runs_today'] = 1
+                count_dispatch(state, today)
                 state['pending_commit'] = {
                     'run_id': run_id,
                     'started_at': started_at,
@@ -944,7 +896,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     'completion_tokens': model_res.get('completion_tokens'),
                     'cached_tokens': model_res.get('cached_tokens'),
                     'cache_status': model_res.get('cache_status'),
-                    'counted_run': True,
                     'attempts': 0,
                 }
                 if isinstance(state.get('in_flight'), dict):
@@ -954,7 +905,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     state['in_flight']['inputs'] = inputs_summary
                 self._save_state(state)
 
-            return self._commit_pending(values, resumed=False, stopped=stopped)
+            return self._commit_pending()
         finally:
             self._run_lock.release()
 

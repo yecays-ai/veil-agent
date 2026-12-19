@@ -29,7 +29,7 @@ class Fixture(unittest.TestCase):
         self.memory.embedder = lambda: None
         self.addCleanup(self.memory.__exit__, None, None, None)
         files = SimpleNamespace(tools=[], capability_event=None, description='files ',
-                                consume_capability_event=lambda: None,
+                                consume_capability_event=lambda: None, announce_autonomy=lambda: None,
                                 invoke=lambda n, a, ap: ('denied', '被拒绝', n), preview_summary=lambda n, a: n)
         self.native = NativeMemoryTools(self.memory)
         self.tools = ToolSet(files, self.native)

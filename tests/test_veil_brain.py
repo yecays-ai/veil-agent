@@ -103,6 +103,22 @@ class VeilBrainTests(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT 1 FROM delete_requests WHERE request_id='r2'").fetchone())
         self.assertFalse(veil_brain.check_db(self.db)['digest_ok'])
 
+    def test_streaming_preserves_existing_fingerprints_for_older_backups(self):
+        from contextlib import closing
+
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE memories(name TEXT, body BLOB, score REAL)')
+            db.execute('CREATE TABLE vectors(id TEXT)')
+            db.executemany('INSERT INTO memories VALUES(?,?,?)',
+                           [('多行\n文本', b'\x00\xff', None), ('alpha', None, 1.25), ('alpha', None, 1.25)])
+            self.assertEqual(veil_brain.canonical_digest(db), '64445dfa7349574cfac319c8916f61c313d0bf4fddf214de395e0290e9c73394')
+            expected = {
+                'memories': '6d4b57b7443eaa210dedfccee816bc58d3dd5bd11da30b4e5fb2680d4f4a486c',
+                'vectors': 'eb34007dc01ea79ad4b09fedc3e0a3552878705dbb6e486214559822afe5820c',
+                'absent': '74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b',
+            }
+            self.assertEqual(veil_brain.table_fingerprints(db, expected), expected)
+
     def test_legacy_digest_must_verify_before_upgrade(self):
         from contextlib import closing
 

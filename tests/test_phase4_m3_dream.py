@@ -12,10 +12,11 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from test_native_memory import fixture_event_append
 from test_event_memory import StubModel
 from test_phase4_m2_memory import _ScriptedModel
 from veil.brain.cognitive_consolidation import CognitiveConsolidator
-from veil.brain.event_memory import CLOSED_FINISHED, is_finished, is_retired
+from veil.brain.event_story import CLOSED_FINISHED, is_finished, is_retired
 from veil.brain.learned_context import LearnedContext
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
@@ -494,6 +495,13 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertEqual(second['reason'], 'interval_not_elapsed')
             self.assertEqual(len(calls), 1)
 
+            # Next scheduled night: count evidence, but do not build a prompt batch for old material.
+            now[0] = '2026-12-04T23:45:00+08:00'
+            with patch.object(cons, '_existing_cognition_snapshot', side_effect=AssertionError), patch(
+                    'veil.brain.cognitive_consolidation.dream_anchors', side_effect=AssertionError):
+                self.assertEqual(cons.run_once(trigger='scheduled'), {
+                    'ok': True, 'status': 'skipped', 'reason': 'no_new_material',
+                    'new_count': 0, 'min_required': 1})
             # Next night after day_end (23:30) with new material: gets one new chance.
             _, st2, _ = native.invoke('hold', {
                 'title': 'Oslo call',
@@ -522,7 +530,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             old_eid = next(iter(native.events.events()))
             old_mid = native.events.events()[old_eid]['memory_id']
             revised_story = 'I thought Lan wanted the long report first. What mattered to me was not leaving her waiting.'
-            self.assertTrue(native.events.revise(old_eid, revised_story))
+            self.assertEqual(native.events.revise(old_eid, revised_story), 'revised')
 
             # Later separate memory that actually continues the same matter.
             r2, s2, _ = native.invoke('hold', {
@@ -535,7 +543,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             new_mid = native.events.events()[new_eid]['memory_id']
 
             stage, = native.events.stages(new_eid)
-            native.events._save_event_row('event-stages',
+            fixture_event_append(native.events.memory, 'event-stages',
                          {**stage, 'stage_id': 's-recovered-old', 'state': 'superseded'})
 
             # Pre-fill growth with one Lan-authored line + one Peter-authored line.
@@ -720,7 +728,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(state, '成功')
         self.assertIn('fixed the old router DNS issue', result)
 
-        native.events._save_event_row('event-stages', {
+        fixture_event_append(native.events.memory, 'event-stages', {
             'stage_id': 's-dream-pending', 'event_id': eid, 'state': 'pending',
             'at': '2026-12-04T00:00:00+08:00', 'text': 'The router DNS blinked again.', 'event_row': ev,
         })
@@ -870,27 +878,17 @@ class Phase4M3DreamTests(unittest.TestCase):
                           for ref in accepted}, {revised: {a}, merged: {c, d}})
 
 
-    def test_parse_consolidation_output_ignores_legacy_experience_candidates(self):
+    def test_dream_accepts_but_does_not_reemit_retired_output_fields(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
-
-        raw = json.dumps({
-            'cognition_updates': [
-                {
-                    'kind': 'rewrite',
-                    'section': 'facts',
-                    'text': 'Lan drinks tea in the morning.',
-                    'reason': 'Observed across chats.',
-                    'evidence_refs': ['memory:m1'],
-                    'claim_status': 'evidence_backed',
-                },
-            ],
-            'experience_candidates': [{'kind': 'legacy', 'summary': 'should be ignored'}],
-            'event_moves': [],
-            'event_closures': [],
-        })
-        parsed = parse_consolidation_output(raw)
+        change = {'kind': 'rewrite', 'section': 'facts', 'text': 'Lan drinks tea in the morning.',
+                  'reason': 'Observed across chats.', 'evidence_refs': ['memory:m1'],
+                  'claim_status': 'evidence_backed'}
+        parsed = parse_consolidation_output(json.dumps({
+            'cognition_updates': [change], 'experience_candidates': [{'summary': 'old'}],
+            'importance_proposals': [{'memory_id': 'm1', 'proposed_importance': 10}],
+        }))
         self.assertEqual(len(parsed['cognition_updates']), 1)
-        self.assertNotIn('experience_candidates', parsed)
+        self.assertEqual(set(parsed), {'cognition_updates', 'event_moves', 'event_closures', 'event_revisions'})
 
     def test_select_batch_boosts_sidecar_linked_historical_anchor(self):
         with tempfile.TemporaryDirectory() as tmp:

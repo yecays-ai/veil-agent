@@ -34,9 +34,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
+from test_native_memory import fixture_event_append
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain
-from veil.brain.event_memory import EventMemory, facts
+from veil.brain.event_memory import EventMemory
+from veil.brain.event_story import facts
 from veil.brain.memory_agent import Memory
 from veil.brain.memory_native import NativeMemoryTools
 from veil.core.veil_agent import Budget, Character, Store
@@ -90,8 +92,7 @@ class TestEventWriteGuards(unittest.TestCase):
         with patch.object(self.memory, 'content_for', lambda *a, **k: stale):
             ok = self.events.revise(saved['event_id'], 'a totally different story', 'Old harbour',
                                     seen=stale)
-        self.assertFalse(ok)
-        self.assertEqual(self.events.last_revise_status, 'conflict')
+        self.assertEqual(ok, 'conflict')
         connection = sqlite3.connect(str(self.memory.brain_authority.db_path))
         try:
             body = connection.execute('SELECT body FROM memories WHERE id=?',
@@ -237,7 +238,7 @@ class TestRetryPendingRecovery(unittest.TestCase):
             'entities': [], 'facts': facts('then we talked about the ferry'), 'why': '',
             'source': {'kind': 'chat', 'message_ids': ['msg-1']},
         }
-        self.events._save_event_row('event-stages',
+        fixture_event_append(self.events.memory, 'event-stages',
                                  {**stage, 'state': 'pending', 'event_row': event})
         fixed = self.events.retry_pending()
         self.assertEqual(fixed, 1)
@@ -490,11 +491,11 @@ class P6S2SecondReviewFixesTests(unittest.TestCase):
         memory.brain_authority.call('trace', {'bucket_id': mid, 'title': 'Panel Edited Title'})
         memory.bucket_details_cache.pop(mid, None)
         ok = em.revise(rec['event_id'], '2026-11-25 went hiking with tea', title='')
-        self.assertTrue(ok)
+        self.assertEqual(ok, 'revised')
         memory.bucket_details_cache.pop(mid, None)
         self.assertEqual(memory.title_for(mid), 'Panel Edited Title')
         ok2 = em.revise(rec['event_id'], '2026-11-25 went hiking with tea and cake', title='Explicit Title')
-        self.assertTrue(ok2)
+        self.assertEqual(ok2, 'revised')
         memory.bucket_details_cache.pop(mid, None)
         self.assertEqual(memory.title_for(mid), 'Explicit Title')
 

@@ -87,24 +87,11 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
         self.assertNotIn('p.s.', out[2]['content'])
         self.assertIn('messaged her 2 times since', out[3]['content'])
 
-    def test_ps_does_not_change_when_the_history_window_rolls(self):
-        from veil.chat.request_context import autonomy_message_facts, model_history_messages
-        rows = [
-            {'role': 'user', 'content': 'bye', 'time': '2026-12-11T09:13:00+08:00', 'message_id': 'u1'},
-            {'role': 'assistant', 'content': 'one', 'time': '2026-12-11T15:46:00+08:00',
-             'message_id': 'w1', 'autonomy_run_id': 'run1'},
-            {'role': 'assistant', 'content': 'two', 'time': '2026-12-11T15:46:05+08:00',
-             'message_id': 'w2', 'autonomy_run_id': 'run1'},
-            {'role': 'assistant', 'content': 'three', 'time': '2026-12-11T17:40:00+08:00',
-             'message_id': 'w3', 'autonomy_run_id': 'run2'},
-        ]
-        facts = autonomy_message_facts(rows)
         def ps_of(content):
             return [line for line in str(content).splitlines() if line.startswith('[p.s.')]
 
-        full = model_history_messages(None, rows, '[photo]', autonomy_facts=facts)
         without_user = model_history_messages(None, rows[1:], '[photo]', autonomy_facts=facts)
-        self.assertEqual(ps_of(full[1]['content']), ps_of(without_user[0]['content']))
+        self.assertEqual(ps_of(out[1]['content']), ps_of(without_user[0]['content']))
         without_first_wake = model_history_messages(None, rows[2:], '[photo]', autonomy_facts=facts)
         self.assertNotIn('p.s.', without_first_wake[0]['content'])
         self.assertIn('p.s.', without_first_wake[1]['content'])
@@ -112,7 +99,7 @@ class P24TimeAndCrossDayTests(unittest.TestCase):
                             'message_id': 'u2'}]
         later = model_history_messages(None, appended, '[photo]',
                                        autonomy_facts=autonomy_message_facts(appended))
-        self.assertEqual(later[1]['content'], full[1]['content'])
+        self.assertEqual(later[1]['content'], out[1]['content'])
 
 
 class P24PhotoHistoryAndBudgetTests(unittest.TestCase):

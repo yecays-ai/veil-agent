@@ -35,8 +35,7 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
     mdl = str(row.get('model') or '')
     purp = str(row.get('purpose') or row.get('kind') or 'chat')
 
-    ctx_rows = ctx_by_rid.get(rid) or []
-    prov = ctx_rows[-1] if ctx_rows else {}
+    prov = ctx_by_rid.get(rid, {})
     row_usage = row.get('usage') if isinstance(row.get('usage'), dict) else {}
 
     # Sum settled costs from costs.jsonl (uses 'amount' for type=='settle', or 'cost_cny')
@@ -55,29 +54,19 @@ def _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid):
         settled_sum = float(row['cost_cny'])
         has_cost = True
 
-    est_tokens = row.get('estimated_tokens')
-    if est_tokens is None:
-        est_tokens = prov.get('estimated_input_tokens')
-    if est_tokens is None:
-        est_tokens = row_usage.get('estimated_input_tokens')
+    def recorded(*values):
+        return next((value for value in values if value is not None), None)
 
-    act_in = prov.get('actual_input_tokens') if prov.get('actual_input_tokens') is not None else row_usage.get('actual_input_tokens')
-    act_out = prov.get('completion_tokens') if prov.get('completion_tokens') is not None else row_usage.get('completion_tokens')
+    est_tokens = recorded(row.get('estimated_tokens'), prov.get('estimated_input_tokens'),
+                          row_usage.get('estimated_input_tokens'))
+    act_in = recorded(prov.get('actual_input_tokens'), row_usage.get('actual_input_tokens'))
+    act_out = recorded(prov.get('completion_tokens'), row_usage.get('completion_tokens'))
+    cache_hit = recorded(prov.get('cached_tokens'), prov.get('cache_read_input_tokens'),
+                         row_usage.get('cached_tokens'), row_usage.get('cache_read_input_tokens'))
 
-    cache_hit = prov.get('cached_tokens')
-    if cache_hit is None:
-        cache_hit = prov.get('cache_read_input_tokens')
-    if cache_hit is None:
-        cache_hit = row_usage.get('cached_tokens')
-    if cache_hit is None:
-        cache_hit = row_usage.get('cache_read_input_tokens')
-
-    # Recall evidence: prefer explicit recall dict on row or recall-diagnostics.jsonl
     raw_recall = row.get('recall') if isinstance(row.get('recall'), dict) else None
-    diag_recall = recall_by_rid.get(rid)
-    recall_info = raw_recall or diag_recall
-    has_recall_evidence = isinstance(recall_info, dict) and len(recall_info) > 0
-    r_dict = recall_info if isinstance(recall_info, dict) else {}
+    r_dict = raw_recall or recall_by_rid.get(rid) or {}
+    has_recall_evidence = bool(r_dict)
 
     def _stage_info(key, label):
         if not has_recall_evidence:
@@ -205,50 +194,32 @@ def _load_recall_indexes(data_root, role_id, *, request_id=''):
         else:
             ordered_snaps.append(row)
 
-    ctx_by_rid = {}
-    for cr in _read_all_jsonl(role_dir / 'context-log.jsonl', max_rows=5000):
-        rid = str(cr.get('request_id') or '')
-        if rid and (not request_id or request_id == rid):
-            ctx_by_rid.setdefault(rid, []).append(cr)
+    def ledger(path, *, cost=False):
+        for row in _read_all_jsonl(path):
+            rid = str((row.get('id') if cost else None) or row.get('request_id') or '')
+            if rid and (not request_id or rid == request_id):
+                yield rid, row
 
-    recall_by_rid = {}
-    for rr in _read_all_jsonl(role_dir / 'recall-diagnostics.jsonl', max_rows=5000):
-        rid = str(rr.get('request_id') or '')
-        if rid and (not request_id or request_id == rid):
-            recall_by_rid[rid] = rr
-
+    # Last context row supplies usage. Last *sent* row supplies the historical turn
+    # when its snapshot has expired; an unsent-only request must never become a turn.
+    ctx_by_rid, latest_sent = {}, {}
+    for rid, row in ledger(role_dir / 'context-log.jsonl'):
+        ctx_by_rid[rid] = row
+        if row.get('sent') is not False:
+            latest_sent[rid] = row
+    recall_by_rid = dict(ledger(role_dir / 'recall-diagnostics.jsonl'))
     costs_by_rid = {}
-    for cor in _read_all_jsonl(Path(data_root) / 'costs.jsonl', max_rows=5000):
-        rid = str(cor.get('id') or cor.get('request_id') or '')
-        if rid and (not request_id or request_id == rid):
-            costs_by_rid.setdefault(rid, []).append(cor)
-
-    # Synthesize base turn rows for historical context-log / recall-diagnostics turns
-    # that do not have a request-snapshot file on disk. Skip turns where context-log
-    # explicitly records sent=False (never actually sent to the model).
-    unsent_rids = set()
-    for rid, ctx_list in ctx_by_rid.items():
-        sent_rows = [c for c in ctx_list if c.get('sent') is not False]
-        if not sent_rows:
-            unsent_rids.add(rid)
-            continue
-        if rid not in dedup_map:
-            latest = sent_rows[-1]
-            dedup_map[rid] = {
-                'request_id': rid,
-                'time': latest.get('time') or '',
-                'model': latest.get('model') or '',
-                'purpose': latest.get('kind') or 'chat',
-                'step': latest.get('step'),
-            }
-    for rid, rr in recall_by_rid.items():
-        if rid not in dedup_map and rid not in unsent_rids:
-            dedup_map[rid] = {
-                'request_id': rid,
-                'time': rr.get('time') or '',
-                'model': rr.get('model') or '',
-                'purpose': rr.get('purpose') or 'chat',
-            }
+    for rid, row in ledger(Path(data_root) / 'costs.jsonl', cost=True):
+        costs_by_rid.setdefault(rid, []).append(row)
+    for rid in ctx_by_rid:
+        if rid not in dedup_map and (row := latest_sent.get(rid)) is not None:
+            dedup_map[rid] = {'request_id': rid, 'time': row.get('time') or '',
+                              'model': row.get('model') or '', 'purpose': row.get('kind') or 'chat',
+                              'step': row.get('step')}
+    for rid, row in recall_by_rid.items():
+        if rid not in dedup_map and rid not in ctx_by_rid:
+            dedup_map[rid] = {'request_id': rid, 'time': row.get('time') or '',
+                              'model': row.get('model') or '', 'purpose': row.get('purpose') or 'chat'}
 
     ordered_snaps.extend(dedup_map.values())
     return ordered_snaps, ctx_by_rid, recall_by_rid, costs_by_rid
@@ -266,7 +237,7 @@ def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''
     ordered_snaps, ctx_by_rid, recall_by_rid, costs_by_rid = _load_recall_indexes(data_root, cfg.id)
 
     # Filter & build trends in a single pass without O(N) trace calls
-    filtered_rows = []
+    turns, trend_days = [], {}
     for row in ordered_snaps:
         ts = str(row.get('time') or row.get('created_at') or '')
         mdl = str(row.get('model') or '')
@@ -277,11 +248,6 @@ def recall_turns(hub, page=1, limit=20, date='', purpose='', model='', status=''
             continue
         if model and model.lower() not in mdl.lower():
             continue
-        filtered_rows.append(row)
-
-    turns = []
-    trend_days = {}
-    for row in filtered_rows:
         turn = _build_turn_record(row, ctx_by_rid, recall_by_rid, costs_by_rid)
         if status == 'hit' and not turn['has_actual_hit']:
             continue
