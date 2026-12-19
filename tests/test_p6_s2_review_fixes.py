@@ -1,5 +1,4 @@
 """P6-S2 write, evidence and recovery regressions."""
-from test_brain_writer import seed_memory
 import json
 from contextlib import closing
 import sqlite3
@@ -15,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'scripts'))
 
+from test_brain_writer import seed_memory
 from test_native_memory import fixture_event_append
 from veil.brain.storage import brain_writer
 from veil.brain.storage import veil_brain

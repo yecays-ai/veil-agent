@@ -708,12 +708,14 @@ class ContinuationTests(Fixture):
 
         self.events.settings['summary_chars'] = 120
         self.model.merge = False
-        cases = []
+        cases, version_times = [], []
         for text, title in [('Blue lamp.', 'Lamp'), ('Blue observatory. ' + 'cold ' * 32 +
                              'HIDDEN KEY ' + 'night ' * 32 + 'Telescope.', 'Observatory')]:
             saved = self.events.record(text, title)
             eid, mid = saved['event_id'], saved['memory_id']
             full, previous = self.events.detail(eid)['story'], self.memory.content_for(mid)
+            saved_at = datetime.fromisoformat(self.events.story.event(eid)['last_story_at'])
+            edited_at = (saved_at.replace(microsecond=0) + timedelta(seconds=1)).isoformat()
             if title == 'Observatory':
                 self.assertIn('HIDDEN KEY', full)
                 self.assertNotIn('HIDDEN KEY', previous)
@@ -723,11 +725,11 @@ class ContinuationTests(Fixture):
                 edit_seed(db, mid, {'body': edited}, archive_raw=True,
                                            operation_reason='Lan edited this memory in the memory page.')
                 brain_writer.save_sidecar(db, {'memory_id': mid, 'kind': 'lan_edit',
-                                              'time': '2026-12-31T20:00:00Z'})
+                                              'time': edited_at})
+            version_times.append((edited_at, mid))
             cases.append((eid, mid, text, full.replace('Blue', 'Red'), edited))
         with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
-            db.executemany("UPDATE versions SET time='2026-12-31T20:00:00Z' WHERE memory_id=?",
-                           [(mid,) for _, mid, *_ in cases])
+            db.executemany("UPDATE versions SET time=? WHERE memory_id=?", version_times)
             db.execute("DELETE FROM meta WHERE key IN ('panel_event_story_v1','experience_reviews_v1')")
             brain_writer.apply_digest(db)
         name = f'{self.cfg.id}/experience-memory.jsonl'
