@@ -298,9 +298,12 @@ window.veilDesktop = new Proxy({
         self.assertEqual(index, fixture.memory.content_for(memory_id))
         self.assertEqual(full, events.events()[event_id]['story'])
 
-        # Another writer changes only the omitted middle, so the index and its hash stay the same.
+        # A second owner session edits the omitted middle without changing the search card.
         newer = full.replace('indigo', 'purple')
-        self.assertEqual(events.revise(event_id, newer, why='Fictional simultaneous edit'), 'revised')
+        current = request('/api/memory/library?id=' + memory_id)['data']['items'][0]
+        update = {'id': memory_id, 'changes': {'content': newer}, 'expected_sha256': current['edit_revision']}
+        self.assertEqual(200, request('/api/memory/edit', update)['status'])
+        self.assertEqual(index, fixture.memory.content_for(memory_id))
         editor.fill(full.replace('indigo', 'silver'))
         page.get_by_role('button', name='保存修改', exact=True).click()
         page.get_by_text('版本冲突 (409)', exact=False).wait_for()
