@@ -701,15 +701,17 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if self.sidecar.locked(memory_id):
             return 'locked'
         event = self.events.event_row_for_memory(memory_id) if self.events else None
+        status = self._event_status(event)
+        if status == 'closed':
+            if not recovery:
+                self._preserve_rejected_update(update, seen, source_key, 'event closed')
+            return 'closed'
+        if status == 'merged':
+            event = None  # the restored card is independent; its old event stays merged
         if source_key and event is None and any(
                 row.get('kind') == 'update' and row.get('source_key') == source_key
                 and row.get('memory_id') == memory_id for row in self._events()):
             return 'covered' if recovery else True
-        status = self._event_status(event)
-        if status in ('merged', 'closed'):
-            if not recovery:
-                self._preserve_rejected_update(update, seen, source_key, f'event {status}')
-            return 'closed'
         if recovery and (not isinstance(seen, str) or not seen.strip()):
             return 'no-version'
         previous = self.memory.content_for(memory_id)

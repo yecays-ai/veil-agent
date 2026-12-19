@@ -608,6 +608,29 @@ class EventMemoryTests(unittest.TestCase):
                 merge_sources={source_id: self.rows()[source_id]['content']})
         self.assertIn(source_id, self.rows())
 
+    def test_experience_can_rewrite_a_manually_restored_merge_source(self):
+        from veil.brain.experience_memory import ExperienceMemory, load_settings
+
+        events = self.native.events
+        target = events.record('The observatory reopened on Sunday.', 'The observatory')
+        old = events.record('An unrelated Oslo telescope sketch.', 'Sketch')
+        old_mid, old_eid = old['memory_id'], old['event_id']
+        old_body = self.memory.content_for(old_mid)
+        target_mid = target['memory_id']
+        self.assertEqual(events.revise(target['event_id'], 'The observatory reopened; we brought the sketch.',
+                                      merge_sources={old_mid: old_body}), 'revised')
+        self.assertFalse(self.memory.refresh_visibility(old_mid))
+        self.assertTrue(self.native.panel_unarchive(old_mid)[0])
+        target_body = self.memory.content_for(target_mid)
+        experiences = ExperienceMemory(self.cfg, self.store, self.budget, Mock(),
+                                       f'{self.cfg.id}/chat.jsonl', self.memory, load_settings({}))
+        restored = 'I finally finished sketching the telescope, and labelled the lens.'
+        self.assertIs(experiences._save_update({'id': old_mid, 'text': restored}, seen=old_body,
+                                                 source_key='restored-sketch', recovery=True), True)
+        self.assertEqual(self.memory.content_for(old_mid), restored)
+        self.assertEqual(self.memory.content_for(target_mid), target_body)
+        self.assertEqual(events._event(old_eid)['status'], 'merged')
+
     def test_archived_event_cannot_be_read_through_the_timeline(self):
         result, state, _ = self.save('She wrote meh on the charcoal note after the file list argument.',
                                      'The charcoal note')
