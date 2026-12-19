@@ -36,13 +36,15 @@ if (!window.veilDesktop) {
       const style = getComputedStyle(node);
       return style.visibility === 'visible' && style.opacity !== '0';
     })) return ':other';
-    const log = document.getElementById('log').getBoundingClientRect();
+    const log = document.querySelector('#log');
+    const bounds = log.getBoundingClientRect();
+    const following = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
     const seen = Array.from(document.querySelectorAll('[data-push-event]')).slice(-32).filter(node => {
       const rect = node.getBoundingClientRect();
       const toast = node.classList.contains('toast');
-      return rect.height && rect.bottom > (toast ? 0 : log.top) && rect.top < (toast ? innerHeight : log.bottom);
+      return rect.height && rect.bottom > (toast ? 0 : bounds.top) && rect.top < (toast ? innerHeight : bounds.bottom);
     });
-    return ':chat:' + seen.map(node => node.dataset.pushEvent).join(',');
+    return (following ? ':live:' : ':chat:') + seen.map(node => node.dataset.pushEvent).join(',');
   }
   const request = async (path, body, timeoutMs = 30000) => {
     const controller = new AbortController();

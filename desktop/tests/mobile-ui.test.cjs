@@ -291,10 +291,11 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   const modal = { visible: false, style: {visibility: 'visible', opacity: '1'},
     getClientRects() { return this.visible ? [bounds] : []; } };
   let nativeOpen = false, ariaModal = [modal];
+  const log = {scrollHeight: 500, clientHeight: 200, scrollTop: 100, getBoundingClientRect: () => bounds};
   const context = {
     document: {
       visibilityState: 'visible', body: {dataset: {currentPage: 'chat'}},
-      getElementById: () => ({getBoundingClientRect: () => bounds}),
+      querySelector: () => log,
       querySelectorAll: selector => selector === '[data-push-event]' ? [bubble, toast] :
         selector === 'dialog[open], [aria-modal="true"]' ? [...ariaModal, ...(nativeOpen ? [modal] : [])] : [],
     },
@@ -313,4 +314,6 @@ test('a covered phone chat does not claim the underlying messages were seen', ()
   assert.equal(context.phoneView(), ':other', 'native settings or inspection dialog covers chat');
   nativeOpen = false;
   assert.equal(context.phoneView(), ':chat:19,20', 'closing dialog restores normal receipts');
+  log.scrollTop = 300;
+  assert.equal(context.phoneView(), ':live:19,20', 'only the newest section can acknowledge a queued message');
 });
