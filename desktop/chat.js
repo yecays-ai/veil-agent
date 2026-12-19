@@ -139,6 +139,8 @@ function timelineEnd(){return pendingTextBubbles.values().next().value||typing}
 function takePendingText(id){
   const node=pendingTextBubbles.get(id);
   pendingTextBubbles.delete(id);
+  node?.releasePhotoPreview?.();
+  if(node)delete node.releasePhotoPreview;
   return node;
 }
 function showEvent(e,motion=false){
@@ -299,6 +301,9 @@ function receiveEvent(e,initial){
 }
 function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null){
   if(kind==='error'){
+    if(pendingTextBubbles.get(requestId)?.releasePhotoPreview){
+      takePendingText(requestId).remove();refreshPhotoStack(photoRequestGroup(requestId));
+    }
     // 只按事件身份去重：同一请求/同一事件重复送达只显示一次；不同请求相同文案都必须显示。
     if(requestId&&displayedErrorRequests.has(requestId))return;
     if(id&&displayedEventIds.has(id))return;
@@ -451,7 +456,10 @@ function resetChatTimeline(keepUnsent=false){
   clearTimeout(revealTimer);revealTimer=null;revealQueue=[];
   closeMessageActions();multiSelect=false;selectedMessageIds.clear();updateSelectionBar();clearBubbleTranslations();
   const unsent=keepUnsent?[...col.querySelectorAll('.msg')].filter(node=>unsentVoiceBlobs.has(node.dataset.mediaId)||node.querySelector('.voice-retry')):[];
-  if(keepUnsent)unsent.push(...pendingTextBubbles.values());else pendingTextBubbles.clear();
+  for(const [id,node] of pendingTextBubbles){
+    if(node.releasePhotoPreview||!keepUnsent)takePendingText(id);
+    else unsent.push(node);
+  }
   col.replaceChildren(...unsent);typing=null;previousMessage=null;roundStartedAt=0;roundHasReply=false;
   for(const group of new Set(unsent.map(node=>node.dataset.photoGroup)))refreshPhotoStack(group);
 }
