@@ -559,6 +559,17 @@ def save_delete_request(connection, row):
              request['status'], request['created_at'], json.dumps(request, ensure_ascii=False)))
 
 
+def confirm_delete_pending(connection, memory_id):
+    # Under the role lock, never recreate a pending request for an erased card.
+    request_id = 'confirmed:' + memory_id
+    if connection.execute('SELECT 1 FROM tombstones WHERE memory_id=?', (memory_id,)).fetchone():
+        with _write_tx(connection):
+            connection.execute('DELETE FROM delete_requests WHERE request_id=?', (request_id,))
+        return False
+    save_delete_request(connection, {'request_id': request_id, 'memory_id': memory_id, 'status': 'pending'})
+    return True
+
+
 def _erase_memory(connection, memory_id, tables):
     # P6-S6-1: activation/proposal rows are derived state about this memory; a user deletion
     # must erase them in the same transaction rather than leave a behavioural trace behind.
@@ -642,6 +653,9 @@ def hard_delete(connection, memory_id, reason=''):
     """Erase sensitive content, keep only the minimal marker that prevents resurrection."""
     ensure_schema(connection)
     if not connection.execute('SELECT 1 FROM memories WHERE id=?', (memory_id,)).fetchone():
+        # A confirmed legacy deletion may have only drafts left, with no card row.
+        with _write_tx(connection):
+            connection.execute('DELETE FROM delete_requests WHERE request_id=?', ('confirmed:' + memory_id,))
         return {'status': 'missing', 'memory_id': memory_id}
     reason_hash = _sha(reason)[:16]
     connection.execute('PRAGMA secure_delete=ON')

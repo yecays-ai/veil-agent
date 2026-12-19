@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from veil import prompts
 from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
+from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_read import aware_record_time
 from veil.core.agent_types import UserError
 from veil.life.life_state import local_time_label
@@ -385,7 +386,12 @@ class ExperienceRecoveryMixin:
                'covers': covers, 'message_ids': message_ids, 'time': self.budget.clock()}
         if source is not None:
             row['source'] = source
-        self.store.append(self.path, row)
+        with write_lock(self.store, self.cfg.id):
+            items = [item for item in items if not item.get('id') or self._alive(item['id'])]
+            if not items:
+                return None
+            row['items'] = items
+            self.store.append(self.path, row)
         return row
 
     def recovery_items(self, rows=None):

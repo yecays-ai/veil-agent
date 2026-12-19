@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import logging
+import sqlite3
 import uuid
 from veil.core.model_settings import request_config
+from veil.core.agent_types import UserError
 from datetime import datetime, timedelta
 
 from veil.brain.content_safety import contains_secret
@@ -279,7 +282,7 @@ class EventMemory:
                                               commit=False, ensure=False)
             self.memory.brain_authority.write_event_rows(apply)
             if event:
-                self.retry_dirty()
+                self._rebuild_after_event_edit()
         return {'event_id': existing.get('event_id'), 'title': event.get('title') or title,
                 'memory_id': event.get('memory_id'), 'updated': True, 'changed': True,
                 'locked': False, 'confidence': event.get('confidence'), 'duplicate': True,
@@ -553,6 +556,13 @@ class EventMemory:
     def retry_dirty(self, limit=10):
         return self.recovery.retry_dirty(limit)
 
+    def _rebuild_after_event_edit(self):
+        # The user edit already committed; the Dream report owns the separate rebuild outcome.
+        try:
+            self.recovery.dream_pass('event-edit')
+        except (OSError, sqlite3.Error, UserError, ValueError) as exc:
+            logging.getLogger(__name__).warning('Deferred event rebuild could not run (%s)', type(exc).__name__)
+
     @_serialized
     def _regroup(self, stage_ids, why, **destination):
         target, archived = self.memory.brain_authority.write_event_rows(
@@ -560,7 +570,7 @@ class EventMemory:
         if archived:
             self.memory.refresh_visibility(archived)
         if target:
-            self.retry_dirty()
+            self._rebuild_after_event_edit()
         return target
 
     def move_stage(self, stage_id, to_event_id, why='纠正归组'):

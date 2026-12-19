@@ -81,6 +81,20 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertEqual(status, '成功', text)
         return text
 
+    def test_unreadable_billing_leaves_interrupted_dream_pending_without_dispatch(self):
+        _, _, budget, memory, profile, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        cons = self.dream(memory, profile)
+        interrupted = {'request_id': 'fictional-pending', 'phase': 'dispatched'}
+        state = cons._load_state()
+        state['in_flight'] = interrupted
+        cons._save_state(state)
+        model = Mock()
+        with patch.object(budget, 'reconcile_unsettled', side_effect=OSError('unavailable')):
+            restarted = self.dream(memory, profile, model)
+            self.assertEqual(restarted.run_once(force=True)['reason'], 'billing_recovery_unavailable')
+        self.assertEqual(restarted._load_state()['in_flight'], interrupted)
+        model.assert_not_called()
+
     def test_dream_accepts_observed_json_mode_marker_only(self):
         from veil.brain.cognitive_consolidation import parse_consolidation_output
         response = {'type': 'json_object', 'cognition_updates': [], 'event_moves': [], 'event_closures': []}
@@ -134,8 +148,16 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, old_eid, 'garden-progress', 'The garden plan remains in progress.')
         memories = cons._read_db_memories()
         old = next(m for m in memories if m['event_id'] == old_eid)
-        batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
-                                   'totals': {'completed': 0}}, values)
+        from veil.brain.recall.brain_retrieval import dream_anchors
+        def rank_without_reader(db, *args):
+            with closing(sqlite3.connect(db, timeout=0.1)) as connection:
+                connection.execute('BEGIN EXCLUSIVE')
+                connection.rollback()
+            return dream_anchors(db, *args)
+
+        with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank_without_reader):
+            batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
+                                       'totals': {'completed': 0}}, values)
         self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
         sent = cons._build_sent_batch(batch, len(batch['new_memories']), 1, 0)
         summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}

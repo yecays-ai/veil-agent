@@ -117,15 +117,31 @@ class MemoryFailureClassificationTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.memory.call('hold', args)
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        reopened = Memory(self.cfg, self.store, self.budget, Mock(), runtime_monitor=self.monitor)
-        self.addCleanup(reopened.__exit__, None, None, None)
+        reply = self.memory.call('hold', args)
         self.assertEqual(self.monitor.snapshot()['code'], 'memory_operation_verified')
-        reply = reopened.call('hold', args)
-        with closing(sqlite3.connect(reopened.brain_authority.db_path)) as db:
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
             rows = db.execute('SELECT id FROM memories').fetchall()
-            self.assertEqual(rows, [(reopened.created_id(reply),)])
+            self.assertEqual(rows, [(self.memory.created_id(reply),)])
             self.assertEqual(db.execute('SELECT count(*) FROM write_journal').fetchone()[0], 1)
         self.assertFalse((self.store.root / 'fake/memory/_agent/write-reconciliation.jsonl').exists())
+
+    def test_legacy_hold_claim_blocks_repeat_with_interpretation_and_link(self):
+        from veil.brain.memory_native import NativeMemoryTools
+        previous = self.memory.created_id(self.memory.call('hold', {'title': 'Previous', 'content': 'fictional first'}))
+        args = {'title': 'Shared memory', 'content': 'fictional second'}
+        self.store.append('fake/memory/_agent/write-reconciliation.jsonl', {
+            'operation_id': 'legacy-hold', 'status': 'submitted', 'fingerprint': self.memory.write_fingerprint(args),
+        })
+        reopened = Memory(self.cfg, self.store, self.budget, Mock(), runtime_monitor=self.monitor)
+        reopened.embedder = lambda: None
+        self.addCleanup(reopened.__exit__, None, None, None)
+        native = NativeMemoryTools(reopened, 500)
+        reopened.mark_surfaced((previous,))
+        for links in ({}, {'link_to': previous}):
+            with self.subTest(links=links):
+                reply, _, _ = native.invoke('hold', {**args, **links, 'interpretation': 'fictional meaning'})
+                self.assertIn('earlier save is unconfirmed', reply)
+                self.assertEqual(self.query('SELECT id FROM memories'), [(previous,)])
 
     def test_verified_event_clears_only_the_unknown_write_state(self):
         self.monitor.observe_memory({'code': 'memory_operation_failed', 'tool': 'hold',

@@ -12,6 +12,7 @@ daily cost cap in the shared Budget ledger, crash recovery, idempotency, and red
 from __future__ import annotations
 
 import json
+import logging
 
 from veil.brain.storage.brain_read import read_dream_memories
 import threading
@@ -158,8 +159,12 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             has_pending = isinstance(state.get('pending_commit'), dict)
             # Only reconcile unsettled reservations when the model call hadn't already settled.
             if self.budget is not None and (not has_pending or phase == 'dispatched'):
-                self.budget.reconcile_unsettled({COST_ACCOUNTING}, character=self.cfg.id,
-                                                request_ids={req_id} if req_id else None)
+                try:
+                    self.budget.reconcile_unsettled({COST_ACCOUNTING}, character=self.cfg.id,
+                                                    request_ids={req_id} if req_id else None)
+                except (OSError, UserError) as exc:
+                    logging.getLogger(__name__).warning('Dream billing recovery blocked (%s)', type(exc).__name__)
+                    return False
             stamp = self._now()
             today = stamp[:10]
             if phase in ('dispatched', 'applying', 'apply_failed') and not in_flight.get('counted_run'):
@@ -437,28 +442,45 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             if len(chosen) + len(chosen_auto) < min_items:
                 return {'new_count': len(chosen) + len(chosen_auto)}
 
-            anchors, sources = [], {}
-            if limit := int(values['max_anchor_memories']):
-                sources = self._source_chats(chosen)
+            pool = []
+            if values['max_anchor_memories']:
                 excluded = rejected | {m['id'] for m in chosen}
                 pool = [m for m in memories if m['id'] not in excluded]
-                load(pool, preview=True)  # Anchor scoring reads at most 200 characters.
-                while pool:
-                    ranked = dream_anchors(self._db_path(), chosen, pool, chosen_auto, sources,
-                                           limit, int((state.get('totals') or {}).get('completed') or 0))
-                    anchors = eligible(ranked)
-                    if len(anchors) == len(ranked):
-                        break
-                    pool = [m for m in pool if m['id'] not in rejected]
+                load(pool, preview=True)
+            return chosen, pool, [m['id'] for m in memories]
 
-            return self._build_sent_batch({
-                'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
-                'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
-                'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': [m['id'] for m in memories],
-                'active_autonomy_ids': [a['started_at'] for a in auto_rows],
-            }, len(chosen), len(anchors), len(chosen_auto))
+        selected = self._read_db_memories(select=select)
+        if isinstance(selected, dict):
+            return selected
+        chosen, pool, active_ids = selected
+        anchors, sources = [], {}
+        if limit := int(values['max_anchor_memories']):
+            sources = self._source_chats(chosen)
+            while pool:
+                ranked = dream_anchors(self._db_path(), chosen, pool, chosen_auto, sources,
+                                       limit, int((state.get('totals') or {}).get('completed') or 0))
+                if not ranked:
+                    break
 
-        return self._read_db_memories(select=select)
+                def hydrate(rows, load):
+                    by_id = {m['id']: m for m in rows}
+                    eligible = [by_id[m['id']] for m in ranked if m['id'] in by_id
+                                and by_id[m['id']]['fingerprint'] == m['fingerprint']]
+                    load(eligible)
+                    return [m for m in eligible if not _contains_secret(m['title'], m['body'], m['event_story'])]
+
+                anchors = self._read_db_memories(select=hydrate)
+                if len(anchors) == len(ranked):
+                    break
+                rejected = {m['id'] for m in ranked} - {m['id'] for m in anchors}
+                pool = [m for m in pool if m['id'] not in rejected]
+
+        return self._build_sent_batch({
+            'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
+            'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
+            'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
+            'active_autonomy_ids': [a['started_at'] for a in auto_rows],
+        }, len(chosen), len(anchors), len(chosen_auto))
 
     # ------------------------------------------------------------------ step 2: model analysis
     def _build_payload(self, batch, *, excerpt_chars=260, anchor_limit=None, new_limit=None,
@@ -738,7 +760,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             with self.mutex:
                 state = self._load_state()
                 if isinstance(state.get('in_flight'), dict):
-                    self.recover_interrupted()
+                    if not self.recover_interrupted():
+                        return dict(ok=False, status='skipped', reason='billing_recovery_unavailable')
                     state = self._load_state()
                 pending = isinstance(state.get('pending_commit'), dict)
                 if not pending:

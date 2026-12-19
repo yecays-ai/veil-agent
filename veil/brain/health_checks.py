@@ -134,7 +134,11 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
     if 'events' in tables:
         sources = [f'SELECT event_id FROM {table}' for table in ('event_sources', 'event_stages') if table in tables]
         if 'event_ledger' in tables:
-            sources.append("SELECT event_id FROM event_ledger WHERE kind='stage-evidence' AND stage_id IS NULL")
+            if 'event_stages' in tables:
+                from veil.brain.storage.brain_events import STAGE_EVIDENCE
+                sources.append(f'SELECT event_id FROM {STAGE_EVIDENCE}')
+            else:
+                sources.append("SELECT event_id FROM event_ledger WHERE kind='stage-evidence'")
         query = "SELECT event_id, title, first_at, COUNT(*) OVER () AS total FROM events WHERE (memory_id IS NULL OR memory_id='')"
         if sources:
             query += " AND event_id NOT IN (SELECT event_id FROM (" + " UNION ALL ".join(sources) + ") WHERE event_id IS NOT NULL)"

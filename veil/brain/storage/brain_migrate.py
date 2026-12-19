@@ -8,6 +8,7 @@ archive and removed from the live role directory.
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import os
 import sqlite3
@@ -18,6 +19,7 @@ from pathlib import Path
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
+from veil.core.agent_types import UserError
 
 
 def _sha(data):
@@ -289,14 +291,18 @@ def migrate_experience_reviews(store, role):
     name = f'{role}/{REVIEW_LEDGER}'
     path = Path(store.root) / name
     if not path.exists() and not (path.parent / FAILURE_LEDGER).exists():
-        return
+        return True
     with store.mutex:
         rows = store.read_incremental(name)
         old = {'deferred-update', 'deferred-applied', 'deferred-conflict', 'update-pending-review'}
-        failures = {legacy_failure_ref(r): r for r in store.read(f'{role}/{FAILURE_LEDGER}')
-                    if isinstance(r.get('draft'), str) and r['draft'].strip()}
+        try:
+            failures = {legacy_failure_ref(r): r for r in store.read(f'{role}/{FAILURE_LEDGER}')
+                        if isinstance(r.get('draft'), str) and r['draft'].strip()}
+        except (OSError, UserError):
+            logging.getLogger(__name__).warning('Legacy experience failure ledger preserved; repair it to retry draft migration')
+            return False
         if not failures and not any(row.get('kind') in old for row in rows):
-            return
+            return True
         # Explicit recovery-state always outranked an old deferred receipt, regardless of order.
         states = {(r.get('source_key'), r.get('ref')) for r in rows if r.get('kind') == 'recovery-state'}
         rewritten = []
@@ -351,12 +357,13 @@ def migrate_experience_reviews(store, role):
                               'source_key': f.get('source_key') or '', 'covers': f.get('covers') or [],
                               'message_ids': f.get('message_ids') or []})
         if rewritten == rows:
-            return
+            return True
         if path.exists():
             raw = path.read_bytes()
             backup = path.parent / 'archive' / (REVIEW_ARCHIVE_PREFIX + _sha(raw)[:16]) / path.name
             atomic_write_bytes(backup, raw)
         atomic_write_bytes(path, b''.join((json.dumps(r, ensure_ascii=False) + '\n').encode() for r in rewritten))
+    return True
 
 
 def _migrate_experience_revisions(db, store, role):
@@ -445,8 +452,8 @@ def migrate_role(store, role, archive_root=None):
             db.execute("CREATE INDEX IF NOT EXISTS events_memory ON events(memory_id)")
             db.execute("CREATE INDEX IF NOT EXISTS stages_owner ON event_stages(event_id)")
             db.execute("DROP INDEX IF EXISTS versions_memory")  # the covering index has the same leftmost key
-            if not db.execute("SELECT 1 FROM meta WHERE key='experience_reviews_v1'").fetchone():
-                migrate_experience_reviews(store, role)
+            if (not db.execute("SELECT 1 FROM meta WHERE key='experience_reviews_v1'").fetchone()
+                    and migrate_experience_reviews(store, role)):
                 db.execute("INSERT INTO meta(key,value) VALUES('experience_reviews_v1','1')")
             _repair_legacy_visibility(db)
             if brain_writer.migrate_continuations(db):

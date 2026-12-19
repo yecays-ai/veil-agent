@@ -57,7 +57,7 @@ def _locked_memory(db, ids):
                                    (json.dumps(list(ids)),)).fetchone())
 
 
-_ACTIVE = ("m.bucket IN ('dynamic','permanent') AND NOT m.is_deleted AND NOT m.is_tombstone "
+_ACTIVE = ("m.bucket IN ('dynamic','permanent') AND m.type IS NOT 'archived' AND NOT m.is_deleted AND NOT m.is_tombstone "
            "AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')")
 
 
@@ -270,12 +270,16 @@ class BrainAuthority:
                 brain_writer.apply_set_state(connection, memory_id, archived=True)
             if restore:
                 brain_writer.apply_set_state(connection, memory_id, archived=False)
-            if next_story and next_story != story:
-                connection.execute('UPDATE events SET story=? WHERE event_id=?', (next_story, event[0]))
-                body_changed = True
-            if args.get('_panel_edit') and (body_changed or archive or (not event and changes)):
-                brain_writer.apply_sidecar(connection, {'memory_id': memory_id, 'kind': 'lan_edit',
-                                                        'time': datetime.now().astimezone().isoformat()})
+            stamp = datetime.now().astimezone().isoformat() if args.get('_panel_edit') else None
+            story_edit = next_story if next_story and next_story != story else None
+            title_edit = changes.get('title')
+            event_changed = bool(event and (story_edit or title_edit) and connection.execute(
+                'UPDATE events SET title=coalesce(?,title),story=coalesce(?,story),updated_at=? '
+                'WHERE event_id=? AND (title IS NOT coalesce(?,title) OR ? IS NOT NULL)',
+                (title_edit, story_edit, stamp, event[0], title_edit, story_edit)).rowcount)
+            body_changed = body_changed or bool(story_edit)
+            if stamp and (body_changed or event_changed or archive or (not event and changes)):
+                brain_writer.apply_sidecar(connection, {'memory_id': memory_id, 'kind': 'lan_edit', 'time': stamp})
         for source in seen_bodies:
             if source != memory_id:
                 brain_writer.apply_merge_into(connection, source, memory_id, 'hold merge')
@@ -343,7 +347,8 @@ class BrainAuthority:
                     "SELECT 1 FROM event_stages WHERE stage_id=? AND state IN ('committed','superseded')",
                     (stage['stage_id'],)).fetchone():
                 raise ProjectionConflict('stage already resolved')
-            locked = bool(memory_id and (defer_story or _locked_memory(connection, (memory_id,))))
+            target = _active_memories(connection, (memory_id,)).get(memory_id) if memory_id else None
+            locked = bool(memory_id and (defer_story or target is None or target[1]))
             if locked and allow_locked_stage:
                 reviewed = seen_event if isinstance(seen_event, dict) else {}
                 fields = ('story', 'story_source', 'story_through_id', 'story_coverage', 'last_story_at')
@@ -355,12 +360,8 @@ class BrainAuthority:
                     'reason': 'locked event got a new stage; reviewed story waits for unlock'}))
             elif locked and (abort_on_locked or projection is not None):
                 raise ProjectionLocked('event projection target is locked')
-            if memory_id and seen_projection is not None:
-                current = connection.execute(
-                    'SELECT body FROM memories WHERE id=? AND is_deleted=0 AND is_tombstone=0',
-                    (memory_id,)).fetchone()
-                if current is None or current[0].strip() != str(seen_projection).strip():
-                    raise ProjectionConflict('event projection changed concurrently')
+            if target is not None and seen_projection is not None and target[0].strip() != str(seen_projection).strip():
+                raise ProjectionConflict('event projection changed concurrently')
             if projection is not None and str(projection).strip():
                 if memory_id:
                     changes = {'body': projection}

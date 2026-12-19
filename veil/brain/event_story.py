@@ -171,7 +171,7 @@ class EventStory:
             return brain_events.read_ledger(reader.connection, kind, limit=limit, **filters)
 
     def event(self, event_id):
-        return next(iter(self.read_events('events', event_id)), None)
+        return next(iter(self.read_events('events', event_id)), None) if event_id else None
 
     def _grouped_stage_evidence(self, stages):
         grouped = {row['stage_id']: [] for row in stages if row.get('stage_id')}

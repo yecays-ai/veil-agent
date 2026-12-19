@@ -770,6 +770,9 @@ class RealMemoryTests(test_native_memory.Fixture):
                                              seen=old, source_key=key))
         self.assertEqual(self.memory.content_for(mid), first['text'])
         self.assertEqual(len(feature.events.story.read_ledger('event-revision')), 1)
+        self.assertTrue(feature._save_update(first, seen=old, source_key=key))
+        self.assertEqual([(row['source_key'], row['memory_id']) for row in feature._events()
+                          if row.get('kind') == 'update'], [(key, mid)])
 
 
     def test_late_user_edit_wins_inside_the_same_brain_transaction(self):

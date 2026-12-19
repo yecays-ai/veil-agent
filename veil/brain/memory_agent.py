@@ -137,19 +137,21 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             if not op_id:
                 return authority.call(name, args, embedder=embedder, **({'search_rows': True} if search_rows else {}))
             legacy = None
-            if name == 'hold' and args.get('link_to'):
-                # This used to claim only the body, then link separately.
-                legacy = self.write_fingerprint({k: v for k, v in args.items() if k != 'link_to'})
+            if name == 'hold' and ('link_to' in args or 'meaning' in args):
+                # The pre-SQLite claim did not include links or interpretations.
+                legacy = self.write_fingerprint({k: v for k, v in args.items() if k not in ('link_to', 'meaning')})
             elif name == 'trace' and args.get('_panel_edit') is False:
                 # Older ordinary trace claims excluded the internal owner-mode flag.
                 legacy = self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
             reply, seq, op_id = authority.call(name, args, embedder=embedder,
                                                claim=(op_id, self.write_fingerprint(args), legacy))
             authority.acknowledge(seq, op_id)
-            return reply
         except Exception as exc:
             self.tool_failure(name, exc, getattr(exc, 'operation_id', op_id))
             raise
+        if self.runtime_monitor is not None:
+            self.runtime_monitor.observe_memory({'code': 'memory_operation_verified', 'operation_id': op_id})
+        return reply
 
     def visible(self, candidates):
         with self.mutex:
@@ -537,12 +539,13 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         from veil.brain.recent_experiences import erase_experience_drafts
         from veil.brain.storage import brain_writer
         from contextlib import closing
-        self._mark_delete_retry(memory_id)  # durable before touching any draft; hard_delete clears it last
         with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.brain_authority.db_path)) as connection:
+            if not brain_writer.confirm_delete_pending(connection, memory_id):
+                return False
+            self.native_hidden.add(memory_id)
             erase_experience_drafts(self.store, self.cfg.id, memory_id)
             brain_writer.hard_delete(connection, memory_id, 'erase after confirmed delete')
         with self.mutex:
-            self.native_hidden.add(memory_id)
             self.rotation.forget(memory_id)
         self._save_rotation()
         return True
@@ -572,12 +575,11 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
     def _mark_delete_retry(self, memory_id):
         from contextlib import closing
         from veil.brain.storage.brain_lock import write_lock
-        from veil.brain.storage.brain_writer import connect_write, save_delete_request
+        from veil.brain.storage.brain_writer import connect_write, confirm_delete_pending
 
         with write_lock(self.store, self.cfg.id), closing(connect_write(self.brain_authority.db_path)) as db:
-            save_delete_request(db, {'request_id': 'confirmed:' + memory_id,
-                                     'memory_id': memory_id, 'status': 'pending'})
-        self.native_hidden.add(memory_id)
+            if confirm_delete_pending(db, memory_id):
+                self.native_hidden.add(memory_id)
 
     def command(self, text):
         if text == '/memory':

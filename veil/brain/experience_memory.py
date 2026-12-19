@@ -1,6 +1,7 @@
 """Role-local experience memory from visible chat, with versioned rewrites and durable recovery."""
 import json
 import logging
+import sqlite3
 import hashlib
 import threading
 from veil.core.model_settings import request_config
@@ -18,7 +19,8 @@ from veil.brain.content_safety import contains_secret
 from veil.brain.memory_sidecar import Sidecar
 from veil.brain.background_tick import PeriodicBackgroundTick
 from veil.brain.storage.brain_read import BrainRead, aware_record_time
-from veil.brain.storage.brain_authority import ProjectionLocked
+from veil.brain.storage.brain_authority import LocalWriteNotSent, ProjectionLocked
+from veil.brain.storage.brain_lock import write_lock
 from veil.brain.storage.brain_writer import WriteConflict
 
 COST_CATEGORY = 'experience_memory'
@@ -160,7 +162,11 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 logging.getLogger(__name__).exception('Experience maintenance fault could not be recorded')
 
     def _event_maintenance(self):
-        return self.events.dream_pass('tidy') if self.events else 0
+        try:
+            return self.events.dream_pass('tidy') if self.events else 0
+        except (OSError, sqlite3.Error, UserError, ValueError) as exc:
+            logging.getLogger(__name__).warning('Event maintenance failed (%s)', type(exc).__name__)
+            return 0
 
     def _now(self):
         return aware_record_time(self.budget.clock()) or datetime.now().astimezone()
@@ -640,7 +646,15 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             return memory_id
         if continues:
             args['link_to'] = continues
-        memory_id = self.memory.created_id(self.memory.call('hold', args))
+        try:
+            saved = self.memory.call('hold', args)
+        except LocalWriteNotSent as exc:
+            if not continues or str(exc) != 'link target no longer available':
+                raise
+            args.pop('link_to')
+            continues = None
+            saved = self.memory.call('hold', args)
+        memory_id = self.memory.created_id(saved)
         try:
             if memory_id:
                 self.sidecar.source(memory_id, 'experience')
@@ -661,17 +675,26 @@ class ExperienceMemory(ExperienceRecoveryMixin):
             if (row.get('kind') == 'update-rejected' and row.get('source_key') == key
                     and row.get('memory_id') == update['id']):
                 return
-        self.store.append(self.path, {'kind': 'update-rejected', 'memory_id': update['id'],
-                                      'text': str(update.get('text') or ''),
-                                      'seen': seen if isinstance(seen, str) else None,
-                                      'source_key': key, 'reason': reason,
-                                      'time': self.budget.clock()})
+        with write_lock(self.store, self.cfg.id):
+            if self._alive(update['id']):
+                self.store.append(self.path, {'kind': 'update-rejected', 'memory_id': update['id'],
+                                              'text': str(update.get('text') or ''),
+                                              'seen': seen if isinstance(seen, str) else None,
+                                              'source_key': key, 'reason': reason,
+                                              'time': self.budget.clock()})
 
     def _save_update(self, update, seen=None, source_key='', source=None, *, recovery=False):
         """Ticket 363: the entry is rewritten whole; the old version goes to the version record. `seen` is the
         text the model rewrote from: if Lan changed the entry meanwhile, her text wins and this rewrite is dropped."""
         memory_id = update['id']
         if source_key and self.events and self.events.revision_recorded(source_key):
+            if self._alive(memory_id) and not any(
+                    row.get('kind') == 'update' and row.get('source_key') == source_key
+                    and row.get('memory_id') == memory_id for row in self._events()):
+                event = self.events.event_row_for_memory(memory_id)
+                self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id,
+                                              'time': self.budget.clock(), 'source_key': source_key,
+                                              'event_id': event['event_id'] if event else None})
             return 'covered' if recovery else True
         if not memory_id or not self._alive(memory_id):
             return 'missing' if recovery else False
@@ -710,7 +733,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                     return 'closed'
                 return False
             self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id,
-                                          'time': self.budget.clock(), 'event_id': event_id})
+                                          'time': self.budget.clock(), 'event_id': event_id,
+                                          'source_key': source_key})
             return True
         text = update['text'].strip()
         if text == previous.strip():
@@ -820,8 +844,8 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                                for r in events):
                         draft = {'ref': 'deferred', 'kind': 'update', 'id': mid,
                                  'draft': item['text'], 'seen': seen, 'deferred': True}
-                        self._save_review(update_key, [draft], covers=span, message_ids=message_ids, source=evidence)
-                        deferred += 1
+                        if self._save_review(update_key, [draft], covers=span, message_ids=message_ids, source=evidence):
+                            deferred += 1
                 elif result:
                     updated += 1
                 else:

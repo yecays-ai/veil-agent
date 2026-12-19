@@ -227,6 +227,39 @@ class MemoryTests(unittest.TestCase):
         self.assertIn('彻底抹掉 1 条', ' '.join(reopened.notices()))
         self.assertEqual(self.open().notices(), [])
 
+    def test_replayed_legacy_delete_does_not_resurrect_the_pending_marker(self):
+        from veil.brain.memory_native import NativeMemoryTools
+        key = self.save('fictional already erased')
+        self.assertTrue(NativeMemoryTools(self.memory).panel_delete(key)[0])
+        self.store.replace('fake/memory/_agent/state.jsonl',
+                           {'state': {'entries': {key: {'hidden': True, 'deleted': True}}}})
+        reopened = self.open()
+        self.assertTrue(reopened.deleted_for(key))
+        self.assertFalse(reopened._brain_read(lambda reader: reader.confirmed_delete_pending(key)))
+        self.assertEqual(reopened.notices(), [])
+
+    def test_torn_optional_failure_ledger_does_not_block_memory_and_can_be_retried(self):
+        from contextlib import closing
+        ledger = self.store.root / 'fake/experience-memory-failures.jsonl'
+        torn = b'{"kind":'
+        ledger.write_bytes(torn)
+        def migrated():
+            with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db:
+                return db.execute("SELECT 1 FROM meta WHERE key='experience_reviews_v1'").fetchone()
+        with closing(sqlite3.connect(self.memory.brain_authority.db_path)) as db, db:
+            db.execute("DELETE FROM meta WHERE key='experience_reviews_v1'")
+        with self.assertLogs('veil.brain.storage.brain_migrate', level='WARNING'):
+            reopened = self.open()
+        self.assertEqual(ledger.read_bytes(), torn)
+        self.assertIsNone(migrated())
+        self.assertIn('新建→', reopened.call('hold', {'title': 'A note', 'content': 'fictional live memory'}))
+        ledger.write_text(json.dumps({'kind': 'entry', 'draft': 'fixed fictional draft', 'source_key': 'fixture'})+'\n',
+                          encoding='utf8')
+        self.open()
+        self.assertTrue(migrated())
+        reviews = self.store.read('fake/experience-memory.jsonl')
+        self.assertIn('fixed fictional draft', [item['draft'] for row in reviews for item in row.get('items', [])])
+
     def test_failed_delete_stays_private_until_retry_here_or_after_restart(self):
         kept, immediate, later = [self.save(label) for label in ('kept body', 'immediate retry', 'later retry')]
         with patch('veil.brain.storage.brain_writer.hard_delete', side_effect=RuntimeError('fictional failure')):

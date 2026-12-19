@@ -55,14 +55,14 @@ STAGE_COLUMNS = {'text': 'TEXT', 'facts_json': 'TEXT', 'ord': 'INTEGER', 'payloa
 
 
 # Stage citations follow the stage, even when the event printed in an imported receipt is stale.
-# Old event-level citations have no stage to follow; they retain their recorded event.
+# Event-level or orphaned historical citations retain their recorded event.
 STAGE_EVIDENCE = """(
     SELECT l.id,l.ledger_seq,l.stage_id,l.payload_json,s.event_id,e.memory_id FROM event_stages s
     JOIN event_ledger l ON l.stage_id=s.stage_id LEFT JOIN events e ON e.event_id=s.event_id
     WHERE l.kind='stage-evidence' UNION ALL
     SELECT l.id,l.ledger_seq,l.stage_id,l.payload_json,l.event_id,coalesce(l.memory_id,e.memory_id)
     FROM event_ledger l LEFT JOIN events e ON e.event_id=l.event_id
-    WHERE l.kind='stage-evidence' AND l.stage_id IS NULL
+    WHERE l.kind='stage-evidence' AND NOT EXISTS (SELECT 1 FROM event_stages s WHERE s.stage_id=l.stage_id)
 )"""
 
 EVENT_FIELDS = ('event_id', 'memory_id', *(k for k in EVENT_COLUMNS if k != 'payload_json'))
@@ -338,11 +338,12 @@ def ordered_stages(rows):
 
 def stage_summary(stages):
     ordered = ordered_stages(stages)
-    first, last = (ordered[0], ordered[-1]) if ordered else ({}, {})
+    from veil.brain.storage.brain_read import record_time
+
+    known = [stage['at'] for stage in ordered if stage.get('at_known', True) and record_time(stage.get('at'))]
     return {'stage_count': len(ordered), 'belief_history': None,
-            'first_at': first.get('at'), 'last_at': last.get('at'),
-            'first_at_known': bool(first.get('at') and first.get('at_known', True)),
-            'last_at_known': bool(last.get('at') and last.get('at_known', True))}
+            'first_at': known[0] if known else None, 'last_at': known[-1] if known else None,
+            'first_at_known': bool(known), 'last_at_known': bool(known)}
 
 
 def belief_history(stages):

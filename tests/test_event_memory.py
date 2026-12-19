@@ -305,6 +305,71 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(events.pending_stages(), [])
         self.assertEqual(len(events.stages(eid)), 2)
 
+    def test_archive_during_generation_keeps_projection_and_commits_only_stage(self):
+        events = self.native.events
+        saved = events.record('The lantern first glowed.', 'Lantern')
+        eid, mid = saved['event_id'], saved['memory_id']
+        old = events._event(eid)
+        def archived_during_compose(*_):
+            self.assertTrue(self.native.panel_archive(mid)[0])
+            return 'The proposed new story.', 'model', False
+        with patch.object(events.story, 'compose', side_effect=archived_during_compose):
+            continued = events.record('A later lantern observation.', 'Lantern', event_id=eid)
+        self.assertTrue(continued['story_pending'])
+        self.assertTrue(continued['locked'])
+        self.assertEqual(events._event(eid)['story'], old['story'])
+        self.assertEqual(len(events.stages(eid)), 2)
+
+    def test_committed_split_receipt_survives_story_rebuild_failure(self):
+        events = self.native.events
+        first = events.record('The lantern first glowed.', 'Lantern')
+        eid = first['event_id']
+        second = events.record('Later a completely separate observation.', 'Lantern', event_id=eid)
+        with patch.object(self.memory.brain_authority, 'commit_event_bundle', side_effect=OSError('fixture disk write')):
+            target = events.split_event(eid, [second['stage_id']], title='Separate observation')
+        self.assertTrue(target)
+        self.assertEqual([s['stage_id'] for s in events.stages(target)], [second['stage_id']])
+        self.assertTrue(events._event(target)['story_pending'])
+        self.assertEqual(events.story.read_ledger('event-dream-report')[-1]['outcome'], 'failed')
+        events.dream_pass('retry')
+        self.assertFalse(events._event(target)['story_pending'])
+
+    def test_panel_title_and_full_story_edit_stay_authoritative_in_dream(self):
+        from veil.brain.storage.brain_read import read_dream_memories
+        events = self.native.events
+        events.settings['summary_chars'] = 120
+        saved = events.record('The lantern first glowed.', 'Lantern')
+        eid, mid = saved['event_id'], saved['memory_id']
+        from veil.brain.storage.brain_writer import memory_edit_revision
+        before = ('Leading detail. ' * 10) + 'private middle blue' + (' Closing detail.' * 10)
+        self.assertEqual(events.revise(eid, before), 'revised')
+        initial = read_dream_memories(self.memory.brain_authority.db_path, mid)[0]
+        projection = self.memory.content_for(mid)
+        changed = before.replace('middle blue', 'middle gold')
+        rev = memory_edit_revision(before, initial['title'], initial['why_remembered'])
+        self.assertTrue(self.native.panel_edit(mid, {'content': changed}, expected_sha256=rev)[0])
+        self.assertEqual(self.memory.content_for(mid), projection)
+        current = read_dream_memories(self.memory.brain_authority.db_path, mid)[0]
+        self.assertNotEqual(current['fingerprint'], initial['fingerprint'])
+        rev = memory_edit_revision(changed, current['title'], current['why_remembered'])
+        self.assertTrue(self.native.panel_edit(mid, {'title': 'Lan corrected this title'}, expected_sha256=rev)[0])
+        self.assertEqual(events._event(eid)['title'], 'Lan corrected this title')
+        self.assertEqual(events.revise(eid, 'An automatic replacement', title='Wrong title'), 'locked')
+        self.assertEqual(self.memory.title_for(mid), 'Lan corrected this title')
+
+    def test_legacy_stage_evidence_survives_without_its_stage_row(self):
+        events = self.native.events
+        result = events.record('A fictional historical discussion.', 'Old citation')
+        eid = result['event_id']
+        events.append_ledger('stage-evidence', {
+            'event_id': eid, 'stage_id': 'historical-stage-not-imported', 'kind': 'chat',
+            'message_id': 'historical-message', 'role': 'user', 'text': 'fictional original words',
+        })
+        self.assertEqual([r['message_id'] for r in events.story.read_ledger('stage-evidence', event_id=eid)],
+                         ['historical-message'])
+        self.assertIsNone(events.story.event(None))
+        self.assertEqual(events.story.event(eid)['event_id'], eid)
+
     def test_old_revision_recovery_never_replaces_a_newer_story(self):
         self.save('She left the charcoal note on the desk after the argument.', 'The charcoal note')
         events = self.native.events
@@ -351,6 +416,8 @@ class EventMemoryTests(unittest.TestCase):
         state = stage_summary(stages)
         self.assertEqual((state['first_at'], state['last_at']), (east, west))
         self.assertEqual([r['belief'] for r in belief_history(ordered_stages(stages))], ['earlier','later'])
+        bounds = stage_summary(stages + [{'at': None, 'saved_at': '2026-05-02T16:00:00+00:00'}])
+        self.assertEqual((bounds['first_at'], bounds['last_at'], bounds['stage_count']), (east, west, 3))
 
     def test_story_and_stage_text_round_trip_without_a_duplicate_json_copy(self):
         import sqlite3
