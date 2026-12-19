@@ -105,26 +105,28 @@ class TurnStopTests(unittest.TestCase):
                 release = threading.Event()
                 self.addCleanup(release.set)
                 calls = []
+                blocked_at = []
                 first = len(self.assistant_rows())
 
                 def model(*_args, **_kwargs):
                     calls.append(True)
                     if one_already_sent and len(calls) == 1:
                         return sends({'text': 'bubble 1', 'done': False}), 100, 20, 0
+                    blocked_at.append(time.monotonic())
                     timer = threading.Timer(0.3, chat.user_stop.set)
                     timer.start()
                     release.wait(30)
                     return sends({'text': 'too late'}, step=1), 100, 20, 0
 
                 chat = Chat(self.cfg, self.store, self.budget, model, output=[].append)
-                started = time.monotonic()
                 try:
                     if one_already_sent:
                         self.assertEqual(chat.send('fictional'), 'bubble 1')
                     else:
                         with self.assertRaisesRegex(RequestFailed, '已停止'):
                             chat.send('fictional')
-                    self.assertLess(time.monotonic() - started, 5)
+                    self.assertEqual(len(blocked_at), 1)
+                    self.assertLess(time.monotonic() - blocked_at[0], 5)
                     self.assertEqual(self.assistant_rows()[first:], ['bubble 1'] if one_already_sent else [])
                     self.assertTrue(self.balanced())
                     self.assertGreater(self.budget.totals()[0], 0)

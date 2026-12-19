@@ -112,7 +112,7 @@ class UserNoticeTests(NoticeFixture):
         cfg = replace(self.cfg, user_name='Lan')
         self.chat = self.hub.chat = Chat(cfg, self.store, self.budget, self.model, output=Mock())
         self.assertEqual(self.hub.snapshot(0)['user_name'], 'Lan')
-        instant = datetime.now().astimezone().replace(microsecond=0) - timedelta(hours=1)
+        instant = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
         self.store.append(self.chat.path, {'role': 'user', 'content': 'earlier', 'message_id': 'u1',
                                           'time': (instant - timedelta(minutes=30)).isoformat()})
         self.chat.history, self.chat.rounds = self.chat.recent()
