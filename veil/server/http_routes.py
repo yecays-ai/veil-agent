@@ -231,7 +231,7 @@ class ApiRoutes:
         chat, root, role, _db = self._health_context()
         if chat is None:
             return self._send(503, {'error': '服务尚未就绪。'})
-        from veil.brain.brain_health import export_report, load_health_settings, load_latest_report, load_snapshots
+        from veil.brain.brain_health import export_report, load_health_settings, load_latest_report
         if export:
             report = load_latest_report(root, role)
             if report is None:
@@ -243,7 +243,7 @@ class ApiRoutes:
         except ValueError:
             return self._send(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
         self._send(200, {'schema_version': 1, 'read_only': True, 'report': report,
-                         'settings': load_health_settings(root, role), 'snapshots': load_snapshots(root, role)})
+                         'settings': load_health_settings(root, role)})
 
     def _post_brain_health_scan(self, body):
         from veil.brain.brain_health import run_target_health_scan
@@ -796,26 +796,20 @@ class ApiRoutes:
                     rows = [row for row in rows if row['module'] == params['module']]
                 data = {'items': rows[:limit], 'total': len(rows)}
             else:
-                try:
-                    stat = (chat.store.root / role / 'tools.jsonl').stat()
-                    key = (role, stat.st_size, stat.st_mtime_ns, 240)
-                except OSError:
-                    key = None
-                inventory = chat_search.tool_inventory(self.hub, key)
                 if action == 'report':
                     issue_id = params.get('id', '')
                     if issue_id and not diagnostics.valid_id(issue_id):
                         return self._send(400, {'error': '参数不对。'})
                     failure = '报告暂时生成不了。'
                     single = params.get('scope') == 'issue'
-                    text = diagnostics.report_text(root, role, hub=self.hub, inventory=inventory,
+                    text = diagnostics.report_text(root, role, hub=self.hub,
                                                    hours=hours,
                                                    issue_id=issue_id if single else '')
                     if single and not text:
                         return self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
                     data = {'text': text, 'characters': len(text)}
                 else:
-                    data = diagnostics.overview(self.hub.data_root, role, hub=self.hub, inventory=inventory)
+                    data = diagnostics.overview(self.hub.data_root, role, hub=self.hub)
                     if getattr(chat, 'user_notices', None):
                         from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
                         data['maintenance'] = chat.user_notices.maintenance_items()

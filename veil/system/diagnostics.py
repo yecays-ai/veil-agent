@@ -7,12 +7,11 @@ chat, autonomous activity or memory.
 The one file this module may write is its own small snapshot
 (`<role>/diagnostics-snapshot.json`), so the command-line report still works
 when the service is not running. The snapshot holds only the numbers this page
-computed; it never copies chat or memory text.
+needs for offline identity and configuration; running state is always read anew.
 """
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import hashlib
 import json
 import time
@@ -48,19 +47,19 @@ MODULE_LABELS = {
     'runtime': '运行安全摘要',
 }
 MODULE_DEPENDENCIES = {
-    'chat': {'depends_on': [], 'note': '本地 HTTP 服务与主对话调度入口'},
-    'budget': {'depends_on': [], 'note': '共享费用账本 costs.jsonl 与限额门禁'},
-    'model': {'depends_on': ['budget'], 'note': '直连模型调用先经过预算预留与 .env 密钥检查'},
-    'memory': {'depends_on': ['model', 'budget'], 'note': '记忆检索与召回判官依赖后台模型和向量接口'},
-    'memory_tidy': {'depends_on': ['memory', 'model', 'budget'], 'note': '后台经历整理依赖记忆库、后台模型与整理日限'},
-    'consolidation': {'depends_on': ['memory', 'memory_tidy', 'model', 'budget'], 'note': '后台认知巩固依赖记忆/经历与巩固日限'},
-    'brain_health': {'depends_on': ['memory'], 'note': '只读 Brain 9 项巡检与定时健康调度器'},
-    'mcp': {'depends_on': ['chat'], 'note': '本地 stdio MCP 子进程与内置适配器'},
-    'tools': {'depends_on': ['chat', 'mcp'], 'note': '本地工具运行时与已连接的 MCP 服务'},
-    'autonomy': {'depends_on': ['chat', 'model', 'budget', 'memory', 'tools'], 'note': '自主唤醒依赖主对话、模型、预算、记忆与工具'},
-    'glance': {'depends_on': ['model', 'budget', 'tools'], 'note': '瞄一眼依赖视觉模型、瞄一眼日限与屏幕观察'},
-    'long_task': {'depends_on': ['tools', 'memory'], 'note': '长期任务检查点依赖工具结果与记忆上下文'},
-    'desktop': {'depends_on': ['chat'], 'note': '桌面端通过本机 HTTP 与事件轮询连接聊天服务'},
+    'chat': [],
+    'budget': [],
+    'model': ['budget'],
+    'memory': ['model', 'budget'],
+    'memory_tidy': ['memory', 'model', 'budget'],
+    'consolidation': ['memory', 'memory_tidy', 'model', 'budget'],
+    'brain_health': ['memory'],
+    'mcp': ['chat'],
+    'tools': ['chat', 'mcp'],
+    'autonomy': ['chat', 'model', 'budget', 'memory', 'tools'],
+    'glance': ['model', 'budget', 'tools'],
+    'long_task': ['tools', 'memory'],
+    'desktop': ['chat'],
 }
 GROUP_LABELS = {
     'web': '上网', 'github': 'GitHub', 'desktop_control': '操控桌面',
@@ -299,11 +298,9 @@ def _latest(rows, predicate, key='time'):
 def _attach_dependencies(modules):
     by_id = {m['id']: m for m in modules}
     for m in modules:
-        dep = MODULE_DEPENDENCIES.get(m['id'], {})
-        deps = list(dep.get('depends_on') or [])
+        deps = MODULE_DEPENDENCIES.get(m['id'], [])
         m['depends_on'] = deps
         m['depends_on_labels'] = [MODULE_LABELS.get(d, d) for d in deps]
-        m['dependency_note'] = dep.get('note', '')
         upstream = []
         for d in deps:
             target = by_id.get(d)
@@ -348,30 +345,27 @@ def _consolidation_failure(cons):
 
 
 def _brain_health_module(snapshot, now):
-    bh_settings, bh_latest, bh_sched = snapshot
-    sched_err_time = _parse_time(bh_sched.get('time')) if isinstance(bh_sched, dict) and bh_sched.get('status') == 'error' else None
-    latest_time = _parse_time(bh_latest.get('scanned_at')) if isinstance(bh_latest, dict) else None
-    if bh_settings.get('enabled') is False or bh_settings.get('schedule') == 'manual_only':
+    from veil.brain.brain_health import health_report_state
+
+    settings, latest, scheduler = snapshot
+    state, scanned_at, failed_at, stale = health_report_state(settings, latest, scheduler, now)
+    if state == 'paused':
         return _module('brain_health', 'paused', 'health-settings.json 自动巡检已关闭或仅手动',
-                               last_ok=latest_time, last_fail=sched_err_time)
-    if sched_err_time and (latest_time is None or sched_err_time >= latest_time):
+                       last_ok=scanned_at, last_fail=failed_at)
+    if state == 'scheduler_error':
         return _module('brain_health', 'error', 'health-reports/scheduler-status.json 记录了定时巡检失败',
-                               reason=redact_text(f"{bh_sched.get('error_type')}: {bh_sched.get('detail')}")[:120],
-                               last_ok=latest_time, last_fail=sched_err_time)
-    elif isinstance(bh_latest, dict):
-        bh_sum = bh_latest.get('summary') or {}
-        err_n = int(bh_sum.get('error_count') or 0)
-        warn_n = int(bh_sum.get('warn_count') or 0)
-        incomplete = bool(bh_latest.get('incomplete'))
-        max_age = timedelta(hours=6 if bh_settings.get('schedule') == 'every_6h' else 24, minutes=10)
-        stale = latest_time is None or now - latest_time > max_age
-        bh_state = 'error' if err_n > 0 else ('attention' if warn_n > 0 or incomplete or stale else 'observed')
-        return _module('brain_health', bh_state, 'health-reports/latest.json 最近一次巡检报告',
-                               reason=('巡检报告已过期' if stale else
-                                       '巡检未完成' if incomplete else _text(bh_sum.get('status_label')))[:120],
-                               last_ok=latest_time if bh_state == 'observed' else None,
-                               last_fail=latest_time if err_n > 0 else None)
-    return _module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检')
+                       reason=redact_text(f"{scheduler.get('error_type')}: {scheduler.get('detail')}")[:120],
+                       last_ok=scanned_at, last_fail=failed_at)
+    if state == 'missing':
+        return _module('brain_health', 'unknown', '尚未运行过 Brain 健康巡检')
+    summary = latest.get('summary') or {}
+    error = int(summary.get('error_count') or 0) > 0
+    status = 'error' if error else 'attention' if state != 'observed' else 'observed'
+    reason = ('巡检报告已过期' if stale else '巡检未完成' if state == 'incomplete'
+              else _text(summary.get('status_label')))
+    return _module('brain_health', status, 'health-reports/latest.json 最近一次巡检报告',
+                   reason=reason[:120], last_ok=scanned_at if status == 'observed' else None,
+                   last_fail=scanned_at if error else None)
 
 
 def _live_module_facts(hub):
@@ -790,7 +784,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     return rows
 
 
-def overview(root, role, hub=None, inventory=None, hours=72, *, issue_limit=60):
+def overview(root, role, hub=None, hours=72, *, issue_limit=60):
     now = _now()
     hours = _clamp_hours(hours)
     history = _diagnostic_history(root, role, overview=True)
@@ -798,7 +792,8 @@ def overview(root, role, hub=None, inventory=None, hours=72, *, issue_limit=60):
     health = _brain_health_snapshot(root, role)
     state = _state_files(root, role)
     consolidation = _consolidation_snapshot(root, role, hub=hub) or {'available': False}
-    config = config_findings(inventory, chat=getattr(hub, 'chat', None),
+    chat = getattr(hub, 'chat', None)
+    config = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat,
                              mcp_errors=live.get('mcp_errors')) if hub is not None else []
     issues = recent_issues(root, role, hours=hours, mcp_errors=live.get('mcp_errors'),
                            mcp_error_times=live.get('mcp_error_times'), history=history, health=health,
@@ -818,21 +813,12 @@ def overview(root, role, hub=None, inventory=None, hours=72, *, issue_limit=60):
         _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
         _desktop_module(live, now),
     ])
-    settings, latest, scheduler = health
-    card = {'enabled': settings['enabled'], 'schedule': settings['schedule'], 'scheduler': scheduler,
-            'scanned_at': latest.get('scanned_at') if latest is not None else '',
-            'summary': (latest.get('summary') or {}) if latest is not None else None,
-            'incomplete': bool(latest and latest.get('incomplete'))}
-    attention = [i for i in issues if i['severity'] in ('error', 'attention') and i['recovery'] != 'confirmed']
-    denials = Counter(i['denial']['code'] for i in issues if i.get('denial'))
     return {'generated_at': now.isoformat(timespec='seconds'), 'character': role,
             'service': service_info(root, role, hub),
-            'modules': modules, 'dependencies': MODULE_DEPENDENCIES, 'brain_health': card,
-            'attention': attention[:10],
+            'modules': modules,
             'recovery': recovery_and_actions(root, issues, config, modules, live, tools, state),
             'config': config, 'issues': issues[:issue_limit],
-            'counts': {'issues': len(issues), 'attention': len(attention), 'denials': dict(denials),
-                       'errors': sum(1 for issue in issues if issue.get('severity') == 'error')},
+            'counts': {'issues': len(issues)},
             'hours': hours}
 
 
@@ -859,18 +845,22 @@ def _offline_report_data(root, role, hours):
     return data
 
 
-def report_text(root, role, hub=None, inventory=None, hours=72, issue_id=''):
+def report_text(root, role, hub=None, hours=72, issue_id=''):
     """Plain text for the clipboard: no chat text, no memory text, no API key."""
     now = _now()
-    data = (overview(root, role, hub=hub, inventory=inventory, hours=hours, issue_limit=ISSUE_LIMIT if issue_id else 60)
+    data = (overview(root, role, hub=hub, hours=hours, issue_limit=ISSUE_LIMIT if issue_id else 60)
             if hub is not None else _offline_report_data(root, role, hours))
     return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)
 
 
 def write_snapshot(root, role, data):
     try:
+        service = data['service']
+        identity = {field: service[field] for field in ('commit', 'branch', 'remote_commit', 'model', 'character')
+                    if service.get(field)}
+        payload = {'generated_at': data['generated_at'], 'config': data['config'], 'service': identity}
         atomic_write_bytes(_role_dir(root, role) / SNAPSHOT_NAME,
-                           json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8'), sync_parent=False)
+                           json.dumps(payload, ensure_ascii=False).encode('utf-8'), sync_parent=False)
     except OSError:
         return False
     return True

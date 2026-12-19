@@ -220,12 +220,11 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.assertIn('全库当前状态检查明细', text)
         self.assertNotIn('范围外的记忆。', text)
 
-    def test_health_probe_reports_cache_empty_hint_and_p7_slot_usage(self):
+    def test_health_probe_reports_cache_and_omitted_empty_hint(self):
         rows = [
             {'time': '2026-11-28T09:00:00+08:00', 'request_id': 'r1',
              'kind': 'tool_step_context', 'sent': True, 'actual_input_tokens': 1000,
-             'cached_tokens': 700, 'empty_memory_notices_omitted': 0,
-             'p7_experience_hints': {'status': 'injected'}},
+             'cached_tokens': 700, 'empty_memory_notices_omitted': 0},
             {'time': '2026-11-28T09:00:01+08:00', 'request_id': 'r1',
              'kind': 'tool_step_context', 'sent': True, 'actual_input_tokens': 1100,
              'cached_tokens': 800, 'empty_memory_notices_omitted': 1},
@@ -233,8 +232,7 @@ class HealthPeriodOrphanTests(unittest.TestCase):
              'kind': 'tool_step_context', 'sent': True, 'actual_input_tokens': 500,
              'cached_tokens': 450, 'usage_status': 'unreliable_underreported'},
             {'time': '2026-11-28T09:00:00+08:00', 'request_id': 'r1',
-             'kind': 'chat', 'sent': False,
-             'p7_experience_hints': {'status': 'injected'}},
+             'kind': 'chat', 'sent': False},
         ]
         self.write_rows('context-log.jsonl', rows)
 
@@ -242,21 +240,20 @@ class HealthPeriodOrphanTests(unittest.TestCase):
 
         self.assertIn('缓存用量已报告 2 次（1500/2100 tokens）', impact)
         self.assertIn('省略空记忆提示 1 块', impact)
-        self.assertIn('P7 槽位注入 1 次', impact)
 
     def test_snapshot_tail_counts_valid_records_even_across_long_or_broken_lines(self):
         path = self.role / 'health-reports' / 'health-snapshots.jsonl'
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b'{"day":1}\r\n' + b'x' * 600000 + b'\n{"day":2}\n[]\nbad\n{"day":3}')
         for limit in (2, 3):
-            rows = brain_health.load_snapshots(self.root, 'peter', limit)
+            rows, unreadable = brain_health.read_observations(path, limit=limit)
+            self.assertFalse(unreadable)
             self.assertEqual([row['day'] for row in rows], [1, 2, 3][-limit:])
 
     def test_health_range_reads_context_records_beyond_the_latest_600(self):
         rows = [{'time': '2026-11-10T10:00:00+08:00', 'request_id': 'old',
                  'kind': 'chat', 'sent': True, 'actual_input_tokens': 1000,
-                 'cached_tokens': 700,
-                 'p7_experience_hints': {'status': 'injected'}}]
+                 'cached_tokens': 700}]
         for index in range(610):
             rows.append({'time': '2026-11-27T10:00:00+08:00', 'request_id': 'new-%d' % index,
                          'kind': 'chat', 'sent': True, 'actual_input_tokens': 10,
@@ -267,7 +264,6 @@ class HealthPeriodOrphanTests(unittest.TestCase):
 
         self.assertIn('实际发送 1 次', impact)
         self.assertIn('缓存用量已报告 1 次（700/1000 tokens）', impact)
-        self.assertIn('P7 槽位注入 1 次', impact)
 
     def test_health_probe_marks_h8_unavailable_when_context_log_cannot_be_read(self):
         (self.role / 'context-log.jsonl').write_text('', encoding='utf-8')
@@ -423,16 +419,16 @@ class HealthPeriodOrphanTests(unittest.TestCase):
                 self.assertEqual(h8['severity'], 'good', 'backlog must not raise a separate recall alarm')
                 pending = status['recovery']['pending']
                 self.assertIn(f'当前待处理 {pending} 条', h9['impact'])
-                if pending:
-                    self.assertIn('待处理 3 条（见 H-9）', h8['impact'])
+                self.assertIn('当前恢复待办见 H-9', h8['impact'])
+                self.assertNotIn('recovery', h8['breakdown'])
                 if severity == 'good':
                     self.assertIn('失败日志保留 20 行（上限 20，其中草稿 10 条）', h9['impact'])
                     self.assertNotIn('留存失败草稿=20', h9['impact'])
                     self.assertIn('运行代码', h9['impact'])
                     self.assertTrue(h9['runtime']['code_version'])
                     self.assertTrue(h9['runtime']['process_started_at'])
-                    self.assertIn('已恢复 16', h8['impact'])
-                    self.assertIn('已覆盖 4', h8['impact'])
+                    self.assertIn('已恢复 16', h9['impact'])
+                    self.assertIn('已覆盖 4', h9['impact'])
                 if status['last']['kind'] == 'error':
                     self.assertIn('最近一次整理：error', h9['impact'])
 

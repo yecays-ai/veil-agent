@@ -13,7 +13,7 @@ from pathlib import Path
 
 from veil.brain.brain_growth import (compute_line_diff, growth_report_data, growth_statistics, memory_changes,
                                     _json_load, _versions_query)
-from veil.brain.brain_health import load_latest_report, load_snapshots, period_state
+from veil.brain.brain_health import health_period_lines, load_latest_report
 from veil.brain.profile_maintenance import cognition_budget_for
 from veil.core.agent_types import UserError
 from veil.brain.storage.brain_writer import memory_edit_revision
@@ -549,11 +549,9 @@ def overview(hub):
         }],
     }
     latest_health = None
-    snapshots = []
     data_root = getattr(hub, 'data_root', None) or (getattr(store, 'root', None) if store is not None else None)
     if data_root is not None and cfg is not None:
         latest_health = load_latest_report(data_root, cfg.id)
-        snapshots = load_snapshots(data_root, cfg.id, limit=14)
 
     recall_config = None
     if cfg is not None:
@@ -582,7 +580,6 @@ def overview(hub):
         'consolidation': cons_summary,
         'health_summary': latest_health.get('summary') if latest_health else None,
         'health_scanned_at': latest_health.get('scanned_at') if latest_health else None,
-        'health_snapshots': snapshots,
     }
 
 
@@ -794,24 +791,8 @@ def generate_growth_report(hub, from_date='', to_date='', include_content=True, 
                 lines.append('- 缺失检查提示：该次巡检因超时未完成全部检查项，未执行项不等同通过。')
             period = latest.get('period') or {}
             if period.get('requested'):
-                state = period.get('state') or period_state(period)
-                if state == 'incomplete':
-                    lines.append('- 指定期间检查未完成，计数未统计，不能把缺失当成 0。')
-                else:
-                    growth = period.get('growth') or {}
-                    lines.append(
-                        f"- 指定期间（{latest.get('from_date') or '最早'} 至 {latest.get('to_date') or '最新'}）："
-                        f"新增记忆 {growth.get('memories_created', 0)} 条 / 事件 {growth.get('events_created', 0)} 个 / "
-                        f"重复 {period.get('duplicates', {}).get('count', 0)} 组 / "
-                        f"悬空引用 {period.get('dangling', {}).get('count', 0)} 处 / 索引异常 {period.get('index_anomalies', {}).get('count', 0)} 条")
-                if state == 'incomplete':
-                    lines.append('- 期间历史证据：本轮未完成，不判断有没有快照。')
-                elif state == 'single_snapshot':
-                    lines.append('- 期间历史证据：完整快照不足两条，变化未知，不写成 0。')
-                elif state == 'delta':
-                    lines.append('- 期间历史证据：有巡检快照可对照')
-                else:
-                    lines.append('- 期间历史证据：缺少该时间段的历史快照；只报告有库内时间字段支持的期间变化')
+                lines.append(f"- 指定期间（{l_from or '最早'} 至 {l_to or '最新'}）：")
+                lines.extend(health_period_lines(period, details=False))
         else:
             lines.append('- 暂无健康巡检报告（尚未执行过只读巡检）。')
 
