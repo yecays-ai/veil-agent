@@ -11,12 +11,13 @@ import os
 import subprocess
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from veil.brain.storage.brain_read import RAW_MARKDOWN_SQL, connect_readonly as _ro_connect, record_wall_time as _parse_dt
 from veil.paths import atomic_write_bytes
+from veil.system.diagnostic_report import _parse_time, read_observations
 from veil.core.facts import reportable_cache_tokens
 from veil.brain.health_checks import (
     _ScanTimeout, _check, _check_distribution, _check_duplicates, _check_events,
@@ -83,34 +84,6 @@ def _range_bounds(from_date='', to_date=''):
     if isinstance(to_date, str) and to_date.strip():
         dt_to = datetime.strptime(to_date.strip()[:10], '%Y-%m-%d') + timedelta(days=1)
     return dt_from, dt_to
-
-
-def _read_jsonl_scan(path, limit=None, predicate=None, deadline=None):
-    """Keep matching rows in order. Only I/O failure or timeout makes a window incomplete."""
-    try:
-        with Path(path).open(encoding='utf-8', errors='replace') as fh:
-            # 默认只查最近的有效记录。尾部不足（长行、坏行）就从头读，日期筛选始终从头读。
-            start = max(0, fh.seek(0, os.SEEK_END) - 512 * 1024) if limit else 0
-            for offset in (start, 0):
-                fh.seek(offset)
-                if offset:
-                    fh.readline()  # 可能从半行开始
-                rows = deque(maxlen=limit or None)
-                for line in fh:
-                    if deadline is not None and _deadline_reached(deadline):
-                        return list(rows), True
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(row, dict) and (predicate is None or predicate(row)):
-                        rows.append(row)
-                if not offset or len(rows) == limit:
-                    return list(rows), False
-    except FileNotFoundError:
-        return [], False
-    except OSError:
-        return [], True
 
 
 def _role_dir(data_root, role_id):
@@ -198,10 +171,30 @@ def load_latest_report(root, role_id, from_date='', to_date=''):
     return _read_json_dict(health_reports_dir(root, role_id) / 'latest.json')
 
 
-def load_snapshots(root, role_id, limit=30):
-    snap_path = health_reports_dir(root, role_id) / 'health-snapshots.jsonl'
-    rows, _ = _read_jsonl_scan(snap_path, limit=limit)
-    return rows
+def health_report_state(settings, report, scheduler, now):
+    """Classify the same persisted report for Diagnostics and maintenance notices."""
+    scanned_at = _parse_time((report or {}).get('scanned_at'))
+    scheduler = scheduler or {}
+    scheduler_failed = scheduler.get('status') == 'error'
+    failed_at = _parse_time(scheduler.get('time')) if scheduler_failed else None
+    max_age = timedelta(hours=6 if settings['schedule'] == 'every_6h' else 24, minutes=10)
+    stale = scanned_at is None or now - scanned_at > max_age
+    summary = (report or {}).get('summary') or {}
+    if not settings['enabled'] or settings['schedule'] == 'manual_only':
+        state = 'paused'
+    elif scheduler_failed and (scanned_at is None or failed_at is not None and failed_at >= scanned_at):
+        state = 'scheduler_error'
+    elif not report:
+        state = 'missing'
+    elif report.get('incomplete'):
+        state = 'incomplete'
+    elif int(summary.get('error_count') or 0):
+        state = 'findings'
+    elif int(summary.get('warn_count') or 0):
+        state = 'warning'
+    else:
+        state = 'stale' if stale else 'observed'
+    return state, scanned_at, failed_at, stale
 
 
 def _save_report(root, role_id, report):
@@ -311,7 +304,7 @@ def _recovery_counts(recovery):
             ('pending', 'needs-review', 'needs-source', 'recovered', 'covered', 'historical', 'archived')}
 
 
-def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
+def _scan_runtime_logs(checks, rdir, deadline, *,
                        range_requested, from_date, to_date, dt_from, dt_to):
     failed_logs = []
     logs = {'recall-diagnostics.jsonl': 600, 'context-log.jsonl': 600,
@@ -320,7 +313,7 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
     window = (lambda row: _in_range(row.get('time'), dt_from, dt_to)) if range_requested else None
     samples = []
     for name, limit in logs.items():
-        rows, failed = _read_jsonl_scan(rdir / name, None if range_requested else limit, window, deadline)
+        rows, failed = read_observations(rdir / name, None if range_requested else limit, window, deadline)
         if failed:
             failed_logs.append(name)
         samples.append(rows)
@@ -344,8 +337,6 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
                       row.get('actual_input_tokens'), row.get('usage_status'))) is not None]
     actual_input = sum(prompt for prompt, _ in cache_rows)
     cached_input = sum(cached for _, cached in cache_rows)
-    p7_injected = sum(1 for row in sent_context
-                      if (row.get('p7_experience_hints') or {}).get('status') == 'injected')
     omitted_by_request = {}
     for row in sent_context:
         rid = str(row.get('request_id') or '')
@@ -402,9 +393,6 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
     )
     judge_fail_count = sum(judge_groups.values())
     degraded_count = sum(degraded_groups.values())
-    recovery = (experience_status or {}).get('recovery') or {}
-    counts = _recovery_counts(recovery)
-    backlog = counts['pending'] + counts['needs_review'] + counts['needs_source']
     attrib = judge_fail_count - judge_groups.get('unattributed', 0)
     current_prefix = ('' if range_requested else
                       f"当前进程（{_PROCESS_STARTED_AT} 起）运行降级/异常 {runtime_warns} 次；")
@@ -415,14 +403,13 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
         f"预算裁剪 {budget_drop_count} 次，经历整理窗口失败 {len(exp_fail_rows)} 次"
         f"（请求 {exp_groups['request']} / 截断 {exp_groups['cut_off']} / 格式 {exp_groups['format']} / "
         f"质量 {exp_groups['quality']} / 事实 {exp_groups['fact']}）；"
-        f"待处理 {backlog} 条（见 H-9），已恢复 {counts['recovered']}，已覆盖 {counts['covered']}，"
-        f"历史关闭 {counts['historical']}；已归档 {counts['archived']}；认知页写入错误 {len(page_err_rows)} 次。"
+        f"认知页写入错误 {len(page_err_rows)} 次；当前恢复待办见 H-9。"
         f"统计窗口 {window_from or '未知'}..{window_to or '未知'}（检索日志保留 {recall_retained['rows']}/"
         f"上限 {recall_retained['limit']} 行，失败日志保留 {exp_retained['rows']}/上限 {exp_retained['limit']} 行；"
         f"窗口外不可见，不代表零）。"
         f"实际发送 {len(sent_context)} 次；缓存用量已报告 {len(cache_rows)} 次"
         + (f"（{cached_input}/{actual_input} tokens）" if actual_input else '')
-        + f"；后续工具请求省略空记忆提示 {empty_notices_omitted} 块；P7 槽位注入 {p7_injected} 次。")
+        + f"；后续工具请求省略空记忆提示 {empty_notices_omitted} 块。")
     evidences = [
         {'label': f"判官失败 · {'原因不可考（旧 schema）' if group == 'unattributed' else group}",
          'note': f'{count} 次', 'group': group,
@@ -445,7 +432,7 @@ def _scan_runtime_logs(checks, rdir, deadline, experience_status, *,
            runtime=runtime_identity(), retention=retention, period=period,
            window={'from': window_from, 'to': window_to, 'recall_rows': len(recall_rows), 'experience_rows': len(exp_fail_rows)},
            breakdown={'judge': dict(judge_groups), 'degraded': dict(degraded_groups),
-                      'experience': dict(exp_groups), 'recovery': counts})
+                      'experience': dict(exp_groups)})
     return False
 
 
@@ -504,10 +491,10 @@ def _check_background_maintenance(checks, experience_status, judge_status):
 def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, timed_out):
     # Historical evidence is read from the existing daily snapshots. When it is absent the
     # report says so explicitly instead of presenting today's numbers as that period's state.
-    snapshot_rows, snap_failed = _read_jsonl_scan(
+    snapshot_rows, snap_failed = read_observations(
         health_reports_dir(root, role_id) / 'health-snapshots.jsonl',
         predicate=lambda row: _in_range(row.get('scanned_at') or row.get('day'), dt_from, dt_to))
-    learned_rows, learned_failed = _read_jsonl_scan(
+    learned_rows, learned_failed = read_observations(
         rdir / 'learned-context.versions.jsonl',
         predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to))
     period['growth']['learned_context_changes'] = len(learned_rows)
@@ -704,7 +691,7 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
         # budget is gone they stay unexecuted and the report says so explicitly.
         rdir = _role_dir(root, role_id)
         if not timed_out:
-            timed_out = _scan_runtime_logs(checks, rdir, deadline, experience_status,
+            timed_out = _scan_runtime_logs(checks, rdir, deadline,
                                            range_requested=range_requested, from_date=from_date,
                                            to_date=to_date, dt_from=dt_from, dt_to=dt_to)
 
@@ -774,6 +761,45 @@ def _scan_report(checks, stats, scope, period, timed_out, started, timeout_s):
     }
 
 
+def health_period_lines(period, *, details=True):
+    lines = []
+    state = period.get('state') or period_state(period)
+    if state == 'incomplete':
+        lines.append('- 指定期间检查未完成，计数未统计，不能把缺失当成 0。')
+    else:
+        growth = period.get('growth') or {}
+        lines.append(f"- 期间新增记忆：{growth.get('memories_created', 0)} 条；"
+                     f"事件：{growth.get('events_created', 0)} 个；阶段：{growth.get('event_stages', 0)} 个；"
+                     f"版本：{growth.get('versions', 0)} 条；认知版本变更：{growth.get('learned_context_changes', 0)} 条")
+        for key, label in (('duplicates', '重复'),
+                           ('dangling', '断链/悬空引用'), ('index_anomalies', '索引异常')):
+            section = period.get(key) or {}
+            lines.append(f"- 期间{label}：{section.get('count', 0)} 项")
+            if details:
+                for ev in (section.get('evidences') or [])[:5]:
+                    lines.append(f"  - {ev.get('label')}: {ev.get('note')}")
+        coverage = period.get('coverage') or {}
+        if coverage.get('note'):
+            lines.append(f"- 期间证据边界：{coverage['note']}")
+    hist = period.get('historical_state') or {}
+    if state == 'incomplete':
+        lines.append('- 历史快照：本轮未完成，不判断有没有快照。')
+    elif state == 'single_snapshot':
+        lines.append(f"- 历史快照：{hist.get('observations', 0)} 次完整记录，变化未知"
+                     f"（{hist.get('reason') or '快照不足'}）。{hist.get('limit') or ''}")
+    elif state == 'delta':
+        delta = hist.get('delta') or {}
+        lines.append(f"- 历史快照：{hist.get('observations', 0)} 次；"
+                     f"活跃记忆变化 {delta.get('active_memories')}，事件变化 {delta.get('events_total')}；"
+                     f"{hist.get('limit', '')}")
+        if hist.get('coverage') == 'partial':
+            lines.append(f"- 历史快照覆盖不足：{hist.get('reason', '')}")
+    else:
+        lines.append(f"- 历史快照：缺失（{hist.get('reason', 'no_snapshot_in_range')}）；"
+                     f"只报告有库内时间字段支持的期间变化，不推断当时整体健康状态。")
+    return lines
+
+
 def export_report(report, fmt='markdown'):
     """Export strictly sanitized report text without full private memory contents."""
     if not isinstance(report, dict):
@@ -796,41 +822,7 @@ def export_report(report, fmt='markdown'):
         lines.append(f"- 指定期间：{report.get('from_date') or '最早'} 至 {report.get('to_date') or '最新'}")
     lines.append('')
     if period.get('requested'):
-        lines.append('## 指定期间变化与异常（与全库当前状态分开）')
-        state = period.get('state') or period_state(period)
-        if state == 'incomplete':
-            lines.append('- 指定期间检查未完成，计数未统计，不能把缺失当成 0。')
-        else:
-            growth = period.get('growth') or {}
-            lines.append(f"- 期间新增记忆：{growth.get('memories_created', 0)} 条；"
-                         f"事件：{growth.get('events_created', 0)} 个；阶段：{growth.get('event_stages', 0)} 个；"
-                         f"版本：{growth.get('versions', 0)} 条；认知版本变更：{growth.get('learned_context_changes', 0)} 条")
-            for key, label in (('duplicates', '重复'),
-                               ('dangling', '断链/悬空引用'), ('index_anomalies', '索引异常')):
-                section = period.get(key) or {}
-                lines.append(f"- 期间{label}：{section.get('count', 0)} 项")
-                for ev in (section.get('evidences') or [])[:5]:
-                    lines.append(f"  - {ev.get('label')}: {ev.get('note')}")
-            coverage = period.get('coverage') or {}
-            if coverage.get('note'):
-                lines.append(f"- 期间证据边界：{coverage['note']}")
-        hist = period.get('historical_state') or {}
-        if state == 'incomplete':
-            lines.append('- 历史快照：本轮未完成，不判断有没有快照。')
-        elif state == 'single_snapshot':
-            lines.append(f"- 历史快照：{hist.get('observations', 0)} 次完整记录，变化未知"
-                         f"（{hist.get('reason') or '快照不足'}）。{hist.get('limit') or ''}")
-        elif state == 'delta':
-            delta = hist.get('delta') or {}
-            lines.append(f"- 历史快照：{hist.get('observations', 0)} 次；"
-                         f"活跃记忆变化 {delta.get('active_memories')}，事件变化 {delta.get('events_total')}；"
-                         f"{hist.get('limit', '')}")
-            if hist.get('coverage') == 'partial':
-                lines.append(f"- 历史快照覆盖不足：{hist.get('reason', '')}")
-        else:
-            lines.append(f"- 历史快照：缺失（{hist.get('reason', 'no_snapshot_in_range')}）；"
-                         f"只报告有库内时间字段支持的期间变化，不推断当时整体健康状态。")
-        lines.append('')
+        lines.extend(['## 指定期间变化与异常（与全库当前状态分开）', *health_period_lines(period), ''])
     lines.append('## 全库当前状态检查明细')
     for chk in report.get('checks', []):
         scope_label = {'current': '全库当前', 'current+range': '全库当前 + 指定期间',

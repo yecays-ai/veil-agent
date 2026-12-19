@@ -214,6 +214,7 @@
     if (summary) summary.textContent = '待人工 ' + manualItems.length + ' 项 · 自动恢复 ' + autoItems.length + ' 项';
     const handoffs = Array.isArray(data.maintenance) ? data.maintenance : [];
     const unknownActions = Array.isArray(data.unverified_actions) ? data.unverified_actions : [];
+    const canVerify = !window.veilMobile; // The phone gateway exposes these receipts read-only.
     for (const item of handoffs) {
       const head = [node('span', 'note-status active', item.handled_at ? '已接管 · 待解决' : '待接管'),
         node('strong', '', item.text)];
@@ -222,7 +223,7 @@
         review.onclick = openMemoryReview;
         head.push(review);
       }
-      if (!item.handled_at && item.source !== 'experience_review') {
+      if (canVerify && !item.handled_at && item.source !== 'experience_review') {
         const take = node('button', 'veil-btn sm primary', '接管');
         take.type = 'button';
         take.onclick = async () => {
@@ -235,6 +236,12 @@
       host.append(makeRow(head));
     }
     for (const item of unknownActions) {
+      if (!canVerify) {
+        host.append(makeRow([node('span', 'note-status active', '结果未确认'),
+          node('strong', 'note-text', item.tool), node('time', '', shortTime(item.time))],
+        [item.target || '原工具回执']));
+        continue;
+      }
       const evidence = node('input', 'veil-input');
       evidence.placeholder = '核实依据，如目标的最新回执';
       evidence.setAttribute('aria-label', '核实依据');

@@ -328,6 +328,81 @@ window.veilDesktop = new Proxy({
         self.assertTrue(fixture.memory.is_archived(memory_id))
         self.assertFalse(errors, errors)
 
+    def test_phone_diagnostics_receipts_are_read_only_and_desktop_can_still_verify(self):
+        from veil.server.mobile_gateway import create_server
+        from veil.server.web_agent import start_server
+        from veil.tools.user_notices import UserNotices
+        from playwright.sync_api import expect
+
+        browser = self.start_browser()
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        root, role = fixture.store.root, fixture.cfg.id
+        notices = UserNotices(root, role)
+        notices.maintenance_transition('fixture', 'warning', 'Fictional receipt needs review.')
+        target = 'Lab/' + 'a' * 150 + '.txt'
+        fixture.store.append(f'{role}/tools.jsonl', {
+            'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
+            'request_id': 'fixture-request', 'call_id': 'fixture-call', 'autonomy_run_id': 'finished-wake',
+            'time': '2026-12-19T12:30:00+00:00',
+        })
+        hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
+        hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
+                                   pending_approvals=SimpleNamespace(list=lambda: []), _chat_rows=lambda: [])
+        desk = start_server(hub, 'fixture-token', 0)
+        self.addCleanup(desk.server_close)
+        self.addCleanup(desk.shutdown)
+        (root / 'web_service.json').write_text(json.dumps({
+            'port': desk.server_address[1], 'token': 'fixture-token',
+            'gateway_token': desk.RequestHandlerClass.gateway_token,
+        }), encoding='utf-8')
+        phone_token = 'phone-fixture-key-' * 2
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, phone_token, role)
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+        self.addCleanup(phone.close)
+        post_paths = []
+        phone.on('request', lambda req: post_paths.append(req.url) if req.method == 'POST' else None)
+        phone.goto(f'http://127.0.0.1:{gateway.server_address[1]}/mobile/?t={phone_token}')
+        phone.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
+        phone.evaluate('window.veilWorkspace.go("diagnostics")')
+        recovery = phone.locator('#diag-recovery')
+        status = recovery.get_by_text('结果未确认', exact=True)
+        expect(status).to_be_visible()
+        expect(recovery.get_by_text(target, exact=True)).to_be_visible()
+        expect(recovery.locator('time')).to_have_count(1)
+        expect(status.locator('xpath=../..').locator('input, button')).to_have_count(0)
+        expect(recovery.get_by_role('button', name='接管', exact=True)).to_have_count(0)
+        status.tap()
+        self.assertFalse(phone.evaluate("document.activeElement.matches('input, textarea, [contenteditable]')"))
+        self.assertFalse(recovery.evaluate('(el) => el.scrollWidth > el.clientWidth'))
+        self.assertFalse(any('/api/diagnostics/' in url for url in post_paths), post_paths)
+
+        def desk_rpc(path, body=None):
+            if not path.startswith('/api/diagnostics/'):
+                return {'ok': True, 'status': 200, 'data': {}}
+            request = urllib.request.Request(
+                f'http://127.0.0.1:{desk.server_address[1]}{path}',
+                data=None if body is None else json.dumps(body).encode(),
+                headers={'X-Token': 'fixture-token', 'Content-Type': 'application/json'})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return {'ok': True, 'status': response.status, 'data': json.load(response)}
+
+        desktop, _, _ = self.open_page(browser, '', request=desk_rpc)
+        self.addCleanup(desktop.close)
+        desktop.evaluate('window.veilWorkspace.go("diagnostics")')
+        controls = desktop.locator('#diag-recovery')
+        expect(controls.get_by_role('button', name='接管', exact=True)).to_be_visible()
+        expect(controls.get_by_role('textbox', name='核实依据')).to_be_visible()
+        expect(controls.get_by_role('button', name='确认已执行', exact=True)).to_be_visible()
+        controls.get_by_role('textbox', name='核实依据').fill('Fixture shows this operation did not execute.')
+        controls.get_by_role('button', name='确认未执行', exact=True).click()
+        expect(controls.get_by_role('textbox', name='核实依据')).to_have_count(0)
+        self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[-1]['state'], '已核实未执行')
+
     def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
         browser = self.start_browser()
         from playwright.sync_api import expect

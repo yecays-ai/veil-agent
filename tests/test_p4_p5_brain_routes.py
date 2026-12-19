@@ -4,6 +4,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
+from datetime import datetime
+from urllib.request import Request, urlopen
 from unittest.mock import Mock, patch
 import hashlib
 import json
@@ -266,6 +268,58 @@ class P4P5BrainRoutesTest(TestCase):
         exp = self.get('/api/brain/health/export?format=markdown')
         self.assertIn('VEIL Brain', exp['text'])
         self.assertNotIn('在二楼窗边待了一下午', exp['text'])
+
+    def test_diagnostics_scan_and_export_use_the_real_http_routes(self):
+        self.hub.chat.tool_inventory_snapshot = {'rows': [], 'over': [{'kind': 'always_on'}]}
+        self.hub.chat.store.read_tail = Mock(return_value=[])
+        log = self.role_dir / 'context-log.jsonl'
+        stamp = datetime.now().astimezone().isoformat()
+        log.write_text(json.dumps({'time': stamp, 'request_id': 'fixture-call', 'sent': True,
+                                   'usage_status': 'reported', 'actual_input_tokens': 10, 'cached_tokens': 3}),
+                       encoding='utf-8')
+        history = self.role_dir / 'health-reports' / 'health-snapshots.jsonl'
+        history.parent.mkdir()
+        history.write_text('{"day":"2026-11-25","active_memories":1}\n'
+                           '{"day":"2026-11-26","active_memories":3}', encoding='utf-8')
+        server = web_agent.start_server(self.hub, 'tok-test', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        origin = f'http://127.0.0.1:{server.server_address[1]}'
+
+        def http(path, body=None):
+            headers = {'X-Token': 'tok-test', 'Content-Type': 'application/json'}
+            data = json.dumps(body).encode() if body is not None else None
+            with urlopen(Request(origin + path, data=data, headers=headers), timeout=5) as response:
+                return json.load(response)
+
+        calls, open_path = [], Path.open
+        def track(path, *args, **kwargs):
+            calls.append(path.name)
+            return open_path(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', track):
+            overview = http('/api/diagnostics/overview')
+            self.assertTrue(any(row['id'] == 'budget-always-on' for row in overview['config']))
+            self.assertEqual(calls.count('tools.jsonl'), 1)
+            snapshot = json.loads((self.role_dir / diagnostics.SNAPSHOT_NAME).read_text(encoding='utf-8'))
+            self.assertEqual(set(snapshot), {'config', 'generated_at', 'service'})
+            self.assertNotIn('live', snapshot['service'])
+            calls.clear()
+            self.assertIn('工具', http('/api/diagnostics/report')['text'])
+            self.assertEqual(calls.count('tools.jsonl'), 1)
+            self.hub.chat.store.read_tail.assert_not_called()
+
+            calls.clear()
+            self.assertIsNone(http('/api/brain/health')['report'])
+            http('/api/brain/overview')
+            self.assertNotIn(history.name, calls)
+            report = http('/api/brain/health/scan', {'from': '2026-11-25', 'to': '2026-11-26'})['report']
+            self.assertEqual(report['period']['historical_state']['delta']['active_memories'], 2)
+            self.assertEqual(calls.count('context-log.jsonl'), 1)
+            self.assertEqual(json.loads(http('/api/brain/health/export?format=json')['text']), report)
+            text = http('/api/brain/health/export?format=markdown')['text']
+            self.assertIn('活跃记忆变化 2', text)
+        self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 
     def test_health_scan_reports_incomplete_instead_of_passing_unexecuted_checks(self):
         calls = {'n': 0}
