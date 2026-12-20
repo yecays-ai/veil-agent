@@ -7,7 +7,7 @@ from veil.integrations.mcp_local import (
 from veil.integrations.mcp_schema import normalize_schema
 import asyncio
 from contextlib import nullcontext
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
 from datetime import datetime
 import json
 import os
@@ -875,11 +875,9 @@ class MCPServices:
         """Refresh failure bookkeeping (lock held): start a retry clock on new failures, note recoveries."""
         now = time.monotonic()
         wanted = {item['id'] for item in self._stateful_services()}
-        for service_id in list(self.heal):
-            if service_id not in wanted:
-                self.heal.pop(service_id, None)
-        for service in self._stateful_services():
-            service_id = service['id']
+        for service_id in self.heal.keys() - wanted:
+            del self.heal[service_id]
+        for service_id in wanted:
             state = self._worker_status(service_id)
             if state == 'error':
                 self.heal.setdefault(service_id, {'attempts': 0, 'next_at': now + HEAL_DELAYS[0],
@@ -986,13 +984,10 @@ class MCPServices:
                     self.heal.setdefault(target, {'attempts': 0, 'next_at': 0, 'since': time.time(), 'last_try': None})
             if target:
                 self.heal_due(force=target)
-                deadline = time.monotonic() + 20
-                while time.monotonic() < deadline:
-                    with self.lock:
-                        worker = self.workers.get(target)
-                        if worker and worker.ready.done():
-                            break
-                    time.sleep(0.3)
+                with self.lock:
+                    worker = self.workers.get(target)
+                if worker and not worker.retired:
+                    wait((worker.ready,), timeout=20)
         with self.lock:
             self._sync_heal()
         view = self.view()
