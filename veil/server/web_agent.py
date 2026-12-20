@@ -105,10 +105,7 @@ class Hub(ScreenPopMixin):
         self.models_reload_pending = False
         self.background_running = None
         self.capability_record = lambda: None
-        self.defer_outputs = False
-        self.deferred_outputs = []
-        # P2-1: while one batch commits several user rows, their bubbles must all appear before his reply.
-        self.batch_flush_hold = False
+        self.deferred_outputs = None  # Keep replies after the batch's media bubbles.
         self.current_capabilities = lambda: 'Current capabilities are not available.'
         self.runtime_status = lambda: {
             'state': 'healthy', 'classification': 'healthy', 'message': '运行正常。'}
@@ -202,11 +199,9 @@ class Hub(ScreenPopMixin):
         return transcript or None, (None if transcript else media.get('transcription_error') or '没有识别出文字，录音已保留；可以重试识别。')
 
     def _chat_input(self, queued):
-        if not isinstance(queued, tuple):
-            return ChatInput(str(queued), None)
-        text, media, complete = queued[0], queued[1], queued[2] if len(queued) > 2 else None
-        message_id = queued[3] if len(queued) > 3 else None
-        persisted = queued[4] if len(queued) > 4 else False
+        if not isinstance(queued, ChatInput):
+            queued = ChatInput(str(queued), None)
+        media, complete = queued.media, queued.complete
         if isinstance(media, dict) and media.get('kind') == 'voice':
             transcript = (media.get('transcript') or '').strip()
             if not transcript:
@@ -253,18 +248,18 @@ class Hub(ScreenPopMixin):
                 with self.cond:
                     self.busy = False
                 return None
-            text = '[voice message] ' + transcript
+            queued = ChatInput('[voice message] ' + transcript, media, complete, queued.message_id,
+                               persisted=queued.persisted, source=queued.source)
             self.push('voice_status', '', media=media)
         if media:
             with self.cond:
-                self.defer_outputs = True
-                self.deferred_outputs = []
-        return ChatInput(text, media, complete, message_id, persisted=persisted, source=queued[5] if len(queued) > 5 else None)
+                if self.deferred_outputs is None:
+                    self.deferred_outputs = []
+        return queued
 
     @staticmethod
     def _is_command(item):
-        text = item[0] if isinstance(item, tuple) else item
-        return isinstance(text, str) and text.lstrip().startswith('/')
+        return isinstance(item, str) and item.lstrip().startswith('/')
 
     def _wait_for_complete_expression(self, *, interruptible=False):
         # Peter starts only once Lan has finished one expression. Typing follows her
@@ -309,16 +304,16 @@ class Hub(ScreenPopMixin):
             rows.append(item)
         allowed = []
         for row in rows:
-            source = row[5] if isinstance(row, tuple) and len(row) > 5 else None
+            source = getattr(row, 'source', None)
             if external_chat_source(source):
                 channel = self.chat.mcp_services.channel(source)
                 if not channel or not channel.active():
-                    self.chat.cancel_incoming([row[3]], reason=f'{source}_disabled')
-                    self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row[3])
+                    self.chat.cancel_incoming([row.message_id], reason=f'{source}_disabled')
+                    self.push('error', f'{source.upper()} 已关闭，这条排队消息未处理。', request_id=row.message_id)
                     continue
-                if self._is_command(row) and not channel.command_binding_matches(row[3]):
-                    self.chat.cancel_incoming([row[3]], reason=f'{source}_binding_changed')
-                    self.push('error', f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=row[3])
+                if self._is_command(row) and not channel.command_binding_matches(row.message_id):
+                    self.chat.cancel_incoming([row.message_id], reason=f'{source}_binding_changed')
+                    self.push('error', f'{source.upper()} 原绑定已变更，这条排队命令未执行。', request_id=row.message_id)
                     continue
             allowed.append(row)
         rows = allowed
@@ -329,25 +324,23 @@ class Hub(ScreenPopMixin):
         events = [{'content': str(row), 'message_id': row.message_id, 'media': row.media,
                    'persisted': row.persisted, 'source': row.source} for row in converted]
         def complete(committed):
-            # Every row of one expression commits in order; his reply is published once, after the last one.
-            with self.cond:
-                self.batch_flush_hold = True
             try:
                 for row in converted:
                     row.complete(committed)
             finally:
-                self._flush_outputs(batch=True)
+                self._flush_outputs()
 
-        result = (converted[0] if len(converted) == 1 else
-                  ChatInput('\n'.join(map(str, converted)), None, complete, converted[-1].message_id))
-        result.user_events = events
+        last = converted[-1]
+        single = len(converted) == 1
+        result = ChatInput('\n'.join(map(str, converted)), last.media if single else None, complete,
+                           last.message_id, events, persisted=single and last.persisted, source=last.source if single else None)
         if provisional:
             def restore():
                 with self.inbox.not_empty:
                     self.inbox.queue.extendleft(reversed(rows))
                     self.inbox.not_empty.notify()
+                self._flush_outputs()
             result.restore = restore
-        result.runtime_context = None
         return result
 
     def mark_voice_unsent(self, media, error=identity_text('语音没有交给 {character_name}；录音已保留，可以重试识别。', None)):
@@ -428,7 +421,7 @@ class Hub(ScreenPopMixin):
 
     def output(self, text):
         with self.cond:
-            if self.defer_outputs:
+            if self.deferred_outputs is not None:
                 self.deferred_outputs.append(text)
                 return
         self._publish_output(text)
@@ -445,17 +438,10 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if committed and media:
                 self.push('user', text, media=media, request_id=request_id, message_id=request_id, source=source, **({'time':received} if received else {}))
-        self._flush_outputs()
 
-    def _flush_outputs(self, *, batch=False):
+    def _flush_outputs(self):
         with self.cond:
-            if batch:
-                self.batch_flush_hold = False
-            elif self.batch_flush_hold:
-                return
-            buffered = self.deferred_outputs
-            self.deferred_outputs = []
-            self.defer_outputs = False
+            buffered, self.deferred_outputs = self.deferred_outputs or (), None
         for output in buffered:
             self._publish_output(output)
 
@@ -645,7 +631,7 @@ class Hub(ScreenPopMixin):
         self.submissions[request_id] = digest
         if len(self.submissions) > MAX_SUBMISSIONS:
             self.submissions.popitem(last=False)
-        self.inbox.put((text, media, complete, request_id, persisted, source))
+        self.inbox.put(ChatInput(text, media, complete, request_id, persisted=persisted, source=source))
 
     def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None, received=None):
         ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []

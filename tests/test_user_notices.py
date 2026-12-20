@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from veil.autonomy.autonomy import AutonomyController
 from veil.core.agent_types import ModelStopped, UserError
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store, load_character, run_chat
-from veil.server.web_agent import Hub
+from veil.server.web_agent import ChatInput, Hub
 from veil.tools import user_notices
 from veil.server import settings_notices
 from veil.tools.approvals import read_items, write_items
@@ -561,7 +561,7 @@ class UserNoticeTests(NoticeFixture):
         self.hub.inbox.put(action)
         self.assertIsNone(self.hub.claim_steer())
         self.assertIs(self.hub.inbox.get_nowait(), action)
-        self.hub.inbox.put(('hello', None, None, 'm1', False))
+        self.hub.inbox.put(ChatInput('hello', None, None, 'm1', persisted=False))
         self.assertEqual(str(self.hub.claim_steer()), 'hello')
 
 

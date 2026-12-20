@@ -1446,8 +1446,7 @@ output_cny_per_million = "8"
             with self.assertRaises(UserError):
                 serve_chat(chat, hub)
         self.assertTrue(hub.stopping)
-        self.assertFalse(hub.defer_outputs)
-        self.assertEqual(hub.deferred_outputs, [])
+        self.assertIsNone(hub.deferred_outputs)
         self.assertFalse(any(e['kind'] == 'user' for e in hub.events))
         self.assertTrue(any(e['text'] == 'buffered diagnostic' for e in hub.events))
         self.model.assert_not_called()
