@@ -14,8 +14,8 @@ from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, reportable_cache_tokens, usage_status_for,
 )
 from veil.core.facts import estimate_request_tokens, image_tokens_for_provider, native_token_limits
-from veil.core.model_client import call_model
-from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, now
+from veil.core.model_client import complete_reserved_request
+from veil.core.agent_types import BudgetExceeded, UserError, format_cny, now
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
 from veil.system.ledger_recovery import synchronized
@@ -797,16 +797,10 @@ class Budget:
         except BaseException:
             self.release_not_sent(request_id)
             raise
-        try:
-            response = call_model(model, messages, cfg, role, max_tokens=cfg.max_output_tokens, **options)
-        except RequestNotSent:
-            self.release_not_sent(request_id)
-            raise
-        except BaseException:
-            self.settle_upper_bound(request_id, accounting=accounting + '-usage-unknown')
-            raise
-        settled = self.settle_response(request_id, cfg, response, accounting=accounting, category=category,
-                                       input_bytes=input_bytes, accept_unknown_usage=accept_unknown_usage)
+        response, settled, _ = complete_reserved_request(
+            self, model, messages, cfg, role, request_id, accounting=accounting,
+            category=category, input_bytes=input_bytes, accept_unknown_usage=accept_unknown_usage,
+            unknown_accounting=f'{accounting}-usage-unknown', max_tokens=cfg.max_output_tokens, **options)
         return response, settled
 
     def settle_response(self, request_id, cfg, response, *, input_bytes=None, accounting=None, category=None,
