@@ -110,6 +110,19 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         for name in restored:
             self.assertEqual((self.target / name).read_bytes(), (self.source / name).read_bytes(), name)
 
+    def test_profile_revision_database_survives_cold_backup_and_restore(self):
+        from veil.brain.learned_context import LearnedContext
+
+        settings = {'file': 'learned-context.json'}
+        profile = LearnedContext(self.source / 'data', 'fixture', settings)
+        profile.save_section('growth', 'A fictional lesson.')
+        versions = profile.read_version_history()
+        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
+        restored = LearnedContext(self.target / 'data', 'fixture', settings)
+        self.assertEqual(restored.read()['growth']['text'], 'A fictional lesson.')
+        self.assertEqual(restored.read_version_history(), versions)
+        self.assertFalse(restored.versions.exists())
+
     def test_backup_destination_inside_project_is_rejected(self):
         with self.assertRaises(backup_restore.BackupError):
             backup_restore.create_backup(self.source, self.source / "data" / "backup")

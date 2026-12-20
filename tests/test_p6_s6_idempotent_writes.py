@@ -22,11 +22,10 @@ class IdempotentWriteTests(unittest.TestCase):
         return LearnedContext(self.root, 'fake', {'file': 'learned-context.json'})
 
     def versions_count(self):
-        try:
-            return len([line for line in self.profile.versions.read_text(encoding='utf-8').splitlines()
-                        if line.strip()])
-        except FileNotFoundError:
+        if not self.profile.path.exists():
             return 0
+        with self.profile._storage() as db:
+            return db.execute('SELECT COUNT(*) FROM revisions WHERE change IS NOT NULL').fetchone()[0]
 
     def write(self, name, args, operation_id='op', profile=None):
         target = profile or self.profile

@@ -7,19 +7,70 @@ archive and removed from the live role directory.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import json
 import os
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import UserError
+
+
+@contextmanager
+def profile_revisions(path, legacy_body, versions, journal, *, writing=False):
+    fresh = not path.exists() or path.stat().st_size == 0
+    with closing(sqlite3.connect(path)) as db, db:
+        if writing or fresh:
+            db.execute('BEGIN IMMEDIATE')
+        if fresh:
+            db.execute("""CREATE TABLE revisions (
+                seq INTEGER PRIMARY KEY, body TEXT, change TEXT)""")
+            raw, history = _legacy_profile_snapshot(legacy_body, versions, journal)
+            db.executemany('INSERT INTO revisions(change) VALUES(?)', ((line,) for line in history))
+            if raw is not None:
+                db.execute('INSERT INTO revisions(body) VALUES(?)', (raw,))
+        yield db
+
+
+def _legacy_profile_snapshot(legacy_body, versions, journal):
+    # Interpret the last published legacy transaction without mutating old backup files.
+    def read(path):
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    record = read(journal)
+    raw, history = read(legacy_body), read(versions)
+    if record is not None:
+        pending = json.loads(record)
+        if pending['state'] == 'prepared':
+            raw = pending['body']
+            raw = base64.b64decode(raw, validate=True) if raw is not None else None
+            length = pending['versions_size']
+            if length is None:
+                history = None
+            elif type(length) is not int or not 0 <= length <= len(history or b''):
+                raise ValueError('Incomplete legacy profile history')
+            else:
+                history = (history or b'')[:length]
+        elif pending['state'] != 'committed':
+            raise ValueError('Invalid legacy profile transaction')
+    rows = []
+    for line in (history or b'').decode('utf-8', errors='replace').splitlines():
+        try:
+            if isinstance(json.loads(line), dict):
+                rows.append(line)
+        except ValueError:
+            continue
+    return raw.decode('utf-8') if raw is not None else None, rows
 
 
 def _sha(data):
