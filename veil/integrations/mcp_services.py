@@ -323,13 +323,15 @@ class _Worker:
         self.ready.result(timeout=0)
 
     def stop(self):
-        self.closing.set()
         with self.pending_lock:
+            was_closing = self.closing.is_set()
+            self.closing.set()
             for reply in self.pending:
                 if not reply.done():
                     reply.set_exception(MCPCallUncertain('MCP 调用已停止，执行结果未知。')
                                         if reply.running() else RequestNotSent('MCP 服务已停用，调用未发出。'))
-        if self.main_task and self.loop:
+        # A second cancellation can interrupt the SDK's subprocess cleanup.
+        if not was_closing and self.main_task and self.loop:
             try:
                 self.loop.call_soon_threadsafe(self.main_task.cancel)
             except RuntimeError:
@@ -367,7 +369,6 @@ class MCPServices:
         self.path = Path(path)
         self.lock = threading.RLock()
         self.workers = {}
-        self._activating = set()
         self.errors = {}
         self.error_times = {}
         self.failed = set()
@@ -554,9 +555,9 @@ class MCPServices:
             self._close_worker(key, worker)
         self.sync_adapters()
 
-    def save(self, raw, expected_revision=None, *, verified=None):
+    def save(self, raw, expected_revision=None):
         with self.lock:
-            to_close = self._commit_config(raw, expected_revision=expected_revision, verified=verified)
+            to_close = self._commit_config(raw, expected_revision=expected_revision)
         self._finish_save(to_close)
         return self.view()
 
@@ -573,9 +574,11 @@ class MCPServices:
             rows = self.config['services']
             if not any(row['id'] == service_id and not row.get('managed') for row in rows):
                 raise MCPConfigError('这项 MCP 服务已不存在或需专门授权。')
-            if self.can_enable(service_id):
-                self.save({**self.config, 'services': [
-                    {**row, 'enabled': True} if row['id'] == service_id else row for row in rows]})
+            if not self.can_enable(service_id):
+                return
+            to_close = self._commit_config({**self.config, 'services': [
+                {**row, 'enabled': True} if row['id'] == service_id else row for row in rows]})
+        self._finish_save(to_close)
 
     def register_adapter(self, service_id, adapter):
         if service_id not in BUILTIN_ADAPTERS:
@@ -632,14 +635,13 @@ class MCPServices:
             self._check_activation(row, revision, stop)
             self._validate(config)
             self._worker_status(sid)  # Reap a finished predecessor before claiming its slot.
-            if sid in self.workers or sid in self._activating:
+            if sid in self.workers:
                 raise MCPConfigError('Old MCP process is still closing or starting. Retry later.')
-            self._activating.add(sid)
-            worker, committed = None, False
+            worker = self.workers[sid] = self._start_worker(row)
+        committed = False
         try:
-            worker = self._start_worker(row)
             try:
-                worker.wait_ready(stop.is_set)
+                worker.wait_ready(lambda: stop.is_set() or self.closed.is_set() or worker.retired)
             except Exception as exc:
                 if stop.is_set():
                     raise MCPConfigError('Task stopped.') from None
@@ -648,7 +650,7 @@ class MCPServices:
                 raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
             with self.lock:
                 self._check_activation(row, revision, stop)
-                if worker.retired or not worker.thread.is_alive() or sid in self.workers:
+                if self.workers.get(sid) is not worker or worker.retired or not worker.thread.is_alive():
                     raise MCPConfigError('Stopped or service closing. Retry later.')
                 entries = dict(self._schema_entries(row, worker.tools, record_error=False))
                 names = list(entries)
@@ -656,17 +658,14 @@ class MCPServices:
                     raise MCPConfigError('No usable tools or invalid/duplicate schema.')
                 worker.schema_entries = entries
                 to_close = self._commit_config(config, expected_revision=revision, verified=sid)
-                self.workers[sid] = worker
                 self.failed.discard(sid)
                 self._clear_error(sid)
                 committed = True
             self._finish_save(to_close)
-            return list(names)
+            return names
         finally:
-            if worker is not None and not committed:
+            if not committed:
                 self._close_worker(sid, worker)
-            with self.lock:
-                self._activating.discard(sid)
 
     def _start_worker(self, service):
         if local_script(service):

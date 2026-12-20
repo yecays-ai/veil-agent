@@ -220,6 +220,7 @@ class LocalMCPTest(unittest.TestCase):
                 stop.set()
             else:
                 manager.close()
+                self.assertTrue(_process_exited(pid), 'shutdown returned before the probing MCP process exited')
             self.assertTrue(stopped.wait(8))
             self.assertEqual(errors, ['Task stopped.' if action == 'stop' else 'Service closed or changed.'])
             self.assertEqual(manager.schemas(), [])

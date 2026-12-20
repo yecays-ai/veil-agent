@@ -701,12 +701,13 @@ class GardenCaptureTests(unittest.TestCase):
             row = {'id': 'badtool', 'command': 'python', 'args': [], 'cwd': None,
                    'enabled': True, 'permission': 'ask'}
             config = {'enabled': True, 'services': [row]}
+            stopped = threading.Event()
             bad_worker = SimpleNamespace(
                 retired=False,
-                thread=SimpleNamespace(is_alive=lambda: True),
+                thread=SimpleNamespace(is_alive=lambda: not stopped.is_set()),
                 tools=[SimpleNamespace(name='invalid-name!', description='x', inputSchema={'type': 'object'})],
                 wait_ready=lambda _stop: None,
-                close=lambda: None,
+                close=stopped.set,
             )
             with patch.object(manager, '_start_worker', return_value=bad_worker):
                 with self.assertRaises(MCPConfigError):
