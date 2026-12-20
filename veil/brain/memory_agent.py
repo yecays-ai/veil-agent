@@ -427,9 +427,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             self.visible([(key, body) for key, body in normal if key in eligible]),
             self.visible([(key, body) for key, body in opening_candidates if key in eligible]),
             metas, vectors, ledger, recall_cfg, rotation=self.rotation.last,
-            judge_status=debug['judge'].get('status'), widen=widen, wake=wake,
-            make_directories=lambda kept: self._experience_directories(
-                kept, metas, chains, recall_cfg['directory_members']))
+            judge_status=debug['judge'].get('status'), widen=widen, wake=wake, chains=chains)
         debug['dropped'].extend(dropped)
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:

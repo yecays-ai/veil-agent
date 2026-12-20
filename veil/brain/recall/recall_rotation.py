@@ -71,6 +71,8 @@ def experience_chain(key, neighbours, limit=12):
     order = [key]
     seen = {key}
     for node in order:
+        if len(order) >= limit:
+            break
         for other in sorted(neighbours(node)):
             if other not in seen and len(seen) < limit:
                 seen.add(other)
@@ -203,7 +205,7 @@ class Cooldown:
 
 
 def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *,
-                  rotation, judge_status, widen, wake, make_directories):
+                  rotation, judge_status, widen, wake, chains):
     """Choose visible stories and their order without mutating recall or delivery state."""
     from veil.brain.recall.brain_retrieval import cosine, format_hit
 
@@ -266,7 +268,6 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
             text += f'\n\nRelated reviewed event [{event_id}]:\n{story}'
         return text, event_id
 
-    directories = make_directories(kept) if recall_cfg['directory'] else {}
     search_kind = 'relevant' if wake else ('rotation' if widen else 'search')
     blocks = []
     for group, entries in (('recall', kept), ('opening', opening_shown)):
@@ -275,8 +276,11 @@ def select_blocks(normal, opening_visible, metas, vectors, ledger, recall_cfg, *
             kind = search_kind if group == 'recall' else 'opening'
             pinned = key in pinned_keys
             priority = 10 + index if group == 'recall' else (0 if pinned else 500 + index)
+            directory = [(mid, str(row['created'] or ''), str(row['title'] or row['name'] or ''))
+                         for mid in chains.get(key, ()) if (row := metas.get(mid))]
             blocks.append({'id': key, 'group': group, 'text': text, 'priority': priority,
                            'source': kind, 'event_id': event_id, 'limit': limit,
-                           'directory': directories.get(key, ''), 'pinned': pinned,
+                           'directory': directory_line(key, directory, recall_cfg['directory_members'])
+                                        if group == 'recall' else '', 'pinned': pinned,
                            'kind': kind})
     return blocks, dropped

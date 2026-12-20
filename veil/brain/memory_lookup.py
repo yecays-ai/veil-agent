@@ -320,7 +320,6 @@ class MemoryCandidateMixin:
 
     def experience_candidates(self, keys, *, events):
         from veil.brain.event_story import is_retired, story_edited_after_save
-        from veil.brain.recall.recall_rotation import experience_chain
         from veil.brain.storage.brain_read import recall_visible
 
         if not keys:
@@ -331,13 +330,12 @@ class MemoryCandidateMixin:
             candidates = reader.experience_candidates(keys, events=events)
             if not candidates:
                 return {}
-            adjacency, locked = reader.experience_graph()
-            chains = {k: experience_chain(k, lambda node: adjacency.get(node, ()))[1:] for k in candidates}
+            chains = reader.experience_links(candidates, chains=True)
             neighbours = reader.memories((k for chain in chains.values() for k in chain), visibility_only=True)
             offers = {}
             for key, row in candidates.items():
                 body = row['body']
-                if not recall_visible(row) or key in locked or not body:
+                if not recall_visible(row) or row['locked'] or not body:
                     continue
                 try:
                     event = (dict(json.loads(row['event_json'] or '{}'), event_id=row['event_id'],
@@ -348,7 +346,7 @@ class MemoryCandidateMixin:
                               or story_edited_after_save(row['lan_edited'], event)):
                     continue
                 stages = [{'id': other, 'title': neighbours[other]['title'] or neighbours[other]['name'] or ''}
-                          for other in chains[key] if recall_visible(neighbours.get(other))]
+                          for other in chains[key][1:] if recall_visible(neighbours.get(other))]
                 item = {'id': key, 'title': row['title'] or row['name'] or '',
                         'written': '', 'text': body, 'whole': True, 'rewritten_times': row['versions'],
                         'full_chars': len(body), 'stages': stages[:4]}
@@ -362,21 +360,6 @@ class MemoryCandidateMixin:
         return self._brain_read(read, default={},
                                 on_error=lambda exc: self.retrieval_failure('experience_candidates', exc))
 
-    def _experience_directories(self, kept, metas, chains, size):
-        """Show visible neighbours from the same chain used to load this recall snapshot."""
-        from veil.brain.recall.recall_rotation import directory_line
-        lines = {}
-        for key, _ in kept:
-            try:
-                entries = [(member, metas[member]['created'] or '', metas[member]['title'] or metas[member]['name'] or '')
-                           for member in chains.get(key, ()) if member in metas]
-                line = directory_line(key, entries, size)
-                if line:
-                    lines[key] = line
-            except Exception as exc:
-                self.retrieval_failure('experience_directory', exc)
-        return lines
-
     def _candidate_rows(self, reader, ids, *, narratives):
         rows = reader.memories(ids, visibility_only=not narratives)
         try:
@@ -386,7 +369,6 @@ class MemoryCandidateMixin:
             return rows, {}  # A missing event link never revokes a verified card.
 
     def _recall_snapshot(self, normal, opening, config, *, unjudged):
-        from veil.brain.recall.recall_rotation import experience_chain
         from veil.brain.storage.brain_read import recall_visible
 
         ids = {key for key, _ in normal + opening}
@@ -398,12 +380,9 @@ class MemoryCandidateMixin:
             chains = {}
             if config['directory'] and normal:
                 try:
-                    adjacency, _ = reader.experience_graph()
+                    chains = reader.experience_links((key for key, _ in normal), chains=True)
                 except Exception as exc:
                     self.retrieval_failure('experience_directory', exc)
-                else:
-                    chains = {key: experience_chain(key, lambda node: adjacency.get(node, ()))
-                              for key, _ in normal}
             rows.update(reader.memories(set().union(*chains.values()) - ids, visibility_only=True))
             vectors = {}
             if config['dedup']:

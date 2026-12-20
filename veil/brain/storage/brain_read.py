@@ -159,6 +159,14 @@ def continuations_sql(db, *, has_meta=True):
             "CASE WHEN json_type(s.links_json)='array' THEN s.links_json END END) j WHERE j.type='text'")
 
 
+def nearby_continuations(db, *, has_meta=True):
+    """Direct and reverse edges touching the requested IDs, each stored row exactly once."""
+    return f"""WITH wanted AS (SELECT value FROM json_each(?)),
+        edges AS NOT MATERIALIZED ({continuations_sql(db, has_meta=has_meta)})
+        SELECT * FROM edges WHERE memory_id IN wanted UNION ALL
+        SELECT * FROM edges WHERE target_id IN wanted AND memory_id NOT IN wanted"""
+
+
 def continuation_targets(db, *, has_meta=True):
     edges = continuations_sql(db, has_meta=has_meta)
     return f"(SELECT json_group_array(target_id) FROM (SELECT target_id FROM ({edges}) WHERE memory_id=s.memory_id ORDER BY ord))"
@@ -256,7 +264,7 @@ class BrainRead:
                  if events else 'NULL AS event_id')
         return {row['id']: dict(row) for row in self.connection.execute(
             "SELECT m.id,m.title,m.name,m.body,m.bucket,m.type,m.is_deleted,m.is_tombstone,"
-            "s.lan_edited,(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions,"
+            "s.lan_edited,s.locked,(SELECT COUNT(*) FROM versions v WHERE v.memory_id=m.id) AS versions,"
             "EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending,"
             f"{event} FROM memories m LEFT JOIN sidecar_state s ON s.memory_id=m.id {event_join} "
             f"WHERE m.id IN ({values})", keys)}
@@ -274,26 +282,34 @@ class BrainRead:
                 'peter_after_lan': row['peter_after_lan'] if row else None,
                 'merged_into': row['merged_into'] if row else None}
 
-    def experience_graph(self):
-        rows = self.connection.execute("SELECT memory_id,merged_into,locked FROM sidecar_state "
-                                       "WHERE locked OR coalesce(merged_into,'')!=''").fetchall()
-        merged = {key for key, merge, _ in rows if merge}
-        locked = {key for key, _, lock in rows if lock}
-        graph = {}
-        for key, target in self.connection.execute(
-                "SELECT memory_id,target_id FROM relations WHERE type='continuation'"):
-            if key and target and key != target and key not in merged and target not in merged:
-                graph.setdefault(key, set()).add(target)
-                graph.setdefault(target, set()).add(key)
-        return graph, locked
+    def experience_links(self, ids, *, chains=False):
+        from veil.brain.recall.recall_rotation import experience_chain
+
+        # Reuse the panel's indexed edge query. A recall only expands neighbours of its candidates.
+        sql = f"""SELECT e.memory_id,e.target_id FROM ({nearby_continuations(self.connection)}) e
+            LEFT JOIN sidecar_state a ON a.memory_id=e.memory_id
+            LEFT JOIN sidecar_state b ON b.memory_id=e.target_id
+            WHERE coalesce(a.merged_into,'')='' AND coalesce(b.merged_into,'')=''
+              AND e.memory_id!='' AND e.target_id!='' AND e.memory_id!=e.target_id"""
+        def read(keys):
+            links = {key: set() for key in keys}
+            for a, b in self.connection.execute(sql, (json.dumps(list(links)),)):
+                if a in links:
+                    links[a].add(b)
+                if b in links:
+                    links[b].add(a)
+            return links
+        links = read(ids)
+        def neighbours(key):
+            if key not in links:
+                links.update(read([key]))
+            return links[key]
+        return {key: experience_chain(key, neighbours) for key in tuple(links)} if chains else links
 
     def state(self, memory_id):
-        return self._sidecar(self.connection.execute("""
-            SELECT s.*, (SELECT json_group_array(target_id) FROM (
-                SELECT target_id FROM relations
-                WHERE memory_id=s.memory_id AND type='continuation' ORDER BY ord
-            )) AS continuations FROM sidecar_state s WHERE s.memory_id=?
-            """, (memory_id,)).fetchone())
+        links = continuation_targets(self.connection)
+        return self._sidecar(self.connection.execute(
+            f'SELECT s.*, {links} AS continuations FROM sidecar_state s WHERE memory_id=?', (memory_id,)).fetchone())
 
     def versions(self, memory_id):
         return [{'seq': row['seq'], 'time': row['time'], 'operation_reason': row['operation_reason'],
@@ -502,9 +518,9 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             SELECT m.id,m.title,CASE WHEN COALESCE(m.body_sha256,'')='' THEN m.body END AS unhashed,
                 m.body_sha256,m.created,m.last_active,m.type,m.bucket,m.importance,m.pinned,m.meaning,m.why_remembered,
                 e.event_id,e.status AS event_status,e.title AS event_title,e.first_at AS event_first_at,
-                e.updated_at AS event_updated_at,e.payload_json AS ext,sc.n AS stage_count,{activation}
+                e.updated_at AS event_updated_at,e.payload_json AS ext,sc.n AS stage_count,s.locked,{activation}
             FROM memories m LEFT JOIN picked e ON e.memory_id=m.id AND e.n=1
-            LEFT JOIN stages sc ON sc.event_id=e.event_id {activation_join}
+            LEFT JOIN stages sc ON sc.event_id=e.event_id LEFT JOIN sidecar_state s ON s.memory_id=m.id {activation_join}
             WHERE m.is_tombstone=0 AND m.is_deleted=0 AND COALESCE(m.bucket,'')!='archive'
                 AND COALESCE(m.type,'')!='archived'
                 AND NOT EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending')
@@ -515,7 +531,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             """, args).fetchall()
         if not rows:
             return empty()
-        links, locked = ({}, {memory_id} if reader.state(memory_id)['locked'] else set()) if args else reader.experience_graph()
+        links = reader.experience_links(row['id'] for row in rows)
 
         reasons = stage_reasons(conn, [row['event_id'] for row in rows if row['event_id']])
         direct_event = rows[0]['event_id'] if args else None
@@ -555,7 +571,7 @@ def read_dream_memories(db, memory_id=None, *, select=None):
                 'bucket': str(row['bucket'] or ''),
                 'importance': int(row['importance'] or 5),
                 'pinned': bool(row['pinned']),
-                'locked': mid in locked,
+                'locked': bool(row['locked']),
                 'links': sorted(links.get(mid, ())),
                 'meaning': str(row['meaning'] or ''),
                 'why_remembered': why,
