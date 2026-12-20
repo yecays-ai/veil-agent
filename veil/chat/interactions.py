@@ -512,21 +512,20 @@ class MessageInteractions:
 
     def private_note_replies(self):
         return [row for row in self.store.read_incremental(self.path)
-                if ((self._private_note_reply(row))
-                    or (row.get('role') == 'user' and row.get('heart_followup') and not row.get('recalled')))]
+                if ('heart_note' in row or row.get('heart_idea') or row.get('heart_followup'))
+                and (self._private_note_reply(row) or (row.get('role') == 'user'
+                     and row.get('heart_followup') and not row.get('recalled')))]
 
     def private_note_sources(self, replies=None):
         if replies is None:
             replies = self.private_note_replies()
         sources = set()
         for row in replies:
-            followup = row.get('heart_followup')
-            if isinstance(followup, dict) and followup.get('heart_idea'):
-                source = followup.get('request_id') or row.get('request_id')
-                if isinstance(source, str):
-                    sources.add(source)
-            if row.get('heart_idea') and isinstance(row.get('request_id'), str):
-                sources.add(row['request_id'])
+            for note in (row, row.get('heart_followup')):
+                if isinstance(note, dict) and note.get('heart_idea'):
+                    source = note.get('request_id') or row.get('request_id')
+                    if isinstance(source, str):
+                        sources.add(source)
         return sources
 
     def _attach_private_note(self, request_id, message_ids, note):
