@@ -25,17 +25,20 @@ from veil.core.agent_types import UserError
 
 @contextmanager
 def profile_revisions(path, legacy_body, versions, journal, *, writing=False):
-    fresh = not path.exists() or path.stat().st_size == 0
     with closing(sqlite3.connect(path)) as db, db:
-        if writing or fresh:
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if writing or version == 0:
             db.execute('BEGIN IMMEDIATE')
-        if fresh:
-            db.execute("""CREATE TABLE revisions (
-                seq INTEGER PRIMARY KEY, body TEXT, change TEXT)""")
-            raw, history = _legacy_profile_snapshot(legacy_body, versions, journal)
-            db.executemany('INSERT INTO revisions(change) VALUES(?)', ((line,) for line in history))
-            if raw is not None:
-                db.execute('INSERT INTO revisions(body) VALUES(?)', (raw,))
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version == 0:
+                db.execute("CREATE TABLE revisions (seq INTEGER PRIMARY KEY, body TEXT, change TEXT)")
+                raw, history = _legacy_profile_snapshot(legacy_body, versions, journal)
+                db.executemany('INSERT INTO revisions(change) VALUES(?)', ((line,) for line in history))
+                if raw is not None:
+                    db.execute('INSERT INTO revisions(body) VALUES(?)', (raw,))
+                db.execute('PRAGMA user_version=1')
+        if version not in (0, 1):
+            raise ValueError('Unsupported profile database version')
         yield db
 
 

@@ -75,6 +75,26 @@ os._exit(17)
         self.assertEqual(self.instance().read()['facts']['text'], 'before')
         self.assertEqual(self.instance().read_version_history(), before)
 
+    def test_concurrent_first_open_imports_legacy_once(self):
+        from veil.brain.storage.brain_migrate import profile_revisions
+
+        self.lc.root.mkdir()
+        self.lc._legacy_body.write_text(json.dumps(self.lc._empty('old body')), encoding='utf-8')
+        self.lc.versions.write_text('{"tool":"legacy"}', encoding='utf-8')
+        start = threading.Barrier(2)
+
+        def open_profile(writing):
+            start.wait(timeout=5)
+            with profile_revisions(self.lc.path, self.lc._legacy_body, self.lc.versions,
+                                   self.lc._journal, writing=writing) as db:
+                return db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
+
+        with ThreadPoolExecutor(2) as pool:
+            first, second = pool.submit(open_profile, False), pool.submit(open_profile, True)
+            self.assertEqual((first.result(timeout=8), second.result(timeout=8)), (2, 2))
+        self.assertEqual(self.lc.read()['facts']['text'], 'old body')
+        self.assertEqual(self.lc.read_version_history(), [{'tool': 'legacy'}])
+
     def test_two_instances_serialize_read_modify_write(self):
         self.lc.read()
         other = self.instance()
