@@ -669,7 +669,9 @@ def run_health_scan(root, role_id, db_path, *, from_date='', to_date='',
             _check_distribution(checks, live_mems, stats)
             _check_duplicates(checks, active_mems)
             dangling_evidences = _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_rows, deadline)
-            ev_link_issues = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline)
+            archived_ids = {r['id'] for r in live_mems if r['bucket'] == 'archive'}
+            ev_link_issues = _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled,
+                                           deadline, archived_ids=archived_ids)
             _check_integrity(conn, checks, live_mems, empty_versions, deadline)
             vec_by_id, vector_identity, vector_issues = _check_retrieval_index(
                 conn, tables, checks, active_mems, live_ids, vector_rows, configured_embedding_model, deadline)

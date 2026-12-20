@@ -24,7 +24,7 @@ class EventRecovery:
         authority = self.authority
         fixed = 0
         attempted = 0
-        pending = sorted(self.story.read_events('event-stages', stage_scope='unfinished'),
+        pending = sorted(self.story.read_events('event-stages', stage_scope='runnable'),
                          key=lambda row: str(row.get('saved_at') or row.get('at') or ''))
         chosen, older = {}, []
         for stage in pending:

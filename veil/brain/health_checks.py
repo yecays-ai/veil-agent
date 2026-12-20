@@ -174,9 +174,10 @@ def _check_memory_links(conn, tables, checks, active_mems, live_ids, sidecar_row
     return dangling_evidences
 
 
-def _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline):
+def _check_events(conn, tables, checks, live_ids, event_rows, event_total, events_sampled, deadline, *, archived_ids=()):
     _guard(deadline)
     ev_link_issues, ev_time_issues = [], []
+    archived_rebuilds = 0
     for i, ev in enumerate(event_rows):
         if i % 500 == 0:
             _guard(deadline)
@@ -211,7 +212,9 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
         if fa and la and fa > la:
             ev_time_issues.append({'eventId': eid, 'label': title, 'note': '事件起止时间逆序 (first_at > last_at)'})
         payload = _json_load(ev['payload_json'], {})
-        if payload.get('story_pending') or payload.get('dirty'):
+        if (payload.get('story_pending') or payload.get('dirty')) and ev['memory_id'] in archived_ids:
+            archived_rebuilds += 1
+        elif payload.get('story_pending') or payload.get('dirty'):
             ev_time_issues.append({'eventId': eid, 'label': title, 'note': '故事待重整或投影脏标记'})
         if payload.get('pending_review'):
             ev_time_issues.append({'eventId': eid, 'label': title, 'note': '有待人工审核的冲突更新草稿'})
@@ -222,7 +225,8 @@ def _check_events(conn, tables, checks, live_ids, event_rows, event_total, event
            (f"共有 {len(ev_time_issues)} 个事件存在待重整、待复核草稿或时间顺序提示。"
             if ev_time_issues else
             (f"已核验 {checked} 个事件的时间线，剩余事件未在本轮时限内检查。"
-             if events_sampled else '所有事件时间线顺序与状态标记正常。')),
+             if events_sampled else '所有事件时间线顺序与状态标记正常。'))
+           + (f' {archived_rebuilds} 个归档事件保留重整标记，恢复活跃后再处理。' if archived_rebuilds else ''),
            obj='events(first_at, last_at, payload_json) / event_stages',
            basis='确定性时间边界与待处理标志位核对', confidence='高可信（确定性校验）',
            evidences=ev_time_issues[:15])

@@ -39,7 +39,7 @@
       <label class="header-model" title="下一句生效"><span data-lucide="cpu" data-size="14"></span><select data-model-picker id="model-switch" aria-label="角色 用的模型" disabled data-identity-aria-label="{character_name} 用的模型"><option>读取中…</option></select></label>
       <div class="theme-pills" role="group" aria-label="主题色板"><button type="button" class="theme-pill-btn t-rose" data-visual-theme-pick="rose" aria-pressed="true" aria-label="烟粉珍珠白" title="烟粉珍珠白"></button><button type="button" class="theme-pill-btn t-gold" data-visual-theme-pick="gold" aria-pressed="false" aria-label="香槟奶油白" title="香槟奶油白"></button><button type="button" class="theme-pill-btn t-blue" data-visual-theme-pick="blue" aria-pressed="false" aria-label="雾蓝银灰" title="雾蓝银灰"></button><button type="button" class="theme-pill-btn t-night" data-visual-theme-pick="night" aria-pressed="false" aria-label="深色夜幕" title="深色夜幕"></button></div>
     </div>
-    <div class="top-actions"><button id="favorites-filter" type="button" aria-pressed="false" aria-label="只看收藏的消息" title="只看收藏的消息"><span data-lucide="star"></span></button><button id="rail-toggle" type="button" aria-label="显示今日与 角色 的活动" aria-pressed="false" title="显示今日与 角色 的活动" data-identity-aria-label="显示今日与 {character_name} 的活动" data-identity-title="显示今日与 {character_name} 的活动"><span data-lucide="panel-right-open"></span></button><button id="expand" aria-label="铺满桌面，再点恢复小窗" title="铺满桌面，再点恢复小窗"><span data-lucide="maximize-2"></span></button><button id="collapse" aria-label="收起聊天窗口" title="收起"><span data-lucide="minimize-2"></span></button></div>
+    <div class="top-actions"><button id="favorites-filter" type="button" aria-pressed="false" aria-label="只看收藏的消息" title="只看收藏的消息"><span data-lucide="star"></span><span class="phone-favorites-label" aria-hidden="true">收藏</span></button><button id="rail-toggle" type="button" aria-label="显示今日与 角色 的活动" aria-pressed="false" title="显示今日与 角色 的活动" data-identity-aria-label="显示今日与 {character_name} 的活动" data-identity-title="显示今日与 {character_name} 的活动"><span data-lucide="panel-right-open"></span></button><button id="expand" aria-label="铺满桌面，再点恢复小窗" title="铺满桌面，再点恢复小窗"><span data-lucide="maximize-2"></span></button><button id="collapse" aria-label="收起聊天窗口" title="收起"><span data-lucide="minimize-2"></span></button></div>
     <button id="mobile-settings" type="button" aria-label="打开设置"><span data-lucide="menu"></span></button>
   </header>
   <nav id="mobile-navigation" class="navigation" aria-label="主要页面">
@@ -242,11 +242,12 @@
         <div id="diag-memory-review-list" class="context-list"></div>
       </dialog>
       <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>当前需要关注</h3></div>
-        <div id="diag-recovery" class="context-list"></div>
+        <div class="diag-block-head"><h3>系统信息</h3></div>
+        <div id="diag-system" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>最近异常</h3><small id="diag-issues-summary" class="muted"></small></div>
+        <div class="diag-block-head"><h3>失败记录</h3><small id="diag-issues-summary" class="muted"></small></div>
+        <p class="muted">以下是历史日志，不代表目前仍有故障。</p>
         <details class="diag-fold"><summary>筛选日志</summary><div class="diag-filters">
           <label class="muted">时间范围 <select id="diag-hours">
             <option value="24">最近 24 小时</option><option value="72" selected>最近 72 小时</option>

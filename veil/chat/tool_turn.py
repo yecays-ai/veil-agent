@@ -119,7 +119,6 @@ class ToolTurn:
         chat = self.chat
         checkpoint_name = canonical_name or call.function.name
         mcp_name = next((name for name in (checkpoint_name, call.function.name) if name.startswith('mcp__')), None)
-        mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
         args = {}
         try:
             args = decode_tool_arguments(call.function.arguments) or {}
@@ -127,6 +126,7 @@ class ToolTurn:
                 chat.tools and canonical_name not in (None, 'send_message')) else call.function.name
         except (ValueError, TypeError, AttributeError):
             summary = call.function.name
+        mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name, args) if mcp_name else None
         return args, summary if isinstance(summary, str) else call.function.name, checkpoint_name, mcp_side_effect
 
     def log_context_estimate(self, offered, step, estimated_tokens, *, actual_tokens=None, actual_bytes=None,

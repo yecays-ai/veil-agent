@@ -192,8 +192,6 @@ def start_maintenance(hub):
 def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
     from veil.brain.brain_health import health_report_state, load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
-    from veil.brain.experience_memory import TICK_SECONDS
-    from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -246,11 +244,9 @@ def publish_maintenance(hub):
             return
         state = worker.status()
         last = state.get('last') or {}
-        thread = worker._thread
-        tick = getattr(worker, '_tick_started', None)
         recovery = state.get('recovery') or {}
         if state.get('enabled') and state.get('available'):
-            if thread and (not thread.is_alive() or tick and now - tick > timedelta(seconds=3 * TICK_SECONDS)):
+            if state.get('worker_exited'):
                 emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
             elif (last.get('kind') == 'error' and state.get('pending_chars') == 0
                   and recovery.get('pending') == 0 and recovery.get('needs-review') == 0
@@ -288,27 +284,16 @@ def publish_maintenance(hub):
                 emit(key, '', f'MCP 服务 {name} 已关闭。')
             elif service.get('status') == 'error':
                 emit(key, 'error', f'MCP 服务 {name} 仍未连接。请在诊断查看。')
-            elif service.get('status') == 'connected' and name in services.recovered:
-                emit(key, '', f'MCP 服务 {name} 已重新连接。此前未核实的操作仍需核实。')
+            elif service.get('status') == 'connected':
+                emit(key, '', f'MCP 服务 {name} 当前已连接。')
 
     def runtime():
         if is_unverified(chat.budget.store.root):
             emit('budget', 'unverified', '费用账本待人工核实，付费请求已暂停。请查看诊断。')
         else:
             emit('budget', '', '费用账本的待核实标记已解除。')
-        ledger = root / role / 'tools.jsonl'
-        stat = ledger.stat() if ledger.is_file() else None
-        active_run = getattr(chat, 'autonomy_run_id', None)
-        change = (stat.st_size, stat.st_mtime_ns, active_run) if stat else None
-        cached = getattr(hub, '_maintenance_tool_actions', None)
-        if not cached or cached[0] != change:
-            cached = change, [*unresolved_autonomous_actions(chat.store, role, active_run),
-                              *unresolved_foreground_actions(chat.store, role)]
-            hub._maintenance_tool_actions = cached
-        pending = cached[1]
-        emit('unverified_actions', [pending[-1]['call_id'], len(pending)] if pending else '',
-             f'有 {len(pending)} 项工具操作待核实，已保留目标并阻止重发。请在诊断核实。'
-             if pending else '诊断已收到自主操作的核实证据。')
+        # Retire the old manual queue without changing receipts or replay protection.
+        emit('unverified_actions', '', '')
         monitor = getattr(chat, 'runtime_monitor', None)
         if isinstance(monitor, RuntimeMonitor):
             state = monitor.snapshot()
