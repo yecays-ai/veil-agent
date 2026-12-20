@@ -399,6 +399,11 @@ window.veilDesktop = new Proxy({
         phone.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
         phone.evaluate('window.veilWorkspace.go("diagnostics")')
         issues = phone.locator('#diag-issues')
+        phone_system = phone.locator('#diag-system')
+        expect(phone_system.get_by_text('运行环境', exact=True)).to_be_visible()
+        expect(phone_system.get_by_text('Python ', exact=False)).to_be_visible()
+        expect(phone_system.get_by_text('连接状态', exact=True)).to_be_visible()
+        expect(phone_system.get_by_text('MCP ', exact=False)).to_be_visible()
         expect(issues.get_by_text('Fictional read failure', exact=True)).to_be_visible()
         for label in ('结果未确认', '核实这一项', '停止这条提醒', target, 'append_file 的结果没有确认'):
             expect(phone.locator('#diagnostics-view').get_by_text(label, exact=True)).to_have_count(0)
@@ -494,6 +499,11 @@ window.veilDesktop = new Proxy({
         self.addCleanup(desktop.close)
         desktop.evaluate('window.veilWorkspace.go("diagnostics")')
         diag = desktop.locator('#diagnostics-view')
+        system = desktop.locator('#diag-system')
+        expect(system.get_by_text('版本与模型', exact=True)).to_be_visible()
+        expect(system.get_by_text('启动于 ', exact=False)).to_be_visible()
+        expect(system.get_by_text('Python ', exact=False)).to_be_visible()
+        expect(system.get_by_text('连接状态', exact=True)).to_be_visible()
         expect(diag.get_by_text('Fictional read failure', exact=True)).to_be_visible()
         for label in ('结果未确认', '核实这一项', '核实依据', '确认已执行', '确认未执行', '停止这条提醒',
                       'Fictional receipt needs review.', target, 'append_file 的结果没有确认'):
@@ -512,6 +522,7 @@ window.veilDesktop = new Proxy({
         desktop.locator('#diag-refresh').click()
         expect(desktop.locator('#diag-state')).to_have_text('读取失败')
         expect(desktop.locator('#diag-version')).to_be_empty()
+        expect(system).to_be_empty()
 
         def legacy_scan(route):
             response = route.fetch()

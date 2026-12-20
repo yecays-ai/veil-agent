@@ -25,6 +25,7 @@
   function renderFailure(message) {
     $('diag-state').textContent = '读取失败';
     $('diag-version').textContent = '';
+    $('diag-system').replaceChildren();
     $('diag-issues-summary').textContent = '';
     $('diag-issues').replaceChildren(node('p', 'note-status expired', '诊断暂时读不到：' + message));
   }
@@ -89,6 +90,29 @@
     finally { control.disabled = false; }
   }
   window.openMemoryReview = openMemoryReview;
+
+  function renderSystem(data) {
+    const service = data.service || {}, memory = service.memory || {};
+    const memoryText = memory.percent != null
+      ? '内存 ' + memory.percent + '%（可用 ' + formatAttachmentSize(memory.free)
+        + ' / 共 ' + formatAttachmentSize(memory.total) + '）'
+      : memory.load1 != null ? '系统负载 ' + memory.load1 : '内存占用未知';
+    const connections = (data.modules || []).filter(({id}) => id === 'desktop' || id === 'mcp')
+      .map(({name, state_label, reason, evidence}) => name + '：' + state_label
+        + (reason || evidence ? ' · ' + (reason || evidence) : ''));
+    $('diag-system').replaceChildren(...[
+      ['版本与模型', [service.commit && '本机 ' + service.commit, service.branch,
+        service.remote_commit && '远端记录 ' + service.remote_commit, service.model,
+        service.started_at && '启动于 ' + shortTime(service.started_at),
+        service.uptime_seconds != null && '已运行 ' + Math.floor(service.uptime_seconds / 60) + ' 分钟']
+        .filter(Boolean).join(' · ')],
+      ['运行环境', [service.platform, service.python && 'Python ' + service.python,
+        service.cpu_count && service.cpu_count + ' 核', memoryText, service.data_bytes != null
+          && '数据 ' + (service.data_bytes_complete === false ? '至少 ' : '')
+          + formatAttachmentSize(service.data_bytes)].filter(Boolean).join(' · ')],
+      ['连接状态', ...connections],
+    ].map(([label, ...values]) => makeRow([node('strong', '', label)], values)));
+  }
 
   function issueBadges(issue) {
     const parts = [];
@@ -198,9 +222,10 @@
     if (state) state.textContent = '读取中…';
     fetchJson('/api/diagnostics/overview?failures=1').then(data => {
       if (!data?.generated_at) throw new Error('没有收到诊断数据');
+      renderSystem(data);
       const service = data.service || {};
       const serviceState = service.stopped ? '服务已停止' : service.ready ? '服务运行中' : '服务启动中';
-      $('diag-version').textContent = [serviceState, service.commit, service.model].filter(Boolean).join(' · ');
+      $('diag-version').textContent = serviceState;
       const customFilter = ($('diag-hours')?.value && $('diag-hours').value !== '72') || $('diag-module')?.value;
       if (customFilter) queryIssues();
       else renderIssues(data);
