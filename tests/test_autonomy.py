@@ -227,7 +227,8 @@ daily_budget_cny = "2"
         from test_free_reply import _text_message, _tool_message
 
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
-        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        shown = []
+        self.chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
         self.controller = AutonomyController(self.chat, self.hub)
         self.activity.set(True)
         self.hub.is_user_composing = lambda: True
@@ -245,6 +246,7 @@ daily_budget_cny = "2"
             if flush:
                 with patch.object(self.store, 'append', side_effect=OSError('disk write failed')):
                     self.chat.flush_autonomy_messages()
+                self.assertTrue(any(event.is_error and '未能确认送达' in event for event in shown))
             else:
                 self.assertTrue(self.chat.cancel_autonomy_messages())
             self.assertFalse(any(row.get('content') == bubble for row in self.store.read(self.chat.path)))
