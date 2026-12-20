@@ -209,7 +209,6 @@ class HTTPTransport:
 class Listener:
     def __init__(self, address, handler, *, tls=None):
         self.socket = socket.socket()
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             self.socket.bind(address)
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
