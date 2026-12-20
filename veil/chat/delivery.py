@@ -414,11 +414,17 @@ class MessageDelivery:
                         **memory_ref_fields(self)}
                     if index == len(parts) - 1:
                         event.update(self._heart_fields())
-                        if 'heart_note' in event:
-                            self.delivered_heart = event['heart_note']
                     if self.regeneration_parent_message_id:
                         event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
-                    self.append_reply(event)
+                    try:
+                        self.append_reply(event)
+                    except (OSError, UserError):
+                        if self.last_reply_bubbles and self._heart_fields():
+                            self.reply_row_saved = True
+                            self._commit_private_note(request_id, False, message_ids)
+                        raise
+                    if 'heart_note' in event:
+                        self.delivered_heart = event['heart_note']
                     self.last_reply_bubbles.append((part, msg_id, bool(event.get('heart_note'))))
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
@@ -431,24 +437,25 @@ class MessageDelivery:
             return
         note = {'time': fields['heart_note_time'], 'heart_note': fields['heart_note']}
         try:
-            # A wake's release does not belong to a public bubble that may later be recalled.
-            attached = False
+            # Wake continuity survives removal or failure of its public bubble.
+            if autonomy:
+                self._save_wake_heart(note)
             if not autonomy or note['heart_note']:
                 for row, _ in reversed(tuple(getattr(self, '_held_autonomy_messages', {}).values())):
                     if row.get('request_id') == request_id and self._private_note_reply(row):
                         row['heart_followup'] = note
-                        attached = True
                         break
                 else:
-                    attached = self._attach_private_note(request_id, message_ids, note)
-            if autonomy and not attached:
-                record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
+                    self._attach_private_note(request_id, message_ids, note)
             self.delivered_heart = self.heart_note
         except (OSError, UserError) as exc:
             message = 'Private note could not be saved.'
             if autonomy or not self.reply_row_saved:
                 raise RequestFailed(message) from exc
             self.output(ChatOutput('这次心笺未能保存，聊天回复已保留。', is_error=True))
+
+    def _save_wake_heart(self, note):
+        record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
 
     def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
         if opening_turn:
@@ -835,14 +842,16 @@ class MessageDelivery:
             output = (self.autonomy_message_output if autonomy else None) or self.output
             if print_receipt:
                 event.update(print_receipt=True, print_proof_id=print_receipt)
-            elif include_heart and not (autonomy and getattr(self, 'heart_note', None) == ''):
-                event.update(self._heart_fields())
+            elif include_heart and (fields := self._heart_fields()):
+                if autonomy:
+                    self._save_wake_heart({'time': fields['heart_note_time'], 'heart_note': fields['heart_note']})
+                    self.delivered_heart = fields['heart_note']
+                if not autonomy or fields['heart_note']:
+                    event.update(fields)
             if not print_receipt and autonomy and (pending or (callable(self.autonomy_composing_active)
                                            and self.autonomy_composing_active())):
                 if pending is None:
                     pending = self._held_autonomy_messages = {}
-                if 'heart_note' in event:
-                    self.delivered_heart = event['heart_note']
                 pending[key] = event, output
                 return queued
             self._save_prepared_message(event, output)

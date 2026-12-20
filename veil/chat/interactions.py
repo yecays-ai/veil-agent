@@ -521,6 +521,8 @@ class MessageInteractions:
             replies = self.private_note_replies()
         sources = set()
         for row in replies:
+            if row.get('virtual_card'):
+                continue
             for note in (row, row.get('heart_followup')):
                 if isinstance(note, dict) and note.get('heart_idea'):
                     source = note.get('request_id') or row.get('request_id')

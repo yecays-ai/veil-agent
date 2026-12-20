@@ -546,3 +546,5 @@ P6-2 / P6-3 v5 的旧扫描与固定清单整理条目已由 v7 A/B/C1/C2 取代
 旧报告和工单的章节号指向整理前的清单，不是新验收任务：[§0.2 基础体验与缺陷闭环](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md#L158-L165)、[§3 B-11 自主闲暇自然联想（工单 463）](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md#L363-L373)、[§3 B-13 后台认知巩固验收](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md#L383-L395)。
 
 [整理前完整清单（含 B-11、自验、暂缓和历史通过记录）](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md)；当前进度见 [STATUS.md](../STATUS.md)，交接见 [HANDOFF.md](../HANDOFF.md)。
+
+For the shared private note, a wake records the current note (or explicit release) before a pending bubble is published; the bubble is an inspection marker, not the only copy. A rollback to a build before this change still reads wake notes and releases, but will not carry a card-only ordinary-chat note into context. Its text remains in the original timeline record and is readable again after updating.

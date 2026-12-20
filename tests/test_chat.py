@@ -455,6 +455,10 @@ output_cny_per_million = "8"
             if expected is None:
                 self.assertIn('virtual_card', owner)
                 self.assertFalse(chat.replaceable_reply(owner))
+                index = next(i for i, row in enumerate(self.store.read(chat.path))
+                             if row['message_id'] == owner['message_id'])
+                self.store.update_record(chat.path, index, {'heart_idea': 'legacy-card-idea'})
+                self.assertNotIn(owner['request_id'], chat.private_note_sources())
             else:
                 self.assertEqual(owner['content'], expected)
             self.assertEqual([row['message_id'] for row in rows
@@ -466,6 +470,29 @@ output_cny_per_million = "8"
             self.model.return_value = (_text_message('I see.'), 100, 20, 0)
             chat.send(f'Plain follow-up {i}.')
             self.assertIn(note, str(self.model.call_args.args[0]))
+
+    def test_partial_natural_reply_retains_heart_on_last_saved_bubble(self):
+        for fail_at in (2, 3):
+            chat = Chat(self.cfg, self.store, self.budget, self.model)
+            note = f'Fictional private thought for append {fail_at}.'
+            self.model.return_value = (f'First.\n\nSecond.\n\nThird.<heart>{note}</heart>', 100, 20, 0)
+            before = len(self.store.read(chat.path))
+            append = chat.append_reply
+            replies = []
+
+            def save(event):
+                replies.append(event['message_id'])
+                if len(replies) == fail_at:
+                    raise OSError('fictional interrupted append')
+                return append(event)
+
+            with patch.object(chat, 'append_reply', side_effect=save):
+                with self.assertRaises(OSError):
+                    chat.send('Please reply.')
+            rows = [r for r in self.store.read(chat.path)[before:] if r['role'] == 'assistant']
+            self.assertEqual([r['message_id'] for r in rows], replies[:-1])
+            self.assertEqual(rows[-1]['heart_followup']['heart_note'], note)
+            self.assertFalse(any('heart_followup' in r for r in rows[:-1]))
 
     def test_replaced_heart_does_not_follow_regeneration(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})

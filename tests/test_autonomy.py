@@ -222,6 +222,60 @@ daily_budget_cny = "2"
             self.chat.send(f'New subject {inline}.')
             self.assertNotIn(note, str(self.model.call_args.args[0]))
 
+    def test_queued_wake_heart_survives_cancel_flush_failure_and_restart(self):
+        from veil.brain.recent_experiences import latest_heart_note
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.hub.is_user_composing = lambda: True
+        for i, (inline, flush) in enumerate(((True, False), (False, True))):
+            note = f'Fictional wake note {i}.'
+            bubble = f'Held fictional bubble {i}.'
+            tag = f'<heart>{note}</heart>'
+            self.model.side_effect = [
+                (_tool_message((f'held-{i}', 'send_message',
+                                {'text': bubble + (tag if inline else ''), 'done': True})), 100, 20, 0),
+                (_text_message('Done.' if inline else tag), 100, 20, 0),
+            ]
+            self.controller.run()
+            self.assertTrue(self.chat._held_autonomy_messages, i)
+            if flush:
+                with patch.object(self.store, 'append', side_effect=OSError('disk write failed')):
+                    self.chat.flush_autonomy_messages()
+            else:
+                self.assertTrue(self.chat.cancel_autonomy_messages())
+            self.assertFalse(any(row.get('content') == bubble for row in self.store.read(self.chat.path)))
+            restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
+            saved = latest_heart_note(restarted.store, cfg, restarted.private_note_replies())
+            self.assertEqual(saved['text'] if saved else None, note)
+
+    def test_queued_inline_release_survives_cancel_with_an_old_note(self):
+        from veil.brain.recent_experiences import latest_heart_note
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.hub.is_user_composing = lambda: True
+        note = 'An older unresolved fictional feeling.'
+        self.model.return_value = (_text_message(f'I hear you.<heart>{note}</heart>'), 100, 20, 0)
+        self.chat.send('Old subject.')
+        self.model.side_effect = [
+            (_tool_message(('held-clear', 'send_message',
+                            {'text': 'Held release bubble.<heart/>', 'done': True})), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
+        self.model.reset_mock()
+        self.controller.run()
+        self.assertIn(note, str(self.model.call_args_list[0].args[0]))
+        self.assertTrue(self.chat.cancel_autonomy_messages())
+        restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
+        self.assertIsNone(latest_heart_note(restarted.store, cfg, restarted.private_note_replies()))
+
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
         from test_free_reply import _text_message
 
