@@ -80,6 +80,14 @@ class ChatSendUITests(unittest.TestCase):
                     expect(page.locator(f'.msg.user[data-message-id="{cross_id}"] + .message-receipt')).to_be_visible()
                     bubbles = page.locator('.msg.user')
                     before = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
+                    fixture.hub.push('assistant', 'Reply from the other device')
+                    later_reply = page.locator('.msg.assistant[data-message-text="Reply from the other device"]')
+                    expect(later_reply).to_be_visible()
+                    self.assertEqual(
+                        page.locator('.msg.user, .msg.assistant').evaluate_all(
+                            '(nodes) => nodes.map(node => node.dataset.messageText)'),
+                        before + ['Reply from the other device'],
+                    )
                     page.evaluate('() => document.activeElement.blur()')
                     collect.set()
                     page.wait_for_function("""() => [...document.querySelectorAll('.msg.user')]
