@@ -915,14 +915,14 @@ daily_budget_cny = "2"
         self.assertTrue(all(not unknown for _, unknown in receipts))
 
         from veil.life.life_records import LifeRecords
-        save = LifeRecords._save
+        save = LifeRecords._save_document
 
-        def commit_then_fail(records, rows):
-            save(records, rows)
+        def commit_then_fail(records, document):
+            save(records, document)
             raise OSError('Isolated lost return after commit.')
 
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
-        with patch.object(LifeRecords, '_save', commit_then_fail):
+        with patch.object(LifeRecords, '_save_document', commit_then_fail):
             wake(('life_record', create))
         receipts = list(autonomous_action_receipts(self.store, 'peter'))
         self.assertTrue(receipts[-1][1])
