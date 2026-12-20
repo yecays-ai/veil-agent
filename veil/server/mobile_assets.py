@@ -1,12 +1,10 @@
 """The phone uses the desktop page, plus phone-only wallpaper storage."""
 import base64
-import os
+import re
 import threading
-from tempfile import NamedTemporaryFile
-from pathlib import Path
 from io import BytesIO
 
-from veil.paths import PROJECT_ROOT as ROOT
+from veil.paths import PROJECT_ROOT as ROOT, atomic_write_bytes
 
 
 mobile_image_lock = threading.Lock()
@@ -39,10 +37,11 @@ class MobileAssets:
             else:
                 self._send(200, image, 'image/jpeg')
             return
-        allowed = (name == 'assets/pep.png' or
-                   ('/' not in name and name.endswith(('.js', '.css'))))
+        if name != 'assets/pep.png' and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', name):
+            self._send(404, {'error': 'asset not available'})
+            return
         path = ROOT / 'desktop' / name
-        if not allowed or not path.is_file():
+        if not path.is_file():
             self._send(404, {'error': 'not found'})
             return
         mime = 'text/javascript' if name.endswith('.js') else 'text/css'
@@ -96,19 +95,8 @@ class MobileAssets:
                             image.load()
                     except (OSError, Image.DecompressionBombError) as exc:
                         raise ValueError from exc
-                path.parent.mkdir(parents=True, exist_ok=True)
                 with mobile_image_lock:
-                    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-                        temporary = Path(handle.name)
-                        try:
-                            handle.write(raw)
-                            handle.flush()
-                            os.fsync(handle.fileno())
-                            handle.close()
-                            temporary.replace(path)
-                        finally:
-                            handle.close()
-                            temporary.unlink(missing_ok=True)
+                    atomic_write_bytes(path, raw)
         except (ValueError, base64.binascii.Error):
             self._send(400, {'error': f'invalid {kind}'})
         except OSError:
@@ -123,11 +111,8 @@ class MobileAssets:
         if self.server.scheme != 'https':
             self._send(400, {'error': '请用 HTTPS 手机入口。'})
             return
-        try:
-            from importlib.util import find_spec
-            if find_spec("pywebpush") is None:
-                raise ImportError
-        except ImportError:
+        from importlib.util import find_spec
+        if find_spec('pywebpush') is None:
             self._send(503, {'error': '电脑还没安装网页推送依赖。'})
             return
         try:

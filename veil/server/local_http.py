@@ -219,21 +219,25 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                                    lambda h, u, q, b: h._send(404, {'error': 'not found'}), mode))
         return routes
 
-    def _guard(self, supplied):
+    def _origin_error(self, *, allow_localhost=False, require_origin=False):
         port = self.server.server_address[1]
-        allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
-        allowed_origins = {f'http://{h}' for h in allowed_hosts}
-        if self.headers.get('Host') not in allowed_hosts:
-            self._send(403, {'error': 'host'})
-            return False
+        hosts = {f'127.0.0.1:{port}'}
+        if allow_localhost:
+            hosts.add(f'localhost:{port}')
+        if self.headers.get('Host') not in hosts:
+            return 'host'
         origin = self.headers.get('Origin')
-        if origin is not None and origin not in allowed_origins:
-            self._send(403, {'error': 'origin'})
-            return False
-        if not hmac.compare_digest((supplied or '').encode(), self.token.encode()):
-            self._send(403, {'error': 'token'})
-            return False
-        return True
+        if (require_origin or origin is not None) and origin not in {f'http://{host}' for host in hosts}:
+            return 'origin'
+        return None
+
+    def _guard(self, supplied):
+        error = self._origin_error(allow_localhost=True)
+        if error is None and not hmac.compare_digest((supplied or '').encode(), self.token.encode()):
+            error = 'token'
+        if error:
+            self._send(403, {'error': error})
+        return error is None
 
     gateway_token = None
 
@@ -247,22 +251,12 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         return None
 
     def _game_origin_guard(self, *, post=False):
-        port = self.server.server_address[1]
-        host = self.headers.get('Host')
-        if host != f'127.0.0.1:{port}':
-            self._send(403, {'error': 'host'})
-            return False
-        origin = self.headers.get('Origin')
-        if post and origin != f'http://127.0.0.1:{port}':
-            self._send(403, {'error': 'origin'})
-            return False
-        if origin is not None and origin != f'http://127.0.0.1:{port}':
-            self._send(403, {'error': 'origin'})
-            return False
-        if post and self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
-            self._send(403, {'error': 'source'})
-            return False
-        return True
+        error = self._origin_error(require_origin=post)
+        if error is None and post and self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
+            error = 'source'
+        if error:
+            self._send(403, {'error': error})
+        return error is None
 
     def _get_game(self, url):
         parts = url.path.split('/', 3)
@@ -554,44 +548,30 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                    {'ok': True} if accepted else {'error': 'screen-pop event was rejected'})
         return
 
-    def _post_media(self):
+    def _post_upload(self, *, voice=False):
+        kind = 'voice' if voice else 'image'
         try:
-            body = self._read_json_body(MAX_MEDIA_BYTES * 2)
-            mime = body.get('mime')
-            encoded = body.get('data')
-            if not isinstance(mime, str) or not isinstance(encoded, str):
-                raise ValueError
-            raw = base64.b64decode(encoded, validate=True)
-            upload_id = body.get('upload_id')
-            if upload_id is not None and (not isinstance(upload_id, str) or not re.fullmatch(r'[a-f0-9]{32}', upload_id)):
-                raise ValueError
-            media = self.hub.media.save_media(mime, raw, body.get('name', 'image'), upload_id=upload_id) if upload_id else self.hub.media.save_media(mime, raw, body.get('name', 'image'))
-            if not media:
-                raise ValueError
-        except (ValueError, base64.binascii.Error):
-            self._send(400, {'error': 'invalid image'})
-        except OSError:
-            self._send(500, {'error': 'image storage failed'})
-        else:
-            self._send(201, {'ok': True, 'media': media})
-        return
-
-    def _post_voice(self):
-        try:
-            body = self._read_json_body(MAX_VOICE_UPLOAD_BYTES * 2)
+            body = self._read_json_body((MAX_VOICE_UPLOAD_BYTES if voice else MAX_MEDIA_BYTES) * 2)
             mime, encoded = body.get('mime'), body.get('data')
             if not isinstance(mime, str) or not isinstance(encoded, str):
                 raise ValueError
             raw = base64.b64decode(encoded, validate=True)
-            media = self.hub.media.save_voice(mime, raw, body.get('name', 'voice'), duration=body.get('duration'))
+            name = body.get('name', kind)
+            if voice:
+                media = self.hub.media.save_voice(mime, raw, name, duration=body.get('duration'))
+            else:
+                upload_id = body.get('upload_id')
+                if upload_id is not None and (not isinstance(upload_id, str) or not re.fullmatch(r'[a-f0-9]{32}', upload_id)):
+                    raise ValueError
+                media = self.hub.media.save_media(mime, raw, name, **({'upload_id': upload_id} if upload_id else {}))
             if not media:
                 raise ValueError
         except (ValueError, TypeError, base64.binascii.Error):
-            self._send(400, {'error': 'invalid voice'})
-            return
+            return self._send(400, {'error': f'invalid {kind}'})
         except OSError:
-            self._send(500, {'error': 'voice storage failed'})
-            return
+            return self._send(500, {'error': f'{kind} storage failed'})
+        if not voice:
+            return self._send(201, {'ok': True, 'media': media})
         if body.get('send_first') is True:
             self.hub.start_voice_transcription(media['id'])
             media = self.hub.media.info(media['id'])
@@ -804,12 +784,8 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
 
     def _post_exit(self, _body):
         state = self.hub.request_stop()
-        if state == 'accepted':
-            self._send(202, {'ok': True, 'state': 'accepted'})
-        elif state == 'stopping':
-            self._send(202, {'ok': True, 'state': 'stopping'})
-        else:
-            self._send(200, {'ok': True, 'state': 'stopped'})
+        active = state in {'accepted', 'stopping'}
+        self._send(202 if active else 200, {'ok': True, 'state': state if active else 'stopped'})
 
     def _post_life(self):
         try:

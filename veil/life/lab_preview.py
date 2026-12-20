@@ -133,15 +133,15 @@ def _csp():
 
 
 def _preview_resources(lab: Path, failed: list[str], legacy_lab_name='lab'):
-    budget = {"requests": 0, "bytes": 0}
-    budget_lock = threading.Lock()
+    # Playwright sync route callbacks run on the preview worker thread.
+    requests = total = 0
 
     def load(raw_path):
+        nonlocal requests, total
         try:
-            with budget_lock:
-                budget["requests"] += 1
-                if budget["requests"] > MAX_RESOURCE_REQUESTS:
-                    raise ValueError("preview resource request limit reached")
+            requests += 1
+            if requests > MAX_RESOURCE_REQUESTS:
+                raise ValueError("preview resource request limit reached")
             relative = unquote(raw_path, errors="strict").lstrip("/") or "index.html"
             try:
                 path = _safe_lab_file(lab, relative)
@@ -153,10 +153,10 @@ def _preview_resources(lab: Path, failed: list[str], legacy_lab_name='lab'):
                 body = source.read(MAX_PAGE_BYTES + 1)
             if len(body) > MAX_PAGE_BYTES:
                 raise ValueError("resource too large")
-            with budget_lock:
-                if budget["bytes"] + len(body) > MAX_TOTAL_RESOURCE_BYTES:
-                    raise ValueError("preview resource byte limit reached")
-                budget["bytes"] += len(body)
+            total += len(body)
+            if total > MAX_TOTAL_RESOURCE_BYTES:
+                total -= len(body)
+                raise ValueError("preview resource byte limit reached")
         except (OSError, UnicodeError, ValueError) as exc:
             if len(failed) < MAX_DIAGNOSTICS:
                 failed.append(f"Missing or rejected Lab resource: {raw_path[:180]}")

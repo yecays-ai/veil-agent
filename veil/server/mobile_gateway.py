@@ -148,14 +148,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
             else:
                 missing(h)
 
-        def asset(h, post, url, query):
-            item = url.path.removeprefix('/mobile').lstrip('/')
-            if item in ('', 'assets/pep.png', 'assets/notification-icon') or re.fullmatch(
-                    r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
-                h._get_mobile(url, query)
-            else:
-                h._send(404, {'error': 'asset not available'})
-
         def local(action):
             def authenticated(h, post, url, query):
                 if h._guard(h.headers.get('X-Token')):
@@ -163,8 +155,8 @@ class MobileGateway(MobileAssets, HTTPTransport):
             return authenticated
 
         return [
-            route('/mobile', ['GET'], asset),
-            route('/mobile/{asset:path}', ['GET'], asset),
+            route('/mobile', ['GET'], lambda h, _post, url, query: h._get_mobile(url, query)),
+            route('/mobile/{asset:path}', ['GET'], lambda h, _post, url, query: h._get_mobile(url, query)),
             route('/mobile-preview/{preview:path}', ['GET'], file),
             route('/media/{file:path}', ['GET'], file),
             route('/sticker/{file:path}', ['GET'], file),
