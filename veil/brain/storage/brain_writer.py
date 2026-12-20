@@ -511,6 +511,8 @@ def _store_state(db, memory_id, **fields):
 
 def save_sidecar(connection, row):
     with _write_tx(connection):
+        if row.get('kind') in ('link', 'unlink'):
+            migrate_continuations(connection)
         apply_sidecar(connection, row)
 
 
