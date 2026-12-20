@@ -419,6 +419,54 @@ output_cny_per_million = "8"
         post_message_action(handler, {'action': 'heart', 'message_id': rows[-1]['message_id']})
         self.assertEqual(handler._send.call_args.args[1]['followup']['note'], late)
 
+    def test_one_tool_send_places_the_private_note_on_its_last_saved_piece(self):
+        from veil.chat.stickers import StickerLibrary, marker
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        shown = []
+        chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
+        chat.sticker_library = StickerLibrary(self.root / 'stickers')
+        chat.sticker_library.add_bytes('bird', 'round', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.attachment_reader = Mock(side_effect=FileNotFoundError('Fictional missing file'))
+        chat.attachment_saver = Mock()
+        updates = []
+        chat.interaction_updated = updates.append
+        for i, (args, expected, count) in enumerate((
+            ({'text': 'First.\n\nLast.'}, 'Last.', 2),
+            ({'sticker': 'bird/round', 'text': 'Caption.'}, 'Caption.', 2),
+            ({'sticker': 'bird/round'}, marker('bird', 'round'), 1),
+            ({'gift': {'content': 'Blank card'}, 'text': 'Card caption.'}, 'Card caption.', 2),
+            ({'gift': {'content': 'Card only'}}, None, 1),
+            ({'sticker': 'bird/round', 'text': 'Missing file.', 'file': 'lab/missing.md'}, marker('bird', 'round'), 1),
+        )):
+            note = f'Fictional private wish number {i}.'
+            call = _tool_message((f'call-{i}', 'send_message', {**args, 'done': True}))
+            call.content = f'<heart>{note}</heart>'
+            followup = 'The attachment could not be included.'
+            replies = iter(((call, 100, 20, 0),))
+            self.model.side_effect = lambda *_args, **_kw: next(replies, (_text_message(followup), 100, 20, 0))
+            shown.clear()
+            updates.clear()
+            before = len(self.store.read(chat.path))
+            chat.send(f'Prompt {i}.')
+            rows = [row for row in self.store.read(chat.path)[before:] if row['role'] == 'assistant'
+                    and row['content'] not in ('', followup)]
+            self.assertEqual(len(rows), count, (args, [row['content'] for row in rows]))
+            owner = rows[-1]
+            if expected is None:
+                self.assertIn('virtual_card', owner)
+                self.assertFalse(chat.replaceable_reply(owner))
+            else:
+                self.assertEqual(owner['content'], expected)
+            self.assertEqual([row['message_id'] for row in rows
+                              if row.get('heart_note') or row.get('heart_followup')], [owner['message_id']])
+            live = [m.message_id for m in shown if getattr(m, 'has_heart', False)]
+            live += [event['message_id'] for event in updates if event.get('has_heart')]
+            self.assertEqual(live, [owner['message_id']], args)
+            self.model.side_effect = None
+            self.model.return_value = (_text_message('I see.'), 100, 20, 0)
+            chat.send(f'Plain follow-up {i}.')
+            self.assertIn(note, str(self.model.call_args.args[0]))
+
     def test_replaced_heart_does_not_follow_regeneration(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
         chat = Chat(cfg, self.store, self.budget, self.model)

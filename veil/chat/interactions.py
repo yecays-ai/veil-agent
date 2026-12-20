@@ -506,9 +506,13 @@ class MessageInteractions:
         encoded = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, encoded).hex
 
+    def _private_note_reply(self, row):
+        return (self.replaceable_reply(row) or (row.get('role') == 'assistant'
+                and row.get('virtual_card') and not row.get('recalled'))) and not self.is_replaced_reply(row)
+
     def private_note_replies(self):
         return [row for row in self.store.read_incremental(self.path)
-                if ((self.replaceable_reply(row) and not self.is_replaced_reply(row))
+                if ((self._private_note_reply(row))
                     or (row.get('role') == 'user' and row.get('heart_followup') and not row.get('recalled')))]
 
     def private_note_sources(self, replies=None):
@@ -527,17 +531,12 @@ class MessageInteractions:
 
     def _attach_private_note(self, request_id, message_ids, note):
         # Keep a late note on the exact last completed reply, even in a wake.
-        for row, _ in reversed(tuple(getattr(self, '_held_autonomy_messages', {}).values())):
-            if row.get('request_id') == request_id and self.replaceable_reply(row):
-                row['heart_followup'] = note
-                return True
         target = None
         with self.store.mutex:
             rows = self.store.read_incremental(self.path)
             for index in range(len(rows) - 1, -1, -1):
                 row = rows[index]
-                if (row.get('request_id') == request_id and self.replaceable_reply(row)
-                        and not self.is_replaced_reply(row)):
+                if row.get('request_id') == request_id and self._private_note_reply(row):
                     self.store.update_record(self.path, index, {'heart_followup': note})
                     target = row
                     break

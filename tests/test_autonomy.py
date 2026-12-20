@@ -193,6 +193,35 @@ daily_budget_cny = "2"
         self.assertTrue(any(row['tool'] == 'send_message' and row['state'] == '成功'
                             for row in self.controller.rows[-1]['tools']))
 
+    def test_wake_releases_its_feeling_even_when_its_message_is_recalled(self):
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        for inline in (False, True):
+            note = f'Fictional unresolved feeling {inline}.'
+            self.model.side_effect = None
+            self.model.return_value = (_text_message(f'I hear you.<heart>{note}</heart>'), 100, 20, 0)
+            self.chat.send(f'Old subject {inline}.')
+            tool_text = 'I spent some time outside.' + ('<heart/>' if inline else '')
+            self.model.side_effect = [
+                (_tool_message((f'out-{inline}', 'send_message', {'text': tool_text, 'done': True})), 100, 20, 0),
+                (_text_message('Done.' if inline else '<heart/>'), 100, 20, 0),
+            ]
+            self.model.reset_mock()
+            self.controller.run()
+            self.assertIn(note, str(self.model.call_args_list[0].args[0]))
+            bubble = next(row for row in reversed(self.store.read(self.chat.path)) if row.get('autonomy_run_id'))
+            self.assertNotIn('heart_note', bubble)
+            self.assertNotIn('heart_followup', bubble)
+            self.chat.recall_message(bubble['message_id'], role='assistant')
+            self.model.side_effect = None
+            self.model.return_value = (_text_message('Welcome back.'), 100, 20, 0)
+            self.chat.send(f'New subject {inline}.')
+            self.assertNotIn(note, str(self.model.call_args.args[0]))
+
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
         from test_free_reply import _text_message
 
