@@ -724,6 +724,28 @@ daily_budget_cny = "2"
         self.assertIn('实验室整理', activity_history(self.store, self.cfg))
         self.assertEqual(path.read_bytes(), activity_bytes)
 
+    def test_glance_restarts_timer_at_budget_day_rollover(self):
+        from veil.autonomy.autonomy import GlanceController
+        from datetime import datetime, timedelta, timezone
+        glance = GlanceController.__new__(GlanceController)
+        current = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        glance._desktop_is_open = Mock(return_value=True)
+        glance._budget_day = '2026-01-01'
+        glance._next_at = current
+        glance._rng = Mock()
+        glance._rng.randint.return_value = 15
+        glance.minimum = glance.maximum = 15
+
+        def refreshed_budget():
+            glance._budget_day = '2026-01-02'
+            return glance._budget_day, True
+
+        glance._budget_available = refreshed_budget
+        with patch('veil.autonomy.autonomy.datetime') as clock:
+            clock.now.return_value = current
+            self.assertFalse(glance.due())
+        self.assertEqual(glance._next_at, current + timedelta(minutes=15))
+
     def test_skipped_glance_is_not_a_completed_observation(self):
         from veil.core.facts import activity_view
 
