@@ -10,7 +10,7 @@ from decimal import Decimal
 import time
 
 from veil.brain.consolidation_state import (
-    DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha, inputs_summary_for, record_failure,
+    DREAM_WINDOW, MAX_COMMIT_ATTEMPTS, _parse_dt, _sha, record_failure,
 )
 from veil.brain.content_safety import contains_secret as _contains_secret
 from veil.brain.learned_evidence import SOURCE_REF, _EvidenceBudget, _norm_text
@@ -82,7 +82,7 @@ def expand_sources(refs, mem_by_id, *, section):
 class DreamApplyMixin:
     def _apply_outputs(self, parsed, batch, state):
         batch_refs = batch['batch_refs']
-        mem_by_id = batch['mem_by_id']
+        mem_by_id = {m['id']: m for m in (*batch['new_memories'], *batch['anchor_memories'])}
         existing = self._existing_cognition_snapshot()
 
         batch_seen_texts = [para.strip() for section in ('facts', 'growth')
@@ -110,7 +110,7 @@ class DreamApplyMixin:
 
         # 0.5 Dream: events, through the same entries Peter's own saves use. An unexpected write error
         # raises like any other apply failure, so the pending commit resumes without a second model call.
-        self._apply_event_ops(parsed, batch, summary)
+        self._apply_event_ops(parsed, mem_by_id, batch_refs, summary)
 
         # 1. Cognition updates use the existing profile store.
         # Apply space-freeing revisions before new additions so tight sections can compact first.
@@ -208,14 +208,12 @@ class DreamApplyMixin:
     def _dream_events(self):
         return self.memory.event_memory() if self.memory is not None else None
 
-    def _apply_event_ops(self, parsed, batch, summary):
+    def _apply_event_ops(self, parsed, shown, batch_refs, summary):
         moves, closures = parsed.get('event_moves') or [], parsed.get('event_closures') or []
         revisions = parsed.get('event_revisions') or []
         if not moves and not closures and not revisions:
             return
         events = self._dream_events()
-        batch_refs = batch['batch_refs']
-        shown = batch['mem_by_id']
         targets = {'event:' + m['event_id']: m for m in shown.values() if m.get('event_id')}
         for op in revisions:
             ref = op['memory_ref']
@@ -250,7 +248,7 @@ class DreamApplyMixin:
                     or not isinstance(quote, str) or not quote.strip()):
                 summary['rejected_ungrounded'] += 1
                 continue
-            cited = next((m for m in batch['mem_by_id'].values()
+            cited = next((m for m in shown.values()
                           if 'event:' + m.get('event_id', '') == op['event_ref']
                           and m.get('ending_evidence', {}).get(ref) == quote), None)
             if cited is None:
@@ -341,40 +339,6 @@ class DreamApplyMixin:
             detail = 'No Dream run was recorded. The reason is not known.'
         return {'date': previous.date().isoformat(), 'summary': detail}
 
-    @staticmethod
-    def _serialize_sent_batch(batch):
-        """Serialize the exact sent batch into a durable JSON-safe pending-commit checkpoint."""
-        return {
-            'batch_key': batch['batch_key'],
-            'new_memories': list(batch['new_memories']),
-            'anchor_memories': list(batch['anchor_memories']),
-            'autonomy_items': list(batch['autonomy_items']),
-            'batch_refs': sorted(batch['batch_refs']),
-            'inputs_summary': inputs_summary_for(batch),
-            'existing_cognition': {s: (batch.get('existing_cognition') or {}).get(s, '') for s in ('facts', 'growth')},
-            'active_memory_ids': list(batch.get('active_memory_ids') or []),
-            'active_autonomy_ids': list(batch.get('active_autonomy_ids') or []),
-        }
-
-    @staticmethod
-    def _deserialize_sent_batch(raw):
-        new_mems = list(raw.get('new_memories') or [])
-        anc_mems = list(raw.get('anchor_memories') or [])
-        autos = list(raw.get('autonomy_items') or [])
-        mem_by_id = {m['id']: m for m in (*new_mems, *anc_mems) if isinstance(m, dict) and m.get('id')}
-        return {
-            'batch_key': str(raw.get('batch_key') or ''),
-            'new_memories': new_mems,
-            'anchor_memories': anc_mems,
-            'autonomy_items': autos,
-            'batch_refs': set(raw.get('batch_refs') or []),
-            'mem_by_id': mem_by_id,
-            'inputs_summary': dict(raw.get('inputs_summary') or {}),
-            'active_memory_ids': list(raw.get('active_memory_ids') or []),
-            'active_autonomy_ids': list(raw.get('active_autonomy_ids') or []),
-            'existing_cognition': {**dict(raw.get('existing_cognition') or {}), 'relationship_items': []},
-        }
-
     def _commit_pending(self, *, resumed=False):
         """Apply a persisted `pending_commit` checkpoint without re-calling the consolidation model."""
         start_mono = time.monotonic()
@@ -408,13 +372,13 @@ class DreamApplyMixin:
             pending['attempts'] = attempts + 1
             self._save_state(state)
             parsed = pending.get('parsed') or {'cognition_updates': []}
-            sent_batch = self._deserialize_sent_batch(pending.get('sent_batch') or {})
+            sent_batch = pending.get('sent_batch') or {}
             run_id = str(pending.get('run_id') or 'cons-resume')
             orig_cost = round(float(pending.get('cost_cny') or 0.0), 6)
             receipt = dict(
                 run_id=run_id, started_at=str(pending.get('started_at') or self._now()),
-                trigger=str(pending.get('trigger') or 'manual'), batch_key=sent_batch['batch_key'],
-                inputs=dict(sent_batch.get('inputs_summary') or inputs_summary_for(sent_batch)),
+                trigger=str(pending.get('trigger') or 'manual'), batch_key=sent_batch.get('batch_key', ''),
+                inputs=sent_batch.get('inputs_summary') or {},
                 cost_cny=0.0 if resumed else orig_cost, original_cost_cny=orig_cost,
                 resumed_from_pending_commit=resumed,
                 **{k: pending.get(k) for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens', 'cache_status')},

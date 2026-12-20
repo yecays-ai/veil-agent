@@ -152,7 +152,8 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}}, cons.settings())
         self.assertEqual([call.args for call in reads.call_args_list], [(), ([old['id']],)])
         self.assertEqual(batch['anchor_memories'], [])
-        self.assertNotIn('memory:' + old['id'], batch['batch_refs'])
+        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
+        self.assertNotIn('memory:' + old['id'], sent['batch_refs'])
 
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
         now = ['2026-12-03T23:40:00+08:00']
@@ -176,9 +177,9 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
         self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
-        sent = cons._build_sent_batch(batch, len(batch['new_memories']), 1, 0)
-        summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
-        cons._apply_event_ops({'event_closures': [
+        sent = cons._fit_messages('dream', dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[]),
+                                  20000, calibration=0.4)[-1]
+        summary, _ = cons._apply_outputs({'cognition_updates': [], 'event_closures': [
             {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
             {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
              'evidence_ref': 'chat:not-a-source-of-this-event',
@@ -186,7 +187,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
              'evidence_ref': 'chat:garden-progress',
              'evidence_quote': 'The garden plan is completely resolved.'},
-        ]}, sent, summary)
+        ]}, sent, cons._load_state())
         self.assertEqual(summary['rejected_ungrounded'], 3)
         self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
 
@@ -257,17 +258,24 @@ class Phase4M3DreamTests(unittest.TestCase):
              'locked': False},
         ]
         from veil.core.facts import estimate_request_tokens
-        payload = cons._build_payload(batch, new_limit=2)
+        payload = cons._build_payload(dict(batch, new_memories=batch['new_memories'][:2]))
         self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
         limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
                                          {'role': 'user', 'content': json.dumps(
                                              payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
-        _, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
+        messages, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
         self.assertLessEqual(tokens, limit)
         self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
         self.assertEqual(error, '')
         self.assertEqual(len(sent['anchor_memories']), 1)
         self.assertEqual(len(sent['new_memories']), 2)
+        wire = json.loads(messages[-1]['content'])
+        shown = wire['new_experiences'] + wire['related_past_anchors']
+        self.assertEqual(set(sent['batch_refs']), {ref for m in shown for ref in (m['ref'], m['event_ref'])})
+        self.assertEqual(sent['inputs_summary']['trimmed_new_count'], 2)
+        self.assertNotIn('whole', batch['new_memories'][0])
+        self.assertEqual(json.loads(json.dumps(sent)), sent)  # No second checkpoint representation.
+
 
     def test_missed_night_is_context_for_the_next_dream_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -709,12 +717,12 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
         batch = cons.select_batch(cons._load_state(), cons.settings())
+        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
         for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
             (store.root / cfg.id / 'chat.jsonl').write_text(json.dumps({**row, **edit}) + '\n', encoding='utf8')
             if not edit:  # Exact original quote, superseded by newer event-side evidence.
                 _record_user_evidence(cons, eid, 'router-back', 'The router issue is happening again.')
-            summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
-            cons._apply_event_ops(proposal, batch, summary)
+            summary, _ = cons._apply_outputs(dict(proposal, cognition_updates=[]), sent, cons._load_state())
             self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
             self.assertEqual(native.events.events()[eid]['status'], 'open')
         _record_user_evidence(cons, eid, ref, quote)
