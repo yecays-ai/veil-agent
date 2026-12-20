@@ -601,12 +601,12 @@ class ModelRouter:
                 continue
             ok, _, cfg, tokens = self.verify_candidate(
                 chat, candidate, role=role, tools=tools,
-                messages=self._candidate_messages(chat, candidate, messages),
+                messages=self._candidate_messages(chat, candidate, messages, role=role),
                 check_key=self._should_check_key(chat))
             if ok:
                 yield cfg, tokens
 
-    def _candidate_messages(self, chat, candidate, messages):
+    def _candidate_messages(self, chat, candidate, messages, *, role='peter'):
         boundary = getattr(self.turn, 'system_notice_boundary', None)
         if not boundary:
             return messages
@@ -615,8 +615,12 @@ class ModelRouter:
         if index is None:
             return messages
         following = messages[index + 1] if index + 1 < len(messages) else None
-        provider = (candidate['provider'] if getattr(chat.cfg, 'models', None) is not None or not candidate.get('is_default')
-                    else getattr(self.turn, 'primary', chat.cfg).provider)
+        if getattr(chat.cfg, 'models', None) is not None:
+            provider = self._candidate_cfg(chat, candidate, role, None).provider
+        elif candidate.get('is_default'):
+            provider = getattr(self.turn, 'primary', chat.cfg).provider
+        else:
+            provider = candidate['provider']
         if requires_user_wake_after_system(provider):
             if following is None or following.get('role') != 'user':
                 return [*messages[:index + 1], wake, *messages[index + 1:]]
@@ -641,7 +645,7 @@ class ModelRouter:
 
     def wake_tool_route_fits(self, chat, messages, tools, room):
         for candidate in self._candidates_for_role(chat, 'autonomy'):
-            candidate_messages = self._candidate_messages(chat, candidate, messages)
+            candidate_messages = self._candidate_messages(chat, candidate, messages, role='autonomy')
             ok, _, cfg, tokens = self.verify_candidate(
                 chat, candidate, role='autonomy', messages=candidate_messages, tools=tools,
                 check_key=self._should_check_key(chat), dispatch=True)
@@ -680,7 +684,7 @@ class ModelRouter:
                     break
                 cand_id = candidate['id']
                 same = cand_id == previous_id if previous_id else candidate.get('is_default')
-                candidate_messages = self._candidate_messages(chat, candidate, messages)
+                candidate_messages = self._candidate_messages(chat, candidate, messages, role=role)
                 attempt_messages = _without_reasoning(candidate_messages) if tool_turn and not same else candidate_messages
                 ok, reason, cand_cfg, tokens = self.verify_candidate(
                     chat, candidate, role=role, messages=attempt_messages, tools=tools, check_key=has_real_models,
