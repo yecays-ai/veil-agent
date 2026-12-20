@@ -450,7 +450,7 @@ def overview(hub):
     exp_status = experience.status() if experience is not None else {'enabled': False, 'available': False}
     judge = getattr(getattr(chat, 'memory', None), 'judge', None)
     judge_status = judge.status() if judge is not None else {'enabled': False, 'available': False}
-    learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
+    learned_status = chat.profile.status(with_text=False) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
     cognition_budget = cognition_budget_for(learned_status)
 
     layers = [
