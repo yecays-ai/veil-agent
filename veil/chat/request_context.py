@@ -17,7 +17,7 @@ from veil.core.agent_types import identity_text, identity_names, SubagentResult,
 from veil.core.facts import (
     estimate_message_tokens, estimate_request_tokens, image_tokens_for_provider, requires_user_wake_after_system,
     MIN_TOKEN_CALIBRATION_BYTES, MIN_PLAUSIBLE_USAGE_RATIO, conservative_token_ratio, usage_status_for,
-    request_byte_size, request_schema_bytes, wrap_untrusted_tool_data)
+    request_schema_bytes, wrap_untrusted_tool_data)
 from veil.life.life_state import _time, local_time_label, time_separator
 from veil.persona.background import background_context, context_chars
 
@@ -239,9 +239,6 @@ class ToolRequestContext:
             self.measured_tokens, self.measured_bytes = prompt, sent_bytes
             self.measured_estimate = self._estimate(offered)
         return status
-
-    def request_bytes(self, offered):
-        return request_byte_size([*self.loop_messages, *self.pending_image_messages], offered)
 
     def _estimate(self, offered):
         return estimate_request_tokens([*self.loop_messages, *self.pending_image_messages],

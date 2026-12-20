@@ -707,9 +707,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         return self._publish_send_reply(reply, request_id, autonomy, opening_turn, processing_batch, context.mids)
 
     def _reset_turn(self, force_reply=False, reply_later_batch=None):
-        self.heart_note = self.heart_note_time = self.delivered_heart = self.heart_idea = None
-        self.heart_ideas = []
-        self.delivered_heart_idea = None
+        self.heart_note = self.heart_note_time = self.delivered_heart = None
         # Per-call durability fact for UI adapters when failures happen before or after the user row is appended.
         self.reply_row_saved = self.autonomy_reply_delivered = False
         self.last_send_persisted, self.last_actual_model = False, None

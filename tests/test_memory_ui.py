@@ -328,6 +328,215 @@ window.veilDesktop = new Proxy({
         self.assertTrue(fixture.memory.is_archived(memory_id))
         self.assertFalse(errors, errors)
 
+    def test_phone_and_desktop_maintenance_controls_use_the_existing_routes(self):
+        from veil.core.agent_types import now
+        from veil.brain.brain_health import load_health_settings, load_latest_report
+        from veil.brain.experience_memory import ExperienceMemory, load_settings
+        from veil.brain.storage.brain_migrate import migrate_role
+        from veil.server.mobile_gateway import create_server
+        from veil.server.web_agent import start_server
+        from veil.tools.user_notices import UserNotices
+        from playwright.sync_api import expect
+
+        browser = self.start_browser()
+        fixture = fixtures.EventMemoryTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        root, role = fixture.store.root, fixture.cfg.id
+        notices = UserNotices(root, role)
+        notices.maintenance_transition('fixture', 'warning', 'Fictional receipt needs review.')
+        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
+        fixture.store.append(worker.path, {'kind': 'manual-review', 'source_key': 'fixture-draft',
+            'time': now(), 'items': [{'ref': 'fixture-ref', 'kind': 'entry', 'title': 'Fictional draft',
+                                      'draft': 'Fictional review content'}]})
+        migrate_role(fixture.store, role)
+        worker = ExperienceMemory(SimpleNamespace(id=role, memory={}), fixture.store, SimpleNamespace(clock=now), None, '', None, load_settings({}))
+        notices.maintenance_transition('experience_review', 'review', 'One fictional draft needs review.')
+        target = 'Lab/' + 'a' * 150 + '.txt'
+        fixture.store.append(f'{role}/tools.jsonl', {
+            'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
+            'request_id': 'fixture-request', 'call_id': 'fixture-call', 'autonomy_run_id': 'finished-wake',
+            'time': '2026-12-19T12:30:00+00:00',
+        })
+        fixture.store.append(f'{role}/tools.jsonl', {
+            'tool': 'read_text_file', 'path': 'Lab/read.txt', 'state': '出错',
+            'request_id': 'log-request', 'call_id': 'log-call', 'time': now(),
+            'detail': 'Fictional read failure',
+        })
+        fixture.store.append(f'{role}/context-log.jsonl', {
+            'kind': 'tool_step_context', 'request_id': 'log-request', 'sent': True, 'step': 1,
+            'usage_status': 'reported', 'latency_seconds': 3.25, 'finish_reason': 'tool_calls', 'time': now(),
+        })
+        fixture.store.append(f'{role}/recall-diagnostics.jsonl', {
+            'request_id': 'log-request', 'injected': ['fake-a'], 'budget_dropped': ['fake-b'], 'time': now(),
+        })
+        hub = Hub('Fixture', ActivityState(root / role / 'resident-state.json'), data_root=root)
+        hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory, user_notices=notices,
+                                   experience=worker,
+                                   pending_approvals=SimpleNamespace(list=lambda: []), _chat_rows=lambda: [])
+        desk = start_server(hub, 'fixture-token', 0)
+        self.addCleanup(desk.server_close)
+        self.addCleanup(desk.shutdown)
+        (root / 'web_service.json').write_text(json.dumps({
+            'port': desk.server_address[1], 'token': 'fixture-token',
+            'gateway_token': desk.RequestHandlerClass.gateway_token,
+        }), encoding='utf-8')
+        phone_token = 'phone-fixture-key-' * 2
+        gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, phone_token, role)
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        phone = browser.new_page(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
+        self.addCleanup(phone.close)
+        requests = []
+        phone.on('request', lambda req: requests.append((req.method, req.url)))
+        phone.goto(f'http://127.0.0.1:{gateway.server_address[1]}/mobile/?t={phone_token}')
+        phone.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
+        phone.evaluate('window.veilWorkspace.go("diagnostics")')
+        recovery = phone.locator('#diag-recovery')
+        status = recovery.get_by_text('结果未确认', exact=True)
+        expect(status).to_be_visible()
+        expect(recovery.get_by_text(target, exact=True)).to_be_visible()
+        expect(recovery.locator('time')).to_have_count(1)
+        expect(status.locator('xpath=../..').locator('input, button')).to_have_count(0)
+        expect(recovery.get_by_role('button', name='停止这条提醒')).to_have_count(0)
+        expect(phone.get_by_text('常用维护入口', exact=True)).to_have_count(0)
+        expect(phone.get_by_text('查询日志', exact=True)).to_have_count(0)
+        self.assertFalse(any('/api/diagnostics/links' in url for _, url in requests), requests)
+        phone.get_by_text('筛选日志', exact=True).click()
+        phone.get_by_role('button', name='模块筛选').click()
+        with phone.expect_response(lambda res: '/api/diagnostics/issues?' in res.url and 'module=tools' in res.url):
+            phone.get_by_role('option', name='工具执行', exact=True).click()
+        expect(phone.locator('#diag-issues-summary')).not_to_have_text('查询中…')
+        issue = phone.locator('#diag-issues .context-row').filter(has_text='read_text_file').first
+        issue.get_by_text('详情与操作', exact=True).click()
+        issue.get_by_role('button', name='查看这一轮').click()
+        expect(issue.get_by_role('heading', name='这一轮发生了什么')).to_be_visible()
+        expect(issue.get_by_text('3.25 秒 · tool_calls', exact=False)).to_be_visible()
+        expect(issue.get_by_text('出错 · log-call', exact=False)).to_be_visible()
+        expect(issue.get_by_text('预算裁掉 1 条', exact=False)).to_be_visible()
+        status.tap()
+        self.assertFalse(phone.evaluate("document.activeElement.matches('input, textarea, [contenteditable]')"))
+        self.assertFalse(recovery.evaluate('(el) => el.scrollWidth > el.clientWidth'))
+        self.assertFalse(any(method == 'POST' and '/api/diagnostics/' in url for method, url in requests), requests)
+
+        phone.get_by_role('button', name='查看待核查草稿').click()
+        draft = phone.locator('#diag-memory-review')
+        expect(draft.get_by_text('Fictional draft', exact=True)).to_be_visible()
+        draft.get_by_text('查看草稿', exact=True).click()
+        expect(draft.get_by_text('Fictional review content', exact=True)).to_be_visible()
+        phone.once('dialog', lambda dialog: dialog.accept())
+        draft.get_by_role('button', name='不采用', exact=True).click()
+        expect(draft.get_by_text('没有待核查的记忆草稿。')).to_be_visible()
+        draft.get_by_role('button', name='关闭', exact=True).click()
+
+        phone.evaluate('window.veilWorkspace.go("brain-health")')
+        health = phone.locator('#brain-health-view')
+        scan = health.get_by_role('button', name='立即全面检查')
+        expect(scan).to_be_visible()
+        expect(health.get_by_role('button', name='保存巡检设置')).not_to_be_visible()
+        expect(health.get_by_role('button', name='按日期范围巡检')).not_to_be_visible()
+        health.get_by_text('按日期范围检查', exact=True).click()
+        health.get_by_label('巡检开始日期').fill('2026-12-15')
+        health.get_by_label('巡检结束日期').fill('2026-12-16')
+        with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as period:
+            health.get_by_role('button', name='按日期范围巡检').click()
+        self.assertTrue(period.value.ok)
+        self.assertTrue(any('期间新增记忆' in line for line in period.value.json()['period_lines']))
+        expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_be_visible()
+        self.assertEqual(load_latest_report(root, role)['from_date'], '2026-12-15')
+        expect(health.get_by_text('期间新增记忆', exact=False)).to_be_visible()
+        other = browser.new_page()
+        self.addCleanup(other.close)
+        other.goto(f'http://127.0.0.1:{gateway.server_address[1]}/mobile/?t={phone_token}')
+        other.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
+        other.evaluate('window.veilWorkspace.go("brain-health")')
+        with other.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as other_scan:
+            other.get_by_role('button', name='立即全面检查').click()
+        self.assertTrue(other_scan.value.ok)
+        self.assertEqual(load_latest_report(root, role)['from_date'], '')
+        health.get_by_role('button', name='查看巡检报告').click()
+        expect(phone.locator('#veil-modal-body pre')).to_contain_text('2026-12-15 至 2026-12-16')
+        phone.locator('#veil-modal-close').click()
+        self.assertFalse(any('/api/brain/health/export' in url for _, url in requests))
+        with phone.expect_response(lambda res: res.url.endswith('/api/brain/health/scan')) as full:
+            scan.click()
+        self.assertTrue(full.value.ok)
+        self.assertEqual(full.value.request.post_data_json, {'from': '', 'to': '', 'format': 'markdown'})
+        expect(health.get_by_text('指定期间变化与异常（与全库当前分开）')).to_have_count(0)
+        health.get_by_role('button', name='查看巡检报告').click()
+        report = phone.locator('#veil-modal-body')
+        expect(report.locator('pre')).to_contain_text('健康')
+        expect(report.get_by_role('button', name='下载 Markdown')).to_be_visible()
+        phone.locator('#veil-modal-close').click()
+        health.get_by_text('定期检查设置', exact=True).click()
+        health.get_by_role('radio', name='每 6 小时检查').check()
+        health.get_by_role('button', name='保存巡检设置').click()
+        expect(health.get_by_text('已保存', exact=True)).to_be_visible()
+        self.assertEqual(load_health_settings(root, role)['schedule'], 'every_6h')
+        self.assertFalse(health.evaluate('(el) => el.scrollWidth > el.clientWidth'))
+
+        diagnostic_unavailable = False
+
+        def desk_rpc(path, body=None):
+            if path == '/api/diagnostics/overview' and diagnostic_unavailable:
+                return {'ok': False, 'status': 503, 'data': {'error': 'Fictional diagnostics outage'}}
+            if not path.startswith('/api/diagnostics/'):
+                return {'ok': True, 'status': 200, 'data': {}}
+            request = urllib.request.Request(
+                f'http://127.0.0.1:{desk.server_address[1]}{path}',
+                data=None if body is None else json.dumps(body).encode(),
+                headers={'X-Token': 'fixture-token', 'Content-Type': 'application/json'})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return {'ok': True, 'status': response.status, 'data': json.load(response)}
+
+        desktop, _, _ = self.open_page(browser, '', request=desk_rpc)
+        self.addCleanup(desktop.close)
+        desktop.evaluate('window.veilWorkspace.go("diagnostics")')
+        controls = desktop.locator('#diag-recovery')
+        expect(controls.get_by_role('textbox', name='核实依据')).not_to_be_visible()
+        desktop.get_by_role('button', name='查看报告').click()
+        diagnostic_report = desktop.locator('#veil-modal-body pre')
+        expect(diagnostic_report).to_contain_text('Fictional read failure')
+        expect(diagnostic_report).to_contain_text('模块状态')
+        desktop.locator('#veil-modal-close').click()
+        controls.get_by_text('维护提醒（1）').click()
+        controls.get_by_role('button', name='停止这条提醒').click()
+        expect(controls.locator('button').filter(has_text='停止这条提醒')).to_have_count(0)
+        controls.get_by_text('维护提醒（1）').click()
+        expect(controls.get_by_text('已停止提醒，问题尚未解决。')).to_be_visible()
+        self.assertTrue(notices.maintenance_items()[0]['handled_at'])
+        controls.get_by_text('核实这一项', exact=True).click()
+        expect(controls.get_by_role('textbox', name='核实依据')).to_be_visible()
+        expect(controls.get_by_role('button', name='确认已执行', exact=True)).to_be_visible()
+        controls.get_by_role('textbox', name='核实依据').fill('Fixture shows this operation did not execute.')
+        controls.get_by_role('button', name='确认未执行', exact=True).click()
+        expect(controls.get_by_role('textbox', name='核实依据')).to_have_count(0)
+        self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[-1]['state'], '已核实未执行')
+        expect(desktop.locator('#diag-version')).not_to_be_empty()
+        diagnostic_unavailable = True
+        desktop.locator('#diag-refresh').click()
+        expect(desktop.locator('#diag-state')).to_have_text('读取失败')
+        expect(desktop.locator('#diag-version')).to_be_empty()
+
+        def legacy_scan(route):
+            response = route.fetch()
+            payload = response.json()
+            payload.pop('markdown', None)
+            payload.pop('period_lines', None)
+            route.fulfill(response=response, json=payload)
+
+        phone.route('**/api/brain/health/scan', legacy_scan)
+        health.get_by_text('按日期范围检查', exact=True).click()
+        health.get_by_label('巡检开始日期').fill('2026-12-11')
+        health.get_by_label('巡检结束日期').fill('2026-12-12')
+        health.get_by_role('button', name='按日期范围巡检').click()
+        expect(health.get_by_text('2026-12-11 至 2026-12-12')).to_be_visible()
+        expect(health.get_by_text('这次报告没有返回期间明细', exact=False)).to_be_visible()
+        expect(health.get_by_text('无法导出', exact=False)).to_be_visible()
+        expect(health.get_by_role('button', name='查看巡检报告')).to_have_count(0)
+        self.assertFalse(any('/api/brain/health/export' in url for _, url in requests))
+
     def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
         browser = self.start_browser()
         from playwright.sync_api import expect

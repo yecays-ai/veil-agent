@@ -16,7 +16,8 @@ from veil import prompts
 from veil.autonomy.long_tasks import HOST_RECEIPT_STATUS_TOOL
 from veil.chat.chat_search import record_tool_activity
 from veil.chat.request_context import (
-    copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for, request_byte_size)
+    copy_reasoning, first_exchange_end, model_tool_result, reasoning_field_for)
+from veil.core.facts import request_byte_size
 from veil.core.model_routing import settle_model_call
 from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.paths import atomic_write_bytes

@@ -576,33 +576,18 @@
     return chartCard;
   }
 
-  function healthAndActivity(req, data) {
+  function healthAndActivity(data) {
     const hSum = data.health_summary;
-    // 4. Health Check Summary + On-Demand Modal Inspector (keeps overview compact)
     const healthCard = el('article', 'veil-card');
     const healthHead = el('div', 'veil-card-head');
     healthHead.append(el('h3', '', '健康巡检'));
-    const healthActions = el('div', 'inline-controls');
-    const expandHealthBtn = btn('展开完整巡检', 'sm');
-    expandHealthBtn.addEventListener('click', () => {
-      openWorkspaceModal('记忆健康巡检中心', '严格只读核验 · 支持按日期范围检查与报告导出', async body => {
-        await renderHealthWorkspace(body, req);
-      });
-    });
-    healthActions.append(expandHealthBtn);
-    healthHead.append(healthActions);
-    const hSummaryText = hSum
-      ? `最近巡检：${formatTime(data.health_scanned_at)} · 状态：${hSum.status_label || hSum.status || '完成'} · 异常 ${hSum.error_count || 0} / 关注 ${hSum.warn_count || 0}`
-      : '尚未进行首次检查（点击“展开完整巡检”可执行只读巡检、查看历史报告与配置定期检查）';
-    healthCard.append(healthHead, el('p', 'muted', hSummaryText));
-    if (hSum) {
-      const hPills = el('div', 'inline-controls');
-      hPills.append(
-        pill(`通过 ${hSum.good_count || 0} 项`, 'good'),
-        pill(`需关注 ${(hSum.warn_count || 0) + (hSum.error_count || 0)} 项`, (hSum.warn_count || hSum.error_count) ? 'warn' : 'good'),
-      );
-      healthCard.append(hPills);
-    }
+    const health = btn('查看健康巡检', 'sm');
+    health.addEventListener('click', () => window.veilWorkspace?.go('brain-health'));
+    healthHead.append(health);
+    const summary = hSum
+      ? `${formatTime(data.health_scanned_at)} · ${hSum.status_label || hSum.status || '完成'} · 需关注 ${(hSum.error_count || 0) + (hSum.warn_count || 0)} 项`
+      : '尚未巡检';
+    healthCard.append(healthHead, el('p', 'muted', summary));
 
     // 5. Recent Activities (Compact list; click to inspect readable before/after diff & copy report in modal)
     const actCard = el('article', 'veil-card');
@@ -814,7 +799,7 @@
         if (visit === homeVisit && activeHost === host) return mount(host, req);
       });
       const chartCard = growthPanel(req, gOk ? gData : null);
-      const [healthCard, actCard] = healthAndActivity(req, data);
+      const [healthCard, actCard] = healthAndActivity(data);
       const bentoSplit = el('div', 'brain-home-bento');
       const bentoSide = el('div', 'brain-home-bento-side');
       bentoSide.append(healthCard, actCard);

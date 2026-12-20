@@ -8,7 +8,7 @@ from itertools import count
 
 from veil import prompts
 from veil.core.facts import (
-    UNCONFIRMED_STATES, autonomy_tool_refs, decode_tool_arguments, stable_hash, tool_arguments_hash,
+    UNCONFIRMED_STATES, autonomy_tool_refs, decode_tool_arguments, request_byte_size, stable_hash, tool_arguments_hash,
 )
 from veil.chat.attachment_utils import register_tool_captures
 from veil.chat.bubble_split import _filter_delivered_restatement, join_reply_continuation
@@ -19,7 +19,7 @@ from veil.chat.chat_search import (
 from veil.chat.mcp_turn import PRIVATE_PRINT_TOOLS
 from veil.chat.request_context import (
     OMITTED_RESULT, ToolRequestContext, assistant_retry_turn, copy_reasoning, empty_memory_notice,
-    message_field, raw_tool_call_text_format, reasoning_field_for, request_byte_size,
+    message_field, raw_tool_call_text_format, reasoning_field_for,
 )
 from veil.chat.stickers import sticker_write_requested
 from veil.chat.tool_progress import tool_result_advances

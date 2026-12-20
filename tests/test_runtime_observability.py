@@ -422,6 +422,36 @@ class RuntimeMonitorTests(unittest.TestCase):
             request(body=action)
         self.assertEqual(error.exception.code, 409)
 
+    def test_legacy_desktop_diagnostics_links_still_returns_an_empty_list(self):
+        hub = Hub('Fixture', self.activity, data_root=self.store.root)
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
+        request = self._start_fixture_http(hub)
+        self.assertEqual(request('/api/diagnostics/links'), {'items': []})
+
+    def test_saved_sticker_does_not_verify_its_unrecorded_caption_or_allow_replay(self):
+        from veil.chat.chat_search import unresolved_autonomous_actions
+
+        args = {'sticker': 'sample/frog', 'text': 'not recorded'}
+        self.store.append('fixture/tools.jsonl', {
+            'request_id': 'r', 'call_id': 'r:1:c', 'autonomy_run_id': 'old', 'time': now(),
+            'state': '进行中', 'tool': 'send_message', 'side_effect': True,
+            'arguments_hash': tool_arguments_hash(json.dumps(args)),
+        })
+        self.store.append('fixture/chat.jsonl', {
+            'request_id': 'r', 'autonomy_tool_call_id': '1:c', 'autonomy_run_id': 'old',
+            'role': 'assistant', 'message_id': 'sticker', 'content': '[sticker bubble]',
+        })
+        self.store.append('fixture/autonomy.jsonl', {
+            'started_at': '2099-01-01T00:00:00+00:00', 'finished_at': '2099-01-01T00:01:00+00:00',
+            'result': '完成',
+        })
+        [pending] = list(unresolved_autonomous_actions(self.store, 'fixture'))
+        self.assertEqual(pending['call_id'], 'r:1:c')
+        guard = InvestigationCheckpoint(self.store, 'fixture').tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=(),
+            regeneration_parent_message_id=None, retry_of_request_id=None)
+        self.assertIn('unverified', guard('send_message', args, 'send_message', True))
+
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.chat.chat_search import unresolved_autonomous_actions
 

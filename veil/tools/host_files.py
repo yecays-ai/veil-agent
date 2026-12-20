@@ -610,7 +610,7 @@ def _handle_write(target, summary, args, version_hook):
     except UnicodeEncodeError:
         return 'The text cannot be encoded as UTF-8. No content was written; resend valid text.', '被拒绝', summary
     if target.exists() and target.is_dir():
-        return f'Cannot write file because path is a directory: {target}', '出错', summary
+        return f'Cannot write file because path is a directory: {target}', '被拒绝', summary
     existed = target.is_file()
     if target.exists() and not existed:
         raise ValueError(f'Path is not a regular file: {target}')

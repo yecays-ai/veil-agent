@@ -539,8 +539,9 @@ const CHAT_GET = new Map([
   ['/api/brain/growth-report', [onlyKeys('from_date', 'to_date', 'include_content', 'include_health', 'format'), BRAIN_VIEWS]],
   ['/api/brain/recall-turns', [onlyKeys('page', 'limit', 'date', 'purpose', 'model', 'status'), BRAIN_VIEWS]],
   ['/api/brain/recall-report', [onlyKeys('request_id'), BRAIN_VIEWS]],
-  ['/api/brain/health', [(p, keys) => onlyKeys('from', 'to')(p, keys)
-    && keys.every(key => /^([0-9]{4}-[0-9]{2}-[0-9]{2})?$/.test(p.get(key) || '')), BRAIN_VIEWS]],
+  ['/api/brain/health', [(p, keys) => onlyKeys('from', 'to', 'format')(p, keys)
+    && ['from', 'to'].every(key => optional(p, key, /^[0-9]{4}-[0-9]{2}-[0-9]{2}$|^$/))
+    && optional(p, 'format', /^markdown$/), BRAIN_VIEWS]],
   ['/api/brain/health/export', [(p, keys) => onlyKeys('format')(p, keys)
     && (!p.has('format') || ['markdown', 'json'].includes(p.get('format'))), BRAIN_VIEWS]],
   ['/api/instructions', [noQuery, CONFIG_VIEWS]],

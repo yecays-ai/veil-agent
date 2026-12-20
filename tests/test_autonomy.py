@@ -166,26 +166,117 @@ daily_budget_cny = "2"
         completed = 'Here is a riddle: what has five points, but none when it opens?'
         self.activity.set(True)
         self.assertEqual(self.chat.thoughts._read(), [])
-        self.model.return_value = (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0)
+        self.model.return_value = (_text_message(f'<heart>I am curious. I want to {idea.lower()}.</heart>'), 100, 20, 0)
         self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '搁置')
         self.assertEqual(self.store.read(self.chat.path), [])
         self.assertNotIn(idea, str(self.model.call_args.args[0]))
-        self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
+        self.assertEqual(self.chat.thoughts._read(), [])
 
+        after_delivery = 'That made me laugh. I want to try another small sketch.'
         self.model.reset_mock()
         self.model.side_effect = [
             (_tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0),
-            (_text_message('Done.'), 100, 20, 0),
+            (_text_message(f'<heart>{after_delivery}</heart>'), 100, 20, 0),
         ]
         self.controller.run()
-        self.assertIn(idea, str(self.model.call_args_list[0].args[0]))
-        self.assertTrue(self.chat.thoughts._read()[0]['shown_at'])
+        self.assertIn(idea.lower(), str(self.model.call_args_list[0].args[0]))
+        self.assertEqual(self.chat.thoughts._read(), [])
         rows = self.store.read(self.chat.path)
-        self.assertTrue(any(row.get('content') == completed and row.get('autonomy_run_id') for row in rows))
+        bubble = next(row for row in rows if row.get('content') == completed and row.get('autonomy_run_id'))
+        self.assertEqual(bubble['heart_followup']['heart_note'], after_delivery)
+        self.model.side_effect = None
+        self.model.return_value = (_text_message('Hello.'), 100, 20, 0)
+        self.chat.send('Back from my walk.')
+        self.assertIn(after_delivery, str(self.model.call_args.args[0]))
         self.assertTrue(any(row['tool'] == 'send_message' and row['state'] == '成功'
                             for row in self.controller.rows[-1]['tools']))
+
+    def test_wake_releases_its_feeling_even_when_its_message_is_recalled(self):
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        for inline in (False, True):
+            note = f'Fictional unresolved feeling {inline}.'
+            self.model.side_effect = None
+            self.model.return_value = (_text_message(f'I hear you.<heart>{note}</heart>'), 100, 20, 0)
+            self.chat.send(f'Old subject {inline}.')
+            tool_text = 'I spent some time outside.' + ('<heart/>' if inline else '')
+            self.model.side_effect = [
+                (_tool_message((f'out-{inline}', 'send_message', {'text': tool_text, 'done': True})), 100, 20, 0),
+                (_text_message('Done.' if inline else '<heart/>'), 100, 20, 0),
+            ]
+            self.model.reset_mock()
+            self.controller.run()
+            self.assertIn(note, str(self.model.call_args_list[0].args[0]))
+            bubble = next(row for row in reversed(self.store.read(self.chat.path)) if row.get('autonomy_run_id'))
+            self.assertNotIn('heart_note', bubble)
+            self.assertNotIn('heart_followup', bubble)
+            self.chat.recall_message(bubble['message_id'], role='assistant')
+            self.model.side_effect = None
+            self.model.return_value = (_text_message('Welcome back.'), 100, 20, 0)
+            self.chat.send(f'New subject {inline}.')
+            self.assertNotIn(note, str(self.model.call_args.args[0]))
+
+    def test_queued_wake_heart_survives_cancel_flush_failure_and_restart(self):
+        from veil.brain.recent_experiences import latest_heart_note
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        shown = []
+        self.chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.hub.is_user_composing = lambda: True
+        for i, (inline, flush) in enumerate(((True, False), (False, True))):
+            note = f'Fictional wake note {i}.'
+            bubble = f'Held fictional bubble {i}.'
+            tag = f'<heart>{note}</heart>'
+            self.model.side_effect = [
+                (_tool_message((f'held-{i}', 'send_message',
+                                {'text': bubble + (tag if inline else ''), 'done': True})), 100, 20, 0),
+                (_text_message('Done.' if inline else tag), 100, 20, 0),
+            ]
+            self.controller.run()
+            self.assertTrue(self.chat._held_autonomy_messages, i)
+            if flush:
+                with patch.object(self.store, 'append', side_effect=OSError('disk write failed')):
+                    self.chat.flush_autonomy_messages()
+                self.assertTrue(any(event.is_error and '未能确认送达' in event for event in shown))
+            else:
+                self.assertTrue(self.chat.cancel_autonomy_messages())
+            self.assertFalse(any(row.get('content') == bubble for row in self.store.read(self.chat.path)))
+            restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
+            saved = latest_heart_note(restarted.store, cfg, restarted.private_note_replies())
+            self.assertEqual(saved['text'] if saved else None, note)
+
+    def test_queued_inline_release_survives_cancel_with_an_old_note(self):
+        from veil.brain.recent_experiences import latest_heart_note
+        from test_free_reply import _text_message, _tool_message
+
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})
+        self.chat = Chat(cfg, self.store, self.budget, self.model)
+        self.controller = AutonomyController(self.chat, self.hub)
+        self.activity.set(True)
+        self.hub.is_user_composing = lambda: True
+        note = 'An older unresolved fictional feeling.'
+        self.model.return_value = (_text_message(f'I hear you.<heart>{note}</heart>'), 100, 20, 0)
+        self.chat.send('Old subject.')
+        self.model.side_effect = [
+            (_tool_message(('held-clear', 'send_message',
+                            {'text': 'Held release bubble.<heart/>', 'done': True})), 100, 20, 0),
+            (_text_message('Done.'), 100, 20, 0),
+        ]
+        self.model.reset_mock()
+        self.controller.run()
+        self.assertIn(note, str(self.model.call_args_list[0].args[0]))
+        self.assertTrue(self.chat.cancel_autonomy_messages())
+        restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
+        self.assertIsNone(latest_heart_note(restarted.store, cfg, restarted.private_note_replies()))
 
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
         from test_free_reply import _text_message
@@ -204,10 +295,10 @@ daily_budget_cny = "2"
         self.assertTrue(self.model.call_args.kwargs.get('tools'))
         self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
 
-    def test_thought_storage_failure_is_not_reported_as_successful_quiet(self):
+    def test_heart_storage_failure_is_not_reported_as_successful_quiet(self):
         self.activity.set(True)
-        self.model.return_value = ('<heart>+ Sketch a ring of keys</heart>', 100, 20, 0)
-        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('disk is full')):
+        self.model.return_value = ('<heart>I keep wanting to sketch a ring of keys.</heart>', 100, 20, 0)
+        with patch('veil.chat.delivery.record_experience', side_effect=OSError('disk is full')):
             self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '失败')
@@ -217,7 +308,8 @@ daily_budget_cny = "2"
     def test_failed_wake_does_not_consume_an_offered_thought(self):
         self.activity.set(True)
         idea = 'Figure out whether a paper star can hold another fold'
-        self.chat.thoughts.remember(idea)
+        from test_thoughts import seed_legacy_idea
+        seed_legacy_idea(self.chat.thoughts, idea)
         self.model.side_effect = RequestFailed('synthetic request failed')
         self.controller.run()
         self.assertIn(idea, str(self.model.call_args))

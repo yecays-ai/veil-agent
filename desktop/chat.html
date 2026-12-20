@@ -233,40 +233,34 @@
 
   <section id="diagnostics-view" class="page" data-page-view="diagnostics" hidden>
     <div class="page-heading">
-      <div><h2>系统诊断与维护</h2></div>
-      <div class="diag-actions"><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="diag-copy veil-btn primary sm">复制诊断报告</button></div>
+      <div><h2>系统诊断</h2></div>
+      <div class="diag-actions"><span id="diag-version" class="muted"></span><span id="diag-state" class="muted"></span><button id="diag-refresh" type="button" class="veil-btn sm">刷新</button><button id="diag-copy" type="button" class="veil-btn sm">查看报告</button></div>
     </div>
     <div class="diag-shell">
       <dialog id="diag-memory-review" class="surface context-block diag-block" aria-labelledby="diag-memory-review-title">
         <div class="diag-block-head"><h3 id="diag-memory-review-title" tabindex="-1">待核查的记忆草稿</h3><form method="dialog"><button class="veil-btn sm">关闭</button></form></div>
         <div id="diag-memory-review-list" class="context-list"></div>
       </dialog>
-      <section class="surface context-block diag-block diag-quick-card">
-        <div class="diag-block-head"><h3>常用维护入口</h3></div>
-        <div id="diag-links" class="diag-links-bar"></div>
-      </section>
       <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>自动恢复与待人工处理</h3><small id="diag-recovery-summary" class="muted"></small></div>
+        <div class="diag-block-head"><h3>当前需要关注</h3></div>
         <div id="diag-recovery" class="context-list"></div>
       </section>
       <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>模块状态与依赖</h3><small id="diag-modules-summary" class="muted"></small></div>
-        <div id="diag-modules" class="context-list"></div>
-      </section>
-      <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>配置校验</h3><small id="diag-config-summary" class="muted"></small></div>
-        <div id="diag-config" class="context-list"></div>
-      </section>
-      <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>最近异常与日志查询</h3><small id="diag-issues-summary" class="muted"></small></div>
-        <div id="diag-filters" class="diag-filters"></div>
+        <div class="diag-block-head"><h3>最近异常</h3><small id="diag-issues-summary" class="muted"></small></div>
+        <details class="diag-fold"><summary>筛选日志</summary><div class="diag-filters">
+          <label class="muted">时间范围 <select id="diag-hours">
+            <option value="24">最近 24 小时</option><option value="72" selected>最近 72 小时</option>
+            <option value="168">最近 7 天</option><option value="720">最近 30 天</option>
+          </select></label>
+          <label class="muted">模块筛选 <select id="diag-module">
+            <option value="">全部模块</option><option value="model">模型接口</option><option value="tools">工具执行</option>
+            <option value="mcp">MCP 服务</option><option value="autonomy">自主活动</option><option value="memory">记忆</option>
+            <option value="memory_tidy">记忆后台整理</option><option value="consolidation">认知巩固</option>
+            <option value="brain_health">Brain 健康巡检</option><option value="runtime">运行安全摘要</option><option value="chat">聊天服务</option>
+          </select></label>
+        </div></details>
         <div id="diag-issues" class="context-list"></div>
       </section>
-      <section class="surface context-block diag-block">
-        <div class="diag-block-head"><h3>版本与系统</h3><small id="diag-version" class="muted"></small></div>
-        <div id="diag-system" class="context-list diag-system"><p class="muted">读取中…</p></div>
-      </section>
-      <section id="diag-detail" class="surface context-block diag-block" hidden></section>
     </div>
   </section>
   <section id="more-view" class="page" data-page-view="more" data-phone-settings="general" hidden>

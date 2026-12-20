@@ -189,38 +189,41 @@ output_cny_per_million = "8"
         self.model = Mock(return_value=('A fictional reply', 100, 20, 10))
         self.chat = Chat(self.cfg, self.store, self.budget, self.model)
 
-    def test_chat_wake_glance_share_ideas_without_rewriting_the_feeling(self):
-        idea = 'Try an asymmetric fold'
-        feeling = 'I am oddly proud'
-        self.model.return_value = (f'hi<heart>{feeling}\n+ {idea}</heart>', 100, 20, 0)
-        self.assertEqual(self.chat.send('Hello'), 'hi')
-        self.assertEqual(self.chat.history_events[-1]['heart_idea'], idea)
-        self.assertEqual(self.chat.history_events[-1]['heart_note'], feeling)
-        from veil.server.chat_timeline import post_message_action
-        handler = SimpleNamespace(hub=SimpleNamespace(chat=self.chat), _send=Mock())
-        post_message_action(handler, {'action': 'heart', 'message_id': self.chat.last_reply_message_id})
-        self.assertEqual(handler._send.call_args.args[1]['idea'], idea)
-        self.model.return_value = ('<heart/>', 100, 20, 0)
+    def test_chat_and_wake_share_one_note_of_feelings_and_wishes(self):
+        note = 'I am oddly proud, and still a little irritated. I want to try an asymmetric fold.'
+        self.model.return_value = (f'First line.\n\nLast line.<heart>{note}</heart>', 100, 20, 0)
+        self.assertEqual(self.chat.send('Hello'), 'First line.\n\nLast line.')
+        replies = [x for x in self.chat.history_events if x['role'] == 'assistant']
+        self.assertGreater(len(replies), 1)
+        self.assertEqual([x['heart_note'] for x in replies if 'heart_note' in x], [note])
+        shown = []
+        self.chat.emit_reply_bubbles(shown.append, 'First line.\n\nLast line.')
+        self.assertEqual([x.message_id for x in shown if x.has_heart], [replies[-1]['message_id']])
+        self.assertEqual(self.chat.thoughts._read(), [])
+
+        # A happy change of subject does not clear an unresolved private experience.
+        self.model.return_value = ('Nice bird!', 100, 20, 0)
+        self.chat.send('Look at this cheerful bird.')
+        self.assertIn(note, str(self.model.call_args.args[0]))
+        self.assertNotIn('heart_note', self.chat.history_events[-1])
+
+        # The same note reaches a wake; its unprompted change reaches the next ordinary chat.
+        changed = 'Still proud, but I have made peace with the interruption. I want to draw the bird.'
+        self.model.return_value = (f'<heart>{changed}</heart>', 100, 20, 0)
         self.chat.send('wake', autonomy=True, persist_user=False)
-        sent = self.model.call_args.args[0]
-        self.assertEqual(sum(idea in str(m) for m in sent), 1)
-        self.assertTrue(any(feeling in str(m) and idea in str(m) for m in sent))
+        self.assertIn(note, str(self.model.call_args.args[0]))
         self.model.return_value = ('okay', 100, 20, 0)
-        self.chat.glance_mode = True
-        self.chat.send('glance', autonomy=True, persist_user=False)
-        self.assertIn(idea, str(self.model.call_args))
-        self.assertNotIn(feeling, str(self.model.call_args))
-        self.chat.glance_mode = False
         self.chat.send('back')
-        self.assertIn(idea, str(self.model.call_args))
-        self.assertEqual(len(self.chat.thoughts._read()), 1)
+        self.assertIn(changed, str(self.model.call_args.args[0]))
+        self.assertNotIn(note, str(self.model.call_args.args[0]))
+        self.assertEqual(self.chat.thoughts._read(), [])
 
     def test_switch_off_stops_automatic_ideas_but_not_manual_lookup(self):
         from veil import prompts
 
         idea = 'Fold a blue paper crane'
-        self.model.return_value = (f'hi<heart>+ {idea}</heart>', 100, 20, 0)
-        self.chat.send('hello')
+        from test_thoughts import seed_legacy_idea
+        seed_legacy_idea(self.chat.thoughts, idea)
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
         chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
         chat.tool_aliases = {'thought': 'my_ideas'}
@@ -247,16 +250,6 @@ output_cny_per_million = "8"
         self.assertNotIn(idea, str(snapshots))
         self.assertIn('[Private thought result omitted]', str(snapshots))
         self.assertNotIn(idea, str(self.store.read(f'{cfg.id}/tools.jsonl')))
-
-    def test_failed_private_save_does_not_hide_delivered_chat_reply(self):
-        shown = []
-        self.chat.output = shown.append
-        self.model.return_value = ('Here you go.<heart>+ Pick a paper color</heart>', 120, 15, 0)
-        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('no space')):
-            self.assertEqual(self.chat.send('Pick a paper.'), 'Here you go.')
-        self.assertEqual(self.store.read(self.chat.path)[-1]['content'], 'Here you go.')
-        self.assertTrue(any(message.is_error for message in shown))
-        self.assertEqual(self.model.call_count, 1)
 
     def test_heart_note_stays_private_and_can_be_released(self):
         note = '这一段心情不属于公开聊天。' * 102 + '结尾也要保留。'
@@ -389,37 +382,117 @@ output_cny_per_million = "8"
         self.assertEqual([row['role'] for row in rows], ['user'])
         source = rows[0]
         self.assertEqual(source['content'], 'It is okay to say nothing.')
-        self.assertEqual(source['heart_followup']['heart_idea'], 'Check how blue ink dries')
+        self.assertIn('Check how blue ink dries', source['heart_followup']['heart_note'])
         from veil.server.chat_timeline import post_message_action
         handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
         post_message_action(handler, {'action': 'heart', 'message_id': source['message_id']})
         self.assertEqual(handler._send.call_args.args[0], 409)
         self.assertNotIn('Check how blue ink dries', str(handler._send.call_args))
         self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
-        self.assertEqual(len(chat.thoughts.offer('shown_at', chat.private_note_sources())), 1)
+        self.assertEqual(chat.thoughts._read(), [])
         self.store.update_record(chat.path, 0, {'recalled': True})
         self.assertIsNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
         self.assertFalse(chat.thoughts.offer('shown_at', chat.private_note_sources()))
 
-    def test_multiple_delivered_ideas_and_late_idea_are_all_retained(self):
+    def test_late_note_marks_and_updates_the_exact_saved_bubble(self):
         from veil.server.chat_timeline import post_message_action
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
-        chat = Chat(cfg, self.store, self.budget, self.model, output=lambda _message: None)
+        shown = []
+        chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
+        updates = []
+        chat.interaction_updated = updates.append
         first, second, late = 'Try blue ink', 'Fold a moon', 'Try wax paper'
         self.model.side_effect = [(response, 100, 20, 0) for response in (
-            _tool_message(('a', 'send_message', {'text': f'First.<heart>+ {first}</heart>', 'done': False})),
-            _tool_message(('b', 'send_message', {'text': f'Second.<heart>+ {second}</heart>', 'done': False})),
-            _text_message(f'<heart>+ {late}</heart>'),
+            _tool_message(('a', 'send_message', {'text': f'First.<heart>{first}</heart>', 'done': False})),
+            _tool_message(('b', 'send_message', {'text': 'Second.', 'done': False})),
+            _text_message(f'<heart>{late}</heart>'),
         )]
         chat.send('hello')
-        self.assertEqual({idea['text'] for idea in chat.thoughts._read()}, {first, second, late})
+        self.assertEqual(chat.thoughts._read(), [])
         rows = [row for row in self.store.read(chat.path) if row['role'] == 'assistant']
-        self.assertEqual([(row['content'], row['heart_idea']) for row in rows], [('First.', first), ('Second.', second)])
+        self.assertEqual(rows[0]['heart_note'], first)
+        self.assertNotIn('heart_note', rows[1])
+        self.assertEqual([(m.message_id, m.has_heart) for m in shown if m.message_id],
+                         [(rows[0]['message_id'], True), (rows[1]['message_id'], False)])
+        self.assertEqual(updates, [{'kind': 'heart', 'message_id': rows[1]['message_id'], 'has_heart': True}])
         handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
         post_message_action(handler, {'action': 'heart', 'message_id': rows[-1]['message_id']})
-        self.assertEqual(handler._send.call_args.args[1]['idea'], second)
-        self.assertEqual(handler._send.call_args.args[1]['followup']['idea'], late)
-        self.assertNotIn('note', handler._send.call_args.args[1]['followup'])
+        self.assertEqual(handler._send.call_args.args[1]['followup']['note'], late)
+
+    def test_one_tool_send_places_the_private_note_on_its_last_saved_piece(self):
+        from veil.chat.stickers import StickerLibrary, marker
+        cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 4})
+        shown = []
+        chat = Chat(cfg, self.store, self.budget, self.model, output=shown.append)
+        chat.sticker_library = StickerLibrary(self.root / 'stickers')
+        chat.sticker_library.add_bytes('bird', 'round', b'\x89PNG\r\n\x1a\n' + b'0' * 20, create_pack=True)
+        chat.attachment_reader = Mock(side_effect=FileNotFoundError('Fictional missing file'))
+        chat.attachment_saver = Mock()
+        updates = []
+        chat.interaction_updated = updates.append
+        for i, (args, expected, count) in enumerate((
+            ({'text': 'First.\n\nLast.'}, 'Last.', 2),
+            ({'sticker': 'bird/round', 'text': 'Caption.'}, 'Caption.', 2),
+            ({'sticker': 'bird/round'}, marker('bird', 'round'), 1),
+            ({'gift': {'content': 'Blank card'}, 'text': 'Card caption.'}, 'Card caption.', 2),
+            ({'gift': {'content': 'Card only'}}, None, 1),
+            ({'sticker': 'bird/round', 'text': 'Missing file.', 'file': 'lab/missing.md'}, marker('bird', 'round'), 1),
+        )):
+            note = f'Fictional private wish number {i}.'
+            call = _tool_message((f'call-{i}', 'send_message', {**args, 'done': True}))
+            call.content = f'<heart>{note}</heart>'
+            followup = 'The attachment could not be included.'
+            replies = iter(((call, 100, 20, 0),))
+            self.model.side_effect = lambda *_args, **_kw: next(replies, (_text_message(followup), 100, 20, 0))
+            shown.clear()
+            updates.clear()
+            before = len(self.store.read(chat.path))
+            chat.send(f'Prompt {i}.')
+            rows = [row for row in self.store.read(chat.path)[before:] if row['role'] == 'assistant'
+                    and row['content'] not in ('', followup)]
+            self.assertEqual(len(rows), count, (args, [row['content'] for row in rows]))
+            owner = rows[-1]
+            if expected is None:
+                self.assertIn('virtual_card', owner)
+                self.assertFalse(chat.replaceable_reply(owner))
+                index = next(i for i, row in enumerate(self.store.read(chat.path))
+                             if row['message_id'] == owner['message_id'])
+                self.store.update_record(chat.path, index, {'heart_idea': 'legacy-card-idea'})
+                self.assertNotIn(owner['request_id'], chat.private_note_sources())
+            else:
+                self.assertEqual(owner['content'], expected)
+            self.assertEqual([row['message_id'] for row in rows
+                              if row.get('heart_note') or row.get('heart_followup')], [owner['message_id']])
+            live = [m.message_id for m in shown if getattr(m, 'has_heart', False)]
+            live += [event['message_id'] for event in updates if event.get('has_heart')]
+            self.assertEqual(live, [owner['message_id']], args)
+            self.model.side_effect = None
+            self.model.return_value = (_text_message('I see.'), 100, 20, 0)
+            chat.send(f'Plain follow-up {i}.')
+            self.assertIn(note, str(self.model.call_args.args[0]))
+
+    def test_partial_natural_reply_retains_heart_on_last_saved_bubble(self):
+        for fail_at in (2, 3):
+            chat = Chat(self.cfg, self.store, self.budget, self.model)
+            note = f'Fictional private thought for append {fail_at}.'
+            self.model.return_value = (f'First.\n\nSecond.\n\nThird.<heart>{note}</heart>', 100, 20, 0)
+            before = len(self.store.read(chat.path))
+            append = chat.append_reply
+            replies = []
+
+            def save(event):
+                replies.append(event['message_id'])
+                if len(replies) == fail_at:
+                    raise OSError('fictional interrupted append')
+                return append(event)
+
+            with patch.object(chat, 'append_reply', side_effect=save):
+                with self.assertRaises(OSError):
+                    chat.send('Please reply.')
+            rows = [r for r in self.store.read(chat.path)[before:] if r['role'] == 'assistant']
+            self.assertEqual([r['message_id'] for r in rows], replies[:-1])
+            self.assertEqual(rows[-1]['heart_followup']['heart_note'], note)
+            self.assertFalse(any('heart_followup' in r for r in rows[:-1]))
 
     def test_replaced_heart_does_not_follow_regeneration(self):
         cfg = replace(self.cfg, tools={'enabled': True, 'max_steps': 5})

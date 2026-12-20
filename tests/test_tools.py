@@ -468,6 +468,50 @@ max_result_bytes = 200
         self.assert_completed_tool_calls(self.store.read('test/tools.jsonl'), 2)
         approval.assert_not_called()
 
+    def test_write_to_directory_is_refused_without_an_unknown_diagnostic_receipt(self):
+        from urllib.request import Request, urlopen
+        from veil.core.veil_agent import ActivityState
+        from veil.server.web_agent import Hub, start_server
+
+        self.cfg.tools['host_execution'] = True
+        self.cfg.provider['max_input_tokens'] = 32768
+        tools = FilesystemTools(self.root, self.cfg, self.store)
+        directory = tools.workspace / 'existing'
+        directory.mkdir()
+        (directory / 'keep.txt').write_text('keep', encoding='utf-8')
+        new_file = tools.workspace / 'new.txt'
+
+        def write(target, call_id):
+            call = self.tool_call('write_file', json.dumps({'path': str(target), 'content': 'payload'}), call_id)
+            return self.message([call]), 100, 20, 0
+
+        final = (self.message(content='Done checking.'), 120, 20, 0)
+        chat = Chat(self.cfg, self.store, self.budget,
+                    Mock(side_effect=[write(directory, 'directory'), final, write(new_file, 'file'), final]),
+                    tools=tools, output=lambda *_: None)
+        self.addCleanup(chat.mcp_services.close)
+        chat.send('I authorize you to write to the specified existing path.')
+        refused = self.store.read('test/tools.jsonl')[-1]
+        self.assertIn('path is a directory', refused['detail'])
+        self.assertEqual(list(directory.iterdir()), [directory / 'keep.txt'])
+        self.assertEqual((directory / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+
+        hub = Hub('Fixture', ActivityState(self.root / 'resident.json'),
+                  media_root=self.root / 'media', data_root=self.store.root)
+        hub.chat = chat
+        hub.busy = False
+        server = start_server(hub, 'fixture-token', 0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_address[1]}/api/diagnostics/overview'
+        with urlopen(Request(url, headers={'X-Token': 'fixture-token'}), timeout=3) as response:
+            self.assertEqual(json.load(response)['unverified_actions'], [])
+        self.assertEqual(refused['state'], '被拒绝')
+        self.assertFalse(refused.get('foreground_unknown'))
+        chat.send('I authorize a separate write to the new file.')
+        self.assertEqual(new_file.read_text(encoding='utf-8'), 'payload')
+        self.assertEqual(self.store.read('test/tools.jsonl')[-1]['state'], '成功')
+
     def test_real_file_read_records_receipt_hash_and_provider_usage(self):
         self.cfg.provider['max_input_tokens'] = 32768
         tools = FilesystemTools(self.root, self.cfg, self.store)
