@@ -1,7 +1,7 @@
 """Parallel background subagents running on the same VEIL host tools and budget."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from veil.tools.host_jobs import JobRecords
 from dataclasses import replace
 from itertools import count
 import json
@@ -133,8 +133,10 @@ def _trim_messages_to_fit(messages, tools, cfg, budget):
     return size
 
 
-class Subagents:
+class Subagents(JobRecords):
     """Role-local manager for parallel background subagents."""
+    id_field = 'subagent_id'
+    resume_states = RESUME_STATES
 
     def __init__(self, notices, *, host_jobs=None):
         self.notices = notices
@@ -155,9 +157,6 @@ class Subagents:
             if not data.get('notified'):
                 self._notify(data)
 
-    def _path(self, sub_id):
-        return self.root / (sub_id + '.json')
-
     def _save(self, data):
         sub_id = data['subagent_id']
         with self.lock:
@@ -169,29 +168,6 @@ class Subagents:
                 return False
             self.last_results.pop(sub_id, None)
             return True
-
-    def _record(self, sub_id):
-        with self.lock:
-            if sub_id in self.last_results:
-                return dict(self.last_results[sub_id])
-            try:
-                row = json.loads(self._path(sub_id).read_text(encoding='utf-8'))
-                if (not isinstance(row, dict) or row.get('subagent_id') != sub_id
-                        or not {'status', 'execution_task_id'} <= row.keys()):
-                    raise ValueError('Invalid subagent record')
-                return row
-            except FileNotFoundError:
-                return None
-            except (OSError, ValueError):
-                LOG.warning('Could not read persisted subagent %s; not replayed', sub_id, exc_info=True)
-                return None
-
-    def snapshot(self):
-        with self.lock:
-            recent = (sorted(self.root.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)[:24]
-                      if self.root.is_dir() else [])
-            paths = dict.fromkeys([*(self._path(sid) for sid in self.active), *recent])
-            return [row for path in paths if (row := self._record(path.stem)) is not None]
 
     def active_count(self):
         with self.lock:
@@ -457,27 +433,6 @@ class Subagents:
             self._save(dict(data, notified=True))
         except (OSError, UserError):
             LOG.exception('Could not publish subagent receipt: %s', sub_id)
-
-    def has_resume(self, sub_id):
-        with self.lock:
-            return bool((pair := self.resumable.get(sub_id)) and pair[1].valid(self.role))
-
-    @contextmanager
-    def resume(self, sub_ids, task_id):
-        claim = object()
-        with self.lock:
-            pairs = [self.resumable.pop(sid) for sid in sub_ids
-                     if sid in self.resumable and (row := self._record(sid))
-                     and row['execution_task_id'] == task_id and row['status'] in RESUME_STATES]
-            work = next((work for bound, work in pairs if bound == task_id and work.valid(self.role)), None)
-            if work:
-                self.claimed_resumes[claim] = work
-        try:
-            yield work
-        finally:
-            if work:
-                with self.lock:
-                    self.claimed_resumes.pop(claim, None)
 
     def stop_one(self, sub_id):
         with self.lock:

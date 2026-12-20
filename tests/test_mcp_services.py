@@ -557,6 +557,8 @@ class GardenCaptureTests(unittest.TestCase):
             manager.workers['galatea_garden'] = worker
             with patch.object(manager, '_worker', return_value=worker):
                 schemas = manager.schemas()
+                with patch('veil.integrations.mcp_services.normalize_schema', side_effect=AssertionError):
+                    self.assertEqual(manager.schemas(), schemas)
             props = schemas[0]['function']['parameters']['properties']
             self.assertIn('capture', props)
             self.assertIn('capture_floor', props)

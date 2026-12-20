@@ -3,6 +3,7 @@
 The model decides what is worth keeping; Brain SQLite stores memories, versions and events.
 Deleting is not offered to the model: /delete stays with the user.
 """
+import json
 import unicodedata
 import logging
 from sqlite3 import Error as SQLiteError
@@ -337,7 +338,8 @@ class NativeMemoryTools:
             safe_args['archive_raw'] = True
             if expected_sha:
                 safe_args['expected_sha256'] = expected_sha
-            result = self.memory.call('trace', safe_args)
+            edited = not by_lan and any(args.get(k) not in (None, '') for k in ('content', 'title', 'old_str', 'new_str'))
+            result = self.memory.call('trace', safe_args, via='edit' if edited else None)
         except WriteConflict:
             return ('这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。',
                     '冲突', summary)
@@ -350,11 +352,6 @@ class NativeMemoryTools:
                 return 'The memory update failed; nothing was written.', '出错', summary
             return 'The memory update was not confirmed. Check this memory before retrying.', '出错', summary
         self.memory.refresh_visibility(memory_id)
-        try:
-            if not by_lan and any(args.get(key) not in (None, '') for key in ('content', 'title', 'old_str', 'new_str')):
-                self.sidecar.peter_changed(memory_id)
-        except Exception as exc:
-            logging.getLogger(__name__).warning('memory edit metadata failed (%s)', type(exc).__name__)
         version_note = (' Complete memory before the change (including metadata) has been saved.'
                         if isinstance(result, EditedMemoryBody) else '')
         feedback = (f'{result}{version_note}\nReason for this operation: {edit_reason.strip() or "not provided"}. '
@@ -535,7 +532,11 @@ class NativeMemoryTools:
         return found
 
     def _locked_refusal(self, memory_ids):
-        locked = [key for key in memory_ids if self.sidecar.locked(key)]
+        from veil.brain.storage.brain_read import BrainRead
+        with BrainRead(self.sidecar.db) as reader:
+            locked = [row[0] for row in reader.connection.execute(
+                'SELECT value FROM json_each(?) JOIN sidecar_state ON memory_id=value WHERE locked=1 ORDER BY key',
+                (json.dumps(memory_ids),))]
         if locked:
             return (identity_text('{user_name} locked ', self.memory.cfg) + ', '.join(locked) + ' on the memory page, so you cannot change, merge or '
                     'archive it. Save what is new as a separate memory with link_to instead.')
@@ -630,15 +631,10 @@ class NativeMemoryTools:
         hold_args = {key: value for key, value in dict(
             content=content.strip(), title=title.strip(), why_remembered=why.strip(), meaning=interpretation,
             pinned=pinned, importance=importance, link_to=link_to).items() if value}
-        memory_id = self.memory.created_id(self.memory.call('hold', hold_args))
+        memory_id = self.memory.created_id(self.memory.call('hold', hold_args, via='hold'))
         linked = ''
-        try:
-            if memory_id:
-                self.sidecar.source(memory_id, 'hold')
-                if link_to is not None and link_to != memory_id:
-                    linked = f'，接着「{self.memory.title_for(link_to) or link_to}」'
-        except Exception as exc:
-            logging.getLogger(__name__).warning('memory hold metadata failed (%s)', type(exc).__name__)
+        if memory_id and link_to is not None and link_to != memory_id:
+            linked = f'，接着「{self.memory.title_for(link_to) or link_to}」'
         related_hint = ((' Related visible memories: ' + ', '.join(key for key, _ in related) +
                          '; use target_id or link_to on a later save if they belong together.')
                         if related else '')
@@ -684,17 +680,12 @@ class NativeMemoryTools:
             trace_args['why_remembered'] = why.strip()
         trace_args['_seen_bodies'] = {target_id: previous, **sources}
         try:
-            receipt = self.memory.call('trace', trace_args)
+            receipt = self.memory.call('trace', trace_args, via='rewrite')
         except WriteConflict as exc:
             self.search_results.clear()
             changed = 'The target' if exc.args == (target_id,) else 'A source memory'
             return f'{changed} changed after search. Nothing was updated; search again before retrying.', '出错', summary
         self.search_results[target_id] = content
-        try:
-            self.sidecar.source(target_id, 'rewrite')
-            self.sidecar.peter_changed(target_id)
-        except Exception as exc:
-            logging.getLogger(__name__).warning('memory merge metadata failed (%s)', type(exc).__name__)
         for source_id in source_ids:
             self.search_results.pop(source_id, None)
         note = f'；归档 {len(source_ids)} 条重复' if source_ids else ''
@@ -819,9 +810,6 @@ class ToolSet:
     def host_execution_enabled(self):
         return getattr(self.files, 'host_execution_enabled', False) is True
 
-    @property
-    def capability_record(self):
-        return getattr(self.files, 'capability_record', None)
 
     @property
     def startup_notice(self):
@@ -847,6 +835,3 @@ class ToolSet:
         if self.native.handles(name):
             return self.native.preview_summary(name, args)
         return self.files.preview_summary(name, args)
-
-
-

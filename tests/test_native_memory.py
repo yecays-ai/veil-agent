@@ -255,6 +255,12 @@ class NativeMemoryTests(Fixture):
         self.assertFalse(any(c.get('accounting') == 'ombre-model-estimate' for c in costs))
         self.assertEqual(self.budget.totals()[2], 0)
 
+    def test_hold_rolls_back_body_if_source_cannot_be_saved(self):
+        with patch.object(brain_writer, 'apply_sidecar', side_effect=sqlite3.OperationalError('disk full')):
+            _, state, _ = self.tools.invoke('hold', {'title': 'Lamp', 'content': 'The lamp is blue.'})
+        self.assertNotEqual(state, '成功')
+        self.assertEqual(self._memory_count(), 0)
+
     def test_invalid_or_oversized_save_never_reaches_brain(self):
         limit = self.tools.native._memory_limit()
         before = self._memory_count()

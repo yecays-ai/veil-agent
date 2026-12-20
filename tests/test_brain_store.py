@@ -103,7 +103,7 @@ class BrainStoreTests(unittest.TestCase):
             reconcile_sidecar_state(connection)
         finally:
             connection.close()
-        self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').all()['a']['merged_into'])
+        self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').get('a')['merged_into'])
 
 
     def test_sidecar_migration_never_rebases_unrelated_tampering(self):

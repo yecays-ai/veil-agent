@@ -16,7 +16,7 @@ from veil.tools import approvals
 from veil.windows.desktop_access import DesktopBusy, desktop_access
 from veil.windows.windows_input import (
     ApprovalInputBusy, DesktopInputMonitor, HumanTookOver, InteractionError, InteractionPaused,
-    InteractionUncertain, WindowsInteractionBackend, canvas_action, save_canvas,
+    InteractionUncertain, WindowsInteractionBackend, canvas_action,
 )
 from veil.windows.desktop_icons import (
     DesktopIconsError,
@@ -1072,6 +1072,3 @@ class WindowsInteractionTools:
 
     def _canvas_action(self, args, should_stop, summary):
         return canvas_action(self, args, should_stop, summary)
-
-    def _save_canvas(self, app, args, should_stop, summary):
-        return save_canvas(self, app, args, should_stop, summary)

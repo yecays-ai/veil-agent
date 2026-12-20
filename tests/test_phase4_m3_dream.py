@@ -729,7 +729,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         reopened = native.events.events()[eid]
         self.assertEqual(reopened['status'], 'open')
         self.assertNotIn('closed_reason', reopened)
-        native.sidecar.lan_edited(mid)
+        native.sidecar._add(mid, 'lan_edit')
         self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
         self.assertFalse(is_finished(native.events.events()[eid]))
 

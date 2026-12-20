@@ -1087,7 +1087,7 @@ output_cny_per_million = "8"
             status, replacement = self.call('/api/media', {**body, 'upload_id': '2' * 32})
         self.assertEqual(status, 201)
         self.assertNotEqual(first['id'], replacement['media']['id'])
-        self.assertIsNone(self.hub.media.pending_media_info(first['id']))
+        self.assertIsNone(self.hub.media.pending_media.get(first['id']))
         self.assertFalse((self.hub.media.root / '.uploads' / first['filename']).exists())
 
     def test_image_request_rejects_bad_metadata_and_commands(self):
@@ -1116,7 +1116,7 @@ output_cny_per_million = "8"
         status, _ = self.call('/api/send', {'text': 'hello', 'media': {'id': media['id']}})
         self.assertEqual(status, 200)
         self.assertIsNotNone(self.hub.media.info(media['id']))
-        self.assertIsNone(self.hub.media.pending_media_info(media['id']))
+        self.assertIsNone(self.hub.media.pending_media.get(media['id']))
 
     def test_media_restart_preserves_completed_and_marked_voice_without_adopting_other_files(self):
         media_root = self.store.root / 'test' / 'torn-media'
@@ -2483,4 +2483,3 @@ class StartupErrorTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-

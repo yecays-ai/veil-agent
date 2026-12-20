@@ -282,11 +282,7 @@ class MessageDelivery:
                 self.history, self.rounds = self.recent()
             if projected:
                 return
-            output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
-                              event['message_id'], event['request_id'], event.get('memory_refs'),
-                              event.get('attachments'), reply_to=event.get('reply_to'), source=event.get('source'),
-                              virtual_card=event.get('virtual_card'),
-                              has_heart=bool(event.get('heart_note') or (event.get('heart_followup') or {}).get('heart_note'))))
+            output(ChatOutput.bubble(self.cfg.name, event))
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
@@ -376,7 +372,7 @@ class MessageDelivery:
     def commit_steer(self, item, request_id):
         with saving():
             received = {row.get('message_id'): row.get('time')
-                        for row in self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
+                        for row in self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
                         if row.get('state') == 'received'}
             self._save_incoming_chat_rows(self._steer_events(item), request_id, received, self.store.read(self.path))
         complete = getattr(item, 'complete', None)
@@ -424,8 +420,8 @@ class MessageDelivery:
                         raise
                     if 'heart_note' in event:
                         self.delivered_heart = event['heart_note']
-                    self.last_reply_bubbles.append((part, msg_id, bool(event.get('heart_note'))))
-                self.last_reply_message_id = self.last_reply_bubbles[-1][1]
+                    self.last_reply_bubbles.append(event)
+                self.last_reply_message_id = self.last_reply_bubbles[-1]['message_id']
                 self.reply_row_saved = True
             if self.has_private_update and not self.autonomy_interrupted and not self.user_stop.is_set():
                 self._commit_private_note(request_id, autonomy, message_ids)
@@ -486,12 +482,10 @@ class MessageDelivery:
         """Emit each saved natural bubble for an ordinary assistant reply."""
         if self.reply_displayed or external_chat_source(getattr(self, 'reply_source', None)):
             return
-        bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id, False)]
-        for part, msg_id, has_heart in bubbles:
-            output(ChatOutput(f'{self.cfg.name}: {part}', message_id=msg_id,
-                              request_id=self.last_reply_request_id, source=getattr(self,'reply_source',None),
-                              memory_refs=self.turn_memory_refs,
-                              has_heart=has_heart))
+        bubbles = self.last_reply_bubbles or [dict(content=reply, message_id=self.last_reply_message_id,
+                                                  request_id=self.last_reply_request_id, memory_refs=self.turn_memory_refs)]
+        for event in bubbles:
+            output(ChatOutput.bubble(self.cfg.name, event))
 
     def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
         if 'transfer' in args and 'gift' in args:
@@ -597,9 +591,7 @@ class MessageDelivery:
         if callable(callback):
             callback(args['message_id'], updated, content)
         output = self.autonomy_message_output if self.autonomy_mode else None
-        (output or self.output)(ChatOutput(
-            f'{self.cfg.name}: {event["content"]}', message_id=event['message_id'],
-            virtual_card_event=event['virtual_card_event']))
+        (output or self.output)(ChatOutput.bubble(self.cfg.name, event))
         return (f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
                 f'Result message_id={event["message_id"]}. No real money or property moved.',
                 '成功', 'card_action')

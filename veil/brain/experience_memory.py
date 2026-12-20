@@ -647,19 +647,14 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         if continues:
             args['link_to'] = continues
         try:
-            saved = self.memory.call('hold', args)
+            saved = self.memory.call('hold', args, via='experience')
         except LocalWriteNotSent as exc:
             if not continues or str(exc) != 'link target no longer available':
                 raise
             args.pop('link_to')
             continues = None
-            saved = self.memory.call('hold', args)
+            saved = self.memory.call('hold', args, via='experience')
         memory_id = self.memory.created_id(saved)
-        try:
-            if memory_id:
-                self.sidecar.source(memory_id, 'experience')
-        except Exception as exc:
-            logging.getLogger(__name__).warning('experience source and link failed (%s)', type(exc).__name__)
         self.store.append(self.path, {'kind': 'entry', 'memory_id': memory_id, 'title': entry['title'],
                                       'covers': span,
                                       'continues': continues, 'source_key': source_key,
@@ -744,7 +739,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         try:
             self.memory.call('trace', {'bucket_id': memory_id, 'content': text,
                                        'edit_reason': '经历整理：按后来的变化重写',
-                                       'expected_sha256': hashlib.sha256(previous.encode('utf-8')).hexdigest()})
+                                       'expected_sha256': hashlib.sha256(previous.encode('utf-8')).hexdigest()}, via='experience-rewrite')
         except ProjectionLocked:
             return 'locked'
         except WriteConflict:
@@ -752,11 +747,6 @@ class ExperienceMemory(ExperienceRecoveryMixin):
         stored = self.memory.content_for(memory_id)
         if stored is None or stored.strip() != text:
             raise UserError('经历整理的重写没有得到确认；原记忆的旧版本已存档。')
-        try:
-            self.sidecar.source(memory_id, 'experience-rewrite')
-            self.sidecar.peter_changed(memory_id)
-        except Exception as exc:
-            logging.getLogger(__name__).warning('experience rewrite metadata failed (%s)', type(exc).__name__)
         self.store.append(self.path, {'kind': 'update', 'memory_id': memory_id,
                                       'time': self.budget.clock(), 'source': source,
                                       **({'source_key': source_key} if source_key else {})})

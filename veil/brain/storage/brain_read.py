@@ -283,11 +283,6 @@ class BrainRead:
                 'peter_after_lan': row['peter_after_lan'] if row else None,
                 'merged_into': row['merged_into'] if row else None}
 
-    def sidecars(self):
-        links = continuation_targets(self.connection)
-        return {row['memory_id']: self._sidecar(row) for row in self.connection.execute(
-            f'SELECT s.*, {links} AS continuations FROM sidecar_state s')}
-
     def experience_graph(self):
         rows = self.connection.execute("SELECT memory_id,merged_into,locked FROM sidecar_state "
                                        "WHERE locked OR coalesce(merged_into,'')!=''").fetchall()

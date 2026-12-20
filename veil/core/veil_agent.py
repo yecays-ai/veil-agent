@@ -16,6 +16,7 @@ from veil.chat.request_context import (
 from veil.system.ledger_recovery import Store as Store
 from veil.persona import persona_versions
 from veil import prompts
+from veil.chat.history_compaction import conversation_groups
 from veil.chat.interactions import (
     MessageInteractions, memory_mode, private_interaction_notices, self_facts as self_facts,
 )
@@ -31,7 +32,7 @@ from veil.core.agent_types import (
     identity_text, now, timeline_time,
 )
 from veil.chat.delivery import MessageDelivery, saving
-from veil.chat.tool_schemas import ChatToolsMixin, capability_record as capability_record
+from veil.chat.tool_schemas import ChatToolsMixin
 from veil.chat.tool_turn import ToolTurn
 from veil.tools.tool_aliases import validate_tool_aliases
 from veil.core.model_settings import SettingsError
@@ -271,7 +272,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         """Changes only when Lan starts a new conversation; old messages stay on disk."""
         return f'conversation:{self.session_start}'
 
-    def recent(self, *, reaction_notice=None):
+    def recent(self, *, reaction_notice=None, dropped_groups=None):
         events = self.store.read(self.path)
         try:
             try:
@@ -285,20 +286,14 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
             raise UserError('新对话状态无法读取，已停止；请保留 data 文件夹。') from exc
         try:
             self.session_start = start
-            groups = []
-            for event in events[self.session_start:]:
-                role, content = event['role'], event['content']
-                if role not in ('user', 'assistant') or not isinstance(content, str):
-                    raise ValueError('invalid chat record')
-                # A user message starts a group; a leading proactive reply can stand alone.
-                if role == 'user' or not groups:
-                    groups.append([])
-                groups[-1].append(event)
+            groups = conversation_groups(events, start)
         except (KeyError, ValueError, TypeError) as exc:
             raise UserError('聊天记录无法读取，已停止；请保留 data 文件夹。') from exc
         total_groups = len(groups)
         keep = history_keep(total_groups, self.cfg.history_rounds)
         dropped = groups[:max(0, total_groups - keep)]
+        if dropped_groups is not None:
+            dropped_groups.extend(dropped)
         groups = groups[-keep:]
         # How much of the conversation this request no longer sends (shown to Lan; may re-offer a work checkpoint).
         oldest = next((event.get('time') for group in dropped for event in group if event.get('time')), '')
@@ -413,7 +408,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         self._write_incoming_state(message_ids, 'uncertain', reason=str(reason))
 
     def recover_uncommitted_incoming(self):
-        rows = self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
+        rows = self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
         if not rows:
             return []
         committed = {row.get('message_id') for row in self.store.read(self.path) if row.get('message_id')}
@@ -568,7 +563,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
               transient_images=None, on_input_committed=None, retry_of_request_id=None,
               system_event=False, event_time=None, paused_task_id=None, reaction_notice=None,
               allow_auto_resume=True, reply_route=None, reply_origin=None):
-        self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
+        dropped = self._begin_send(autonomy, force_reply, reply_later_batch, user_events, regeneration_parent_message_id,
                          reaction_notice=reaction_notice)
         route = [None]
         if not autonomy and not regeneration_parent_message_id:
@@ -603,7 +598,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                               if row.get('message_id') in current_ids and _time(row.get('time'))}
             incoming_times.update({
                 row['message_id']: row['time'] for row in
-                self.store.read(f'{self.cfg.id}/incoming-submissions.jsonl')
+                self.store.read_incremental(f'{self.cfg.id}/incoming-submissions.jsonl')
                 if isinstance(row, dict) and row.get('state') == 'received'
                 and row.get('message_id') in current_ids and _time(row.get('time'))})
             if self.regeneration_parent_message_id:
@@ -638,7 +633,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                     self.note_context_read_failure(label, None)
                     if block:
                         changing += '\n' + block
-        context.assemble(text, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
+        context.assemble(text, dropped=dropped, stable=stable, changing=changing, stamp=stamp, autonomy=autonomy,
                          extra_context=extra_context, media=media, message_id=message_id,
                          persist_user=persist_user, reply_later_batch=reply_later_batch,
                          user_events=user_events, transient_images=transient_images, system_event=system_event,
@@ -737,8 +732,10 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                     *, reaction_notice=None):
         self._reset_turn(force_reply, reply_later_batch)
         persisted_ids = [row.get('message_id') for row in (user_events or []) if row.get('persisted')]
+        dropped = None
         if persisted_ids or not regeneration_parent_message_id:
-            self.history, self.rounds = self.recent(reaction_notice=reaction_notice)
+            dropped = []
+            self.history, self.rounds = self.recent(reaction_notice=reaction_notice, dropped_groups=dropped)
         if persisted_ids:
             # The current batched user input below already represents these durable rows.
             kept = [(row, message) for row, message in zip(self.model_history_events, self.history)
@@ -756,6 +753,7 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
                                                if isinstance(regeneration_parent_message_id, str) else None)
         if not self.regeneration_parent_message_id:
             self.regeneration_replaced_ids = frozenset()
+        return dropped
 
 
 def background_cfg(cfg):

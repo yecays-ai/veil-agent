@@ -214,6 +214,27 @@ def timeline_attachments(hub, attachments):
             if (info := hub.media.attachment_info(item.get('id')))]
 
 
+def bubble_fields(hub, row):
+    fields = {key: row[key] for key in ('message_id', 'request_id') if isinstance(row.get(key), str)}
+    for key in ('virtual_card', 'virtual_card_event'):
+        if isinstance(row.get(key), dict):
+            fields[key] = row[key]
+    if row.get('reply_to') and not row.get('recalled'):
+        fields['reply_to'] = row['reply_to']
+    if isinstance(row.get('memory_refs'), list) and row['memory_refs']:
+        fields['memory_refs'] = row['memory_refs']
+    if attachments := timeline_attachments(hub, row.get('attachments')):
+        fields['attachments'] = attachments
+    media = row.get('media')
+    if row.get('role') == 'user':
+        media = media or hub.media.media_for_request(row.get('request_id'))
+    elif isinstance(media, dict):
+        media = hub.media.register_voice_media(media)
+    if media:
+        fields['media'] = media
+    return fields
+
+
 def project_timeline_quotes(chat, events):
     references = {row['reply_to'] for row in events if row.get('reply_to')}
     if not references:
@@ -290,26 +311,15 @@ def restore_chat_timeline(hub, chat):
         if message['role'] == 'interaction_activity':
             hub.push('interaction_activity', message['content'], time=message['time'], history=True)
             continue
-        media = message.get('media') or (hub.media.media_for_request(message.get('request_id'))
-                                         if message['role'] == 'user' else None)
-        if message['role'] == 'assistant' and isinstance(media, dict):
-            media = hub.media.register_voice_media(media)
-        attachments = timeline_attachments(hub, message.get('attachments'))
         state = states.get(message['message_id']) or {}
 
         hub.push(message['role'], message['content'], time=message['time'], history=True,
-                 message_id=message['message_id'], request_id=message.get('request_id'), source=message.get('source'),
-                 favorite=message.get('favorite') is True,
-                 memory_refs=message.get('memory_refs', []),
+                 source=message.get('source'), favorite=message.get('favorite') is True,
                  **({'has_heart': True} if message['message_id'] in heart_ids else {}),
                  **({'reactions': state['reactions']} if state.get('reactions') else {}),
                  **({'character_favorite': True} if state.get('character_favorite') else {}),
-                 **({'attachments': attachments} if attachments else {}),
-                 **({'recalled': True} if message.get('recalled') else
-                    {'reply_to': message['reply_to']} if message.get('reply_to') else {}),
-                 **({'media': media} if media else {}),
-                 **({'virtual_card': message['virtual_card']} if isinstance(message.get('virtual_card'), dict) else {}),
-                 **({'virtual_card_event': message['virtual_card_event']} if isinstance(message.get('virtual_card_event'), dict) else {}))
+                 **({'recalled': True} if message.get('recalled') else {}),
+                 **bubble_fields(hub, message))
     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
     # A pending record can be left by a stopped process. Only the live chat loop
     # may announce processing; replay only durable read receipts.

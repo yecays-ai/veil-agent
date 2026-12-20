@@ -46,7 +46,7 @@ class FakeOmbre:
         self.stages = {}
         self.searches, self.found = [], []   # library search: queries asked, ids it returns
 
-    def call(self, name, args, *, search_rows=False):
+    def call(self, name, args, *, search_rows=False, via=None):
         if name == 'breath_search':
             self.searches.append(args['query'])
             assert search_rows

@@ -202,7 +202,7 @@ def connect_write(path, *, timeout=30):
 
 def apply_digest(connection):
     """Update the canonical digest inside the caller's current transaction."""
-    from veil.brain.storage.veil_brain import canonical_digest, table_fingerprints
+    from veil.brain.storage.veil_brain import table_fingerprints
 
     if isinstance(connection, _TrackedWrite):
         if not connection.touched:
@@ -210,7 +210,7 @@ def apply_digest(connection):
         hashes = {**connection.fingerprints, **table_fingerprints(connection, connection.touched)}
         value = json.dumps(hashes, sort_keys=True)
     else:
-        value = canonical_digest(connection)  # Offline maintenance establishes a full baseline.
+        value = json.dumps(table_fingerprints(connection), sort_keys=True)  # Offline maintenance establishes a full baseline.
     connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)", (value,))
 
 

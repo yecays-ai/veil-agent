@@ -94,6 +94,16 @@ class RequestNotSent(UserError):
 
 
 class ChatOutput(str):
+    @classmethod
+    def bubble(cls, name, row):
+        value = cls(f'{name}: {row["content"]}', row.get('media'), row.get('message_id'),
+                    row.get('request_id'), row.get('memory_refs'), row.get('attachments'),
+                    reply_to=row.get('reply_to'), source=row.get('source'), virtual_card=row.get('virtual_card'),
+                    virtual_card_event=row.get('virtual_card_event'),
+                    has_heart=bool(row.get('heart_note') or (row.get('heart_followup') or {}).get('heart_note')))
+        value.content = row['content']
+        return value
+
     def __new__(cls, text, media=None, message_id=None, request_id=None, memory_refs=None, attachments=None,
                 is_error=False, *, virtual_card=None, virtual_card_event=None, receipt=None, reply_to=None, reset=False, source=None, has_heart=False):
         value = super().__new__(cls, text)

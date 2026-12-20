@@ -93,9 +93,9 @@ class BrainAuthority:
         method = getattr(embedder, 'embed', None)
         return method if callable(method) else embedder
 
-    def call(self, name, args, embedder=None, *, claim=None, search_rows=False):
+    def call(self, name, args, embedder=None, *, claim=None, search_rows=False, via=None):
         if name in ('hold', 'trace'):
-            return self._write(name, args, embedder, claim)
+            return self._write(name, args, embedder, claim, via)
         if name == 'breath_search':
             return self.breath_search(args.get('query') or '',
                                       args.get('max_results') or 8, embedder,
@@ -103,7 +103,7 @@ class BrainAuthority:
                                       date_to=str(args.get('date_to') or ''), rows=search_rows)
         raise ValueError('unsupported authority tool: %s' % name)
 
-    def _write(self, name, args, embedder, claim):
+    def _write(self, name, args, embedder, claim, via):
         operation_id, fingerprint, legacy_fingerprint = claim or (None, None, None)
         embed = self._embed_callable(embedder)
         with write_lock(self.store, self.cfg.id), closing(self._connect()) as db:
@@ -152,6 +152,11 @@ class BrainAuthority:
                     last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0]
                 write = self._hold if name == 'hold' else self._trace
                 result, ready, key = write(db, args, vector, brain_writer.embedding_model_of(embed))
+                if via and via != 'edit':
+                    brain_writer.apply_sidecar(db, dict(memory_id=key, kind='source', via=via))
+                if via in ('edit', 'rewrite', 'experience-rewrite') and db.execute(
+                        'SELECT 1 FROM sidecar_state WHERE memory_id=? AND lan_edited IS NOT NULL', (key,)).fetchone():
+                    brain_writer.apply_sidecar(db, dict(memory_id=key, kind='peter_after_lan'))
                 if claim:
                     detail = {'operation_id': operation_id, 'pending_fingerprint': fingerprint,
                               'reply': str(result), 'edited': isinstance(result, EditedMemoryBody)}

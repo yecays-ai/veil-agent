@@ -21,8 +21,8 @@ from pathlib import Path
 from veil.chat.attachment_utils import MediaFiles, MEDIA_ID_PATTERN
 from veil.core.model_settings import SettingsError
 from veil.chat import chat_search, voice_output
-from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, timeline_attachments
-from veil.core.agent_types import identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
+from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, bubble_fields
+from veil.core.agent_types import ChatOutput, identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.model_client import make_model
@@ -337,13 +337,7 @@ class Hub(ScreenPopMixin):
                 for row in converted:
                     row.complete(committed)
             finally:
-                with self.cond:
-                    self.batch_flush_hold = False
-                    buffered = self.deferred_outputs
-                    self.deferred_outputs = []
-                    self.defer_outputs = False
-                for output in buffered:
-                    self._publish_output(output)
+                self._flush_outputs(batch=True)
 
         result = (converted[0] if len(converted) == 1 else
                   ChatInput('\n'.join(map(str, converted)), None, complete, converted[-1].message_id))
@@ -387,15 +381,11 @@ class Hub(ScreenPopMixin):
             return event_id
 
     def _publish_output(self, text):
-        media, source = getattr(text, 'media', None), getattr(text, 'source', None)
-        attachments, reply_to = getattr(text, 'attachments', None), getattr(text, 'reply_to', None)
+        row = vars(text) if isinstance(text, ChatOutput) else {}
+        source = row.get('source')
         message_id = getattr(text, 'message_id', None)
         request_id = getattr(text, 'request_id', None)
-        memory_refs = getattr(text, 'memory_refs', None)
         is_error = getattr(text, 'is_error', False)
-        has_heart = getattr(text, 'has_heart', False)
-        virtual_card = getattr(text, 'virtual_card', None)
-        virtual_card_event = getattr(text, 'virtual_card_event', None)
         trace = getattr(text, 'trace', None)
         elapsed = getattr(text, 'elapsed', None)
         life_id = getattr(text, 'life_id', None)   # a notice about a calendar record
@@ -414,20 +404,11 @@ class Hub(ScreenPopMixin):
                       **({'elapsed': elapsed} if isinstance(elapsed, (int, float)) else {}))
         elif reset:
             self.push('reset', text)
-        elif text.startswith(prefix):
-            voice = self.media.register_voice_media(media)
-            safe_attachments = timeline_attachments(self, attachments)
-            settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
+        elif 'content' in row or text.startswith(prefix):
+            settings_notices.publish_assistant(self, row.get('content', text[len(prefix):]), is_error=is_error,
                       **({'source': source} if external_chat_source(source) else {}),
-                      **({'has_heart': True} if has_heart else {}),
-                      **({'media': voice} if voice else {}),
-                      **({'attachments': safe_attachments} if safe_attachments else {}),
-                      **({'reply_to': reply_to} if reply_to else {}),
-                      **({'message_id': message_id} if isinstance(message_id, str) else {}),
-                      **({'request_id': request_id} if isinstance(request_id, str) else {}),
-                      **({'memory_refs': memory_refs} if isinstance(memory_refs, list) and memory_refs else {}),
-                      **({'virtual_card': virtual_card} if isinstance(virtual_card, dict) else {}),
-                      **({'virtual_card_event': virtual_card_event} if isinstance(virtual_card_event, dict) else {}))
+                      **({'has_heart': True} if row.get('has_heart') else {}),
+                      **bubble_fields(self, row))
         elif is_error:
             with self.cond:
                 if request_id and request_id in self.emitted_error_requests:
@@ -462,7 +443,13 @@ class Hub(ScreenPopMixin):
         with self.cond:
             if committed and media:
                 self.push('user', text, media=media, request_id=request_id, message_id=request_id, source=source, **({'time':received} if received else {}))
-            if self.batch_flush_hold:
+        self._flush_outputs()
+
+    def _flush_outputs(self, *, batch=False):
+        with self.cond:
+            if batch:
+                self.batch_flush_hold = False
+            elif self.batch_flush_hold:
                 return
             buffered = self.deferred_outputs
             self.deferred_outputs = []
@@ -582,9 +569,6 @@ class Hub(ScreenPopMixin):
             self.autonomy_interrupted.set()
             self.cond.notify_all()
 
-    def _notify_user_action(self, text):
-        return settings_notices.notify_user_action(self, text)
-
     def set_activity(self, enabled):
         return settings_notices.set_activity(self, enabled)
 
@@ -649,6 +633,18 @@ class Hub(ScreenPopMixin):
             raise
         return self.refresh_models()
 
+    def _enqueue(self, text, media, request_id, persisted, source, received, digest, mid=None):
+        def complete(committed):
+            self.finish_media_submission(committed, text, media, request_id, source, received)
+        if not media:
+            self.push('user', text, request_id=request_id, message_id=mid or request_id,
+                      source=source, **({'time': received} if received else {}))
+        self.emitted_error_requests.pop(request_id, None)
+        self.submissions[request_id] = digest
+        if len(self.submissions) > MAX_SUBMISSIONS:
+            self.submissions.popitem(last=False)
+        self.inbox.put((text, media, complete, request_id, persisted, source))
+
     def submit(self, text, request_id, media_id=None, *, allow_while_busy=True, source=None, received=None):
         ids = media_id if isinstance(media_id, list) else [media_id] if media_id is not None else []
         if any(not isinstance(mid, str) or not MEDIA_ID_PATTERN.fullmatch(mid) for mid in ids):
@@ -696,15 +692,7 @@ class Hub(ScreenPopMixin):
             with self.cond:
                 stopped = self.stopping or self.stopped
                 if not stopped:
-                    def complete(committed):
-                        self.finish_media_submission(committed, text, media, request_id, source, received)
-                    if not media:
-                        self.push('user', text, request_id=request_id, message_id=request_id, source=source, **({'time':received} if received else {}))
-                    self.emitted_error_requests.pop(request_id, None)
-                    self.submissions[request_id] = text_digest
-                    if len(self.submissions) > MAX_SUBMISSIONS:
-                        self.submissions.popitem(last=False)
-                    self.inbox.put((text, media, complete, request_id, persisted, source))
+                    self._enqueue(text, media, request_id, persisted, source, received, text_digest)
                     if self.autonomy_busy:
                         if text.lstrip().startswith('/'):
                             self.autonomy_interrupted.set()
@@ -982,15 +970,11 @@ def serve_chat(chat, hub, acceptance=False):
         req_id = row.get('request_id') or mid
         text = row.get('content') or ''
         media = row.get('media')
-        def complete(committed, r_text=text, r_media=media, r_id=req_id, source=row.get('source'), stamp=row.get('time')):
-            hub.finish_media_submission(committed, r_text, r_media, r_id, source, stamp)
-        if not media:
-            hub.push('user', text, request_id=req_id, message_id=mid, source=row.get('source'), time=row.get('time'))
         media_ids = [item['id'] for item in [media, *((media or {}).get('album') or [])]
                      if isinstance(item, dict) and isinstance(item.get('id'), str)]
         digest_input = text.encode('utf-8') + b'\0' + ','.join(media_ids).encode()
-        hub.submissions[req_id] = hashlib.sha256(digest_input).digest()
-        hub.inbox.put((text, media, complete, req_id, True, row.get('source')))
+        hub._enqueue(text, media, req_id, True, row.get('source'), row.get('time'),
+                     hashlib.sha256(digest_input).digest(), mid)
         hub.busy = True
     if acceptance:
         hub.autonomy = hub.glance = None
@@ -1178,5 +1162,3 @@ def main(argv=None):
 
 if __name__ == '__main__':
     raise SystemExit(main())
-
-

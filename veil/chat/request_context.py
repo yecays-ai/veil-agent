@@ -163,7 +163,7 @@ def fit_messages(messages, history_start, history_count, over_limit, *, degrade_
                  ratio, image_tokens, history_allowance=None, auxiliary_allowance=None,
                  search_evidence=None, auxiliary=None, recalled=None, keep_hearts=False):
     """Trim optional blocks and then whole oldest exchanges until `over_limit` is false."""
-    def trim_history():
+    def trim_history(exceeds):
         history = messages[history_start:history_start + history_count]
         for message in history:
             if search_evidence and id(message) in search_evidence:
@@ -171,18 +171,33 @@ def fit_messages(messages, history_start, history_count, over_limit, *, degrade_
                 return 0
         if degrade_photo and degrade_photo(history):
             return 0
-        end = first_exchange_end(messages, history_start, history_start + history_count)
-        dated = [m for m in messages[history_start:end] if is_private_heart(m)] if keep_hearts else []
-        del messages[history_start:end]
+        stop = history_start + history_count
         if auxiliary is not None:
             auxiliary[:] = [m for m in auxiliary if not is_interaction_states_note(m)]
-        at = history_start + history_count - (end - history_start)
-        messages[at:at] = dated
-        return end - history_start
+        # Once evidence and photos are exhausted, find the shortest removable prefix.
+        ends = [i for i in range(1, len(history)) if history[i]['role'] == 'user'] + [len(history)]
+        if keep_hearts and any(map(is_private_heart, history)):
+            end = ends[0]
+            messages[history_start:stop] = history[end:] + [m for m in history[:end] if is_private_heart(m)]
+            return end
+        low, high = 0, len(ends) - 1
+        while low < high:
+            mid = (low + high) // 2
+            messages[history_start:history_start + len(history)] = history[ends[mid]:]
+            too_large = exceeds(ends[mid])
+            messages[history_start:stop - ends[mid]] = history
+            if too_large:
+                low = mid + 1
+            else:
+                high = mid
+        del messages[history_start:history_start + ends[low]]
+        return ends[low]
     if history_allowance is not None:
-        while history_count and estimate_message_tokens(
-                messages[history_start:history_start + history_count], ratio, image_tokens) > history_allowance:
-            history_count -= trim_history()
+        def above_share(removed):
+            return estimate_message_tokens(messages[history_start:history_start + history_count - removed],
+                                           ratio, image_tokens) > history_allowance
+        while history_count and above_share(0):
+            history_count -= trim_history(above_share)
     if auxiliary_allowance is not None:
         while auxiliary and estimate_message_tokens(auxiliary, ratio, image_tokens) > auxiliary_allowance:
             auxiliary.pop()
@@ -190,7 +205,7 @@ def fit_messages(messages, history_start, history_count, over_limit, *, degrade_
         if auxiliary:
             auxiliary.pop()
         elif history_count:
-            history_count -= trim_history()
+            history_count -= trim_history(lambda _: over_limit())
         else:
             recalled.pop()
     return history_count
@@ -267,8 +282,8 @@ class ToolRequestContext:
 
     def fit_old_tool_results(self, offered, protected=None):
         """Mask the oldest observations from this turn before trimming chat history."""
-        if self.request_size(offered) <= self.limit:
-            return True
+        if (size := self.request_size(offered)) <= self.limit:
+            return size
         notice = '\n[这条较早的工具结果已缩短，需要可再取一次。]'
         for message in self.loop_messages[self.history_start + self.history_count:]:
             content = message.get('content')
@@ -283,9 +298,9 @@ class ToolRequestContext:
                 self.log_tool(summary['tool'], summary['path'], summary['state'], call_id=log_id,
                               detail='本轮较早的工具结果已缩短，模型可按需重新获取。',
                               result_state='已截断', _observe_runtime=False)
-            if self.request_size(offered) <= self.limit:
-                return True
-        return False
+            if (size := self.request_size(offered)) <= self.limit:
+                return size
+        return None
 
     def _without_tool_image(self, raw, name):
         if name in PRIVATE_PRINT_TOOLS:
@@ -342,7 +357,7 @@ class ToolRequestContext:
             return ('帖子文字已读取；图片因输入长度上限未发送。' if name == 'xiaohongshu'
                     else '界面文字已读取；截图因输入长度上限未发送。')
         # Prefer losing an oversized observation to evicting ordinary conversation.
-        if self.fit_old_tool_results(next_offered, protected=message):
+        if self.fit_old_tool_results(next_offered, protected=message) is not None:
             return display, state
         history_tokens = estimate_message_tokens(self.history(), self.calibration, self.image_tokens)
         size = self.request_size(next_offered)
@@ -482,7 +497,7 @@ class InitialRequest:
         if capture is not None:
             self.labels[id(capture)] = 'memory.relationship.capture'
 
-    def assemble(self, text, *, stable, changing, stamp, autonomy, extra_context,
+    def assemble(self, text, *, dropped=None, stable, changing, stamp, autonomy, extra_context,
                  media, message_id, persist_user, reply_later_batch, user_events, transient_images,
                  system_event=False, event_time=None):
         chat, cfg = self.chat, self.cfg
@@ -542,7 +557,7 @@ class InitialRequest:
         heart_prompt = prompts.text('memory.heart').strip()
         chat.heart_enabled = bool(heart_prompt and heart_prompt.lower() != 'off')
         self._private_context(stamp, autonomy)
-        for block in compacted_history_context(chat):
+        for block in compacted_history_context(chat, groups=dropped):
             add(auxiliary, ('history.compacted', wrap_untrusted_tool_data(
                 'history_compaction', 'Historical data only; use search_chat_history for exact quotes.', block)))
         self.quote_targets = self.add_quote_targets(auxiliary, self.rows) if self.tool_schema else None

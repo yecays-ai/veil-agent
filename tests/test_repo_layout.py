@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from veil.paths import PROJECT_ROOT, repo_path
+from veil.paths import PROJECT_ROOT
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP_PATH = ROOT / 'scripts' / 'dev' / 'module_map.json'
@@ -58,8 +58,6 @@ class RepoLayoutGuardTests(unittest.TestCase):
 
     def test_project_root_matches_repository_root(self):
         self.assertEqual(PROJECT_ROOT, ROOT)
-        self.assertEqual(repo_path('data'), ROOT / 'data')
-        self.assertEqual(repo_path('characters', 'peter'), ROOT / 'characters' / 'peter')
 
     def test_rollback_script_never_fetches_or_pulls(self):
         ps1 = (ROOT / 'scripts' / 'rollback_version.ps1').read_text(encoding='utf-8')

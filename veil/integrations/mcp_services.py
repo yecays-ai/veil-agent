@@ -741,9 +741,7 @@ class MCPServices:
                 continue
             if service.get('builtin'):
                 adapter = self.adapters.get(service.get('adapter', service['id']))
-                if not self.config['enabled'] or not service['enabled'] or adapter is None:
-                    continue
-                for tool in adapter.tools:
+                for tool in adapter.tools if adapter is not None else ():
                     result.append({'type': 'function', 'function': {
                         'name': f"{TOOL_PREFIX}{service['id']}__{tool.name}",
                         'description': f"MCP 服务 {service['id']}：{tool.description}",
@@ -752,30 +750,36 @@ class MCPServices:
             worker = self._worker(service, retry=retry)
             if not worker or not worker.ready.done():
                 continue
-            for tool in worker.tools:
-                name = self._usable_name(service, tool)
-                if name is None:
-                    self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
-                    continue
-                params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
-                params = normalize_schema(params)
-                if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
-                    props = dict(params.get('properties') or {})
-                    props['capture'] = {
-                        'type': 'boolean',
-                        'description': ('true to render a clean visual snapshot of this thread (or capture_floor) '
-                                        'and return a temporary capture_ref for send_message.'),
-                    }
-                    props['capture_floor'] = {
-                        'type': 'integer',
-                        'minimum': 1,
-                        'description': 'Optional floor number in this thread to capture instead of the opening view.',
-                    }
-                    params = {**params, 'properties': props}
+            if not hasattr(worker, 'schema_entries'):
+                worker.schema_entries = tuple(self._schema_entries(service, worker.tools))
+            for name, description, params in worker.schema_entries:
                 result.append({'type': 'function', 'function': {'name': name,
-                    'description': f"MCP 服务 {service['id']}（{service['permission']}）: {str(tool.description or tool.name)[:500]}",
+                    'description': f"MCP 服务 {service['id']}（{service['permission']}）: {description}",
                     'parameters': params}})
         return result
+
+    def _schema_entries(self, service, tools):
+        for tool in tools:
+            name = self._usable_name(service, tool)
+            if name is None:
+                self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
+                continue
+            params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
+            params = normalize_schema(params)
+            if service['id'] == 'galatea_garden' and tool.name == 'get_thread':
+                props = dict(params.get('properties') or {})
+                props['capture'] = {
+                    'type': 'boolean',
+                    'description': ('true to render a clean visual snapshot of this thread (or capture_floor) '
+                                    'and return a temporary capture_ref for send_message.'),
+                }
+                props['capture_floor'] = {
+                    'type': 'integer',
+                    'minimum': 1,
+                    'description': 'Optional floor number in this thread to capture instead of the opening view.',
+                }
+                params = {**params, 'properties': props}
+            yield name, str(tool.description or tool.name)[:500], params
 
     @staticmethod
     def _usable_name(service, tool):

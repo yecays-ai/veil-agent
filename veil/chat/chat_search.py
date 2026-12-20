@@ -10,7 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 from veil import prompts
 from veil.chat.interactions import project_message_states, record_character_chat_review
 from veil.core.agent_types import UserError, now as clock, timeline_time, user_name
-from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash
+from veil.core.facts import UNCONFIRMED_STATES, stable_hash
 from veil.brain.content_safety import safe_tool_activity_detail
 from veil.life.life_state import local_time_label
 
@@ -690,29 +690,6 @@ def tool_activity_metadata(canonical_name, logged_name, args, result, state, *, 
                 metadata.update(tool_target=f'memory_id={target_id}',
                                 result_id='memory body edited; previous version kept; no timeline stages merged')
     return metadata
-
-
-def autonomy_tool_evidence(item, limit=120):
-    """Keep complete locators, with the first target and result ahead of extra IDs."""
-    refs = autonomy_tool_refs(item)
-    groups = [refs[key].split(', ') for key in ('tool_target', 'result_id') if key in refs]
-    if not groups:
-        return ''
-    kept = [[group[0]] for group in groups]
-
-    def locators():
-        return ' -> '.join(', '.join(group) for group in kept)
-
-    for group, output in zip(groups, kept):
-        for field in group[1:]:
-            output.append(field)
-            if len(locators()) > limit:
-                output.pop()
-                break
-    label = refs.get('canonical_tool') or str(item.get('tool') or '')
-    value = locators()
-    formatted = f'{label} [{value}]'
-    return formatted if len(formatted.encode('utf-8')) <= limit else value
 
 
 def visible_tool_timeline(rows, after):

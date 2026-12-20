@@ -195,7 +195,6 @@ RECALL_MESSAGE = {'type': 'function', 'function': {
 
 import ast
 from dataclasses import replace
-from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -252,11 +251,6 @@ def _repair_tool_arguments(raw):
 
 
 from veil.chat.chat_search import safe_tool_activity_detail
-def capability_record(tools):
-    record = getattr(tools, 'capability_record', None) if tools else None
-    return record if isinstance(record, str) else None
-
-
 from veil.chat.interactions import MESSAGE_INTERACT_TOOL, RecallRejected, execute_message_interact
 from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name
@@ -420,11 +414,13 @@ class ChatToolsMixin:
         # The attached schemas already carry names and instructions; repeat only live state here.
         groups = {}
         offered_names = []
+        aliases = getattr(schemas, 'aliases', self.active_tool_aliases)
+        reverse = {alias: original for original, alias in aliases.items()}
         for schema in schemas:
             name = schema.get('function', {}).get('name')
             if not isinstance(name, str):
                 continue
-            canonical_name = self._resolve_tool_name(name, schemas) or name
+            canonical_name = reverse.get(name, name)
             offered_names.append(name)
             policy = (self.mcp_services.permission_for(canonical_name)
                       if canonical_name.startswith('mcp__') else tool_policy(canonical_name))
@@ -462,44 +458,12 @@ class ChatToolsMixin:
 
     @property
     def capability_history_record(self):
-        record = capability_record(self.tools)
-        if record:
-            return record
-        path = self.store.root / self.cfg.id / 'capabilities.json'
-        try:
-            row = json.loads(path.read_text(encoding='utf-8'))
-            updates = row.get('capability_updates', [])
-            from veil.core.capability_state import local_stamp
-            lines = [f'{local_stamp(item["at"])}: {item["text"]}' for item in updates
-                     if isinstance(item, dict) and isinstance(item.get('at'), str)
-                     and isinstance(item.get('text'), str)]
-            return ('CAPABILITY RECORD (program-maintained; use it when asked what changed, do not claim an '
-                    'unlisted permission).\n' + '\n'.join(lines)) if lines else None
-        except (OSError, ValueError, TypeError, KeyError):
-            return None
+        from veil.core.capability_state import capability_record
+        return capability_record(self.store.root / self.cfg.id / 'capabilities.json')
 
     def record_capability_change(self, event):
-        files = getattr(self.tools, 'files', None) if self.tools else None
-        if files is None:
-            files = self.tools
-        recorder = getattr(files, 'record_capability_change', None) if files else None
-        if callable(recorder):
-            return recorder(event)
-        from veil.core.capability_state import capability_lock, save_capabilities
-        path = self.store.root / self.cfg.id / 'capabilities.json'
-        with capability_lock(path):
-            try:
-                row = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
-                if not isinstance(row, dict):
-                    raise ValueError('invalid capability record')
-                updates = row.get('capability_updates')
-                updates = updates if isinstance(updates, list) else []
-                if not updates or not isinstance(updates[-1], dict) or updates[-1].get('text') != event:
-                    updates = [*updates[-20:], {'at': datetime.now(timezone.utc).isoformat(), 'text': event}]
-                row['capability_updates'] = updates
-                save_capabilities(path, row)
-            except Exception as exc:
-                raise UserError('能力记录无法保存，未切换自主活动状态；请保留 data 文件夹。') from exc
+        from veil.core.capability_state import record_capability_change
+        record_capability_change(self.store.root / self.cfg.id / 'capabilities.json', event)
 
     def set_activity_enabled(self, activity, enabled):
         previous = activity.enabled()

@@ -22,16 +22,12 @@ _IN_FLIGHT = set()
 _LOCK = threading.Lock()
 
 
-def _conversation_groups(chat):
-    events = chat.store.read(chat.path)
-    start = getattr(chat, 'session_start', 0)
+def conversation_groups(events, start):
     groups = []
     for row in events[start:]:
-        if not isinstance(row, dict):
-            continue
-        role = row.get('role')
-        if role not in ('user', 'assistant'):
-            continue
+        role = row['role']
+        if role not in ('user', 'assistant') or not isinstance(row['content'], str):
+            raise ValueError('invalid chat record')
         if role == 'user' or not groups:
             groups.append([])
         groups[-1].append(row)
@@ -97,13 +93,14 @@ def _saved_chunks(chat):
     return saved
 
 
-def _eligible_chunks(chat):
+def _eligible_chunks(chat, groups=None):
     # recent() determines how many full rounds actually left the rolling window.
     dropped = (getattr(chat, 'history_window', None) or {}).get('dropped_rounds', 0)
     chunk_count = dropped // CHUNK_ROUNDS
     if not chunk_count:
         return []
-    groups = _conversation_groups(chat)
+    if groups is None:
+        groups = conversation_groups(chat.store.read(chat.path), chat.session_start)
     conv_key = f'conversation:{chat.session_start}'
     result = []
     for idx in range(chunk_count):
@@ -197,12 +194,12 @@ def compact_pending_chunks(chat, *, sync=False, eligible=None, saved=None):
     return []
 
 
-def compacted_history_context(chat, *, schedule=True):
+def compacted_history_context(chat, *, schedule=True, groups=None):
     """Newest-first historical blocks, individually disposable by the context fitter."""
     if (chat.history_window or {}).get('dropped_rounds', 0) < CHUNK_ROUNDS:
         return []
     saved = _saved_chunks(chat)
-    eligible = _eligible_chunks(chat)
+    eligible = _eligible_chunks(chat, groups)
     if schedule and any(cid not in saved for _, cid, _ in eligible):
         compact_pending_chunks(chat, eligible=eligible, saved=saved)
     return [
