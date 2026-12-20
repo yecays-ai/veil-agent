@@ -31,7 +31,7 @@ from veil.brain.learned_evidence import (
 )
 from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
-from veil.brain.storage.brain_migrate import profile_revisions
+from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, profile_revisions
 from veil.core.agent_types import identity_fields, identity_text, preserve_identity_rows, UserError
 
 
@@ -172,7 +172,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             row = json.loads(first[0]) if first else {}
             if row['tool'] == 'migrate':
                 legacy = json.loads(row['after'])['facts']['text']
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             pass
         if not isinstance(legacy, str) or not legacy:
             legacy = self._legacy_text()
@@ -192,8 +192,17 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     self._validate(data)
                 if raw is None:
                     self._commit_with_version('migrate', None, data)
+            except UserError:
+                raise
+            except json.JSONDecodeError as exc:
+                raise UserError(
+                    f'{self.path.name} 第 {exc.lineno} 行第 {exc.colno} 列不是合法 JSON：{exc.msg}。'
+                    f'请恢复到上一个版本；当前聊天会继续使用旧笔记。错误记录在 {self.error_path}。'
+                ) from exc
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
-                raise UserError(f'Could not read {self.path.name}: {exc}') from exc
+                raise UserError(
+                    f'读不到 {self.path.name}：{exc}。请保留 data 文件夹并查看 {self.error_path.name}。'
+                ) from exc
             self._restore_legacy_facts_authorship(data['facts'])
             return data
 
@@ -402,7 +411,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     db.execute('INSERT INTO revisions(body, change) VALUES(?,?)',
                                (json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False)))
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
-                raise UserError(f'Could not save {self.path.name}: {exc}') from exc
+                raise UserError(f'保存 {self.path.name} 及版本历史失败：{exc}。修改没有保存。') from exc
 
     @staticmethod
     def _operation_identity(name, args, operation_id=None):
@@ -506,8 +515,15 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
     def read_version_history(self):
         """Return the newest committed versions without creating a blank profile."""
         with self.lock:
-            if not (self.path.exists() or self.versions.exists()):
-                return []
+            has_db = self.path.exists() and self.path.stat().st_size > 0
+            if not has_db:
+                if not (self.versions.exists() or self._journal.exists()):
+                    return []
+                try:
+                    _, history = _legacy_profile_snapshot(self._legacy_body, self.versions, self._journal)
+                    return [json.loads(line) for line in reversed(history[-20:])]
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    raise UserError(f'读取笔记版本历史失败：{exc}') from exc
             try:
                 with self._storage() as db:
                     rows = [json.loads(row[0]) for row in db.execute(
@@ -515,7 +531,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     db.rollback()  # Reading legacy history must not publish an unvalidated profile.
                     return rows
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
-                raise UserError(f'Could not read {self.path.name} versions: {exc}') from exc
+                raise UserError(f'读取笔记版本历史失败：{exc}') from exc
 
     def _log_error(self, operation, exc):
         signature = f'{operation}:{self.path.stat().st_mtime_ns if self.path.exists() else 0}:{exc}'

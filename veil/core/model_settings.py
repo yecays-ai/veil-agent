@@ -186,7 +186,14 @@ class ModelSettings:
                 return path.read_bytes()
             except FileNotFoundError:
                 return None
-        return read(self.path), read(self.protocol_path)
+        current = read(self.path)
+        if current is not None:
+            try:
+                if json.loads(current).get('model_schema') == 2:
+                    return current, None
+            except (ValueError, UnicodeError, AttributeError):
+                pass
+        return current, read(self.protocol_path)
 
     def reload(self):
         """Re-read models.json so an instance that lost a race can edit again after a refresh."""

@@ -778,10 +778,12 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             if not isinstance(paths, list) or not paths:
                 return 'read_multiple_files requires a non-empty paths list.', '被拒绝', name
             blocks, summaries, states = [], [], set()
+            stopped = False
             for item in paths:
                 if should_stop and should_stop():
                     blocks.append('Stopped; the remaining files were not read.')
                     states.add('被拒绝')
+                    stopped = True
                     break
                 if read_item:
                     content, state, summary = read_item(item)
@@ -789,6 +791,9 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                     if state == '成功':
                         summaries.append(summary)
                     states.add(state)
+                    if state == '被拒绝' and should_stop and should_stop():
+                        stopped = True
+                        break
                     continue
                 try:
                     target = resolve_path(workspace, item)
@@ -798,7 +803,10 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                 except (OSError, ValueError) as exc:
                     blocks.append(f'{item}: Error - {exc}')
                     states.add('出错')
-            state = '成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错'
+            if stopped:
+                state = '出错' if '出错' in states else '被拒绝'
+            else:
+                state = '成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错'
             return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, ', '.join(summaries) or name
 
         if name == 'read_image':

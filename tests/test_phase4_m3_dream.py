@@ -979,5 +979,75 @@ class Phase4M3DreamTests(unittest.TestCase):
                          '\n\n'.join((compact_old, filler_tail, new_note)))
 
 
+    def test_read_dream_memories_list_ids_does_not_lose_evidence_over_2000_sources(self):
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        _, _, _, memory, _, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        db_path = memory.brain_authority.db_path
+        with closing(sqlite3.connect(db_path)) as conn:
+            brain_writer.apply_create_memory(conn, {
+                'id': 'anchor-target', 'body': 'Shared walk by the river.',
+                'title': 'River walk', 'type': 'story', 'importance': 7, 'domain': [], 'tags': [],
+            })
+            conn.executemany(
+                'INSERT INTO sources(memory_id, ord, kind, ref) VALUES(?,?,?,?)',
+                [(f'noise-{i}', 0, 'chat', f'm-noise-{i}') for i in range(2100)]
+                + [('anchor-target', 0, 'chat', 'm-anchor-hit')],
+            )
+            conn.commit()
+            brain_writer.refresh_digest(conn)
+
+        rows = read_dream_memories(db_path, ['anchor-target'])
+        self.assertEqual([r['id'] for r in rows], ['anchor-target'])
+        self.assertIn('chat:m-anchor-hit', rows[0]['chat_refs'])
+
+    def test_experience_links_batches_bfs_layers(self):
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_read import BrainRead
+
+        _, _, _, memory, _, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        db_path = memory.brain_authority.db_path
+        with closing(sqlite3.connect(db_path)) as conn:
+            for i in range(5):
+                brain_writer.apply_create_memory(conn, {
+                    'id': f'chain-{i}', 'body': f'step {i}',
+                    'title': f'step {i}', 'type': 'story', 'importance': 5, 'domain': [], 'tags': [],
+                })
+            for i in range(4):
+                if conn.execute("SELECT 1 FROM meta WHERE key='continuations_v1'").fetchone():
+                    conn.execute(
+                        "INSERT INTO relations(memory_id, type, target_id, ord) VALUES(?, 'continuation', ?, 0)",
+                        (f'chain-{i}', f'chain-{i+1}'),
+                    )
+                else:
+                    conn.execute(
+                        'INSERT OR REPLACE INTO sidecar_state(memory_id, locked, links_json, sources_json, merged_into) '
+                        'VALUES(?,0,?,?,NULL)',
+                        (f'chain-{i}', json.dumps([f'chain-{i+1}']), '[]'),
+                    )
+            conn.commit()
+            brain_writer.refresh_digest(conn)
+
+        with BrainRead(db_path) as reader:
+            calls = []
+            orig_exec = reader.connection.execute
+
+            class CountingConn:
+                def __getattr__(self, name):
+                    return getattr(orig_exec.__self__, name)
+
+                def execute(self, sql, *args, **kwargs):
+                    if 'nearby_continuations' in sql or 'WITH wanted AS' in sql:
+                        calls.append(sql)
+                    return orig_exec(sql, *args, **kwargs)
+
+            reader.connection = CountingConn()
+            chains = reader.experience_links(['chain-0', 'chain-4'], chains=True)
+        self.assertEqual(chains['chain-0'], ['chain-0', 'chain-1', 'chain-2', 'chain-3', 'chain-4'])
+        self.assertEqual(chains['chain-4'], ['chain-4', 'chain-3', 'chain-2', 'chain-1', 'chain-0'])
+        self.assertLessEqual(len(calls), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

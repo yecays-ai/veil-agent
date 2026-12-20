@@ -331,7 +331,7 @@ class MemoryCandidateMixin:
             if not candidates:
                 return {}
             chains = reader.experience_links(candidates, chains=True)
-            neighbours = reader.memories((k for chain in chains.values() for k in chain), visibility_only=True)
+            neighbours = reader.memories((k for chain in chains.values() for k in chain[1:]), visibility_only=True)
             offers = {}
             for key, row in candidates.items():
                 body = row['body']

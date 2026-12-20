@@ -123,5 +123,19 @@ class CapabilityTransactionTests(unittest.TestCase):
             time.tzset()
 
 
+    def test_record_capability_change_error_uses_generic_or_caller_context(self):
+        from veil.core.agent_types import UserError
+        from veil.core.capability_state import record_capability_change
+
+        bad = self.root / 'bad-caps.json'
+        bad.write_text('[]', encoding='utf-8')
+        with self.assertRaises(UserError) as generic:
+            record_capability_change(bad, 'something changed')
+        self.assertNotIn('未切换自主活动状态', str(generic.exception))
+        with self.assertRaises(UserError) as scoped:
+            record_capability_change(bad, 'something changed', failure_context='未切换夜间安静时段')
+        self.assertIn('未切换夜间安静时段', str(scoped.exception))
+
+
 if __name__ == '__main__':
     unittest.main()

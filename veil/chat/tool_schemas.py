@@ -461,9 +461,10 @@ class ChatToolsMixin:
         from veil.core.capability_state import capability_record
         return capability_record(self.store.root / self.cfg.id / 'capabilities.json')
 
-    def record_capability_change(self, event):
+    def record_capability_change(self, event, *, failure_context=None):
         from veil.core.capability_state import record_capability_change
-        record_capability_change(self.store.root / self.cfg.id / 'capabilities.json', event)
+        record_capability_change(self.store.root / self.cfg.id / 'capabilities.json', event,
+                                 failure_context=failure_context)
 
     def set_activity_enabled(self, activity, enabled):
         previous = activity.enabled()
@@ -474,7 +475,8 @@ class ChatToolsMixin:
             state = 'enabled' if enabled else 'paused'
             self.record_capability_change(
                 identity_text(f'Autonomous activity was {state} by {{user_name}}; scheduled autonomous tool use is '
-                f'{"available" if enabled else "not available"} while this state remains in effect.', self.cfg))
+                f'{"available" if enabled else "not available"} while this state remains in effect.', self.cfg),
+                failure_context='未切换自主活动状态')
         except Exception:
             activity.set(previous)
             raise

@@ -47,6 +47,9 @@ def lock_file(handle, *, timeout=0):
                 raise BlockingIOError from exc
     else:
         import fcntl
+        if timeout is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            return
 
         def attempt():
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -72,4 +75,14 @@ def exclusive_file_lock(path):
             handle.flush()
             os.fsync(handle.fileno())
         lock_file(handle, timeout=10 if os.name == 'nt' else None)
-        yield
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                import msvcrt
+                import pywintypes
+                import win32file
+                win32file.UnlockFileEx(msvcrt.get_osfhandle(handle.fileno()), 1, 0, pywintypes.OVERLAPPED())
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)

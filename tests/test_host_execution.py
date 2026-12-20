@@ -783,8 +783,9 @@ enabled = true
                       patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop)):
                     result, state, _ = self.tools.invoke('read_text_file', {'paths': [first, 'lab/later.txt']},
                                                          should_stop=lambda: bool(calls))
-                self.assertEqual(state, '成功')
+                self.assertEqual(state, '被拒绝')
                 self.assertIn('first.txt', result)
+                self.assertEqual(result.count('Stopped;'), 1)
                 self.assertIn('remaining files were not read', result)
                 self.assertEqual(calls, ['first.txt'])
 

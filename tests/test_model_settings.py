@@ -957,3 +957,20 @@ class ProviderErrorTests(unittest.TestCase):
         self.assertIn('sk-***', rows[0]['detail'])
         self.assertNotIn('abcdef123456', rows[0]['detail'])
 
+
+    def test_schema_v2_ignores_removed_legacy_protocol_file_in_conflict_check(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / 'characters' / 'test').mkdir(parents=True)
+        (root / 'persona').mkdir()
+        (root / 'persona' / 'test.md').write_text('Fictional', encoding='utf-8')
+        (root / 'characters' / 'test' / 'character.toml').write_text(TOML, encoding='utf-8')
+        models = load_character(root, 'test').models
+        models.use('peter', models.default)
+        models.protocol_path.write_text('{"old": true}', encoding='utf-8')
+        self.assertEqual(models._current_bytes(), models._source_bytes)
+        models.reload()
+        models.protocol_path.unlink()
+        self.assertEqual(models._current_bytes(), models._source_bytes)

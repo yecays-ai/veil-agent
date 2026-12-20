@@ -5,7 +5,6 @@ import logging
 import sqlite3
 import time
 from decimal import Decimal
-from urllib.parse import urlparse
 
 from starlette.responses import Response
 
@@ -28,11 +27,18 @@ MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/ve
                        '/api/memory/event/move')
 
 
+SECURITY_HEADERS = {
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+}
+
+
 def http_response(code, body, ctype='application/json; charset=utf-8', extra_headers=None):
     data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
-    headers = {'Content-Type': ctype, 'Cache-Control': 'no-store',
-               'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
-    headers.update(extra_headers or {})
+    headers = {'Content-Type': ctype, **SECURITY_HEADERS}
+    if extra_headers:
+        headers.update(extra_headers)
     return Response(data, status_code=code, headers=headers)
 
 
@@ -390,10 +396,11 @@ class ApiRoutes:
         return http_response(*memory_review_action(self.hub))
 
 
-    def _post_memory_change(self, url):
+    def _post_memory_change(self, url, body=None):
         try:
-            limit = MEMORY_EDIT_BODY_LIMIT if url.path == '/api/memory/edit' else 64 * 1024
-            body = self._read_json_body(limit)
+            if body is None:
+                limit = MEMORY_EDIT_BODY_LIMIT if url.path == '/api/memory/edit' else 64 * 1024
+                body = self._read_json_body(limit)
             if not isinstance(body, dict) or not isinstance(body.get('id'), str):
                 raise ValueError
         except (ValueError, TypeError, UnicodeError):
@@ -626,7 +633,7 @@ class ApiRoutes:
         chat = self.hub.chat
         if chat is None:
             return http_response(503, {'error': '服务还没准备好。'})
-        action = urlparse(self.path).path.rsplit('/', 1)[-1]
+        action = self.request.url.path.rsplit('/', 1)[-1]
         if action == 'links':
             # Older desktop pages load this alongside overview; an error hides both.
             return http_response(200, {'items': []})

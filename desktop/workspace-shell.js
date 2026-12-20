@@ -306,7 +306,7 @@
         else button.removeAttribute('aria-current');
       }
     }
-    window.veilMobile?.closeApps();
+    window.veilMobile?.closeApps?.();
     if (page !== 'activity') {
       updateSubnav(page);
       window.__veilUpdateJump?.();

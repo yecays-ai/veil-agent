@@ -1578,10 +1578,9 @@ output_cny_per_million = "8"
     def test_route_permission_matrix_keeps_token_and_game_origin_boundaries(self):
         from veil.server.local_http import LocalRequestHandler
 
-        routes = LocalRequestHandler.routes(None)
-        get_paths = {r.path for r in routes if 'GET' in r.methods and '{' not in r.path}
+        get_paths = set(LocalRequestHandler.GET_ROUTES)
         get_paths.update(('/api/brain/health', '/api/brain/health/export', '/media/missing', '/sticker/missing'))
-        post_paths = {r.path for r in routes if 'POST' in r.methods and '{' not in r.path}
+        post_paths = set(LocalRequestHandler.POST_ROUTES)
         post_paths.update(('/api/brain/health/scan', '/api/brain/health/settings'))
         for path in sorted(get_paths):
             with self.subTest(method='GET', path=path):
@@ -2390,6 +2389,89 @@ output_cny_per_million = "8"
         presence = presence_text(SimpleNamespace(glance=None, _desktop_lock_probe=lambda: ''),
                                  [raw], datetime.now().astimezone())
         self.assertNotIn('last chat message from', presence)
+
+    def test_unknown_get_and_percent_encoded_post_return_404_and_listener_timeouts(self):
+        import asyncio
+        import socket
+        import ssl
+        import threading
+        import time
+        from http.client import HTTPConnection
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from veil.server import local_http
+
+        # Unauthenticated GET to unknown path returns 404 (not 403).
+        conn = HTTPConnection('127.0.0.1', self.port, timeout=5)
+        try:
+            conn.request('GET', '/api/no-such-route')
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 404)
+
+            # Percent-encoded unknown POST path with empty/invalid JSON body returns 404 (not 400).
+            conn.request('POST', '/api/no-such%2Froute', body=b'not-json',
+                         headers={'X-Token': self.server.token, 'Content-Type': 'application/json'})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 404)
+        finally:
+            conn.close()
+
+        # Listener sets SO_REUSEADDR and survives early shutdown() before serve_forever runs.
+        early = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
+        try:
+            self.assertNotEqual(early.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR), 0)
+            early.shutdown()
+            t = threading.Thread(target=early.serve_forever, daemon=True)
+            t.start()
+            t.join(timeout=2)
+            self.assertFalse(t.is_alive())
+        finally:
+            early.server_close()
+
+        # Slow HTTP headers (Slowloris) are closed by _TimedH11Protocol timeout.
+        with patch.object(local_http, 'REQUEST_TIMEOUT', 0.25):
+            slow = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
+            slow.token = 'tok'
+            slow.gateway_token = None
+            slow.hub = self.hub
+            st = threading.Thread(target=slow.serve_forever, daemon=True)
+            st.start()
+            try:
+                with socket.create_connection(slow.server_address, timeout=2) as sock:
+                    sock.sendall(b'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n')
+                    t0 = time.monotonic()
+                    sock.settimeout(2)
+                    data = sock.recv(1024)
+                    self.assertEqual(data, b'')
+                    self.assertLess(time.monotonic() - t0, 1.5)
+            finally:
+                slow.shutdown()
+                slow.server_close()
+
+        # _Server forwards ssl_handshake_timeout=15 to loop.create_server when TLS is enabled.
+        captured = {}
+
+        async def check_tls_timeout():
+            cfg = SimpleNamespace(ssl=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
+            srv = local_http._Server.__new__(local_http._Server)
+            srv.config = cfg
+            loop = asyncio.get_running_loop()
+            orig = loop.create_server
+
+            async def fake_create(*_a, **kw):
+                captured.update(kw)
+                return None
+
+            with patch.object(local_http.uvicorn.Server, 'startup',
+                              new=lambda _self, _s=None: loop.create_server(None, ssl=cfg.ssl)):
+                with patch.object(loop, 'create_server', side_effect=fake_create):
+                    await srv.startup()
+
+        asyncio.run(check_tls_timeout())
+        self.assertEqual(captured.get('ssl_handshake_timeout'), local_http.REQUEST_TIMEOUT)
+
 
 class StartupErrorTests(unittest.TestCase):
     def test_service_environment_refreshes_stale_windows_path(self):

@@ -952,107 +952,89 @@ class WindowsDesktopBackend:
         if is_password:
             raise ProtectedWindow('A password field was detected.')
 
-    def _walk_controls(self, current, auto, stopped, visit, *, lookup=False):
-        root = auto.ControlFromHandle(current['handle'])
-        if not root:
-            readable = '' if lookup else 'readable '
-            raise ObservationError(f'The selected window no longer has a {readable}UI Automation root.')
-        pending = [(root, (), None, () if lookup else False)]
-        incomplete = False
-        for count in range(1, MAX_CONTROLS + 1):
-            if not pending:
-                break
-            self._cancelled(stopped)
-            control, path, parent_type, ancestors = pending.pop()
-            try:
-                kind = str(control.ControlTypeName or '')
-                is_input = kind in ('EditControl', 'DocumentControl')
-                if is_input and not lookup:
-                    self._check_password(control, 'An input field could not be checked safely.')
-                name = _text(control.Name, 240)
-                try:
-                    automation_id = _text(control.AutomationId, 160)
-                except Exception:
-                    if lookup:
-                        raise
-                    automation_id = ''
-                if is_input and lookup:
-                    self._check_password(control, 'The input field could not be checked safely.')
-                ancestors = visit(control, path, dict(type=kind, name=name, automation_id=automation_id,
-                                                      parent_type=parent_type), ancestors)
-                if lookup and len(path) >= MAX_TREE_DEPTH:
-                    continue
-                try:
-                    children = control.GetChildren()
-                except Exception:
-                    if not lookup:
-                        raise
-                    continue
-                room = MAX_CONTROLS - count - len(pending)
-                if len(path) >= MAX_TREE_DEPTH or len(children) > room:
-                    incomplete |= bool(children)
-                if len(path) < MAX_TREE_DEPTH:
-                    # Preserve the pre-action suffix scan as well as the visible observation prefix.
-                    start, end = (max(0, len(children) - room), len(children)) if lookup else (0, min(room, len(children)))
-                    for i in range(end - 1, start - 1, -1):
-                        pending.append((children[i], path + (i,), kind, ancestors))
-            except (ProtectedWindow, ObservationPaused, ObservationError):
-                raise
-            except Exception:
-                incomplete = True
-        return incomplete or bool(pending)
-
     def read_controls(self, selected, stopped):
         current = self._revalidate(selected, stopped)
         auto = self._uia()
         self._check_default_desktop()
         controls = []
-
-        def record(control, path, item, sensitive_parent):
-            kind = item['type']
-            sensitive = sensitive_control_label(control, item['name'], item['automation_id'])
-            sensitive_input = kind in ('EditControl', 'DocumentControl') and (sensitive or sensitive_parent)
-            if not bool(control.IsOffscreen):
-                item = {'control_id': _control_identity(current['id'], control, path), **item}
-                item.update(type=kind[:80], enabled=bool(control.IsEnabled), offscreen=False)
-                if kind in ('EditControl', 'DocumentControl'):
-                    try:
-                        item['read_only'] = bool(control.IsReadOnly)
-                    except Exception:
-                        pass
-                if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
-                    try:
-                        item['selected'] = bool(control.IsSelected)
-                    except Exception:
-                        pass
-                if kind in ('ButtonControl', 'EditControl', 'DocumentControl', 'ListItemControl', 'TabItemControl'):
-                    try:
-                        item['focused'] = bool(control.HasKeyboardFocus)
-                    except Exception:
-                        pass
-                value = self._control_value(control, kind) if not sensitive_input else ''
-                if sensitive_input or (sensitive and value):
-                    item['sensitive_input'] = True
-                elif value:
-                    item['value'] = _text(value, MAX_CONTROL_TEXT)
-                item['patterns'] = _control_patterns(control)
-                if kind in ('CheckBoxControl', 'RadioButtonControl'):
-                    try:
-                        pattern = control.GetTogglePattern()
-                        if pattern:
-                            item['checked'] = int(pattern.ToggleState) == 1
-                    except Exception:
-                        pass
-                if (item['name'] or item.get('value')
-                        or kind in ('ButtonControl', 'EditControl', 'DocumentControl', 'ListControl',
-                                    'ListItemControl', 'ComboBoxControl', 'CheckBoxControl',
-                                    'RadioButtonControl', 'TabItemControl')):
-                    controls.append(item)
-            return sensitive_parent or (sensitive and kind in ('GroupControl', 'PaneControl'))
-
         with self._uia_search(auto):
-            truncated = self._walk_controls(current, auto, stopped, record)
-            return ControlReadResult(controls, truncated=truncated)
+            root = auto.ControlFromHandle(current['handle'])
+            if not root:
+                raise ObservationError('The selected window no longer has a readable UI Automation root.')
+            pending = [(root, (), None, False)]
+            incomplete = False
+            for count in range(1, MAX_CONTROLS + 1):
+                if not pending:
+                    break
+                self._cancelled(stopped)
+                control, path, parent_type, sensitive_parent = pending.pop()
+                try:
+                    kind = str(control.ControlTypeName or '')
+                    if kind in ('EditControl', 'DocumentControl'):
+                        self._check_password(control, 'An input field could not be checked safely.')
+                    name = _text(control.Name, 240)
+                    try:
+                        automation_id = _text(control.AutomationId, 160)
+                    except Exception:
+                        automation_id = ''
+                    sensitive = sensitive_control_label(control, name, automation_id)
+                    sensitive_input = kind in ('EditControl', 'DocumentControl') and (sensitive or sensitive_parent)
+                    if not bool(control.IsOffscreen):
+                        item = {
+                            'control_id': _control_identity(current['id'], control, path),
+                            'type': kind[:80],
+                            'name': name,
+                            'automation_id': automation_id,
+                            'parent_type': parent_type,
+                            'enabled': bool(control.IsEnabled),
+                            'offscreen': False,
+                        }
+                        if kind in ('EditControl', 'DocumentControl'):
+                            try:
+                                item['read_only'] = bool(control.IsReadOnly)
+                            except Exception:
+                                pass
+                        if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
+                            try:
+                                item['selected'] = bool(control.IsSelected)
+                            except Exception:
+                                pass
+                        if kind in ('ButtonControl', 'EditControl', 'DocumentControl', 'ListItemControl', 'TabItemControl'):
+                            try:
+                                item['focused'] = bool(control.HasKeyboardFocus)
+                            except Exception:
+                                pass
+                        value = self._control_value(control, kind) if not sensitive_input else ''
+                        if sensitive_input or (sensitive and value):
+                            item['sensitive_input'] = True
+                        elif value:
+                            item['value'] = _text(value, MAX_CONTROL_TEXT)
+                        item['patterns'] = _control_patterns(control)
+                        if kind in ('CheckBoxControl', 'RadioButtonControl'):
+                            try:
+                                pattern = control.GetTogglePattern()
+                                if pattern:
+                                    item['checked'] = int(pattern.ToggleState) == 1
+                            except Exception:
+                                pass
+                        if (item['name'] or item.get('value')
+                                or kind in ('ButtonControl', 'EditControl', 'DocumentControl', 'ListControl',
+                                            'ListItemControl', 'ComboBoxControl', 'CheckBoxControl',
+                                            'RadioButtonControl', 'TabItemControl')):
+                            controls.append(item)
+                    children = control.GetChildren()
+                    room = MAX_CONTROLS - count - len(pending)
+                    if len(path) >= MAX_TREE_DEPTH or len(children) > room:
+                        incomplete |= bool(children)
+                    if len(path) < MAX_TREE_DEPTH:
+                        next_sensitive = sensitive_parent or (sensitive and kind in ('GroupControl', 'PaneControl'))
+                        for i in range(min(room, len(children)) - 1, -1, -1):
+                            pending.append((children[i], path + (i,), kind, next_sensitive))
+                except (ProtectedWindow, ObservationPaused, ObservationError):
+                    raise
+                except Exception:
+                    incomplete = True
+            return ControlReadResult(controls, truncated=incomplete or bool(pending))
 
     @staticmethod
     def _control_value(control, kind):

@@ -378,8 +378,7 @@ class Hub(ScreenPopMixin):
                 self, row['content'], is_error=False,
                 **({'source': source} if external_chat_source(source) else {}),
                 **({'time': row['time']} if row.get('time') else {}),
-                **({'has_heart': True} if row.get('heart_note') or
-                   (row.get('heart_followup') or {}).get('heart_note') else {}),
+                **({'has_heart': True} if row.get('has_heart') else {}),
                 **bubble_fields(self, row))
             return
         message_id = getattr(text, 'message_id', None)

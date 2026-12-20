@@ -45,7 +45,7 @@ def set_glance(hub, enabled, *, notify=True):
             recorder = getattr(hub.chat, 'record_capability_change', None)
             if callable(recorder):
                 try:
-                    recorder(f'Glance is now {state}.')
+                    recorder(f'Glance is now {state}.', failure_context='未切换「瞄一眼」状态')
                 except Exception:
                     hub.glance.set_enabled(previous)
                     raise

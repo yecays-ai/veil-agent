@@ -453,7 +453,8 @@ class AutonomyController:
                 try:
                     record(identity_text(f'{{user_name}} turned night quiet hours ({self.quiet_text()}) {"on" if enabled else "off"}: ', getattr(getattr(self, 'chat', None), 'cfg', None))
                            + ('no autonomous wakes happen during them.' if enabled else
-                              'autonomous wakes may happen at night again.'))
+                              'autonomous wakes may happen at night again.'),
+                           failure_context='未切换夜间安静时段')
                 except Exception:
                     self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-quiet.json', {'enabled': previous})
                     raise

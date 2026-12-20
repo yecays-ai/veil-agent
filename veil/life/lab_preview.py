@@ -210,7 +210,7 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
 
             def route_request(route):
                 parts = urlsplit(route.request.url)
-                if parts.scheme == "https" and parts.netloc == "veil-preview.invalid":
+                if parts.scheme == "https" and parts.hostname == "veil-preview.invalid" and parts.port in (None, 443):
                     method = route.request.method
                     if method not in ("GET", "HEAD"):
                         route.fulfill(status=405)

@@ -98,6 +98,19 @@ class SavedBubble:
     name: str
     row: dict
 
+    def __post_init__(self):
+        has_heart = bool(
+            self.row.get('has_heart')
+            or self.row.get('heart_note')
+            or (self.row.get('heart_followup') or {}).get('heart_note')
+        )
+        sanitized = {
+            k: v for k, v in self.row.items()
+            if k not in ('heart_note', 'heart_note_time', 'heart_followup')
+        }
+        sanitized['has_heart'] = has_heart
+        object.__setattr__(self, 'row', sanitized)
+
     def __str__(self):
         return f'{self.name}: {self.row["content"]}'
 

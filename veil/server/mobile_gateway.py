@@ -8,12 +8,13 @@ from pathlib import Path
 import re
 from veil.server.chat_timeline import MESSAGE_ID, valid_message_action
 import ssl
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
+import anyio
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
 from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, http_response
-from veil.server.local_http import HTTPTransport, Listener
+from veil.server.local_http import HTTPTransport, Listener, query_dict
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
@@ -115,73 +116,106 @@ class MobileGateway(MobileAssets, HTTPTransport):
 
     @classmethod
     def routes(cls, server):
-        def route(path, methods, action):
-            def endpoint(request: Request):
-                if request.method not in methods:
-                    return Response(status_code=501)
-                handler = cls(server, request)
-                url = urlsplit(handler.path)
-                if (url.scheme or url.netloc or not handler._same_host()
-                        or ipaddress.ip_address(handler.client_address[0]) not in server.network):
-                    return http_response(403, {'error': 'phone link restricted to home network'})
-                return action(handler, request.method == 'POST', url, parse_qs(url.query))
-            return Route(path, endpoint, methods=methods)
+        dispatch = cls._dispatcher(server)
+        return [Route('/{path:path}', dispatch, methods=['GET', 'POST'])]
 
-        def missing(h, *_):
-            return http_response(404, {'error': 'not available on the phone link'})
+    @classmethod
+    def asgi(cls, server):
+        dispatch = cls._dispatcher(server)
 
-        def forward(h, post, url, query):
-            allowed = POST if post else GET
-            if url.path not in allowed:
-                return missing(h)
-            return h._relay_request(post, url, query, url.path)
+        async def app(scope, receive, send):
+            response = await dispatch(Request(scope, receive))
+            await response(scope, receive, send)
 
-        def file(h, post, url, query):
-            preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', url.path)
-            path = '/media/' + preview.group(1) if preview else url.path
-            if FILES.fullmatch(path) and '..' not in path:
-                return h._relay_request(post, url, query, path, file_request=True, preview=preview)
-            return missing(h)
+        return app
 
-        def local(action):
-            def authenticated(h, post, url, query):
-                if denied := h._denial(h.headers.get('X-Token')):
+    @classmethod
+    def _dispatcher(cls, server):
+        async def dispatch(request: Request):
+            method = request.method
+            if method not in ('GET', 'POST'):
+                return Response(status_code=501)
+            raw_path = request.scope['raw_path'].decode('latin-1')
+            handler = cls(server, request)
+            url = request.url
+            if (not raw_path.startswith('/') or raw_path.startswith('//')
+                    or not handler._same_host()
+                    or ipaddress.ip_address(handler.client_address[0]) not in server.network):
+                return http_response(403, {'error': 'phone link restricted to home network'})
+
+            post = method == 'POST'
+            if not post and (raw_path == '/mobile' or raw_path.startswith('/mobile/')):
+                return await anyio.to_thread.run_sync(handler._get_mobile, url, query_dict(request))
+
+            if not post and (raw_path.startswith('/mobile-preview/')
+                             or raw_path.startswith('/media/')
+                             or raw_path.startswith('/sticker/')):
+                preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', raw_path)
+                path = '/media/' + preview.group(1) if preview else raw_path
+                if FILES.fullmatch(path) and '..' not in path:
+                    return await handler._relay_request(
+                        False, url, query_dict(request), path, file_request=True, preview=preview)
+                return http_response(404, {'error': 'not available on the phone link'})
+
+            if raw_path == '/api/mobile/push':
+                if denied := handler._denial(handler.headers.get('X-Token')):
                     return denied
-                return action(h, post)
-            return authenticated
+                body = None
+                if post:
+                    try:
+                        body = await handler._read_json_body_async(4096)
+                    except (ValueError, KeyError, TypeError):
+                        return http_response(400, {'error': '网页通知订阅格式不正确。'})
+                return await anyio.to_thread.run_sync(handler._mobile_push, body)
 
-        return [
-            route('/mobile', ['GET'], lambda h, _post, url, query: h._get_mobile(url, query)),
-            route('/mobile/{asset:path}', ['GET'], lambda h, _post, url, query: h._get_mobile(url, query)),
-            route('/mobile-preview/{preview:path}', ['GET'], file),
-            route('/media/{file:path}', ['GET'], file),
-            route('/sticker/{file:path}', ['GET'], file),
-            route('/api/mobile/push', ['GET', 'POST'], local(lambda h, post: h._mobile_push(post))),
-            route('/api/mobile/background', ['GET', 'POST'], local(
-                lambda h, post: h._post_mobile_background() if post else h._get_mobile_background())),
-            route('/api/mobile/notification-icon', ['POST'], local(lambda h, post: h._post_mobile_icon())),
-            *(route(path, ['GET'], forward) for path in sorted(GET)),
-            *(route(path, ['POST'], forward) for path in sorted(POST)),
-            route('/{path:path}', ['GET', 'POST'], missing),
-        ]
+            if raw_path == '/api/mobile/background':
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                if not post:
+                    return await anyio.to_thread.run_sync(handler._get_mobile_background)
+                try:
+                    body = await handler._read_json_body_async(7 * 1024 * 1024)
+                except ValueError:
+                    return http_response(400, {'error': 'invalid background'})
+                return await anyio.to_thread.run_sync(handler._post_mobile_background, body)
 
-    def _relay_request(self, post, url, query, path, *, file_request=False, preview=None):
+            if post and raw_path == '/api/mobile/notification-icon':
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                try:
+                    body = await handler._read_json_body_async(7 * 1024 * 1024)
+                except ValueError:
+                    return http_response(400, {'error': 'invalid notification icon'})
+                return await anyio.to_thread.run_sync(handler._post_mobile_icon, body)
+
+            allowed = POST if post else GET
+            if raw_path not in allowed:
+                return http_response(404, {'error': 'not available on the phone link'})
+            return await handler._relay_request(post, url, query_dict(request), raw_path,
+                                                strict_query=query_dict(request, keep_blank_values=True)
+                                                if raw_path in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
+                                                else None)
+
+        return dispatch
+
+    async def _relay_request(self, post, url, query, path, *, file_request=False, preview=None, strict_query=None):
         if denied := self._denial((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
             return denied
         try:
-            memory_message = self._check_query(path, url, query)
-            body = self._post_body(path, query) if post else None
+            memory_message = self._check_query(path, url, query, strict_query)
+            body = await self._post_body(path, query) if post else None
         except ValueError as exc:
             return http_response(400, {'error': str(exc)})
-        return self._forward(path, query, body, file_request, preview, memory_message)
+        return await anyio.to_thread.run_sync(
+            self._forward, path, query, body, file_request, preview, memory_message)
 
     @staticmethod
-    def _check_query(path, url, query):
+    def _check_query(path, url, query, strict=None):
         if path == '/api/life' and url.query:
             raise ValueError('invalid life request')
         if path not in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}:
             return None
-        strict = parse_qs(url.query, keep_blank_values=True)
+        strict = strict if strict is not None else query
         if any(len(values) != 1 for values in strict.values()):
             raise ValueError('invalid message details request')
         fields = set(strict)
@@ -201,10 +235,10 @@ class MobileGateway(MobileAssets, HTTPTransport):
             raise ValueError('invalid message details request')
         return query.pop('message_id', [None])[0]
 
-    def _post_body(self, path, query):
+    async def _post_body(self, path, query):
         bulk = path in {'/api/voice', '/api/stickers/upload'}
         limit = BODY_LIMITS.get(path, (21 if bulk else 8) * 1024 * 1024)
-        body = self._read_body(limit, allow_empty=True)
+        body = await self._read_body_async(limit, allow_empty=True)
         if path not in BODY_LIMITS:
             return body
         if query:

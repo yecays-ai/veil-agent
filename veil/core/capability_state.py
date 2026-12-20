@@ -78,7 +78,7 @@ def record_update(row, event):
     row['capability_updates'] = updates
 
 
-def record_capability_change(path, event):
+def record_capability_change(path, event, *, failure_context=None):
     """Add one dated entry to the capability record Peter can look up on demand."""
     with capability_lock(path):
         try:
@@ -88,4 +88,5 @@ def record_capability_change(path, event):
             record_update(row, event)
             save_capabilities(path, row)
         except Exception as exc:
-            raise UserError('能力清单无法更新，未切换自主活动状态；请保留 data 文件夹。') from exc
+            detail = f'，{failure_context}' if failure_context else ''
+            raise UserError(f'能力清单无法更新{detail}；请保留 data 文件夹。') from exc

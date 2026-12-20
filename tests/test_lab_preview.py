@@ -285,6 +285,18 @@ output_cny_per_million = "8"
         self.assertFalse(is_image_input_rejection(RuntimeError("connection timed out")))
 
 
+    def test_preview_route_rejects_non_443_port_on_preview_host(self):
+        from urllib.parse import urlsplit
+        import inspect
+        from veil.life import lab_preview
+
+        src = inspect.getsource(lab_preview._playwright_render)
+        self.assertIn('parts.hostname == "veil-preview.invalid"', src)
+        self.assertIn('parts.port in (None, 443)', src)
+        bad = urlsplit("https://veil-preview.invalid:8443/index.html")
+        self.assertFalse(bad.hostname == "veil-preview.invalid" and bad.port in (None, 443))
+
+
 @unittest.skipUnless(
     os.name == "nt" and os.environ.get("VEIL_LAB_PREVIEW_BROWSER_TEST") == "1",
     "Run in the Windows browser integration CI job.",

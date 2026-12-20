@@ -20,8 +20,8 @@ from veil.windows import guest_profiles
 from veil.windows.desktop_access import program_input_made, register_input_tracker
 from veil.windows.windows_discovery import sensitive_control_label
 from veil.windows.windows_observer import (
-    ObservationError, ProtectedWindow, WindowsDesktopBackend, WindowsToolResult,
-    _control_identity, _control_patterns,
+    MAX_CONTROLS, MAX_TREE_DEPTH, ObservationError, ObservationPaused, ProtectedWindow,
+    WindowsDesktopBackend, WindowsToolResult, _control_identity, _control_patterns, _text,
 )
 
 _IDLE_TICK_MARGIN_MS = 35
@@ -144,31 +144,62 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         self._cancelled(stopped)
         current = self._revalidate(selected, stopped)
         auto = self._uia()
+        root = auto.ControlFromHandle(current['handle'])
+        if not root:
+            raise ObservationError('The selected window no longer has a UI Automation root.')
         matches = []
-
-        def match(control, path, metadata, labels):
-            kind, name = metadata['type'], metadata['name']
-            if _control_identity(current['id'], control, path) == control_id:
-                if (kind in ('EditControl', 'DocumentControl')
-                        and sensitive_control_label(control, name, metadata['automation_id'], *labels)):
-                    raise ProtectedWindow('A protected security or credential input was detected.')
-                metadata = {'control_id': control_id, **metadata}
-                metadata.update(ancestor_labels=labels, enabled=bool(control.IsEnabled),
-                                offscreen=bool(control.IsOffscreen), patterns=_control_patterns(control))
+        pending = [(root, (), None, ())]
+        count = 0
+        while pending and count < MAX_CONTROLS:
+            self._cancelled(stopped)
+            control, path, parent_type, ancestor_labels = pending.pop()
+            count += 1
+            try:
+                kind = str(control.ControlTypeName or '')
+                name = _text(control.Name, 240)
+                automation_id = _text(control.AutomationId, 160)
                 if kind in ('EditControl', 'DocumentControl'):
-                    value_pattern = control.GetValuePattern()
-                    metadata['read_only'] = (bool(value_pattern.IsReadOnly) if value_pattern
-                                             else bool(getattr(control, 'IsReadOnly', True)))
-                if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
-                    metadata['selected'] = bool(control.IsSelected)
-                if 'toggle' in metadata['patterns']:
-                    metadata['toggle_state'] = int(control.GetTogglePattern().ToggleState)
-                if 'expand-collapse' in metadata['patterns']:
-                    metadata['expand_state'] = int(control.GetExpandCollapsePattern().ExpandCollapseState)
-                matches.append((control, metadata))
-            return labels + ((name,) if name else ())
-
-        self._walk_controls(current, auto, stopped, match, lookup=True)
+                    self._check_password(control, 'The input field could not be checked safely.')
+                if _control_identity(current['id'], control, path) == control_id:
+                    if (kind in ('EditControl', 'DocumentControl')
+                            and sensitive_control_label(control, name, automation_id, *ancestor_labels)):
+                        raise ProtectedWindow('A protected security or credential input was detected.')
+                    metadata = {
+                        'control_id': control_id,
+                        'type': kind,
+                        'name': name,
+                        'automation_id': automation_id,
+                        'parent_type': parent_type,
+                        'ancestor_labels': ancestor_labels,
+                        'enabled': bool(control.IsEnabled),
+                        'offscreen': bool(control.IsOffscreen),
+                        'patterns': _control_patterns(control),
+                    }
+                    if kind in ('EditControl', 'DocumentControl'):
+                        value_pattern = control.GetValuePattern()
+                        metadata['read_only'] = (bool(value_pattern.IsReadOnly) if value_pattern
+                                                 else bool(getattr(control, 'IsReadOnly', True)))
+                    if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
+                        metadata['selected'] = bool(control.IsSelected)
+                    if 'toggle' in metadata['patterns']:
+                        metadata['toggle_state'] = int(control.GetTogglePattern().ToggleState)
+                    if 'expand-collapse' in metadata['patterns']:
+                        metadata['expand_state'] = int(control.GetExpandCollapsePattern().ExpandCollapseState)
+                    matches.append((control, metadata))
+                if len(path) < MAX_TREE_DEPTH:
+                    try:
+                        children = control.GetChildren()
+                    except Exception:
+                        children = []
+                    labels = ancestor_labels + ((name,) if name else ())
+                    room = MAX_CONTROLS - count - len(pending)
+                    start = max(0, len(children) - room)
+                    for child_index in range(len(children) - 1, start - 1, -1):
+                        pending.append((children[child_index], path + (child_index,), kind, labels))
+            except (ProtectedWindow, ObservationPaused, ObservationError):
+                raise
+            except Exception:
+                continue
         if len(matches) != 1:
             raise ObservationError('That control_id is stale or ambiguous. Observe the current window again; no fallback target was used.')
         control, metadata = matches[0]

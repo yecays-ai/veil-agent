@@ -273,3 +273,40 @@ class LearnedContextTests(unittest.TestCase):
         # Nor may a longer sentence merely containing the old words be vetoed.
         self.assertFalse(_matches_governed_claim(
             'She repeated that Lan likes coffee very much every morning', governed))
+
+    def test_unmigrated_history_and_failed_load_leave_no_empty_sqlite_and_preserve_health(self):
+        from veil.brain.brain_health import _scan_historical_snapshots
+        from veil.core.agent_types import UserError
+
+        role = self.root / 'test'
+        role.mkdir(parents=True, exist_ok=True)
+        legacy = role / 'learned-context.json'
+        versions = role / 'learned-context.versions.jsonl'
+        db_file = role / 'learned-context.sqlite3'
+        change = {'time': '2026-12-01T10:00:00+08:00', 'tool': 'save_facts', 'after': '{}'}
+        versions.write_text(json.dumps(change) + '\n', encoding='utf-8')
+
+        self.assertEqual(self.ctx.read_version_history(), [change])
+        self.assertFalse(db_file.exists())
+
+        legacy.write_text('{"version":', encoding='utf-8')
+        with self.assertRaises(UserError) as exc:
+            self.ctx.read()
+        self.assertIn(self.ctx.error_path.name, str(exc.exception))
+        self.assertIn('不是合法 JSON', str(exc.exception))
+        self.assertFalse(db_file.exists())
+
+        period = {'growth': {}, 'coverage': {}}
+        _scan_historical_snapshots(self.root, 'test', role, period, None, None, False)
+        self.assertFalse(period['coverage'].get('history_read_failed'))
+        self.assertEqual(period['growth']['learned_context_changes'], 1)
+
+    def test_restore_legacy_facts_authorship_degrades_on_sqlite_error(self):
+        import sqlite3
+        from unittest.mock import patch
+
+        self.ctx.legacy_path.write_text('Legacy paragraph.', encoding='utf-8')
+        facts = {'text': 'Legacy paragraph.\n\nNew note.'}
+        with patch.object(self.ctx, '_storage', side_effect=sqlite3.OperationalError('database is locked')):
+            self.ctx._restore_legacy_facts_authorship(facts)
+        self.assertEqual(facts['lan_text'], ['Legacy paragraph.'])

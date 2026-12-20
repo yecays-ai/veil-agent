@@ -689,5 +689,136 @@ class GardenCaptureTests(unittest.TestCase):
             self.assertTrue(manager.needs_checkpoint('mcp__galatea_garden__create_reply'))
 
 
+    def test_activate_local_schema_failure_leaves_no_dirty_error_and_distinguishes_errors(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from veil.integrations.mcp_services import MCPConflict, MCPConfigError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = MCPServices(root / 'mcp.json', host_execution_allowed=lambda: True)
+            row = {'id': 'badtool', 'command': 'python', 'args': [], 'cwd': None,
+                   'enabled': True, 'permission': 'ask'}
+            config = {'enabled': True, 'services': [row]}
+            bad_worker = SimpleNamespace(
+                retired=False,
+                thread=SimpleNamespace(is_alive=lambda: True),
+                tools=[SimpleNamespace(name='invalid-name!', description='x', inputSchema={'type': 'object'})],
+                wait_ready=lambda _stop: None,
+                close=lambda: None,
+            )
+            with patch.object(manager, '_start_worker', return_value=bad_worker):
+                with self.assertRaises(MCPConfigError):
+                    manager.activate_local(config, row, manager.revision, threading.Event())
+            self.assertNotIn('badtool', manager.workers)
+            self.assertNotIn('badtool', manager.errors)
+            self.assertNotIn('badtool', manager.failed)
+            self.assertIsNone(manager.view()['error'])
+
+            with self.assertRaises(MCPConflict):
+                manager.activate_local(config, row, manager.revision + 1, threading.Event())
+
+            manager.closed.set()
+            with self.assertRaisesRegex(MCPConfigError, 'closed'):
+                manager.activate_local(config, row, manager.revision, threading.Event())
+
+    def test_activate_local_releases_lock_before_closing_old_worker_and_returns_list(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = MCPServices(root / 'mcp.json', host_execution_allowed=lambda: True)
+            old_row = {'id': 'oldsvc', 'command': 'python', 'args': [], 'cwd': None,
+                       'enabled': True, 'permission': 'ask'}
+            manager.save({'enabled': True, 'services': [old_row]})
+            closing_started = threading.Event()
+            allow_close = threading.Event()
+            view_completed = threading.Event()
+
+            class BlockingWorker:
+                retired = False
+                environment = None
+                tools = []
+                tool_limit_hit = False
+                observer_url = None
+                schema_entries = {}
+                ready = SimpleNamespace(done=lambda: True, exception=lambda: None)
+                closing = threading.Event()
+                thread = SimpleNamespace(is_alive=lambda: not allow_close.is_set())
+
+                def close(self):
+                    closing_started.set()
+                    allow_close.wait(timeout=2)
+
+                def stop(self):
+                    self.closing.set()
+
+            manager.workers['oldsvc'] = BlockingWorker()
+            new_row = {'id': 'newsvc', 'command': 'python', 'args': [], 'cwd': None,
+                       'enabled': True, 'permission': 'ask'}
+            new_worker = SimpleNamespace(
+                retired=False,
+                environment=None,
+                tool_limit_hit=False,
+                observer_url=None,
+                ready=SimpleNamespace(done=lambda: True, exception=lambda: None),
+                closing=threading.Event(),
+                thread=SimpleNamespace(is_alive=lambda: True),
+                tools=[SimpleNamespace(name='ping', description='ping', inputSchema={'type': 'object'})],
+                wait_ready=lambda _stop: None,
+                close=lambda: None,
+            )
+            config = {'enabled': True, 'services': [new_row]}
+            names_holder = []
+
+            def run_activate():
+                with patch.object(manager, '_start_worker', return_value=new_worker):
+                    names_holder.append(manager.activate_local(config, new_row, manager.revision, threading.Event()))
+
+            worker_thread = threading.Thread(target=run_activate)
+            worker_thread.start()
+            self.assertTrue(closing_started.wait(timeout=2))
+
+            def check_view():
+                manager.view()
+                view_completed.set()
+
+            viewer = threading.Thread(target=check_view)
+            viewer.start()
+            self.assertTrue(view_completed.wait(timeout=1), 'view() was blocked while closing old worker')
+            allow_close.set()
+            worker_thread.join(timeout=2)
+            viewer.join(timeout=2)
+            self.assertEqual(names_holder, [['mcp__newsvc__ping']])
+            self.assertIs(type(names_holder[0]), list)
+
+    def test_worker_missing_cwd_retires_old_worker(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = MCPServices(root / 'mcp.json')
+            missing = str(root / 'does-not-exist')
+            row = {'id': 'cwdsvc', 'command': 'python', 'args': [], 'cwd': missing,
+                   'enabled': True, 'permission': 'ask'}
+            manager.save({'enabled': True, 'services': [row]})
+            stopped = []
+            old = SimpleNamespace(
+                retired=False,
+                environment=None,
+                closing=SimpleNamespace(is_set=lambda: False),
+                ready=SimpleNamespace(done=lambda: True, exception=lambda: None),
+                thread=SimpleNamespace(is_alive=lambda: True),
+                stop=lambda: stopped.append(True),
+            )
+            manager.workers['cwdsvc'] = old
+            self.assertIsNone(manager._worker(row))
+            self.assertTrue(old.retired)
+            self.assertEqual(stopped, [True])
+
+
 if __name__ == '__main__':
     unittest.main()

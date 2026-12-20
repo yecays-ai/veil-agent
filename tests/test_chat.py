@@ -198,7 +198,8 @@ output_cny_per_million = "8"
         self.assertEqual([x['heart_note'] for x in replies if 'heart_note' in x], [note])
         shown = []
         self.chat.emit_reply_bubbles(shown.append)
-        self.assertEqual([x.row['message_id'] for x in shown if x.row.get('heart_note')], [replies[-1]['message_id']])
+        self.assertEqual([x.row['message_id'] for x in shown if x.row.get('has_heart')], [replies[-1]['message_id']])
+        self.assertTrue(all('heart_note' not in x.row for x in shown))
         self.assertEqual(self.chat.thoughts._read(), [])
 
         # A happy change of subject does not clear an unresolved private experience.
@@ -412,7 +413,7 @@ output_cny_per_million = "8"
         rows = [row for row in self.store.read(chat.path) if row['role'] == 'assistant']
         self.assertEqual(rows[0]['heart_note'], first)
         self.assertNotIn('heart_note', rows[1])
-        self.assertEqual([(m.row['message_id'], bool(m.row.get('heart_note'))) for m in shown if hasattr(m, 'row')],
+        self.assertEqual([(m.row['message_id'], bool(m.row.get('has_heart'))) for m in shown if hasattr(m, 'row')],
                          [(rows[0]['message_id'], True), (rows[1]['message_id'], False)])
         self.assertEqual(updates, [{'kind': 'heart', 'message_id': rows[1]['message_id'], 'has_heart': True}])
         hub = SimpleNamespace(chat=chat)
@@ -463,7 +464,7 @@ output_cny_per_million = "8"
                 self.assertEqual(owner['content'], expected)
             self.assertEqual([row['message_id'] for row in rows
                               if row.get('heart_note') or row.get('heart_followup')], [owner['message_id']])
-            live = [m.row['message_id'] for m in shown if hasattr(m, 'row') and m.row.get('heart_note')]
+            live = [m.row['message_id'] for m in shown if hasattr(m, 'row') and m.row.get('has_heart')]
             live += [event['message_id'] for event in updates if event.get('has_heart')]
             self.assertEqual(live, [owner['message_id']], args)
             self.model.side_effect = None

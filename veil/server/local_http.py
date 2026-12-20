@@ -1,26 +1,30 @@
 """Loopback HTTP transport and endpoint handlers for the desktop."""
 from veil.persona import persona_versions
 from veil.prompts import instructions
+import asyncio
 import base64
 import hmac
 import socket
 
 import anyio
+import h11
 import uvicorn
-from anyio.from_thread import run
-from starlette.applications import Starlette
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import FileResponse, Response
 from starlette.routing import Route
+from uvicorn.protocols.http.h11_impl import H11Protocol
 import json
 import os
 import re
 import threading
-from urllib.parse import parse_qs, urlparse
 
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
 from veil.core.agent_types import identity_text, UserError
-from veil.server.http_routes import ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, http_response
+from veil.server.http_routes import (
+    ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, MEMORY_EDIT_BODY_LIMIT, SECURITY_HEADERS, http_response,
+)
+
+REQUEST_TIMEOUT = 15
 
 
 profile_page_write_lock = threading.Lock()
@@ -73,38 +77,120 @@ def clear_endpoint(path, token):
         pass
 
 
+def query_dict(request: Request, *, keep_blank_values=False):
+    if not request.scope['query_string']:
+        return {}
+    out = {}
+    for key, value in request.query_params.multi_items():
+        if keep_blank_values or value:
+            out.setdefault(key, []).append(value)
+    return out
+
+
+class _TimedH11Protocol(H11Protocol):
+    """Enforce a total timeout for receiving HTTP request headers (Slowloris defense)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._header_timer = None
+
+    def _arm_header_timer(self):
+        self._cancel_header_timer()
+        self._header_timer = self.loop.call_later(REQUEST_TIMEOUT, self._on_header_timeout)
+
+    def _cancel_header_timer(self):
+        if self._header_timer is not None:
+            self._header_timer.cancel()
+            self._header_timer = None
+
+    def _on_header_timeout(self):
+        self._header_timer = None
+        if self.transport is not None and not self.transport.is_closing():
+            self.transport.close()
+
+    def connection_made(self, transport):
+        super().connection_made(transport)
+        self._arm_header_timer()
+
+    def data_received(self, data):
+        super().data_received(data)
+        if (self.conn.their_state is h11.IDLE
+                and (self.cycle is None or self.cycle.response_complete)
+                and self._header_timer is None
+                and self.transport is not None and not self.transport.is_closing()):
+            self._arm_header_timer()
+        elif self.conn.their_state is not h11.IDLE:
+            self._cancel_header_timer()
+
+    def handle_events(self):
+        super().handle_events()
+        if self.cycle is not None and not self.cycle.response_complete:
+            self._cancel_header_timer()
+
+    def connection_lost(self, exc):
+        self._cancel_header_timer()
+        super().connection_lost(exc)
+
+
+class _Server(uvicorn.Server):
+    """Apply a 15s TLS handshake timeout to uvicorn's listener creation."""
+
+    async def startup(self, sockets=None):
+        if self.config.ssl is None:
+            return await super().startup(sockets)
+        loop = asyncio.get_running_loop()
+        original = loop.create_server
+
+        def create_server(*args, **kwargs):
+            if kwargs.get('ssl') is not None:
+                kwargs.setdefault('ssl_handshake_timeout', REQUEST_TIMEOUT)
+            return original(*args, **kwargs)
+
+        loop.create_server = create_server
+        try:
+            return await super().startup(sockets)
+        finally:
+            loop.create_server = original
+
+
 class HTTPTransport:
     """Translate domain handlers into Starlette request and response objects."""
 
     def __init__(self, server, request: Request):
         self.server = server
         self.request = request
-        scope = request.scope
         self.headers = request.headers
-        self.client_address = scope['client']
-        self.path = scope['raw_path'].decode('latin-1')
-        if scope['query_string']:
-            self.path += '?' + scope['query_string'].decode('latin-1')
+        self.client_address = request.scope['client']
 
-    async def _body(self, length):
+    async def _read_body_async(self, limit, *, allow_empty=False):
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            raise ValueError('invalid body') from None
+        if not (0 if allow_empty else 1) <= length <= limit or self.headers.get('Transfer-Encoding'):
+            raise ValueError('invalid body')
+        if not length:
+            return b''
+        receive = self.request.receive
         data = bytearray()
         try:
-            with anyio.fail_after(15):
-                async for chunk in self.request.stream():
-                    if len(data) + len(chunk) > length:
-                        raise ValueError('invalid request')
-                    data.extend(chunk)
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                while True:
+                    message = await receive()
+                    if message['type'] == 'http.disconnect':
+                        raise ClientDisconnect()
+                    chunk = message.get('body', b'')
+                    if chunk:
+                        if len(data) + len(chunk) > length:
+                            raise ValueError('invalid request')
+                        data.extend(chunk)
+                    if not message.get('more_body', False):
+                        break
         except (TimeoutError, ClientDisconnect):
             raise ValueError('invalid request') from None
         if len(data) != length:
             raise ValueError('invalid request')
         return bytes(data)
-
-    def _read_body(self, limit, *, allow_empty=False):
-        length = int(self.headers.get('Content-Length') or 0)
-        if not (0 if allow_empty else 1) <= length <= limit or self.headers.get('Transfer-Encoding'):
-            raise ValueError('invalid body')
-        return run(self._body, length) if length else b''
 
     @staticmethod
     def _json_object(body):
@@ -116,14 +202,14 @@ class HTTPTransport:
             raise ValueError('invalid request')
         return payload
 
-    def _read_json_body(self, limit):
-        return self._json_object(self._read_body(limit))
-
+    async def _read_json_body_async(self, limit):
+        return self._json_object(await self._read_body_async(limit))
 
 
 class Listener:
     def __init__(self, address, handler, *, tls=None):
         self.socket = socket.socket()
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             self.socket.bind(address)
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -133,32 +219,36 @@ class Listener:
             raise
         self.server_address = self.socket.getsockname()
         self.scheme = 'https' if tls else 'http'
-        app = Starlette(routes=handler.routes(self), exception_handlers={405: self.unsupported})
-        app.router.redirect_slashes = False
+        self.thread = None
+        self._thread_lock = threading.Lock()
+        self._stop_requested = False
+        app = handler.asgi(self)
         config = uvicorn.Config(app, access_log=False, log_config=None, lifespan='off',
-                                proxy_headers=False, ws='none', timeout_graceful_shutdown=5)
+                                proxy_headers=False, ws='none', timeout_graceful_shutdown=5,
+                                http=_TimedH11Protocol)
         try:
             config.load()
         except BaseException:
             self.socket.close()
             raise
         config.ssl = tls
-        self.server = uvicorn.Server(config)
-
-    @staticmethod
-    async def unsupported(_request, _exc):
-        return Response(status_code=501)
+        self.server = _Server(config)
 
     def serve_forever(self):
-        self.thread = threading.current_thread()
+        with self._thread_lock:
+            self.thread = threading.current_thread()
+            stop_early = self._stop_requested
         try:
-            self.server.run(sockets=[self.socket])
+            if not stop_early:
+                self.server.run(sockets=[self.socket])
         finally:
             self.socket.close()
 
     def shutdown(self):
-        self.server.should_exit = True
-        thread = getattr(self, 'thread', None)
+        with self._thread_lock:
+            self._stop_requested = True
+            self.server.should_exit = True
+            thread = self.thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=7)
 
@@ -172,105 +262,206 @@ class Listener:
         self.server_close()
 
 
+def _raw_routes_get():
+    return {
+        '/api/health': (lambda h, u, q, b: h._get_health(), False),
+        '/api/events': (lambda h, u, q, b: h._get_events(q), 'events'),
+        '/api/screen-pop/next': (lambda h, u, q, b: h._get_screen_pop_next(q), False),
+        '/api/chat/search': (lambda h, u, q, b: h._get_chat_archive(u, q), True),
+        '/api/chat/together': (lambda h, u, q, b: h._get_chat_archive(u, q), True),
+        '/api/peter-page/versions': (lambda h, u, q, b: h._get_peter_page_versions(), True),
+        '/api/memory/library': (lambda h, u, q, b: h._get_memory(u, q), True),
+        '/api/memory/read': (lambda h, u, q, b: h._get_memory(u, q), True),
+        '/api/memory/events': (lambda h, u, q, b: h._get_memory(u, q), True),
+        '/api/memory/event': (lambda h, u, q, b: h._get_memory(u, q), True),
+        '/api/attachment': (lambda h, u, q, b: h._get_attachment(u, q), True),
+        '/api/attachment-text': (lambda h, u, q, b: h._get_attachment(u, q), True),
+        '/api/config/overview': (lambda h, u, q, b: h._get_config_overview(u, q), True),
+        '/api/budget/summary': (lambda h, u, q, b: h._get_budget_summary(u), True),
+        '/api/pending-approvals': (lambda h, u, q, b: h._get_pending_approvals(), True),
+        '/api/diagnostics/memory-review': (lambda h, u, q, b: h._get_memory_review(), True),
+        '/api/stickers': (lambda h, u, q, b: h._get_stickers(q), True),
+        '/api/life': (lambda h, u, q, b: h._get_life(q), True),
+        '/api/windows-apps': (lambda h, u, q, b: h._get_windows_apps(q), True),
+        '/api/peter-page': (lambda h, u, q, b: h._get_peter_page(q), True),
+        '/api/instructions': (lambda h, u, q, b: h._get_instructions(q), True),
+        '/api/diagnostics/overview': (lambda h, u, q, b: h._get_diagnostics(q), True),
+        '/api/diagnostics/links': (lambda h, u, q, b: h._get_diagnostics(q), True),
+        '/api/diagnostics/issues': (lambda h, u, q, b: h._get_diagnostics(q), True),
+        '/api/diagnostics/trace': (lambda h, u, q, b: h._get_diagnostics(q), True),
+        '/api/diagnostics/report': (lambda h, u, q, b: h._get_diagnostics(q), True),
+        '/api/desktop-icons/snapshots': (lambda h, u, q, b: h._get_desktop_icon_snapshots(q), True),
+        '/api/mcp': (lambda h, u, q, b: h._get_mcp(q), True),
+        '/api/request-snapshots': (lambda h, u, q, b: h._get_request_snapshots(q), True),
+        '/api/request-snapshot': (lambda h, u, q, b: h._get_request_snapshot(q), True),
+    }
+
+
+def _raw_routes_post():
+    routes = {
+        '/api/screen-pop/claim': (lambda h, u, b: h._post_screen_pop(u, b), 'raw_screen_pop'),
+        '/api/screen-pop/event': (lambda h, u, b: h._post_screen_pop(u, b), 'raw_screen_pop'),
+        '/api/life': (lambda h, u, b: h._post_life(b), 'raw_life'),
+        '/api/stickers/upload': (lambda h, u, b: h._post_sticker_upload(b), 'raw_sticker'),
+        '/api/media': (lambda h, u, b: h._post_upload(b, voice=False), 'raw_media'),
+        '/api/voice': (lambda h, u, b: h._post_upload(b, voice=True), 'raw_voice'),
+        '/api/chat/together': (lambda h, u, b: h._post_chat_archive(b), 'json'),
+        '/api/chat/translate': (lambda h, u, b: h._post_translate(b), 'json'),
+        '/api/message/action': (lambda h, u, b: h._post_message_action(b), 'json'),
+        '/api/activity': (lambda h, u, b: h._post_switch(u.path, b), 'json'),
+        '/api/glance': (lambda h, u, b: h._post_switch(u.path, b), 'json'),
+        '/api/quiet-hours': (lambda h, u, b: h._post_switch(u.path, b), 'json'),
+        '/api/stickers': (lambda h, u, b: h._post_stickers(b), 'json'),
+        '/api/models': (lambda h, u, b: h._post_models(u, b), 'json'),
+        '/api/models/use': (lambda h, u, b: h._post_models(u, b), 'json'),
+        '/api/models/fetch': (lambda h, u, b: h._post_models(u, b), 'json'),
+        '/api/pending-approvals': (lambda h, u, b: h._post_pending_approvals(b), 'json'),
+        '/api/diagnostics/memory-review': (lambda h, u, b: h._post_memory_review(b), 'json'),
+        '/api/diagnostics/handoff': (lambda h, u, b: h._post_maintenance(u, b), 'json'),
+        '/api/diagnostics/verify-tool': (lambda h, u, b: h._post_maintenance(u, b), 'json'),
+        '/api/send': (lambda h, u, b: h._post_send(b), 'json'),
+        '/api/voice/retry': (lambda h, u, b: h._post_voice_retry(b), 'json'),
+        '/api/approve': (lambda h, u, b: h._post_approve(b), 'json'),
+        '/api/stop': (lambda h, u, b: h._post_stop(b), 'json'),
+        '/api/desktop-icons/restore': (lambda h, u, b: h._post_desktop_icons_restore(b), 'json'),
+        '/api/composing': (lambda h, u, b: h._post_composing(b), 'json'),
+        '/api/request-reply': (lambda h, u, b: h._post_request_reply(b), 'json'),
+        '/api/budget/category': (lambda h, u, b: h._post_category_budget(b), 'json'),
+        '/api/mcp': (lambda h, u, b: h._post_mcp(b), 'json'),
+        '/api/experience-memory': (lambda h, u, b: h._post_experience_memory(b), 'json'),
+        '/api/work-checkpoint': (lambda h, u, b: h._post_work_checkpoint(b), 'json'),
+        '/api/voice-style': (lambda h, u, b: h._post_voice_style(b), 'json'),
+        '/api/instructions': (lambda h, u, b: h._post_instructions(b), 'json'),
+        '/api/windows-apps': (lambda h, u, b: h._post_windows_apps(b), 'json'),
+        '/api/peter-page': (lambda h, u, b: h._post_peter_page(b), 'json'),
+        '/api/exit': (lambda h, u, b: h._post_exit(b), 'json'),
+    }
+    for path in MEMORY_CHANGE_PATHS:
+        routes[path] = (lambda h, u, b: h._post_memory_change(u, b), 'raw_memory')
+    return routes
+
+
 class LocalRequestHandler(ApiRoutes, HTTPTransport):
+    GET_ROUTES = _raw_routes_get()
+    POST_ROUTES = _raw_routes_post()
+
     @classmethod
     def routes(cls, server):
-        def endpoint(method, path, action, mode):
-            def respond(request: Request):
-                if request.method != method:
-                    return Response(status_code=501)
-                handler = cls(server, request)
-                url = urlparse(handler.path)
-                raw_match = (url.path.startswith(path.split('{', 1)[0]) if '{' in path
-                             else url.path == path)
-                if not raw_match or mode != 'public':
+        dispatch = cls._dispatcher(server)
+        return [Route('/{path:path}', dispatch, methods=['GET', 'POST'])]
+
+    @classmethod
+    def asgi(cls, server):
+        dispatch = cls._dispatcher(server)
+
+        async def app(scope, receive, send):
+            response = await dispatch(Request(scope, receive))
+            await response(scope, receive, send)
+
+        return app
+
+    @classmethod
+    def _dispatcher(cls, server):
+        async def dispatch(request: Request):
+            method = request.method
+            if method not in ('GET', 'POST'):
+                return Response(status_code=501)
+            raw_path = request.scope['raw_path'].decode('latin-1')
+            handler = cls(server, request)
+            url = request.url
+
+            if method == 'GET':
+                if raw_path.startswith('/game/'):
+                    return await anyio.to_thread.run_sync(handler._get_game, url)
+                if raw_path.startswith('/media/'):
+                    return await anyio.to_thread.run_sync(handler._get_media, url, query_dict(request))
+                if raw_path.startswith('/sticker/'):
+                    return await anyio.to_thread.run_sync(handler._get_sticker_file, url, query_dict(request))
+                if raw_path.startswith('/api/brain/'):
                     if denied := handler._denial(handler.headers.get('X-Token')):
                         return denied
-                if mode == 'json':
-                    try:
-                        body = handler._read_json_body(MAX_BODY)
-                    except ValueError:
-                        return http_response(400, {'error': 'bad request'})
-                else:
-                    body = None
-                if not raw_match:
+                    return await anyio.to_thread.run_sync(handler._get_brain, url, query_dict(request))
+                entry = cls.GET_ROUTES.get(raw_path)
+                if entry is None:
                     return http_response(404, {'error': 'not found'})
-                return action(handler, url, parse_qs(url.query), body)
-            return Route(path, respond, methods=[method])
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                action, blocking = entry
+                query = query_dict(request)
+                if blocking == 'events':
+                    blocking = bool(
+                        handler.headers.get('X-Veil-Phone-View')
+                        or (handler.hub.models_reload_pending and not handler.hub.busy)
+                        or (handler.hub.chat is not None and query.get('compact') != ['1'])
+                        or (query.get('after', ['0'])[0] == '0' and query.get('compact') != ['1'])
+                    )
+                if blocking:
+                    return await anyio.to_thread.run_sync(action, handler, url, query, None)
+                return action(handler, url, query, None)
 
-        def get(action, *paths, mode='query'):
-            return (endpoint('GET', path, action, mode) for path in paths)
+            # POST
+            if raw_path.startswith('/game/'):
+                return await handler._handle_game_score(url)
+            if raw_path.startswith('/api/brain/'):
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                try:
+                    body = await handler._read_json_body_async(MAX_BODY)
+                except ValueError:
+                    return http_response(400, {'error': 'bad request'})
+                return await anyio.to_thread.run_sync(handler._post_brain, url, body)
+            entry = cls.POST_ROUTES.get(raw_path)
+            if entry is None:
+                return http_response(404, {'error': 'not found'})
+            if denied := handler._denial(handler.headers.get('X-Token')):
+                return denied
+            action, mode = entry
+            if mode == 'json':
+                try:
+                    body = await handler._read_json_body_async(MAX_BODY)
+                except ValueError:
+                    return http_response(400, {'error': 'bad request'})
+            elif mode == 'raw_memory':
+                limit = MEMORY_EDIT_BODY_LIMIT if raw_path == '/api/memory/edit' else 64 * 1024
+                try:
+                    body = await handler._read_json_body_async(limit)
+                except (ValueError, TypeError, UnicodeError):
+                    return http_response(400, {'error': '无效请求。'})
+            elif mode == 'raw_screen_pop':
+                try:
+                    body = await handler._read_json_body_async(2048)
+                except (ValueError, TypeError, UnicodeError):
+                    return http_response(400, {'error': 'invalid screen-pop request'})
+            elif mode == 'raw_life':
+                try:
+                    body = await handler._read_json_body_async(20000)
+                except (ValueError, TypeError, UnicodeError):
+                    return http_response(400, {'error': 'invalid life record'})
+            elif mode == 'raw_sticker':
+                try:
+                    if handler.hub.sticker_library is None:
+                        raise ValueError
+                    body = await handler._read_json_body_async(3_300_000)
+                except (ValueError, KeyError, TypeError):
+                    return http_response(400, {'error': 'bad request'})
+            elif mode in ('raw_media', 'raw_voice'):
+                voice = mode == 'raw_voice'
+                kind = 'voice' if voice else 'image'
+                try:
+                    body = await handler._read_json_body_async(
+                        (MAX_VOICE_UPLOAD_BYTES if voice else MAX_MEDIA_BYTES) * 2)
+                except (ValueError, TypeError):
+                    return http_response(400, {'error': f'invalid {kind}'})
+            else:
+                body = None
+            if raw_path in ('/api/stop', '/api/request-reply', '/api/exit') or (
+                raw_path == '/api/composing'
+                and not (body.get('composing') is False and body.get('cancelled') is True)
+            ):
+                return action(handler, url, body)
+            return await anyio.to_thread.run_sync(action, handler, url, body)
 
-        def post(action, *paths, mode='json'):
-            return (endpoint('POST', path, action, mode) for path in paths)
-
-        def missing(handler, *_):
-            return http_response(404, {'error': 'not found'})
-
-        return [
-            *get(lambda h, u, q, b: h._get_game(u), '/game/{path:path}', mode='public'),
-            *get(lambda h, u, q, b: h._get_media(u, q), '/media/{path:path}', mode='public'),
-            *get(lambda h, u, q, b: h._get_sticker_file(u, q), '/sticker/{path:path}', mode='public'),
-            *get(lambda h, u, q, b: h._get_health(), '/api/health'),
-            *get(lambda h, u, q, b: h._get_chat_archive(u, q), '/api/chat/search', '/api/chat/together'),
-            *get(lambda h, u, q, b: h._get_brain(u, q), '/api/brain/{path:path}'),
-            *get(lambda h, u, q, b: h._get_peter_page_versions(), '/api/peter-page/versions'),
-            *get(lambda h, u, q, b: h._get_memory(u, q), '/api/memory/library', '/api/memory/read',
-                 '/api/memory/events', '/api/memory/event'),
-            *get(lambda h, u, q, b: h._get_attachment(u, q), '/api/attachment', '/api/attachment-text'),
-            *get(lambda h, u, q, b: h._get_config_overview(u, q), '/api/config/overview'),
-            *get(lambda h, u, q, b: h._get_budget_summary(u), '/api/budget/summary'),
-            *get(lambda h, u, q, b: h._get_pending_approvals(), '/api/pending-approvals'),
-            *get(lambda h, u, q, b: h._get_memory_review(), '/api/diagnostics/memory-review'),
-            *post(lambda h, u, q, b: h._post_game_score(u), '/game/{path:path}', mode='public'),
-            *post(lambda h, u, q, b: h._post_screen_pop(u), '/api/screen-pop/claim', '/api/screen-pop/event', mode='raw'),
-            *post(lambda h, u, q, b: h._post_memory_change(u), *MEMORY_CHANGE_PATHS, mode='raw'),
-            *post(lambda h, u, q, b: h._post_life(), '/api/life', mode='raw'),
-            *post(lambda h, u, q, b: h._post_sticker_upload(), '/api/stickers/upload', mode='raw'),
-            *post(lambda h, u, q, b: h._post_upload(), '/api/media', mode='raw'),
-            *post(lambda h, u, q, b: h._post_upload(voice=True), '/api/voice', mode='raw'),
-            *post(lambda h, u, q, b: h._post_chat_archive(b), '/api/chat/together'),
-            *post(lambda h, u, q, b: h._post_translate(b), '/api/chat/translate'),
-            *post(lambda h, u, q, b: h._post_message_action(b), '/api/message/action'),
-            *post(lambda h, u, q, b: h._post_switch(u.path, b), '/api/activity', '/api/glance', '/api/quiet-hours'),
-            *post(lambda h, u, q, b: h._post_stickers(b), '/api/stickers'),
-            *post(lambda h, u, q, b: h._post_models(u, b), '/api/models', '/api/models/use', '/api/models/fetch'),
-            *post(lambda h, u, q, b: h._post_brain(u, b), '/api/brain/{path:path}'),
-            *post(lambda h, u, q, b: h._post_pending_approvals(b), '/api/pending-approvals'),
-            *post(lambda h, u, q, b: h._post_memory_review(b), '/api/diagnostics/memory-review'),
-            *post(lambda h, u, q, b: h._post_maintenance(u, b), '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'),
-            *post(lambda h, u, q, b: h._post_send(b), '/api/send'),
-            *post(lambda h, u, q, b: h._post_voice_retry(b), '/api/voice/retry'),
-            *post(lambda h, u, q, b: h._post_approve(b), '/api/approve'),
-            *post(lambda h, u, q, b: h._post_stop(b), '/api/stop'),
-            *post(lambda h, u, q, b: h._post_desktop_icons_restore(b), '/api/desktop-icons/restore'),
-            *post(lambda h, u, q, b: h._post_composing(b), '/api/composing'),
-            *post(lambda h, u, q, b: h._post_request_reply(b), '/api/request-reply'),
-            *post(lambda h, u, q, b: h._post_category_budget(b), '/api/budget/category'),
-            *post(lambda h, u, q, b: h._post_mcp(b), '/api/mcp'),
-            *post(lambda h, u, q, b: h._post_experience_memory(b), '/api/experience-memory'),
-            *post(lambda h, u, q, b: h._post_work_checkpoint(b), '/api/work-checkpoint'),
-            *post(lambda h, u, q, b: h._post_voice_style(b), '/api/voice-style'),
-            *post(lambda h, u, q, b: h._post_instructions(b), '/api/instructions'),
-            *post(lambda h, u, q, b: h._post_windows_apps(b), '/api/windows-apps'),
-            *post(lambda h, u, q, b: h._post_peter_page(b), '/api/peter-page'),
-            *post(lambda h, u, q, b: h._post_exit(b), '/api/exit'),
-            *get(lambda h, u, q, b: h._get_stickers(q), '/api/stickers'),
-            *get(lambda h, u, q, b: h._get_life(q), '/api/life'),
-            *get(lambda h, u, q, b: h._get_windows_apps(q), '/api/windows-apps'),
-            *get(lambda h, u, q, b: h._get_peter_page(q), '/api/peter-page'),
-            *get(lambda h, u, q, b: h._get_instructions(q), '/api/instructions'),
-            *get(lambda h, u, q, b: h._get_diagnostics(q), '/api/diagnostics/overview', '/api/diagnostics/links',
-                 '/api/diagnostics/issues', '/api/diagnostics/trace', '/api/diagnostics/report'),
-            *get(lambda h, u, q, b: h._get_desktop_icon_snapshots(q), '/api/desktop-icons/snapshots'),
-            *get(lambda h, u, q, b: h._get_events(q), '/api/events'),
-            *get(lambda h, u, q, b: h._get_mcp(q), '/api/mcp'),
-            *get(lambda h, u, q, b: h._get_request_snapshots(q), '/api/request-snapshots'),
-            *get(lambda h, u, q, b: h._get_request_snapshot(q), '/api/request-snapshot'),
-            *get(lambda h, u, q, b: h._get_screen_pop_next(q), '/api/screen-pop/next'),
-            *get(missing, '/{path:path}'),
-            *post(missing, '/{path:path}'),
-        ]
+        return dispatch
 
     def _origin_error(self, *, allow_localhost=False, require_origin=False):
         port = self.server.server_address[1]
@@ -417,12 +608,11 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             return http_response(500, {'error': '表情包没能保存到本机。'})
         return http_response(200, {'ok': True, **result, **library.snapshot()})
 
-    def _post_sticker_upload(self):
+    def _post_sticker_upload(self, body):
         library = self.hub.sticker_library
         try:
             if library is None:
                 raise ValueError
-            body = self._read_json_body(3_300_000)
             raw = base64.b64decode(body['data'], validate=True)
             name, pack = body.get('name'), body.get('pack')
             if not isinstance(name, str) or not isinstance(pack, str):
@@ -482,10 +672,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 stat_result = path.stat()
                 if not path.is_file() or stat_result.st_size > limit:
                     raise OSError('media unavailable')
-                return FileResponse(path, media_type=media['mime'], stat_result=stat_result, headers={
-                    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-                    'Referrer-Policy': 'no-referrer',
-                })
+                return FileResponse(path, media_type=media['mime'], stat_result=stat_result, headers=SECURITY_HEADERS)
             if size > limit:
                 raise OSError('media too large')
             status = 200
@@ -524,7 +711,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 headers['Content-Range'] = f'bytes {start}-{end}/{size}'
             return http_response(status, data, content_type, headers)
 
-    def _post_game_score(self, url):
+    async def _handle_game_score(self, url):
         parts = url.path.split('/')
         if len(parts) != 4 or parts[3] != 'score':
             return http_response(404, {'error': 'game endpoint unavailable'})
@@ -539,7 +726,11 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             length = int(self.headers.get('Content-Length') or 0)
             if not 0 < length <= 2048:
                 raise ValueError('Score body exceeds the limit.')
-            result = manager.save(parts[2], self._read_body(2048))
+            raw_body = await self._read_body_async(2048)
+        except ValueError as exc:
+            return http_response(400, {'error': str(exc)})
+        try:
+            result = await anyio.to_thread.run_sync(manager.save, parts[2], raw_body)
         except ValueError as exc:
             return http_response(400, {'error': str(exc)})
         except OSError:
@@ -547,11 +738,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         else:
             return http_response(200, result)
 
-    def _post_screen_pop(self, url):
-        try:
-            body = self._read_json_body(2048)
-        except (ValueError, TypeError, UnicodeError):
-            return http_response(400, {'error': 'invalid screen-pop request'})
+    def _post_screen_pop(self, url, body):
         if url.path == '/api/screen-pop/claim':
             if set(body) != {'id'} or not isinstance(body.get('id'), str):
                 return http_response(400, {'error': 'invalid screen-pop id'})
@@ -572,10 +759,9 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         return http_response(200 if accepted else 409,
                    {'ok': True} if accepted else {'error': 'screen-pop event was rejected'})
 
-    def _post_upload(self, *, voice=False):
+    def _post_upload(self, body, *, voice=False):
         kind = 'voice' if voice else 'image'
         try:
-            body = self._read_json_body((MAX_VOICE_UPLOAD_BYTES if voice else MAX_MEDIA_BYTES) * 2)
             mime, encoded = body.get('mime'), body.get('data')
             if not isinstance(mime, str) or not isinstance(encoded, str):
                 raise ValueError
@@ -804,9 +990,8 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         active = state in {'accepted', 'stopping'}
         return http_response(202 if active else 200, {'ok': True, 'state': state if active else 'stopped'})
 
-    def _post_life(self):
+    def _post_life(self, body):
         try:
-            body = self._read_json_body(20000)
             from veil.life.life_records import edit_desktop_record
             if self.hub.chat is None:
                 return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})

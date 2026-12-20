@@ -375,12 +375,17 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
         from win32com.shell import shell, shellcon
 
         desktop = shell.SHGetDesktopFolder()
-        seen = set()
-        for index in range(folder.ItemCount(shellcon.SVGIO_ALLVIEW)):
-            pidl = folder.Item(index)
-            name = desktop.GetDisplayNameOf([pidl], shellcon.SHGDN_NORMAL)
-            kind = self._determine_item_type(name)
-            yield generate_icon_id(name, kind, seen), name, kind, pidl, index
+        try:
+            seen = set()
+            items = []
+            for index in range(folder.ItemCount(shellcon.SVGIO_ALLVIEW)):
+                pidl = folder.Item(index)
+                name = desktop.GetDisplayNameOf([pidl], shellcon.SHGDN_NORMAL)
+                kind = self._determine_item_type(name)
+                items.append((generate_icon_id(name, kind, seen), name, kind, pidl, index))
+            return items
+        finally:
+            desktop = folder = None
 
     def _read_via_folder_view(self) -> List[DesktopIcon]:
         try:

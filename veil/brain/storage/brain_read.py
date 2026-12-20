@@ -283,14 +283,13 @@ class BrainRead:
                 'merged_into': row['merged_into'] if row else None}
 
     def experience_links(self, ids, *, chains=False):
-        from veil.brain.recall.recall_rotation import experience_chain
-
         # Reuse the panel's indexed edge query. A recall only expands neighbours of its candidates.
         sql = f"""SELECT e.memory_id,e.target_id FROM ({nearby_continuations(self.connection)}) e
             LEFT JOIN sidecar_state a ON a.memory_id=e.memory_id
             LEFT JOIN sidecar_state b ON b.memory_id=e.target_id
             WHERE coalesce(a.merged_into,'')='' AND coalesce(b.merged_into,'')=''
               AND e.memory_id!='' AND e.target_id!='' AND e.memory_id!=e.target_id"""
+
         def read(keys):
             links = {key: set() for key in keys}
             for a, b in self.connection.execute(sql, (json.dumps(list(links)),)):
@@ -299,12 +298,35 @@ class BrainRead:
                 if b in links:
                     links[b].add(a)
             return links
+
         links = read(ids)
-        def neighbours(key):
-            if key not in links:
-                links.update(read([key]))
-            return links[key]
-        return {key: experience_chain(key, neighbours) for key in tuple(links)} if chains else links
+        if not chains:
+            return links
+        frontiers = {root: [root] for root in links}
+        visited = {root: {root} for root in links}
+        orders = {root: [root] for root in links}
+        while True:
+            missing = list(dict.fromkeys(
+                node for nodes in frontiers.values() for node in nodes if node not in links))
+            if missing:
+                links.update(read(missing))
+            next_frontiers = {}
+            for root, nodes in frontiers.items():
+                if len(orders[root]) >= 12:
+                    continue
+                nxt = []
+                for node in nodes:
+                    for other in sorted(links.get(node, ())):
+                        if other not in visited[root] and len(visited[root]) < 12:
+                            visited[root].add(other)
+                            orders[root].append(other)
+                            nxt.append(other)
+                if nxt:
+                    next_frontiers[root] = nxt
+            if not next_frontiers:
+                break
+            frontiers = next_frontiers
+        return orders
 
     def state(self, memory_id):
         links = continuation_targets(self.connection)
@@ -537,9 +559,10 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         links = reader.experience_links(row['id'] for row in rows)
 
         reasons = stage_reasons(conn, [row['event_id'] for row in rows if row['event_id']])
-        direct_id = memory_id if isinstance(memory_id, str) else None
+        wanted_memories = [row['id'] for row in rows] if ids is not None else None
+        wanted_events = [row['event_id'] for row in rows if row['event_id']] if ids is not None else None
         user_chat_refs, latest_user_evidence, stage_chat = _dream_chat_evidence(
-            conn, memory_id=direct_id, event_id=rows[0]['event_id'] if direct_id is not None else None)
+            conn, memory_ids=wanted_memories, event_ids=wanted_events)
 
         memories = []
         for row in rows:
@@ -609,17 +632,33 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         return memories
 
 
-def _dream_chat_evidence(db, *, memory_id=None, event_id=None):
-    """Resolve saved chat citations (not inferred evidence); direct refresh selects only its subjects."""
+def _dream_chat_evidence(db, *, memory_ids=None, event_ids=None):
+    """Resolve saved chat citations (not inferred evidence); filtered reads select only requested subjects."""
     from veil.brain.learned_evidence import SOURCE_REF
     from veil.brain.storage.brain_events import STAGE_EVIDENCE
 
     refs, latest, stage_chat = {}, {}, {}
-    filter_sql = " WHERE (memory_id=? OR event_id=?)" if memory_id is not None else ""
-    for event, memory, stage, raw in db.execute(
+    filtered = memory_ids is not None or event_ids is not None
+    m_ids = list(dict.fromkeys(m for m in (memory_ids or ()) if m))
+    e_ids = list(dict.fromkeys(e for e in (event_ids or ()) if e))
+    clauses, params = [], []
+    if filtered:
+        if m_ids:
+            clauses.append('memory_id IN (SELECT value FROM json_each(?))')
+            params.append(json.dumps(m_ids))
+        if e_ids:
+            clauses.append('event_id IN (SELECT value FROM json_each(?))')
+            params.append(json.dumps(e_ids))
+        stage_sql = (
             f"SELECT event_id,memory_id,stage_id,payload_json FROM {STAGE_EVIDENCE}"
-            + filter_sql + " ORDER BY ledger_seq DESC,id DESC LIMIT 1000",
-            (memory_id, event_id) if filter_sql else ()):
+            f" WHERE ({' OR '.join(clauses)}) ORDER BY ledger_seq DESC,id DESC LIMIT 1000"
+        ) if clauses else None
+    else:
+        stage_sql = (
+            f"SELECT event_id,memory_id,stage_id,payload_json FROM {STAGE_EVIDENCE}"
+            " ORDER BY ledger_seq DESC,id DESC LIMIT 1000"
+        )
+    for event, memory, stage, raw in (db.execute(stage_sql, params) if stage_sql else ()):
         try:
             item = json.loads(raw)
         except (ValueError, TypeError):
@@ -640,10 +679,14 @@ def _dream_chat_evidence(db, *, memory_id=None, event_id=None):
             refs.setdefault('ev:' + event, set()).add(ref)
             if isinstance(text, str) and text.strip():
                 latest.setdefault(event, (ref, text))
-    filter_sql = ' AND memory_id=?' if memory_id is not None else ''
-    for memory, raw_ref in db.execute(
-            "SELECT memory_id,ref FROM sources WHERE kind='chat'" + filter_sql + " LIMIT 2000",
-            (memory_id,) if filter_sql else ()):
+    if memory_ids is not None:
+        source_rows = db.execute(
+            "SELECT memory_id,ref FROM sources WHERE kind='chat' AND memory_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(m_ids),),
+        ) if m_ids else ()
+    else:
+        source_rows = db.execute("SELECT memory_id,ref FROM sources WHERE kind='chat' LIMIT 2000")
+    for memory, raw_ref in source_rows:
         raw_ref = str(raw_ref or '').strip()
         ref = raw_ref if raw_ref.startswith('chat:') else f'chat:{raw_ref}'
         if raw_ref and SOURCE_REF.fullmatch(ref):

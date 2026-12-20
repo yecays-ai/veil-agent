@@ -176,5 +176,58 @@ class DesktopIconsObstructionTests(unittest.TestCase):
         self.assertIn('看不到', result['note'])
 
 
+class DesktopIconsComReleaseTests(unittest.TestCase):
+    def test_items_returns_list_and_drops_com_references_on_error(self):
+        import sys
+        import types
+        from unittest.mock import patch
+        from veil.windows.desktop_icons import Win32DesktopIconsBackend
+
+        class FakeShell:
+            @staticmethod
+            def SHGetDesktopFolder():
+                return SimpleDesktop()
+
+        class SimpleDesktop:
+            def GetDisplayNameOf(self, _pidls, _flags):
+                return 'notes.txt'
+
+        class FakeFolder:
+            def ItemCount(self, _flags):
+                return 2
+
+            def Item(self, idx):
+                if idx == 1:
+                    raise RuntimeError('com boom')
+                return f'pidl-{idx}'
+
+        class FakeShellCon:
+            SVGIO_ALLVIEW = 1
+            SHGDN_NORMAL = 0
+
+        fake_shell_pkg = types.ModuleType('win32com.shell')
+        fake_shell_pkg.shell = FakeShell
+        fake_shell_pkg.shellcon = FakeShellCon
+        fake_win32com = types.ModuleType('win32com')
+        fake_win32com.shell = fake_shell_pkg
+
+        backend = Win32DesktopIconsBackend.__new__(Win32DesktopIconsBackend)
+        with patch.dict(sys.modules, {'win32com': fake_win32com, 'win32com.shell': fake_shell_pkg}):
+            with self.assertRaisesRegex(RuntimeError, 'com boom'):
+                backend._items(FakeFolder())
+
+            class OkFolder:
+                def ItemCount(self, _flags):
+                    return 1
+
+                def Item(self, idx):
+                    return f'pidl-{idx}'
+
+            result = backend._items(OkFolder())
+        self.assertIsInstance(result, list)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0][1], 'notes.txt')
+
+
 if __name__ == '__main__':
     unittest.main()
