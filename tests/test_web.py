@@ -1451,6 +1451,35 @@ output_cny_per_million = "8"
         self.assertTrue(any(e['text'] == 'buffered diagnostic' for e in hub.events))
         self.model.assert_not_called()
 
+    def test_stopping_a_paused_task_keeps_health_responsive(self):
+        entered, release, health_ready = (threading.Event() for _ in range(3))
+        stopped, health = [], []
+
+        def cancel_paused_task(_reason):
+            entered.set()
+            return release.wait(5)
+
+        def read_health():
+            health.append(self.call('/api/health')[0])
+            health_ready.set()
+
+        self.hub.busy = False
+        self.hub.chat = SimpleNamespace(paused_tasks=SimpleNamespace(cancel_paused_task=cancel_paused_task))
+        worker = threading.Thread(target=lambda: stopped.append(self.call('/api/stop', {})[0]))
+        probe = threading.Thread(target=read_health)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            probe.start()
+            self.assertTrue(health_ready.wait(2), 'stopping a paused task blocked the HTTP server')
+        finally:
+            release.set()
+            worker.join(5)
+            if probe.ident is not None:
+                probe.join(5)
+        self.assertEqual(stopped, [200])
+        self.assertEqual(health, [200])
+
     def test_slow_media_commit_does_not_block_events_or_other_handlers(self):
         hub = self.hub
         hub.busy = False

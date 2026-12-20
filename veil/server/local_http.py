@@ -264,36 +264,36 @@ class Listener:
 
 def _raw_routes_get():
     return {
-        '/api/health': (lambda h, u, q, b: h._get_health(), False),
-        '/api/events': (lambda h, u, q, b: h._get_events(q), 'events'),
-        '/api/screen-pop/next': (lambda h, u, q, b: h._get_screen_pop_next(q), False),
-        '/api/chat/search': (lambda h, u, q, b: h._get_chat_archive(u, q), True),
-        '/api/chat/together': (lambda h, u, q, b: h._get_chat_archive(u, q), True),
-        '/api/peter-page/versions': (lambda h, u, q, b: h._get_peter_page_versions(), True),
-        '/api/memory/library': (lambda h, u, q, b: h._get_memory(u, q), True),
-        '/api/memory/read': (lambda h, u, q, b: h._get_memory(u, q), True),
-        '/api/memory/events': (lambda h, u, q, b: h._get_memory(u, q), True),
-        '/api/memory/event': (lambda h, u, q, b: h._get_memory(u, q), True),
-        '/api/attachment': (lambda h, u, q, b: h._get_attachment(u, q), True),
-        '/api/attachment-text': (lambda h, u, q, b: h._get_attachment(u, q), True),
-        '/api/config/overview': (lambda h, u, q, b: h._get_config_overview(u, q), True),
-        '/api/budget/summary': (lambda h, u, q, b: h._get_budget_summary(u), True),
-        '/api/pending-approvals': (lambda h, u, q, b: h._get_pending_approvals(), True),
-        '/api/diagnostics/memory-review': (lambda h, u, q, b: h._get_memory_review(), True),
-        '/api/stickers': (lambda h, u, q, b: h._get_stickers(q), True),
-        '/api/life': (lambda h, u, q, b: h._get_life(q), True),
-        '/api/windows-apps': (lambda h, u, q, b: h._get_windows_apps(q), True),
-        '/api/peter-page': (lambda h, u, q, b: h._get_peter_page(q), True),
-        '/api/instructions': (lambda h, u, q, b: h._get_instructions(q), True),
-        '/api/diagnostics/overview': (lambda h, u, q, b: h._get_diagnostics(q), True),
-        '/api/diagnostics/links': (lambda h, u, q, b: h._get_diagnostics(q), True),
-        '/api/diagnostics/issues': (lambda h, u, q, b: h._get_diagnostics(q), True),
-        '/api/diagnostics/trace': (lambda h, u, q, b: h._get_diagnostics(q), True),
-        '/api/diagnostics/report': (lambda h, u, q, b: h._get_diagnostics(q), True),
-        '/api/desktop-icons/snapshots': (lambda h, u, q, b: h._get_desktop_icon_snapshots(q), True),
-        '/api/mcp': (lambda h, u, q, b: h._get_mcp(q), True),
-        '/api/request-snapshots': (lambda h, u, q, b: h._get_request_snapshots(q), True),
-        '/api/request-snapshot': (lambda h, u, q, b: h._get_request_snapshot(q), True),
+        '/api/health': lambda h, u, q, b: h._get_health(),
+        '/api/events': lambda h, u, q, b: h._get_events(q),
+        '/api/screen-pop/next': lambda h, u, q, b: h._get_screen_pop_next(q),
+        '/api/chat/search': lambda h, u, q, b: h._get_chat_archive(u, q),
+        '/api/chat/together': lambda h, u, q, b: h._get_chat_archive(u, q),
+        '/api/peter-page/versions': lambda h, u, q, b: h._get_peter_page_versions(),
+        '/api/memory/library': lambda h, u, q, b: h._get_memory(u, q),
+        '/api/memory/read': lambda h, u, q, b: h._get_memory(u, q),
+        '/api/memory/events': lambda h, u, q, b: h._get_memory(u, q),
+        '/api/memory/event': lambda h, u, q, b: h._get_memory(u, q),
+        '/api/attachment': lambda h, u, q, b: h._get_attachment(u, q),
+        '/api/attachment-text': lambda h, u, q, b: h._get_attachment(u, q),
+        '/api/config/overview': lambda h, u, q, b: h._get_config_overview(u, q),
+        '/api/budget/summary': lambda h, u, q, b: h._get_budget_summary(u),
+        '/api/pending-approvals': lambda h, u, q, b: h._get_pending_approvals(),
+        '/api/diagnostics/memory-review': lambda h, u, q, b: h._get_memory_review(),
+        '/api/stickers': lambda h, u, q, b: h._get_stickers(q),
+        '/api/life': lambda h, u, q, b: h._get_life(q),
+        '/api/windows-apps': lambda h, u, q, b: h._get_windows_apps(q),
+        '/api/peter-page': lambda h, u, q, b: h._get_peter_page(q),
+        '/api/instructions': lambda h, u, q, b: h._get_instructions(q),
+        '/api/diagnostics/overview': lambda h, u, q, b: h._get_diagnostics(q),
+        '/api/diagnostics/links': lambda h, u, q, b: h._get_diagnostics(q),
+        '/api/diagnostics/issues': lambda h, u, q, b: h._get_diagnostics(q),
+        '/api/diagnostics/trace': lambda h, u, q, b: h._get_diagnostics(q),
+        '/api/diagnostics/report': lambda h, u, q, b: h._get_diagnostics(q),
+        '/api/desktop-icons/snapshots': lambda h, u, q, b: h._get_desktop_icon_snapshots(q),
+        '/api/mcp': lambda h, u, q, b: h._get_mcp(q),
+        '/api/request-snapshots': lambda h, u, q, b: h._get_request_snapshots(q),
+        '/api/request-snapshot': lambda h, u, q, b: h._get_request_snapshot(q),
     }
 
 
@@ -381,23 +381,15 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                     if denied := handler._denial(handler.headers.get('X-Token')):
                         return denied
                     return await anyio.to_thread.run_sync(handler._get_brain, url, query_dict(request))
-                entry = cls.GET_ROUTES.get(raw_path)
-                if entry is None:
+                action = cls.GET_ROUTES.get(raw_path)
+                if action is None:
                     return http_response(404, {'error': 'not found'})
                 if denied := handler._denial(handler.headers.get('X-Token')):
                     return denied
-                action, blocking = entry
                 query = query_dict(request)
-                if blocking == 'events':
-                    blocking = bool(
-                        handler.headers.get('X-Veil-Phone-View')
-                        or (handler.hub.models_reload_pending and not handler.hub.busy)
-                        or (handler.hub.chat is not None and query.get('compact') != ['1'])
-                        or (query.get('after', ['0'])[0] == '0' and query.get('compact') != ['1'])
-                    )
-                if blocking:
-                    return await anyio.to_thread.run_sync(action, handler, url, query, None)
-                return action(handler, url, query, None)
+                if raw_path == '/api/health':
+                    return action(handler, url, query, None)
+                return await anyio.to_thread.run_sync(action, handler, url, query, None)
 
             # POST
             if raw_path.startswith('/game/'):
@@ -454,11 +446,6 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                     return http_response(400, {'error': f'invalid {kind}'})
             else:
                 body = None
-            if raw_path in ('/api/stop', '/api/request-reply', '/api/exit') or (
-                raw_path == '/api/composing'
-                and not (body.get('composing') is False and body.get('cancelled') is True)
-            ):
-                return action(handler, url, body)
             return await anyio.to_thread.run_sync(action, handler, url, body)
 
         return dispatch
