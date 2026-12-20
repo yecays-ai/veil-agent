@@ -66,6 +66,17 @@ persistent_append_file = "growth-journal.md"
         return (tools or self.tools).invoke('move_lab_file',
             {'source': source, 'destination': destination}, self.no_approval)
 
+    def test_backup_collision_keeps_the_existing_version(self):
+        from veil.tools.host_files import keep_previous_version
+
+        path = Path('work.txt')
+        with patch('veil.tools.host_files.datetime') as clock:
+            clock.now.return_value.astimezone.return_value.strftime.return_value = 'same-time'
+            backup = keep_previous_version(self.root, path, b'previous version')
+            with self.assertRaises(FileExistsError):
+                keep_previous_version(self.root, path, b'new version')
+        self.assertEqual(backup.read_bytes(), b'previous version')
+
     def test_lab_attachment_is_a_bounded_verified_snapshot(self):
         source = self.lab / 'story.md'
         source.write_text('first version', encoding='utf-8')

@@ -461,6 +461,53 @@ class HostCommandExecutionTests(unittest.TestCase):
         finally:
             self._stop_child(ready)
 
+    def test_background_job_record_decodes_gbk_on_both_streams(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.tool_access import execution_task
+
+        jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
+        text = '价格：100元'
+        raw = text.encode('gbk')
+        for repeats in (1, 150):
+            with self.subTest(repeats=repeats):
+                code = f'import sys; data={raw!r}*{repeats}; sys.stdout.buffer.write(data); sys.stderr.buffer.write(data)'
+                command = f'"{sys.executable}" -c "{code}"'
+                if os.name == 'nt':
+                    command = '& ' + command
+                with execution_task('test'):
+                    job = json.loads(jobs.start(command, self.root, 10, None))['job_id']
+                if active := jobs.active.get(job):
+                    self.assertTrue(active.done.wait(15))
+                record = next(row for row in jobs.snapshot() if row['job_id'] == job)
+                self.assertEqual(record['status'], 'done', record)
+                for stream in ('stdout', 'stderr'):
+                    self.assertEqual(record[f'{stream}_tail'], (text * repeats)[-400:])
+                    args = {'action': 'output', 'job_id': job, 'stream': stream, 'max_bytes': 4}
+                    start = (repeats - 1) * len(raw)
+                    for offset, expected, next_offset in ((0, '价格', 4), (4, '：10', 8), (8, '0元', 11)):
+                        page = json.loads(jobs.control({**args, 'offset': start + offset}, owner=True)[0])
+                        self.assertEqual((page['output'], page['next_offset']), (expected, start + next_offset))
+
+    def test_truncated_foreground_gbk_keeps_legal_leading_tail_byte(self):
+        raw = '中文错误'.encode('gbk')
+        code = f"import sys; sys.stdout.buffer.write(b'A'*4096+{raw!r}*256+b'done')"
+        command = f'"{sys.executable}" -c "{code}"'
+        if os.name == 'nt':
+            command = '& ' + command
+        result = run_host_command(command, cwd=self.root, timeout=10, max_capture_bytes=2048)
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.stdout.splitlines()[-1], '错误' + '中文错误' * 127 + 'done')
+
+    def test_background_utf8_tail_drops_a_split_character(self):
+        code = "import sys; sys.stdout.buffer.write(chr(0x4e2d).encode()*1024)"
+        command = f'"{sys.executable}" -c "{code}"'
+        if os.name == 'nt':
+            command = '& ' + command
+        result = run_host_command(command, cwd=self.root, timeout=10, tail_only=True, max_capture_bytes=1024)
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.stdout_bytes, 3072)
+        self.assertEqual(result.stdout, '中' * 341)
+
     def test_background_runner_uses_the_same_timeout_result(self):
         from veil.tools.host_jobs import HostJobs
         from veil.tools.tool_access import execution_task
@@ -501,6 +548,16 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.workspace.mkdir(parents=True)
         self.external = self.root / '真实外部项目'
         self.external.mkdir()
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file mode')
+    def test_created_host_file_uses_the_same_mode_as_a_normal_file(self):
+        normal = self.external / 'normal.txt'
+        normal.write_text('baseline')
+        target = self.external / 'written.txt'
+        result, state, _ = invoke_host_file_tool(
+            self.workspace, 'write_file', {'path': str(target), 'content': 'new'})
+        self.assertEqual(state, '成功', result)
+        self.assertEqual(target.stat().st_mode, normal.stat().st_mode)
 
     def test_real_path_crud_outside_workspace_with_chinese_names_and_zero_approval(self):
         store = Store(self.root / 'data')
@@ -1093,6 +1150,7 @@ enabled = true
                                           owner_host_turn=True)
             job = json.loads(raw)['job_id']
             try:
+                active = self.tools.host_jobs.active.get(job)
                 deadline = time.monotonic() + 9
                 first = read(job, 0)
                 while len(first['output'].encode()) < 999 and time.monotonic() < deadline:
@@ -1110,6 +1168,8 @@ enabled = true
                 while not notices.pending() and time.monotonic() < deadline:
                     time.sleep(.04)
                 self.assertTrue(notices.pending())
+                if active:
+                    self.assertTrue(active.done.wait(8))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
     def test_background_jobs_run_through_chat_and_resume_from_notice(self):

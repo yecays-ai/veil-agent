@@ -1,5 +1,4 @@
 """Role-local records and output for the existing host runner."""
-import codecs
 import json
 import logging
 import os
@@ -12,7 +11,8 @@ from uuid import uuid4
 
 from veil.autonomy.long_tasks import HOST_OUTPUT_PAGE_BYTES
 from veil.core.agent_types import UserError, now
-from veil.tools.host_execution import run_host_command
+from veil.paths import atomic_write_bytes
+from veil.tools.host_execution import decode_host_output, run_host_command
 from veil.tools.tool_access import current_execution_task, current_host_work, current_subagent_id
 
 ACTIVE = ('running', 'stopping')
@@ -111,10 +111,8 @@ class HostJobs(JobRecords):
         return self.root / f'{job_id}.{stream}.log'
 
     def _save(self, data):
-        path = self._path(data['job_id'])
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        os.replace(tmp, path)
+        atomic_write_bytes(self._path(data['job_id']),
+                           json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
 
     def active_count(self):
         with self.lock:
@@ -140,7 +138,7 @@ class HostJobs(JobRecords):
         active = ActiveJob()
         with self.lock:
             if should_stop and should_stop():
-                raise ValueError('Background execution needs an active owner chat task.')
+                raise ValueError('Stopped before starting the background job.')
             self.root.mkdir(parents=True, exist_ok=True)
             self._save(data)
             self.active[job] = active
@@ -196,11 +194,12 @@ class HostJobs(JobRecords):
                 result = run_host_command(
                     command, cwd=cwd, timeout=timeout,
                     should_stop=lambda: active.cancel.is_set() or bool(should_stop and should_stop()),
-                    output_chunk=capture, detach=detach,
+                    output_chunk=capture, detach=detach, tail_only=True, max_capture_bytes=1024,
                     detach_handoff=(lambda release: self._detach_handoff(data, active, release)) if detach else None,
                 )
             data.update(status=result.status, exit_code=result.exit_code, error=result.error,
                         stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
+                        stdout_encoding=result.stdout_encoding, stderr_encoding=result.stderr_encoding,
                         log_errors=sorted(log_errors), stdout_tail=result.stdout[-400:], stderr_tail=result.stderr[-400:])
         except Exception:
             LOG.exception('Could not report host job %s', job)
@@ -266,20 +265,23 @@ class HostJobs(JobRecords):
                 job.cancel.set()
             return stopped
 
-    def _read_output(self, job, stream, offset, status, size_limit):
+    def _read_output(self, job, stream, offset, status, size_limit, encoding):
         try:
             with self._log(job, stream).open('rb') as handle:
-                handle.seek(offset)
-                raw = handle.read(size_limit)
                 size = os.fstat(handle.fileno()).st_size
+                if encoding not in ('utf-8', 'gbk', 'cp1252'):
+                    # Live and older logs have no final encoding; probe the same prefix for every page.
+                    encoding = decode_host_output(handle.read(HOST_OUTPUT_PAGE_BYTES), final=False)[2]
+                handle.seek(offset)
+                raw = handle.read(min(size_limit, max(0, size - offset)))
         except FileNotFoundError:
             return '', offset, False
         end = offset + len(raw)
         capped = size >= LOG_LIMIT
-        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-        text = decoder.decode(raw, final=end >= size and status not in ACTIVE and not capped)
+        text, pending, _ = decode_host_output(raw, encoding=encoding,
+                                              final=end >= size and status not in ACTIVE and not capped)
         # Next page starts before a split character. A capped log cannot supply trailing bytes.
-        next_offset = end if capped and end >= size else end - len(decoder.getstate()[0])
+        next_offset = end if capped and end >= size else end - pending
         return text, next_offset, capped
 
     def control(self, args, *, owner, subagent_id=''):
@@ -318,7 +320,8 @@ class HostJobs(JobRecords):
             size_limit = args.get('max_bytes', HOST_OUTPUT_PAGE_BYTES)
             if type(size_limit) is not int or not 4 <= size_limit <= HOST_OUTPUT_PAGE_BYTES:
                 return f'max_bytes must be between 4 and {HOST_OUTPUT_PAGE_BYTES}.', '被拒绝', job
-            output, next_offset, capped = self._read_output(job, stream, offset, data['status'], size_limit)
+            output, next_offset, capped = self._read_output(
+                job, stream, offset, data['status'], size_limit, data.get(f'{stream}_encoding'))
             data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
                         next_offset=next_offset, output=output, capped=capped,
                         log_error=stream in data.get('log_errors', ()))

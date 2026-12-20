@@ -233,8 +233,10 @@ def _read_image(response, max_bytes, deadline):
     # this response's socket when its remaining wall-clock budget expires.
     sock = getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
     timer = None
+    expired = threading.Event()
     if sock is not None:
         def stop_reading():
+            expired.set()
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -247,14 +249,14 @@ def _read_image(response, max_bytes, deadline):
         raw = bytearray()
         while len(raw) <= max_bytes:
             chunk = response.read1(min(65536, max_bytes + 1 - len(raw)))
-            if time.monotonic() >= deadline:
+            if expired.is_set() or time.monotonic() >= deadline:
                 raise StickerError('download took too long')
             if not chunk:
                 break
             raw.extend(chunk)
         return bytes(raw)
     except (OSError, http.client.HTTPException) as exc:
-        if time.monotonic() >= deadline:
+        if expired.is_set() or time.monotonic() >= deadline:
             raise StickerError('download took too long') from exc
         raise
     finally:

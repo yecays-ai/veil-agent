@@ -18,7 +18,7 @@ from veil.server.web_agent import ChatInput, Hub
 from veil.tools import user_notices
 from veil.server import settings_notices
 from veil.tools.approvals import read_items, write_items
-from veil.tools.approval_requests import read_activity
+from veil.tools.pending_approvals import read_activity
 from veil.tools.user_notices import UserNotices
 
 

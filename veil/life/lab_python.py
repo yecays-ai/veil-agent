@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-from veil.tools.host_files import _atomic_write_bytes
+from veil.paths import atomic_write_bytes
 from veil.windows.windows_process import hidden_subprocess_kwargs
 
 IMAGE = 'python:3.12-slim'
@@ -298,7 +298,7 @@ class LabPython:
                         data = base64.b64decode(artifacts[name], validate=True)
                         if len(data) > min(remaining, MAX_OUTPUT_FILE_BYTES):
                             continue
-                        _atomic_write_bytes(self._lab_path(relative), data)
+                        atomic_write_bytes(self._lab_path(relative), data, mode=None, sync_parent=False, replace=False)
                     except (KeyError, OSError, ValueError):
                         continue
                     remaining -= len(data)

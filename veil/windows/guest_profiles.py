@@ -5,7 +5,6 @@ marker. Only folders that are inside that parent AND carry the marker are ever r
 Chrome profile and any other folder are never touched. One shared thread watches all running guest
 browsers (instead of one thread per launch); folders left behind by a VEIL process that died are swept
 on the next launch."""
-import ctypes
 import json
 import os
 import shutil
@@ -31,32 +30,7 @@ def parent_directory():
     return Path(tempfile.gettempdir()) / PARENT_NAME
 
 
-def pid_alive(pid):
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    if os.name == 'nt':
-        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
-        kernel32.OpenProcess.restype = ctypes.c_void_p
-        kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
-        kernel32.GetExitCodeProcess.restype = ctypes.c_int
-        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-        kernel32.CloseHandle.restype = ctypes.c_int
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+from veil.windows.desktop_access import pid_alive
 
 
 def _is_link(path):

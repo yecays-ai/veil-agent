@@ -125,6 +125,18 @@ class StickerTests(unittest.TestCase):
                     reader.close()
                     thread.join(3)
 
+    def test_deadline_shutdown_is_reported_as_timeout_even_before_next_clock_tick(self):
+        from unittest.mock import Mock
+
+        response = Mock()
+        response.read1.side_effect = BrokenPipeError('socket was shut down by deadline')
+        with patch.object(stickers.time, 'monotonic', return_value=0), \
+                patch.object(stickers.threading, 'Timer') as timer:
+            timer.return_value.start.side_effect = lambda: timer.call_args.args[1]()
+            with self.assertRaisesRegex(StickerError, 'download took too long'):
+                stickers._read_image(response, 64, .2)
+        response.fp.raw._sock.shutdown.assert_called_once()
+
     def test_svg_with_crlf_or_immediate_close_is_accepted_and_bad_links_are_skipped(self):
         self.library.add_pack('p')
         self.library.add_bytes('p', 'a', b'<svg>\r\n<rect width="4" height="4"/></svg>')
