@@ -23,7 +23,7 @@ from veil.paths import atomic_write_bytes
 from veil.system.diagnostic_report import (
     AUTONOMY_LOG, CONSOLIDATION_STATE, CONTEXT_LOG, EXPERIENCE_LOG,
     MEMORY_DIAGNOSTICS, PROVIDER_LOG, TOOLS_LOG,
-    _approval_state, _approvals as _approvals, _guard, _json, _now, _parse_time, _state_files,
+    _guard, _json, _now, _parse_time, _state_files,
     _dir_size as _dir_size, _git_info as _git_info,
     _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
     recovery_and_actions, service_error_path, service_info, trace as trace, valid_id as valid_id,
@@ -72,118 +72,12 @@ MEMORY_TOOLS = {
     'hold', 'breath_search', 'trace', 'memory_read', 'memory_catalog',
     'memory_history', 'memory_timeline',
 }
-DENIAL_SUBCLASS = {
-    'waiting': '等你批准', 'expired': '批准已过期（你没有回复）',
-    'explicit': '你明确拒绝', 'rule': '权限规则或路径规则阻止',
-    'unavailable': '这个能力当前不可用', 'state': '数据状态冲突（版本或内容已变）',
-    'limit': '次数或时间限制', 'arguments': '工具参数写错',
-    'replay': '副作用结果未确认，程序拒绝重放', 'loop': '同一调用重复过多',
-}
-
-
-_DENIAL_PHRASE_RULES = (
-    ('denied', 'explicit', '你已拒绝', '文案：{phrase}',
-     ('lan did not approve', 'did not approve', 'not approved', 'lan rejected')),
-    ('safety', 'replay', '安全护栏', '文案：副作用结果未确认时禁止重放',
-     ('do not replay it automatically', 'already completed, rejected, stopped')),
-    ('safety', 'loop', '安全护栏', '文案：重复调用上限', ('tool call history exceeded',)),
-    ('safety', 'rule', '安全护栏', '文案：数据不作为指令', ('data, not instructions',)),
-    ('safety', 'rule', '安全护栏', '文案：必须先只读确认再动手', ('first use a read-only tool',)),
-    ('safety', 'replay', '安全护栏', '文案：上一次副作用结果未确认', ('the previous side-effect operation',)),
-)
-_DENIAL_GROUP_RULES = (
-    ('policy', 'state', '规则阻止', '文案：',
-     ('does not exist', 'changed or its version', 'old_text appears', 'memory changed',
-      'version does not match', 'stale')),
-    ('args', 'arguments', '参数错误', '文案：',
-     ('arguments are not a valid json object', 'invalid tool arguments', 'arguments are invalid',
-      'does not accept arguments', 'parameters are invalid', '参数无效', 'nothing was sent',
-      'nothing was changed', 'no sticker', 'requires non-empty', 'must be ', 'must match',
-      'must contain', 'provide ', 'cannot be empty', 'is not a valid', 'invalid ', 'too long',
-      'too short', 'is required', 'must include', 'use 1-200 characters', 'no such pack',
-      'importance and pinned apply only', 'apply only to')),
-    ('policy', 'rule', '规则阻止', '文案：',
-     ('repository-relative path', 'without traversal', 'not allowed', 'permission', 'protected',
-      'sandbox', 'outside', 'may move only between')),
-    ('policy', 'limit', '规则阻止', '文案：',
-     ('scheduled time must be', 'may send at', 'daily limit', 'too many', 'exceeded',
-      'preview limit', '两分钟内', 'character limit', 'evidence limit', 'exceeds the')),
-    ('policy', 'unavailable', '规则阻止', '文案：',
-     ('is unavailable', 'are unavailable', 'is disabled', 'not available', 'no safe lab folder',
-      'managed through the mcp service', 'is not available here', 'service is not running')),
-)
-
-
-
 def _clamp_hours(hours):
     try:
         return max(1, min(int(hours or 72), 24 * 30))
     except (TypeError, ValueError):
         return 72
 
-
-def _denial_row(detail, approval):
-    text = _text(detail)
-    lowered = text.casefold()
-
-    if approval is not None:
-        status = _approval_state(approval)
-        if status == 'pending':
-            return ('pending', 'waiting', '等你批准',
-                    '待批准记录里同一次唤醒（run_id 相同）仍在等你', 'exact')
-        if status == 'expired':
-            return ('expired', 'expired', '批准已过期',
-                    '待批准记录里同一次唤醒（run_id 相同）已过截止时间', 'exact')
-        if status in ('denied', 'revoked'):
-            revoked = status == 'revoked'
-            return ('denied', 'explicit', '已撤销' if revoked else '你已拒绝',
-                    f'待批准记录里同一次唤醒（run_id 相同）{"已被撤销" if revoked else "被你拒绝"}', 'exact')
-
-    if lowered.startswith('lan is not asked during your own autonomous activity'):
-        return ('pending', 'waiting', '等你批准',
-                '文案说明"自主活动里不会问你"，且没有找到待批准记录（启发式）', 'heuristic')
-    for code, subclass, label, evidence, phrases in _DENIAL_PHRASE_RULES:
-        for phrase in phrases:
-            if phrase in lowered:
-                return (code, subclass, label,
-                        evidence.format(phrase=phrase) if '{phrase}' in evidence else evidence,
-                        'heuristic')
-    if 'isolated public browser step' in lowered:
-        return ('unknown', '', '未分类',
-                '这条记录的详情被活动摘要覆盖，真实原因没有保留（旧记录）', 'none')
-    # State conflicts come before generic validation: "memory does not exist" is
-    # about data that moved, not about arguments the model typed wrong.
-    for code, subclass, label, evidence, phrases in _DENIAL_GROUP_RULES:
-        for phrase in phrases:
-            if phrase in lowered:
-                return (code, subclass, label, evidence + phrase, 'heuristic')
-    if lowered.startswith('autonomous activity is paused'):
-        return ('policy', 'unavailable', '规则阻止', '文案：自主活动当前是暂停的', 'heuristic')
-    if '未授权' in text or 'unauthorized' in lowered:
-        return ('policy', 'rule', '规则阻止', '文案：未授权', 'heuristic')
-    if 'is data only' in lowered or 'is data, not' in lowered:
-        return ('safety', 'rule', '安全护栏', '文案：数据不作为指令', 'heuristic')
-    if lowered.startswith('first '):
-        return ('safety', 'rule', '安全护栏', '文案：必须先做前置步骤', 'heuristic')
-    if lowered.startswith(('use ', 'read ', 'provide ')):
-        return ('args', 'arguments', '参数错误', '文案：以 Use/Read/Provide 开头的参数要求', 'heuristic')
-    if not text.strip():
-        return ('unknown', '', '未分类', '这条记录没有原因文本，无法分类', 'none')
-    return ('unknown', '', '未分类', '没有匹配任何已知规则', 'none')
-
-def classify_denial(row, approvals=None):
-    """Classify one tool denial; None when the row is not a denial."""
-    if not isinstance(row, dict) or row.get('state') != '被拒绝':
-        return None
-    run_id = _text(row.get('autonomy_run_id'))
-    approval = next((a for a in approvals or [] if run_id and _text(a.get('run_id')) == run_id), None)
-    code, subclass, label, evidence, confidence = _denial_row(row.get('detail'), approval)
-    return {'code': code, 'subclass': subclass, 'label': label,
-            'subclass_label': DENIAL_SUBCLASS.get(subclass, subclass),
-            'evidence': evidence, 'confidence': confidence}
-
-
-# --------------------------------------------------------------- config
 
 def _kb(value):
     try:
@@ -645,11 +539,16 @@ def _recent(rows, cutoff, *keys):
 
 
 def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
-                  *, history=None, health=None, now=None, state=None, consolidation=None):
+                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
-    approvals, runtime_status, unconfirmed = state or _state_files(root, role)
-    consolidation = _consolidation_snapshot(root, role) if consolidation is None else consolidation
+    _, runtime_status, unconfirmed = state or _state_files(root, role, history[TOOLS_LOG])
+    if hub is not None:
+        mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
+        mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
+        mcp_error_times = dict(getattr(mcp, 'error_times', {}) or {})
+    if consolidation is None:
+        consolidation = _consolidation_snapshot(root, role, hub=hub)
     cutoff = now - timedelta(hours=_clamp_hours(hours))
     base = _role_dir(root, role)
     issues = list(failure_issues(_rows(base / FAILURE_LOG, 200), cutoff, _parse_time, _issue))
@@ -675,11 +574,9 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
             issues.append(_issue(when, 'tools', 'tool_error', 'error', f"{row.get('tool')} 执行失败",
                                  detail=row.get('detail'), request_id=request_id, run_id=run_id, call_id=call_id))
         elif state == '被拒绝':
-            denial = classify_denial(row, approvals)
-            severity = {'pending': 'notice', 'unknown': 'notice'}.get(denial['code'], 'info')
-            issues.append(_issue(when, 'tools', 'denial', severity, f"{row.get('tool')} 被拒绝：{denial['label']}",
-                                 detail=row.get('detail'), request_id=request_id, run_id=run_id,
-                                 call_id=call_id, extra={'denial': denial}))
+            issues.append(_issue(when, 'tools', 'denial', 'notice', f"{row.get('tool')} 被拒绝",
+                                 detail=row.get('detail') or '这条记录没有保留拒绝原因。',
+                                 request_id=request_id, run_id=run_id, call_id=call_id))
     for when, row in _recent(history[AUTONOMY_LOG], cutoff, 'finished_at', 'started_at'):
         result = row.get('result')
         if result not in ('失败', '部分完成', '搁置'):
@@ -731,7 +628,8 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
                                  extra={'classification': runtime_status.get('classification')}))
     for when, item in _recent(unconfirmed, cutoff):
         issues.append(_issue(when, 'tools', 'unknown_side_effect', 'attention', f"{item.get('tool')} 的结果没有确认",
-                             detail='副作用可能已经发生；程序已阻止自动重试。', confirmed=False,
+                             detail='副作用可能已经发生；程序已阻止自动重试。',
+                             request_id=item.get('request_id'), call_id=item.get('call_id'),
                              extra={'note': '需要先核对目标，再决定是否重试'}))
     crash = _guard(lambda: service_error_path(root).read_text(encoding='utf-8').strip())
     tb_tail = _guard(lambda: (Path(root) / 'web_service_traceback.txt').read_text(encoding='utf-8').strip())
@@ -790,7 +688,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60):
     history = _diagnostic_history(root, role, overview=True)
     live = _live_module_facts(hub)
     health = _brain_health_snapshot(root, role)
-    state = _state_files(root, role)
+    state = _state_files(root, role, history[TOOLS_LOG])
     consolidation = _consolidation_snapshot(root, role, hub=hub) or {'available': False}
     chat = getattr(hub, 'chat', None)
     config = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat,
@@ -816,7 +714,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60):
     return {'generated_at': now.isoformat(timespec='seconds'), 'character': role,
             'service': service_info(root, role, hub),
             'modules': modules,
-            'recovery': recovery_and_actions(root, issues, config, modules, live, tools, state),
+            'recovery': recovery_and_actions(root, issues, config, modules, live, state),
             'config': config, 'issues': issues[:issue_limit],
             'counts': {'issues': len(issues)},
             'hours': hours}
@@ -848,8 +746,12 @@ def _offline_report_data(root, role, hours):
 def report_text(root, role, hub=None, hours=72, issue_id=''):
     """Plain text for the clipboard: no chat text, no memory text, no API key."""
     now = _now()
-    data = (overview(root, role, hub=hub, hours=hours, issue_limit=ISSUE_LIMIT if issue_id else 60)
-            if hub is not None else _offline_report_data(root, role, hours))
+    if issue_id:
+        data = {'issues': recent_issues(root, role, hours=hours, now=now, hub=hub)}
+    elif hub is None:
+        data = _offline_report_data(root, role, hours)
+    else:
+        data = overview(root, role, hub=hub, hours=hours)
     return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)
 
 

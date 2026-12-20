@@ -840,6 +840,15 @@ def export_report(report, fmt='markdown'):
     return '\n'.join(lines)
 
 
+def health_report_payload(report, *, markdown=False):
+    period = (report or {}).get('period') or {}
+    payload = {'schema_version': 1, 'read_only': True, 'report': report,
+               'period_lines': health_period_lines(period) if period.get('requested') else []}
+    if markdown and report:
+        payload['markdown'] = export_report(report)
+    return payload
+
+
 def night_window_for(cfg):
     """The role's night quiet hours (already parsed by veil_agent), or the repository default."""
     autonomy = getattr(cfg, 'autonomy', None) or {}

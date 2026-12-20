@@ -275,11 +275,11 @@ test('Brain Health can run the first scan when no report exists yet', async () =
   assert.ok(findButton('保存巡检设置'), 'scan response must not discard live scheduling settings');
 });
 
-async function renderHealthPeriod(report) {
+async function renderHealthPeriod(report, periodLines) {
   const {window, host} = brainView();
   const request = async (url) => ({
     ok: true, status: 200, json: async () => String(url).includes('/api/brain/health')
-      ? { report, settings: { enabled: true, schedule: 'daily_night', idle_only: true } }
+      ? { report, period_lines: periodLines, settings: { enabled: true, schedule: 'daily_night', idle_only: true } }
       : {},
   });
   await window.veilBrain.renderPage('brain-health', host, request);
@@ -297,7 +297,7 @@ test('incomplete period card is inserted and does not show unchecked zeros', asy
       dangling: { count: 0, evidences: [] }, index_anomalies: { count: 0, evidences: [] },
       historical_state: { available: false, reason: 'no_snapshot_in_range' },
     },
-  });
+  }, ['- 指定期间检查未完成，计数未统计。', '- 历史快照：本轮未完成，不判断有没有快照。']);
   assert.match(text, /指定期间变化与异常/);
   assert.match(text, /未完成/);
   assert.match(text, /未统计/);
@@ -320,9 +320,9 @@ test('one complete snapshot is unknown, not a verified zero change', async () =>
         limit: '只有一条完整快照，没有第二个观测值，变化未知，不能写成 0。',
       },
     },
-  });
+  }, ['- 期间新增记忆：2 条', '- 历史快照：1 次完整记录，变化未知。']);
   assert.match(text, /指定期间变化与异常/);
-  assert.match(text, /期间新增：记忆 2/);
+  assert.match(text, /期间新增记忆：2/);
   assert.match(text, /变化未知/);
   assert.doesNotMatch(text, /活跃记忆变化 0/);
   assert.doesNotMatch(text, /没有巡检历史快照/);
