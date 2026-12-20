@@ -23,7 +23,7 @@ class QQReplyRoutingTest(QQFixture):
         else:
             self.hub.submit(text, 'old-local-fixture')
         path = self.store.root / 'test/reply-later.json'
-        eventually(path.exists)
+        eventually(lambda: path.exists() and not self.hub.busy)
         return path, json.loads(path.read_text(encoding='utf-8'))
 
     def rebind(self, *, account=1001, owner=1201):
