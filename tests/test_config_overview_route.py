@@ -16,8 +16,7 @@ class ConfigOverviewRouteTests(TestCase):
         }
         self.models.chosen.return_value = ('builtin:chat', 'Chat', {'model': 'fixture-chat'})
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models,
-                                                                       provider={'model': 'fixture-chat'}),
-                                                  pending_model=None),
+                                                                       provider={'model': 'fixture-chat'})),
                               background_running='builtin:current')
         handler = make_handler(hub, 'fixture-token')
         self.request = handler.__new__(handler)

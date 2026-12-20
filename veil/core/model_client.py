@@ -1,4 +1,5 @@
 """Build and close clients, then translate one model request and response."""
+from concurrent.futures import Future, wait
 import threading
 from pathlib import Path
 
@@ -23,6 +24,40 @@ def connection_pool(timeout, keepalive_seconds=CONNECTION_KEEPALIVE_SECONDS):
                                             keepalive_expiry=keepalive_seconds))
 
 
+def call_model(model, messages, cfg, role, *, stopped=None, **options):
+    """Use the reserved route, even if settings change after a stopped caller leaves."""
+    raw = getattr(model, '__dict__', {}).get('raw')
+    if raw is not None:
+        provider = dict(cfg.provider)
+        models = getattr(cfg, 'models', None)
+        if models is not None and '_settings_revision' not in provider:
+            with models.lock:
+                if models.blocked:
+                    raise RequestNotSent('模型设置保存未完成，请重启恢复。')
+                provider['_settings_revision'] = models.revision
+                provider.setdefault('_request_options', models.data['request_options'].get(role, {}))
+        options.update(_provider=provider, _purpose=role, max_tokens=cfg.max_output_tokens)
+        model = raw
+    if stopped is None:
+        return model(messages, **options)
+
+    future = Future()
+
+    def run():
+        try:
+            if stopped():
+                raise RequestNotSent('Stopped before the model request was sent.')
+            future.set_result(model(messages, **options))
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    threading.Thread(target=run, name='veil-model-call', daemon=True).start()
+    while not wait([future], timeout=0.25).done:
+        if stopped():
+            return None
+    return future.result()
+
+
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):
     """Return (clients, call). Without `provider` every call uses cfg.provider as it is at that moment,
     so a model Lan switches to on the settings page answers from the next request (ticket 134)."""
@@ -30,9 +65,6 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
     from openai import APIConnectionError, OpenAI
     clients = {}
     lock = threading.Lock()
-
-    def current():
-        return provider if provider is not None else cfg.provider
 
     def client_for(p):
         if p.get('missing'):
@@ -60,9 +92,7 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
               tools=None, message_output=False, request_timeout=None, _provider=None, _purpose=None):
         # `_provider` is a snapshot taken before an abandonable request starts, so a model Lan switches
         # to after pressing stop is never read by the abandoned request.
-        p = dict(_provider if _provider is not None else current())
-        if p.get('missing'):
-            raise RequestNotSent('请先在模型设置里选择一个可用的 API 模型。')
+        p = _provider if _provider is not None else provider if provider is not None else cfg.provider
         client = client_for(p)
         if request_timeout is not None:
             client = client.with_options(timeout=max(0.001, min(timeout, request_timeout)))
@@ -71,14 +101,10 @@ def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=
         options = p.get('_request_options')
         if options is None:
             options = models.data['request_options'].get(role, {}) if models is not None else {}
-        extra = {}
-        for field in ('temperature', 'top_p', 'reasoning_effort'):
-            if field in options:
-                extra[field] = options[field]
-        if options.get('extra_body'):
-            extra['extra_body'] = dict(options['extra_body'])
-        if options.get('extra_headers'):
-            extra['extra_headers'] = dict(options['extra_headers'])
+        extra = {key: options[key] for key in ('temperature', 'top_p', 'reasoning_effort') if key in options}
+        for key in ('extra_body', 'extra_headers'):
+            if options.get(key):
+                extra[key] = dict(options[key])
         official_openai = is_openai_official(p)
         if official_openai and 'extra_body' in extra:
             extra['extra_body'].pop('thinking', None)

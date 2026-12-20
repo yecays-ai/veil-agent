@@ -338,7 +338,7 @@ max_result_bytes = 500
         auto_chat = Chat(self.cfg, self.store, self.budget,
                          lambda msgs, **_: (seen_auto.append(msgs) or (self.message(content='决定：继续\n原因：测试\n当前关注：无\n下一步：继续'), 50, 10, 0)),
                          output=lambda _: None)
-        auto_chat._send('wake', autonomy=True, persist_user=False)
+        auto_chat.send('wake', autonomy=True, persist_user=False)
         self.assertTrue(any('mcp__galatea_garden__create_reply' in str(m.get('content'))
                             for m in seen_auto[0] if m.get('role') == 'system'))
 

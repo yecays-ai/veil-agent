@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from tests.test_wake_control import write_wake_character
 
-from veil.core.agent_types import NOT_ASKED_TEXT, not_asked
+from veil.core.agent_types import NOT_ASKED_TEXT, not_asked, TooLong
 from veil.autonomy.autonomy import AutonomyController
 from veil.tools.tools_agent import FilesystemTools
 from veil.core.veil_agent import ActivityState, Budget, Chat, Store
@@ -109,12 +109,11 @@ class WakeCountAndQuietHoursTests(unittest.TestCase):
         self.assertIn('3 of 3 wakes left', result)
 
     def test_wakes_use_the_larger_input_window_and_chat_keeps_its_own(self):
-        seen = []
-        self.model.side_effect = lambda *_: (
-            seen.append(self.chat.cfg.provider['max_input_tokens']) or ('Decision: rest', 10, 5, 0))
-        self.chat.send('wake', autonomy=True)
-        self.chat.send('hi')
-        self.assertEqual(seen, [12000, 6000])
+        text = 'x' * 16000
+        self.chat.send(text, autonomy=True)
+        with self.assertRaises(TooLong):
+            self.chat.send(text)
+        self.model.assert_called_once()
         self.assertEqual(self.chat.cfg.provider['max_input_tokens'], 6000)
 
 class HonestApprovalTests(unittest.TestCase):

@@ -14,6 +14,7 @@ from veil.core.facts import (
     CacheUsage, MIN_TOKEN_CALIBRATION_BYTES, conservative_token_ratio, reportable_cache_tokens, usage_status_for,
 )
 from veil.core.facts import estimate_request_tokens, image_tokens_for_provider, native_token_limits
+from veil.core.model_client import call_model
 from veil.core.agent_types import BudgetExceeded, RequestNotSent, UserError, format_cny, now
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -791,17 +792,13 @@ class Budget:
 
     def dispatch_reserved_model(self, request_id, cfg, model, messages, *, accounting,
                                 role='peter', category=None, input_bytes=None, accept_unknown_usage=True, **options):
-        # Recall may be on a worker while the caller holds the settings lock.
-        call = getattr(model, '__dict__', {}).get('raw') or model
-        if call is not model:
-            options.update(_provider=cfg.provider, _purpose=role)
         try:
             self.mark_dispatched(request_id)
         except BaseException:
             self.release_not_sent(request_id)
             raise
         try:
-            response = call(messages, max_tokens=cfg.max_output_tokens, **options)
+            response = call_model(model, messages, cfg, role, max_tokens=cfg.max_output_tokens, **options)
         except RequestNotSent:
             self.release_not_sent(request_id)
             raise
