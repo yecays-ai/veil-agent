@@ -394,6 +394,20 @@ class ModelRouter:
         cfg = getattr(self.turn, 'primary', chat.cfg)
         provider = candidate.get('provider')
         if provider is not None and cfg.models is not None:
+            revision = provider.get('_settings_revision')
+            if candidate.get('is_default') and getattr(cfg, 'model_revision', None) in (None, revision):
+                # The turn already holds this settings snapshot; keep its
+                # per-turn overrides and limits, but bind the authorized
+                # revision and request options to the provider actually used.
+                bound = dict(cfg.provider)
+                if revision is not None:
+                    bound['_settings_revision'] = revision
+                if '_request_options' in provider:
+                    bound['_request_options'] = provider['_request_options']
+                cfg = replace(cfg, provider=bound, provider_name=candidate['name'])
+                if tools is None:
+                    return cfg
+                return replace(cfg, max_output_tokens=(cfg.tools or {}).get('max_output_tokens', cfg.max_output_tokens))
             if candidate['is_default'] and chat.autonomy_mode and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
                 provider = {**provider, 'max_input_tokens': min(limit, provider['max_input_tokens'])}
             plain, tool = cfg.models.output_for(provider, role)
