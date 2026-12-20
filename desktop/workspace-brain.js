@@ -481,8 +481,7 @@
       openWorkspaceModal('记忆增长与变更诊断报告', '本地确定性统计 · 只读快照', body => {
         const copyInModal = btn('复制全文', 'sm primary');
         copyInModal.addEventListener('click', async () => {
-          await copyText(markdown);
-          copyInModal.textContent = '已复制 ✓';
+          copyInModal.textContent = await copyText(markdown) ? '已复制 ✓' : '复制失败，请重试';
         });
         body.append(copyInModal, el('pre', 'report-preview-box', markdown));
       });

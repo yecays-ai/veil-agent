@@ -250,14 +250,19 @@ class RuntimeMonitorTests(unittest.TestCase):
 
         hub = make_hub()
         request = self._start_fixture_http(hub)
+        hub.chat.user_notices.maintenance_transition('unverified_actions', ['unknown', 1], 'Legacy manual review')
+        self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 0)
         settings_notices.publish_maintenance(hub)
         snapshot = request('/api/events?after=0')
         self.assertEqual(snapshot['events'], [])
-        self.assertEqual(snapshot['maintenance_attention'], 5)
-        texts = [row['text'] for row in request('/api/diagnostics/overview')['maintenance']]
-        self.assertEqual(len(texts), 6, texts)
+        self.assertEqual(snapshot['maintenance_attention'], 4)
+        diagnostic = request('/api/diagnostics/overview')
+        self.assertIn('unknown', {row['call_id'] for row in diagnostic['unverified_actions']})
+        self.assertNotIn('unverified_actions', {row['source'] for row in diagnostic['maintenance']})
+        texts = [row['text'] for row in diagnostic['maintenance']]
+        self.assertEqual(len(texts), 5, texts)
         for expected in ('巡检失败', '待人工核查 8 条，待补来源 7 条',
-                         'MCP 服务 fake', '费用账本待人工核实', '工具操作待核实'):
+                         'MCP 服务 fake', '费用账本待人工核实'):
             self.assertTrue(any(expected in text for text in texts), texts)
         self.assertTrue(hub.inbox.empty())
         self.assertEqual(hub.chat.user_notices.due_wake(), [])
@@ -266,7 +271,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         handoff = next(row for row in hub.chat.user_notices.maintenance_items() if 'MCP' in row['text'])
         result = request('/api/diagnostics/handoff', {'id': handoff['id']})
         self.assertTrue(result['item']['handled_at'])
-        self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 4)
+        self.assertEqual(request('/api/events?after=0')['maintenance_attention'], 3)
         self.assertNotIn('MCP 服务 fake', hub.chat.user_notices.chat_context())
         experience['recovery']['pending'] = 1
         settings_notices.publish_maintenance(hub)
@@ -299,7 +304,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertIsNone(guard()('append_file', args, 'append_file', True, 'Lab/synthetic.txt'))
 
         mcp['services'][0]['status'] = 'connected'
-        restarted.chat.mcp_services.recovered['fake'] = {'attempts': 1}
+        self.assertFalse(restarted.chat.mcp_services.recovered)
         settings_notices.publish_maintenance(restarted)
         settings_notices.publish_maintenance(restarted)
         recovered = [row for row in restarted.events_after(0) if '已重新连接' in row['text']]
@@ -308,6 +313,8 @@ class RuntimeMonitorTests(unittest.TestCase):
                              for row in restarted.chat.user_notices.maintenance_items()))
         mcp['services'][0]['status'] = 'error'
         settings_notices.publish_maintenance(restarted)
+        self.assertEqual(next(row['state'] for row in restarted.chat.user_notices.maintenance_items()
+                              if row['source'] == 'mcp:fake'), 'error')
         mcp['services'].clear()
         _save_scheduler_status(root, 'fixture', {'status': 'ok'})
         _save_report(root, 'fixture', {
@@ -337,7 +344,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         hub = SimpleNamespace(started_at=crash.stat().st_mtime - 2, chat=SimpleNamespace(
             cfg=SimpleNamespace(id='fixture'), store=self.store, user_notices=notices,
             budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
-            experience=SimpleNamespace(status=lambda: worker_state, _thread=None),
+            experience=SimpleNamespace(status=lambda: worker_state),
         ))
         save_health_settings(root, 'fixture', {'enabled': True, 'schedule': 'every_6h'})
         report = {'scanned_at': now(), 'summary': {'warn_count': 2, 'error_count': 0},
@@ -357,9 +364,16 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
         self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        worker_state['recovery']['needs-source'] = 1
+        worker_state.update(last={'kind': 'error'}, pending_chars=500)
         settings_notices.publish_maintenance(hub)
-        self.assertIn('experience_review', {row['source'] for row in notices.maintenance_items()})
+        self.assertIn('experience', {row['source'] for row in notices.maintenance_items()})
+        worker_state['last'] = {'kind': 'checkpoint'}
+        settings_notices.publish_maintenance(hub)
+        self.assertNotIn('experience', {row['source'] for row in notices.maintenance_items()})
+        worker_state['recovery']['needs-source'] = 1
+        worker_state['last'] = {'kind': 'error'}
+        settings_notices.publish_maintenance(hub)
+        self.assertTrue({'experience', 'experience_review'} <= {row['source'] for row in notices.maintenance_items()})
 
     def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
         from veil.chat.chat_search import unresolved_foreground_actions, verify_autonomous_action

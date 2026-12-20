@@ -337,6 +337,9 @@ window.createVeilBrainDiagnostics = function ({
       const bannerMsg = el('small', '', '');
       const btnGroup = el('div', 'workspace-links');
       btnGroup.append(scanBtn);
+      const review = btn('查看待核查草稿', 'sm');
+      review.onclick = () => window.openMemoryReview?.();
+      btnGroup.append(review);
       banner.append(lead, btnGroup);
       const range = el('details', 'tech-evidence');
       range.open = Boolean(report.period?.requested);

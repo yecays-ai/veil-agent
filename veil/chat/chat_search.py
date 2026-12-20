@@ -8,7 +8,7 @@ from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from veil import prompts
-from veil.chat.interactions import record_character_chat_review
+from veil.chat.interactions import project_message_states, record_character_chat_review
 from veil.core.agent_types import UserError, now as clock, timeline_time, user_name
 from veil.core.facts import UNCONFIRMED_STATES, autonomy_tool_refs, stable_hash
 from veil.brain.content_safety import safe_tool_activity_detail
@@ -41,12 +41,14 @@ TOOL_SCHEMA = {'type': 'function', 'function': {
                     'Work out dates '
                     'like "yesterday" yourself; since/until alone gives an overview. Saved user '
                     'messages carry a citeable chat:<id>. Pass message_id to open that exact saved message, '
-                    'including old voice messages. Read-only.'),
+                    'including old voice messages. Use favorites_only=true to browse messages you bookmarked, '
+                    'optionally by keyword or date. Read-only.'),
     'parameters': {'type': 'object', 'properties': {
         'message_id': {'type': 'string', 'maxLength': 105, 'description': 'Exact source reference, chat:<id>.'},
         'keywords': {'type': 'array', 'items': {'type': 'string', 'maxLength': 40},
                      'maxItems': MAX_KEYWORDS,
                      'description': 'One or a few clue words; add synonyms or variants.'},
+        'favorites_only': {'type': 'boolean', 'description': 'Only messages you bookmarked, newest messages first.'},
         'tool': {'type': 'string', 'maxLength': 120, 'description': 'Search the tool log by name or alias; * for any tool.'},
         'since': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
         'until': {'type': 'string', 'maxLength': 32, 'description': 'Optional local date, YYYY-MM-DD.'},
@@ -176,33 +178,44 @@ def _fit_web_evidence(saved, words, wrap_result, limit):
     return ''
 
 
-def _browse(rows, first, last, *, reader, limit):
+def _browse(rows, first, last, *, reader, limit, favorite_words=None):
     """Ticket 354: what was said in a period, without clue words: evenly spaced messages, in order."""
     picked = []
+    folded = [word.casefold() for word in favorite_words or ()]
     for row in rows:
         content = row.get('content') if isinstance(row, dict) else None
         if row.get('role') not in ('user', 'assistant') or not isinstance(content, str) or row.get('recalled'):
             continue
         when = _local(row.get('time'))
-        if not when or (first and when.date() < first) or (last and when.date() > last):
+        if (first and (not when or when.date() < first)) or (last and (not when or when.date() > last)):
+            continue
+        if (favorite_words is None and not when) or (folded and not any(word in content.casefold() for word in folded)):
             continue
         picked.append((when, row))
     scope = f'{first or "the start"} to {last or "now"}'
-    if not picked:
-        return f'No saved messages from {scope}.', False
-    step = max(1, -(-len(picked) // BROWSE_MESSAGES))
-    shown = picked[::step]
-    lines = [f'Saved chat from {scope}: {len(picked)} messages, showing {len(shown)} evenly spaced, in order. '
-             'Search with keywords in the same period for the exact part you need.']
+    if favorite_words is not None:
+        if not picked:
+            return 'No messages you bookmarked match.', False
+        shown = picked[-BROWSE_MESSAGES:][::-1]
+        lines = [f'Your bookmarked messages: showing up to {len(shown)} of {len(picked)}, newest first. '
+                 'Use message_id to read the exact original.']
+    else:
+        if not picked:
+            return f'No saved messages from {scope}.', False
+        step = max(1, -(-len(picked) // BROWSE_MESSAGES))
+        shown = picked[::step]
+        lines = [f'Saved chat from {scope}: {len(picked)} messages, showing {len(shown)} evenly spaced, in order. '
+                 'Search with keywords in the same period for the exact part you need.']
     for when, row in shown:
+        stamp = when.strftime('%Y-%m-%d %H:%M') if when else 'unknown time'
         who = reader if row['role'] == 'user' else 'you'
-        lines.append(f'{when.strftime("%Y-%m-%d %H:%M")} {who}: {_evidence_prefix(row)}{_shorten(row["content"], [])}')
+        lines.append(f'{stamp} {who}: {_evidence_prefix(row)}{_shorten(row["content"], favorite_words or [])}')
     text = '\n'.join(lines)
     return _clip_result(text, limit), True
 
 
 def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_searches=None, wrap_result=None,
-                reader='user', limit=DEFAULT_RESULT_BYTES):
+                reader='user', limit=DEFAULT_RESULT_BYTES, favorites_only=False):
     """Return (text, found). `rows` is the chat log in order; each row has role, content, time."""
     if message_id is not None:
         ref = message_id.strip().removeprefix('chat:') if isinstance(message_id, str) else ''
@@ -220,6 +233,8 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
     first, last = _parse_day(since), _parse_day(until)
     if first is False or last is False:
         return 'since and until must look like 2026-11-05.', False
+    if favorites_only:
+        return _browse(rows, first, last, reader=reader, limit=limit, favorite_words=words)
     if not words:
         if not (first or last):
             return 'Give at least one keyword, or a date in since/until.', False
@@ -312,8 +327,11 @@ def search_chat(rows, keywords, since=None, until=None, *, message_id=None, web_
 
 
 def execute_chat_search(chat, args, wrap_untrusted_tool_data):
-    if not isinstance(args, dict) or not set(args) <= {'keywords', 'since', 'until', 'tool', 'message_id'}:
-        return 'Give a chat message ID, keywords or a tool name, optionally since and until.', '被拒绝'
+    if not isinstance(args, dict) or not set(args) <= {'keywords', 'since', 'until', 'tool', 'message_id', 'favorites_only'}:
+        return 'Give a chat message ID, keywords, favorites_only, or a tool name; dates are optional.', '被拒绝'
+    favorites_only = args.get('favorites_only', False)
+    if type(favorites_only) is not bool or (favorites_only and 'tool' in args):
+        return 'favorites_only must be a boolean and only filters chat messages, not tool calls.', '被拒绝'
     keywords, since, until = args.get('keywords'), args.get('since'), args.get('until')
     if 'tool' in args:
         result = search_tool_history(
@@ -324,8 +342,13 @@ def execute_chat_search(chat, args, wrap_untrusted_tool_data):
     reader = user_name(chat.cfg)
     limit = (chat.cfg.tools or {}).get('max_result_bytes', DEFAULT_RESULT_BYTES)
     rows = [row for row in chat._chat_rows() if not chat.is_replaced_reply(row)]
+    if favorites_only:
+        states = project_message_states(chat)
+        rows = [row for row in rows if states.get(row.get('message_id'), {}).get('character_favorite')]
     if 'message_id' in args:
         result, found = search_chat(rows, None, message_id=args['message_id'], reader=reader, limit=limit)
+    elif favorites_only:
+        result, found = search_chat(rows, keywords, since, until, reader=reader, limit=limit, favorites_only=True)
     else:
         result, found = search_chat(
             rows, keywords, since, until, reader=reader, limit=limit,

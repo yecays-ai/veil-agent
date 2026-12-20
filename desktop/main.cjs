@@ -549,15 +549,18 @@ const CHAT_GET = new Map([
     && optional(p, 'limit', /^[0-9]{1,2}$/), SNAPSHOT_VIEWS]],
   ['/api/request-snapshot', [(p, keys) => keys.length === 1 && ['id', 'message_id'].includes(keys[0])
     && itemId.test(p.get(keys[0]) || ''), SNAPSHOT_VIEWS]],
-  ['/api/diagnostics/overview', [noQuery, [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
+  ['/api/diagnostics/overview', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && p.get('failures') === '1'),
+    [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
   ['/api/diagnostics/links', [noQuery, [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/diagnostics/memory-review', [noQuery, ['diagnostics']]],
-  ['/api/diagnostics/issues', [(p, keys) => onlyKeys('hours', 'module', 'limit')(p, keys)
+  ['/api/diagnostics/memory-review', [noQuery, ['diagnostics', 'brain-health']]],
+  ['/api/diagnostics/issues', [(p, keys) => onlyKeys('hours', 'module', 'limit', 'failures')(p, keys)
+    && p.getAll('failures').length <= 1 && optional(p, 'failures', /^1$/)
     && optional(p, 'hours', /^[0-9]{1,3}$/) && optional(p, 'module', /^[a-z_]{1,24}$/)
     && optional(p, 'limit', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
   ['/api/diagnostics/trace', [(p, keys) => keys.length === 1 && ['request_id', 'run_id', 'call_id'].includes(keys[0])
     && /^[A-Za-z0-9_:.+-]{1,120}$/.test(p.get(keys[0]) || ''), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
-  ['/api/diagnostics/report', [(p, keys) => onlyKeys('scope', 'id', 'hours')(p, keys)
+  ['/api/diagnostics/report', [(p, keys) => onlyKeys('scope', 'id', 'hours', 'failures')(p, keys)
+    && (!p.has('failures') || (p.get('scope') === 'issue' && p.getAll('failures').length === 1 && p.get('failures') === '1'))
     && (p.get('scope') === 'overview' ? !p.has('id') : p.get('scope') === 'issue' && /^[A-Za-z0-9_.-]{1,120}$/.test(p.get('id') || ''))
     && optional(p, 'hours', /^[0-9]{1,3}$/), [...BRAIN_VIEWS, ...CONFIG_VIEWS]]],
   ['/api/mcp', [(p, keys) => noQuery(p, keys) || (keys.length === 1 && keys[0] === 'retry' && p.get('retry') === '1'),
@@ -573,7 +576,8 @@ const CHAT_POST = new Map([
     '/api/stickers', '/api/stickers/upload', '/api/voice-style'], MAIN_ONLY),
   ...posts(['/api/activity', '/api/glance', '/api/quiet-hours'], ['activity']),
   ...posts(MEMORY_POSTS, ['memory', ...BRAIN_VIEWS]),
-  ...posts(['/api/diagnostics/handoff', '/api/diagnostics/verify-tool', '/api/diagnostics/memory-review'], ['diagnostics']),
+  ...posts(['/api/diagnostics/handoff', '/api/diagnostics/verify-tool'], ['diagnostics']),
+  ...posts(['/api/diagnostics/memory-review'], ['diagnostics', 'brain-health']),
   ...posts(['/api/models', '/api/models/use', '/api/models/fetch', '/api/budget/category',
     '/api/windows-apps'], SETTINGS_VIEWS),
   ...posts(['/api/exit'], ['more']),

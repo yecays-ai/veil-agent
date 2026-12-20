@@ -148,6 +148,63 @@ class InteractionAwarenessTests(unittest.TestCase):
         # Raw state remains queryable.
         self.assertEqual(project_message_states(chat)['a_voice']['voice']['play_count'], 2)
 
+    def test_character_can_reopen_a_bookmark_outside_recent_chat(self):
+        original = 'The umbrella is teal.\nMeet by the clock.'
+        bookmarked = []
+        queried = []
+
+        def fake_turn(index, messages, tools):
+            available = {t['function']['name']: t['function'] for t in (tools or ())}
+            if index == 1:
+                prompt = '\n'.join(str(m['content']) for m in messages)
+                ref = re.search(r'Current user message IDs in order[^\n]+?(chat:[\w-]+)', prompt).group(1)
+                bookmarked.append(ref)
+                name, args = 'message_interact', {'action': 'favorite', 'message_id': ref, 'favorite': True}
+            elif index == 5:
+                self.assertNotIn(original, [m.get('content') for m in messages])
+                name = 'search_chat_history'
+                self.assertIn('favorites_only', available[name]['parameters']['properties'])
+                args = {'favorites_only': True}
+            elif index in (6, 7):
+                name = 'search_chat_history'
+                result = [m['content'] for m in messages if m['role'] == 'tool'][-1]
+                queried.append(result)
+                if index == 6:
+                    self.assertIn('The umbrella is teal. Meet by the clock.', result)
+                    self.assertNotIn('Lan saved this decoy', result)
+                    ref = re.search(r'\[(chat:[\w-]+)\]', result).group(1)
+                    args = {'message_id': ref}
+                else:
+                    self.assertIn(original, result)
+                    args = {'favorites_only': True, 'keywords': ['decoy']}
+            else:
+                if index == 8:
+                    result = [m['content'] for m in messages if m['role'] == 'tool'][-1]
+                    self.assertIn('No messages you bookmarked match.', result)
+                return SimpleNamespace(content='Okay.', tool_calls=[]), 20, 5, 0, 'stop'
+            self.assertIn(name, available)
+            function = dict(name=name, arguments=json.dumps(args))
+            tc = SimpleNamespace(id=f'bookmark_{index}', function=SimpleNamespace(**function))
+            msg = SimpleNamespace(content='', tool_calls=[tc], model_dump=lambda **_: {
+                'role': 'assistant', 'content': '',
+                'tool_calls': [{'id': tc.id, 'type': 'function', 'function': function}],
+            })
+            return msg, 20, 10, 0, 'tool_calls'
+
+        chat, calls = _make_chat(self.root, history_rounds=1, model_reply=fake_turn)
+        for mid, body in (('umbrella', original), ('owner-only', 'Lan saved this decoy')):
+            row = {'role': 'user', 'content': body, 'message_id': mid, 'time': datetime.now(timezone.utc).isoformat()}
+            chat.store.append(chat.path, row)
+            chat.send(body, message_id=mid, user_events=[{**row, 'persisted': True}])
+        chat.favorite_message('owner-only', True)
+        chat.send('Here is a new topic', message_id='later')
+        chat.send('What did you bookmark before?', message_id='reopen')
+
+        self.assertEqual(len(calls), 8)
+        self.assertEqual(bookmarked, ['chat:umbrella'])
+        self.assertIn('[chat:umbrella]', queried[0])
+        self.assertNotIn('[chat:owner-only]', queried[0])
+
     def test_character_end_to_end_react_without_text_favorite_and_chat_review(self):
         events_seen, targeted = [], []
 

@@ -17,8 +17,7 @@ from veil.tools.approvals import read_items, write_items
 JOB_NOTICE_KINDS = frozenset({'host_job', 'subagent', 'lab_job'})
 MERGE_SECONDS = 30
 PENDING_LIMIT = 5
-MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget',
-                                        'unverified_actions', 'runtime'})
+MAINTENANCE_NEEDS_ATTENTION = frozenset({'experience_review', 'feedback', 'budget', 'runtime'})
 
 
 def _needs_attention(item):
