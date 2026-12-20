@@ -178,6 +178,12 @@ class LocalMCPTest(unittest.TestCase):
         self.assertEqual(manager.invoke('mcp__echo__echo', {'text': 'ok'}, None)[0], 'ok')
 
     def test_slow_start_stops_without_registering_or_leaving_the_process(self):
+        self.check_pending_install('stop')
+
+    def test_shutdown_during_install_cannot_publish_tools_after_close(self):
+        self.check_pending_install('close')
+
+    def check_pending_install(self, action):
         from threading import Event, Thread
         from veil.integrations.mcp_local import change_local
         from veil.integrations.mcp_services import MCPConfigError
@@ -207,9 +213,16 @@ class LocalMCPTest(unittest.TestCase):
         try:
             _wait(lambda: pid_file.exists() and pid_file.stat().st_size)
             pid = int(pid_file.read_text())
-            stop.set()
+            with self.assertRaisesRegex(MCPConfigError, 'starting'):
+                change_local(manager, {'action': 'install', 'id': 'self_slow', 'revision': manager.revision}, stop)
+            self.assertEqual(manager.schemas(), [])  # A probing worker owns the process, not a grant.
+            if action == 'stop':
+                stop.set()
+            else:
+                manager.close()
             self.assertTrue(stopped.wait(8))
-            self.assertEqual(errors, ['Task stopped.'])
+            self.assertEqual(errors, ['Task stopped.' if action == 'stop' else 'Service closed or changed.'])
+            self.assertEqual(manager.schemas(), [])
             self.assertFalse(self.path.exists())
             self.assertNotIn('self_slow', manager.workers)
             _wait(lambda: _process_exited(pid))
@@ -229,9 +242,10 @@ class LocalMCPTest(unittest.TestCase):
         source.parent.mkdir(parents=True)
         source.write_text(SOURCE)
         old = Mock()
-        manager.retiring['self_demo'] = old
+        old.retired = True
+        manager.workers['self_demo'] = old
         args = {'action': 'install', 'id': 'self_demo', 'revision': manager.revision}
-        with patch('veil.integrations.mcp_services.open_stdio_client') as launch:
+        with patch.object(manager, '_start_worker') as launch:
             old.thread.is_alive.return_value = True
             with self.assertRaisesRegex(MCPConfigError, 'closing'):
                 change_local(manager, args, Event())
@@ -242,7 +256,7 @@ class LocalMCPTest(unittest.TestCase):
             with self.assertRaises(MCPConfigError):
                 change_local(manager, {**args, 'revision': manager.revision}, Event())
             launch.assert_not_called()
-        self.assertNotIn('self_demo', manager.retiring)
+        self.assertNotIn('self_demo', manager.workers)
 
     def test_saved_local_tool_obeys_role_switch_on_boot_and_after_revoke(self):
         script = self.path.parent / 'workspace' / 'mcp-local' / 'self_demo.py'
@@ -268,7 +282,7 @@ class LocalMCPTest(unittest.TestCase):
             self.assertEqual(manager.invoke(name, args, None)[1], '被拒绝')
             self.assertEqual(manager.status_tool('{"retry":"self_demo"}')[1], '被拒绝')
             self.assertEqual(manager.heal_due(force='self_demo'), [])
-            self.assertNotIn('self_demo', manager.workers)
+            self.assertNotEqual(manager.view()['services'][0]['status'], 'connected')
 
         check_blocked()
         files.host_execution_enabled = True

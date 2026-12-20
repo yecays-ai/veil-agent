@@ -1,8 +1,6 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
-from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 import re
-import time
 
 
 NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
@@ -56,24 +54,6 @@ def local_failure(service_id, diagnostic):
     return f'{kind}, script line {lines[-1]}.' if lines else f'{kind}.'
 
 
-def wait_for_local_worker(worker, timeout, should_stop):
-    if not should_stop:
-        worker.ready.result(timeout=timeout)
-        return
-    deadline = time.monotonic() + timeout
-    while not worker.ready.done():
-        if should_stop():
-            raise ValueError('Task stopped.')
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            worker.ready.result(timeout=min(0.2, remaining))
-        except FutureTimeout:
-            pass
-    worker.ready.result(timeout=0)
-
-
 def change_local(services, args, stop, *, folder=None):
     sid = args.get('id')
     action = args.get('action')
@@ -109,37 +89,10 @@ def change_local(services, args, stop, *, folder=None):
         updated = {**config, 'enabled': config['enabled'] or row['enabled'], 'services': rows}
         if stop.is_set():
             raise MCPConfigError('Task stopped.')
-        if row['enabled']:
-            if services.local_blocked(row):
-                raise MCPConfigError('Host execution is disabled.')
-            if old and old['enabled']:
-                raise MCPConfigError('Already enabled. Use retry or disable first.')
-            retiring = services.retiring.get(sid)
-            if retiring and retiring.thread.is_alive():
-                raise MCPConfigError('Old MCP process is still closing. Retry later.')
-            services.retiring.pop(sid, None)
-            services._validate(updated)
-            source = local_source(services.path.parent.resolve(), row)
-    if not row['enabled']:
-        services.save(updated, expected_revision=args['revision'])
-        return f'{sid}: {action} complete. Script retained locally.'
-    try:
-        worker = services.open_local_source(sid, source, should_stop=stop.is_set)
-    except Exception as exc:
-        if stop.is_set():
-            raise MCPConfigError('Task stopped.') from None
-        raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
-    try:
-        names = services._catalog(row, worker)
-        if not names or len(names) != len(worker.tools):
-            raise MCPConfigError('No usable tools or invalid/duplicate schema.')
-        with services.lock:
-            if services.local_blocked(row) or stop.is_set() or not worker.thread.is_alive() or sid in services.retiring:
-                raise MCPConfigError('Stopped or service closing. Retry later.')
-            # Adopt the tested worker before discovery can start another one.
-            services.save(updated, expected_revision=args['revision'])
-            services.workers[sid], worker = worker, None
+        if old and old['enabled'] and row['enabled']:
+            raise MCPConfigError('Already enabled. Use retry or disable first.')
+    if row['enabled']:
+        names = services.activate_local(updated, row, args['revision'], stop)
         return f'Connected {sid}. Expand mcp_{sid} if hidden, then call: ' + ', '.join(names)
-    finally:
-        if worker:
-            worker.close()
+    services.save(updated, expected_revision=args['revision'])
+    return f'{sid}: {action} complete. Script retained locally.'

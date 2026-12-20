@@ -80,9 +80,12 @@ class MCPServicesTest(unittest.TestCase):
 
     def await_active_reply(self, worker):
         deadline = time.monotonic() + 3
-        while worker.active_reply is None and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            with worker.pending_lock:
+                if any(reply.running() for reply in worker.pending):
+                    return
             time.sleep(0.01)
-        self.assertIsNotNone(worker.active_reply, 'stdio call never reached the worker')
+        self.fail('stdio call never reached the worker')
 
     @contextmanager
     def inflight_echo(self, config, *, should_stop=None):
@@ -525,6 +528,7 @@ class GardenCaptureTests(unittest.TestCase):
             rendered_htmls = []
             manager.card_renderer = lambda html_doc: (rendered_htmls.append(html_doc) or fake_png)
             worker = SimpleNamespace(
+                retired=False,
                 tools=[SimpleNamespace(
                     name='get_thread',
                     description='Read a thread',
@@ -536,7 +540,7 @@ class GardenCaptureTests(unittest.TestCase):
                     annotations=SimpleNamespace(readOnlyHint=True),
                 )],
                 thread=SimpleNamespace(is_alive=lambda: True),
-                ready=SimpleNamespace(done=lambda: True),
+                ready=SimpleNamespace(done=lambda: True, result=lambda: None),
                 closing=threading.Event(),
                 call=Mock(return_value=json.dumps({
                     'id': 12,

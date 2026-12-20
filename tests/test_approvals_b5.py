@@ -211,6 +211,7 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         ready = Future()
         ready.set_result(None)
         fake_worker = SimpleNamespace(
+            retired=False,
             thread=SimpleNamespace(is_alive=lambda: True),
             ready=ready,
             tools=[fake_tool],
