@@ -968,6 +968,7 @@ class ExperienceMemory(ExperienceRecoveryMixin):
                 'failures_kept': len(failures),
                 'drafts_kept': sum(1 for row in failures if row.get('draft')),
                 'recovery': self.recovery_summary(events),
+                'worker_exited': self._scheduler.exited(),
                 'pending_chars': sum(len(item['text']) for item in pending),
                 'min_chars': self.settings['min_chars'], 'spent_today': spent,
             'daily_budget_cny': format_cny(self._daily_cap()),

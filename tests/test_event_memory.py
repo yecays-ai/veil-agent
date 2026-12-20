@@ -320,6 +320,34 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(events._event(eid)['story'], old['story'])
         self.assertEqual(len(events.stages(eid)), 2)
 
+    def test_archived_story_waits_for_restore_before_running_dream(self):
+        from veil.brain.brain_health import run_health_scan
+        from veil.brain.storage import brain_writer
+
+        events = self.native.events
+        saved = events.record('The lantern first glowed.', 'Lantern')
+        eid, mid = saved['event_id'], saved['memory_id']
+        fixture_event_append(self.memory, 'events', {**events._event(eid), 'story_pending': True, 'dirty': True})
+        self.memory.brain_authority.write_event_rows(lambda db: brain_writer.apply_set_state(db, mid, archived=True))
+
+        def timeline_check():
+            report = run_health_scan(self.store.root, self.cfg.id, self.memory.brain_authority.db_path, persist=False)
+            return next(check for check in report['checks'] if check['id'] == 'H-5')
+
+        self.assertEqual(timeline_check()['severity'], 'good')
+        before = len(events.story.read_ledger('event-dream-report'))
+        self.assertEqual(events.dream_pass('tidy'), 0)
+        self.assertEqual(len(events.story.read_ledger('event-dream-report')), before)
+        self.assertTrue(events._event(eid)['story_pending'])
+
+        self.assertTrue(self.native.panel_unarchive(mid)[0])
+        self.assertEqual(timeline_check()['severity'], 'warn')
+        with patch.object(events.story, 'compose', return_value=('Rebuilt fixture story.', 'model', False)):
+            fixed = events.dream_pass('tidy')
+        self.assertEqual(fixed, 1, events.story.read_ledger('event-dream-report')[-1:])
+        self.assertFalse(events._event(eid)['story_pending'])
+        self.assertEqual(timeline_check()['severity'], 'good')
+
     def test_committed_split_receipt_survives_story_rebuild_failure(self):
         events = self.native.events
         first = events.record('The lantern first glowed.', 'Lantern')

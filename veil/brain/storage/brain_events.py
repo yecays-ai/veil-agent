@@ -244,6 +244,8 @@ def relocate_stages(connection, source, target, stage_ids=None):
 
 
 _DIRTY_EVENTS = "json_extract(payload_json, '$.dirty') NOT IN (0, '', '[]', '{}')"
+_RUNNABLE_DIRTY_EVENTS = (f"{_DIRTY_EVENTS} AND NOT EXISTS (SELECT 1 FROM memories m "
+                         "WHERE m.id = events.memory_id AND m.bucket = 'archive')")
 _UNFINISHED_STAGES = "state IS NOT 'committed' AND state IS NOT 'superseded'"
 def current_event_sql(status='status', reason="json_extract(payload_json,'$.closed_reason')"):
     return f"{status} IS NOT 'merged' AND ({status} IS NOT 'closed' OR {reason}='finished')"
@@ -267,7 +269,7 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
         elif event_ids is not None:
             terms, args = ['event_id IN (SELECT value FROM json_each(?))'], (_as_json(event_ids),)
         elif event_scope == 'dirty':
-            terms, args = [_DIRTY_EVENTS], ()
+            terms, args = [_RUNNABLE_DIRTY_EVENTS], ()
         elif event_scope == 'duplicates':
             terms, args = [active, f"memory_id IN ({_duplicate_memories(field('status'))})"], ()
         keys, required, order = _EVENT_KEYS, ('first_at', 'last_at'), 'event_id'
@@ -390,7 +392,7 @@ def has_pending_recovery(connection, *, check_duplicates=False):
     if connection.execute(f"""
         SELECT 1 FROM event_stages WHERE {_UNFINISHED_STAGES}
         UNION ALL
-        SELECT 1 FROM events WHERE {_DIRTY_EVENTS}
+        SELECT 1 FROM events WHERE {_RUNNABLE_DIRTY_EVENTS}
         LIMIT 1
     """).fetchone():
         return True

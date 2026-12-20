@@ -13,6 +13,9 @@ class PeriodicBackgroundTick:
         self._stop = threading.Event()
         self._thread = None
 
+    def exited(self):
+        return self._thread is not None and not self._thread.is_alive()
+
     def start(self):
         if self._thread and self._thread.is_alive():
             return
