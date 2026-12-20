@@ -362,7 +362,8 @@ window.createVeilBrainDiagnostics = function ({
           pill(`${report.from_date || '最早'} 至 ${report.to_date || '最新'}`, 'warn'));
         const list = el('ul', 'model-list');
         for (const line of periodLines) list.append(el('li', '', line.trimStart().slice(2)));
-        periodCard.append(pHead, list);
+        periodCard.append(pHead, periodLines.length ? list
+          : el('p', 'muted', '这次报告没有返回期间明细；请使用与界面同版本的服务。'));
       }
       const stats = report.stats || {};
       const details = el('details', 'tech-evidence');
@@ -440,6 +441,8 @@ window.createVeilBrainDiagnostics = function ({
           body.append(copy, save, el('pre', 'report-preview-box', markdown));
         }));
         btnGroup.append(view);
+      } else if (report.scanned_at) {
+        bannerMsg.textContent = '服务未返回与本次检查对应的报告文本，无法导出；请使用与界面同版本的服务。';
       }
       btnGroup.append(bannerMsg);
       wrap.append(banner, ...(periodCard ? [periodCard] : []), checksWrap, details, range, schedBar);

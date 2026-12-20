@@ -746,11 +746,10 @@ def _offline_report_data(root, role, hours):
 def report_text(root, role, hub=None, hours=72, issue_id=''):
     """Plain text for the clipboard: no chat text, no memory text, no API key."""
     now = _now()
-    if hub is None:
+    if issue_id:
+        data = {'issues': recent_issues(root, role, hours=hours, now=now, hub=hub)}
+    elif hub is None:
         data = _offline_report_data(root, role, hours)
-    elif issue_id:
-        rows = recent_issues(root, role, hours=hours, now=now, hub=hub)
-        data = {'service': service_info(root, role, hub), 'issues': rows}
     else:
         data = overview(root, role, hub=hub, hours=hours)
     return format_report(data, now, online=hub is not None, hours=hours, issue_id=issue_id)

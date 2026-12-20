@@ -96,16 +96,14 @@ def _issue_line(issue):
 
 
 def format_report(data, now, *, online, hours, issue_id):
-    blocks = [_report_header(data['service'], now, online=online)]
-    if not online and data.get('snapshot_at'):
-        blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
-
     issues = data.get('issues') or []
     if issue_id:
         issue = next((row for row in issues if row.get('id') == issue_id), None)
-        if not issue:
-            return ''
-        return redact_text('\n'.join([*blocks, '', '问题详情', _issue_line(issue)]))
+        return redact_text('问题详情\n' + _issue_line(issue)) if issue else ''
+
+    blocks = [_report_header(data['service'], now, online=online)]
+    if not online and data.get('snapshot_at'):
+        blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
 
     recovery = data.get('recovery') or {}
     for title, rows in (

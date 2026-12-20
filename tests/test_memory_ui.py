@@ -519,6 +519,24 @@ window.veilDesktop = new Proxy({
         expect(desktop.locator('#diag-state')).to_have_text('读取失败')
         expect(desktop.locator('#diag-version')).to_be_empty()
 
+        def legacy_scan(route):
+            response = route.fetch()
+            payload = response.json()
+            payload.pop('markdown', None)
+            payload.pop('period_lines', None)
+            route.fulfill(response=response, json=payload)
+
+        phone.route('**/api/brain/health/scan', legacy_scan)
+        health.get_by_text('按日期范围检查', exact=True).click()
+        health.get_by_label('巡检开始日期').fill('2026-12-11')
+        health.get_by_label('巡检结束日期').fill('2026-12-12')
+        health.get_by_role('button', name='按日期范围巡检').click()
+        expect(health.get_by_text('2026-12-11 至 2026-12-12')).to_be_visible()
+        expect(health.get_by_text('这次报告没有返回期间明细', exact=False)).to_be_visible()
+        expect(health.get_by_text('无法导出', exact=False)).to_be_visible()
+        expect(health.get_by_role('button', name='查看巡检报告')).to_have_count(0)
+        self.assertFalse(any('/api/brain/health/export' in url for _, url in requests))
+
     def test_late_reads_after_navigation_cannot_replace_the_selected_memory(self):
         browser = self.start_browser()
         from playwright.sync_api import expect

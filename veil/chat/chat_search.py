@@ -404,28 +404,7 @@ def autonomous_action_receipts(store, character):
     """Read the business tool ledger, including outcomes outside the prompt's recent window."""
     rows = (row for row in store.read_incremental(f'{character}/tools.jsonl')
             if isinstance(row, dict) and row.get('autonomy_run_id'))
-    saved = None
-    for row, uncertain in side_effect_receipts(rows):
-        if uncertain and (row.get('canonical_name') or row['tool']) == 'send_message':
-            rid, call, run = (row.get(key) for key in ('request_id', 'call_id', 'autonomy_run_id'))
-            if (isinstance(rid, str) and rid and isinstance(call, str) and isinstance(run, str)
-                    and call.startswith(rid + ':')):
-                if saved is None:
-                    # Only local bubbles with the same three identifiers prove this send.
-                    try:
-                        messages = store.read_tail(f'{character}/chat.jsonl', 2000)
-                    except (OSError, UserError):
-                        messages = ()
-                    saved = {(msg['request_id'], msg['autonomy_tool_call_id'], msg['autonomy_run_id'])
-                             for msg in messages if isinstance(msg, dict) and msg.get('role') == 'assistant'
-                             and msg.get('message_id') and not msg.get('source')
-                             and all(isinstance(msg.get(k), str)
-                                     for k in ('request_id', 'autonomy_tool_call_id', 'autonomy_run_id'))}
-                if (rid, call.removeprefix(rid + ':'), run) in saved:
-                    yield {**row, 'state': '成功', 'verified_by': 'readback',
-                           'detail': 'The original message is saved in the local conversation.'}, False
-                    continue
-        yield row, uncertain
+    yield from side_effect_receipts(rows)
 
 
 def side_effect_receipts(rows):

@@ -562,7 +562,12 @@ class S2MaintenanceClosureTests(Base):
 
         issues_168 = diagnostics.recent_issues(self.root, self.role, hours=168)
         old_issue = next(row for row in issues_168 if row['request_id'] == 'req-4days')
-        single_168 = report_text(self.root, self.role, hours=168, issue_id=old_issue['id'])
+        diagnostics.service_error_path(self.root).write_text('UNRELATED-CRASH', encoding='utf-8')
+        (self.root / 'web_service_traceback.txt').write_text('Traceback UNRELATED-STACK', encoding='utf-8')
+        for hub in (None, SimpleNamespace()):
+            single_168 = report_text(self.root, self.role, hub=hub, hours=168, issue_id=old_issue['id'])
+            self.assertNotIn('UNRELATED', single_168)
+            self.assertIn('UNRELATED-STACK', report_text(self.root, self.role, hub=hub))
         self.assertIn('问题详情', single_168)
         self.assertIn('req-4days', single_168)
         self.assertEqual(report_text(self.root, self.role, hours=72, issue_id=old_issue['id']), '')

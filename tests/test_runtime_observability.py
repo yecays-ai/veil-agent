@@ -422,32 +422,35 @@ class RuntimeMonitorTests(unittest.TestCase):
             request(body=action)
         self.assertEqual(error.exception.code, 409)
 
-    def test_exact_saved_autonomous_chat_receipt_resolves_only_its_own_call(self):
-        from veil.chat.chat_search import autonomous_action_receipts
-
-        for index, run in enumerate(('run-a', 'run-b', 'run-a', 'run-a'), 1):
-            self.store.append('fixture/tools.jsonl', {
-                'request_id': f'request-{index}', 'call_id': f'request-{index}:1:same', 'autonomy_run_id': run,
-                'state': '进行中', 'tool': 'send_message', 'side_effect': True, 'time': now(),
-            })
-        for index, run, source in ((1, 'run-a', None), (2, 'run-a', None), (3, 'run-a', 'qq')):
-            self.store.append('fixture/chat.jsonl', {
-                'role': 'assistant', 'message_id': str(index), 'content': 'Exact same text',
-                'request_id': f'request-{index}', 'autonomy_tool_call_id': '1:same', 'autonomy_run_id': run,
-                'source': source,
-            })
-        chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store,
-                               user_notices=UserNotices(self.store.root, 'fixture'))
+    def test_legacy_desktop_diagnostics_links_still_returns_an_empty_list(self):
         hub = Hub('Fixture', self.activity, data_root=self.store.root)
-        hub.chat = chat
+        hub.chat = SimpleNamespace(cfg=SimpleNamespace(id='fixture'), store=self.store)
         request = self._start_fixture_http(hub)
-        rows = request('/api/diagnostics/overview')['unverified_actions']
-        self.assertEqual([item['request_id'] for item in rows], ['request-2', 'request-3', 'request-4'])
-        confirmed, uncertain = next(autonomous_action_receipts(self.store, 'fixture'))
-        self.assertFalse(uncertain)
-        self.assertEqual(confirmed['verified_by'], 'readback')
-        self.assertEqual(len(self.store.read('fixture/tools.jsonl')), 4)
         self.assertEqual(request('/api/diagnostics/links'), {'items': []})
+
+    def test_saved_sticker_does_not_verify_its_unrecorded_caption_or_allow_replay(self):
+        from veil.chat.chat_search import unresolved_autonomous_actions
+
+        args = {'sticker': 'sample/frog', 'text': 'not recorded'}
+        self.store.append('fixture/tools.jsonl', {
+            'request_id': 'r', 'call_id': 'r:1:c', 'autonomy_run_id': 'old', 'time': now(),
+            'state': '进行中', 'tool': 'send_message', 'side_effect': True,
+            'arguments_hash': tool_arguments_hash(json.dumps(args)),
+        })
+        self.store.append('fixture/chat.jsonl', {
+            'request_id': 'r', 'autonomy_tool_call_id': '1:c', 'autonomy_run_id': 'old',
+            'role': 'assistant', 'message_id': 'sticker', 'content': '[sticker bubble]',
+        })
+        self.store.append('fixture/autonomy.jsonl', {
+            'started_at': '2099-01-01T00:00:00+00:00', 'finished_at': '2099-01-01T00:01:00+00:00',
+            'result': '完成',
+        })
+        [pending] = list(unresolved_autonomous_actions(self.store, 'fixture'))
+        self.assertEqual(pending['call_id'], 'r:1:c')
+        guard = InvestigationCheckpoint(self.store, 'fixture').tool_replay_guard(
+            autonomy=True, checkpoint_resuming=False, history_events=(),
+            regeneration_parent_message_id=None, retry_of_request_id=None)
+        self.assertIn('unverified', guard('send_message', args, 'send_message', True))
 
     def test_exact_bytes_do_not_turn_an_unknown_old_append_into_success(self):
         from veil.chat.chat_search import unresolved_autonomous_actions
