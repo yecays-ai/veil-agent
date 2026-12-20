@@ -526,16 +526,22 @@ class MessageInteractions:
         return sources
 
     def _attach_private_note(self, request_id, message_ids, note):
-        # A late private note belongs to its reply, not to an autonomous wake
-        # or a permanent side-effect receipt. The original bubble snapshot stays as it was.
+        # Keep a late note on the exact last completed reply, even in a wake.
+        for row, _ in reversed(tuple(getattr(self, '_held_autonomy_messages', {}).values())):
+            if row.get('request_id') == request_id and self.replaceable_reply(row):
+                row['heart_followup'] = note
+                return True
+        target = None
         with self.store.mutex:
             rows = self.store.read_incremental(self.path)
             for index in range(len(rows) - 1, -1, -1):
                 row = rows[index]
-                if row.get('request_id') == request_id and self.replaceable_reply(row):
+                if (row.get('request_id') == request_id and self.replaceable_reply(row)
+                        and not self.is_replaced_reply(row)):
                     self.store.update_record(self.path, index, {'heart_followup': note})
-                    return True
-            if self.silent_chosen:
+                    target = row
+                    break
+            if target is None and self.silent_chosen:
                 for index in range(len(rows) - 1, -1, -1):
                     row = rows[index]
                     if (row.get('role') == 'user' and not row.get('recalled')
@@ -543,7 +549,10 @@ class MessageInteractions:
                                  or (message_ids and row.get('message_id') == message_ids[-1]))):
                         self.store.update_record(self.path, index, {'heart_followup': {**note, 'request_id': request_id}})
                         return True
-        return False
+        if target is not None and callable(callback := getattr(self, 'interaction_updated', None)):
+            callback({'kind': 'heart', 'message_id': target.get('message_id'),
+                      'has_heart': bool(note['heart_note'] or target.get('heart_note') or target.get('heart_idea'))})
+        return target is not None
 
     def _chat_rows(self):
         rows = self.store.read(self.path)

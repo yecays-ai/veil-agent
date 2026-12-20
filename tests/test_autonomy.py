@@ -166,24 +166,30 @@ daily_budget_cny = "2"
         completed = 'Here is a riddle: what has five points, but none when it opens?'
         self.activity.set(True)
         self.assertEqual(self.chat.thoughts._read(), [])
-        self.model.return_value = (_text_message(f'<heart>I am curious.\n+ {idea}</heart>'), 100, 20, 0)
+        self.model.return_value = (_text_message(f'<heart>I am curious. I want to {idea.lower()}.</heart>'), 100, 20, 0)
         self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '搁置')
         self.assertEqual(self.store.read(self.chat.path), [])
         self.assertNotIn(idea, str(self.model.call_args.args[0]))
-        self.assertEqual(self.chat.thoughts._read()[0]['text'], idea)
+        self.assertEqual(self.chat.thoughts._read(), [])
 
+        after_delivery = 'That made me laugh. I want to try another small sketch.'
         self.model.reset_mock()
         self.model.side_effect = [
             (_tool_message(('own-riddle', 'send_message', {'text': completed, 'done': True})), 100, 20, 0),
-            (_text_message('Done.'), 100, 20, 0),
+            (_text_message(f'<heart>{after_delivery}</heart>'), 100, 20, 0),
         ]
         self.controller.run()
-        self.assertIn(idea, str(self.model.call_args_list[0].args[0]))
-        self.assertTrue(self.chat.thoughts._read()[0]['shown_at'])
+        self.assertIn(idea.lower(), str(self.model.call_args_list[0].args[0]))
+        self.assertEqual(self.chat.thoughts._read(), [])
         rows = self.store.read(self.chat.path)
-        self.assertTrue(any(row.get('content') == completed and row.get('autonomy_run_id') for row in rows))
+        bubble = next(row for row in rows if row.get('content') == completed and row.get('autonomy_run_id'))
+        self.assertEqual(bubble['heart_followup']['heart_note'], after_delivery)
+        self.model.side_effect = None
+        self.model.return_value = (_text_message('Hello.'), 100, 20, 0)
+        self.chat.send('Back from my walk.')
+        self.assertIn(after_delivery, str(self.model.call_args.args[0]))
         self.assertTrue(any(row['tool'] == 'send_message' and row['state'] == '成功'
                             for row in self.controller.rows[-1]['tools']))
 
@@ -204,10 +210,10 @@ daily_budget_cny = "2"
         self.assertTrue(self.model.call_args.kwargs.get('tools'))
         self.assertFalse(any(row.get('role') == 'assistant' for row in self.store.read(self.chat.path)))
 
-    def test_thought_storage_failure_is_not_reported_as_successful_quiet(self):
+    def test_heart_storage_failure_is_not_reported_as_successful_quiet(self):
         self.activity.set(True)
-        self.model.return_value = ('<heart>+ Sketch a ring of keys</heart>', 100, 20, 0)
-        with patch.object(self.chat.thoughts, 'remember', side_effect=OSError('disk is full')):
+        self.model.return_value = ('<heart>I keep wanting to sketch a ring of keys.</heart>', 100, 20, 0)
+        with patch('veil.chat.delivery.record_experience', side_effect=OSError('disk is full')):
             self.controller.run()
         self.model.assert_called_once()
         self.assertEqual(self.controller.rows[-1]['result'], '失败')
@@ -217,7 +223,8 @@ daily_budget_cny = "2"
     def test_failed_wake_does_not_consume_an_offered_thought(self):
         self.activity.set(True)
         idea = 'Figure out whether a paper star can hold another fold'
-        self.chat.thoughts.remember(idea)
+        from test_thoughts import seed_legacy_idea
+        seed_legacy_idea(self.chat.thoughts, idea)
         self.model.side_effect = RequestFailed('synthetic request failed')
         self.controller.run()
         self.assertIn(idea, str(self.model.call_args))

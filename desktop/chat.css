@@ -18,6 +18,8 @@ details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflo
 .msg{white-space:pre-wrap;word-break:break-word;}
 .msg.user{align-self:flex-end}
 .msg.assistant{align-self:flex-start}
+.msg.assistant.has-heart{position:relative;padding-inline-end:19px}
+.msg.assistant.has-heart::before{content:"";position:absolute;right:7px;bottom:6px;width:4px;height:4px;border-radius:50%;background:currentColor;opacity:.42;pointer-events:none}
 .msg.grouped{margin-top:-5px}
 .timestamp{align-self:center;}
 .msg code{font:12px Consolas,monospace;background:#ffffff12;padding:1px 4px;border-radius:4px}

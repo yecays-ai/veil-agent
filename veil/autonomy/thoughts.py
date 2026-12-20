@@ -3,7 +3,6 @@ import json
 import os
 import random
 import threading
-import uuid
 from datetime import datetime, timedelta
 
 from veil.core.agent_types import UserError
@@ -21,24 +20,14 @@ STATES = ('passing', 'kept', 'done', 'dropped')
 THOUGHT_TOOL = {'type': 'function', 'function': {
     'name': 'thought',
     'description': (
-        'Manage ideas saved from your private notes. List them or use an ID to revisit '
+        'Manage older saved ideas. New feelings or wishes belong in your private note. List older ideas or use an ID to revisit '
         '(touch, optionally revise text), keep, finish (done), or drop an idea.'),
     'parameters': {'type': 'object', 'properties': {
         'action': {'type': 'string', 'enum': ['touch', 'keep', 'done', 'drop', 'list']},
         'text': {'type': 'string', 'description': f'One line, at most {MAX_TEXT_CHARACTERS} characters.'},
-        'thought_id': {'type': 'string', 'description': 'ID from private context or list.'},
+        'thought_id': {'type': 'string', 'description': 'Required except for list. Use an ID from a shown older idea or list.'},
         'memory_id': {'type': 'string', 'description': 'Optional memory ID this thought came from.'},
     }, 'required': ['action'], 'additionalProperties': False}}}
-
-
-def split_note(body):
-    """Only an explicit final + line can survive as a continuing idea."""
-    feeling, _, last = body.rpartition('\n')
-    if last.startswith('+ '):
-        idea = ' '.join(last[2:].split())
-        if idea and len(idea) <= MAX_TEXT_CHARACTERS:
-            return feeling.strip(), idea
-    return body, None
 
 
 def _now():
@@ -111,38 +100,6 @@ class ThoughtIndex:
             kept.remove(item)
         return kept
 
-    def remember(self, text, *, source=None, memory_id=None, sources=None):
-        """Commit an explicitly marked idea once, without extending its life on replay."""
-        text = ' '.join(text.split())
-        if not text or len(text) > MAX_TEXT_CHARACTERS:
-            return None
-        with self.lock:
-            stamp = self.clock()
-            thoughts = self._settle(self._read(), stamp)
-            for item in thoughts:
-                if (item['state'] in ('passing', 'kept') and item['text'] == text
-                        and self._visible(item, sources)):
-                    if item.get('source_request'):
-                        if source is None:
-                            # A later autonomous note is independent of the chat that first held it.
-                            item.pop('source_request')
-                            item.pop('other_source_requests', None)
-                            self._save(thoughts)
-                        elif source != item['source_request'] and source not in item.get('other_source_requests', []):
-                            item['other_source_requests'] = [*item.get('other_source_requests', []), source]
-                            self._save(thoughts)
-                    return item['id']
-            item = {'id': uuid.uuid4().hex[:8], 'text': text, 'state': 'passing', 'touches': 1,
-                    'created_at': stamp.isoformat(), 'last_touched': stamp.isoformat(),
-                    'memory_ids': [memory_id] if memory_id else []}
-            if source:
-                item['source_request'] = source
-            retained = self._settle([*thoughts, item], stamp)
-            if item not in retained:
-                raise UserError('The thought index is full.')
-            self._save(retained)
-            return item['id']
-
     @staticmethod
     def _visible(item, sources):
         origin = item.get('source_request')
@@ -175,6 +132,8 @@ class ThoughtIndex:
             if action not in ('touch', 'keep', 'done', 'drop'):
                 return 'Choose touch, keep, done, drop or list.', '被拒绝', 'thought'
             target = args.get('thought_id')
+            if not isinstance(target, str) or not target.strip():
+                return 'Use list first, then pass the ID of the idea you want to change.', '被拒绝', 'thought'
             item = next((entry for entry in active if entry['id'] == target), None)
             if item is None:
                 return 'There is no such thought (it may have faded). List them or note it again.', '被拒绝', 'thought'

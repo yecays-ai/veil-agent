@@ -70,14 +70,12 @@ class MessageDelivery:
 
     @property
     def has_private_update(self):
-        return self.heart_note is not None or self.heart_repeated or self.heart_idea is not None
+        return self.heart_note is not None or self.heart_repeated
 
     def _heart_fields(self):
         note = getattr(self, 'heart_note', None)
-        fields = {} if note is None else {'heart_note': note, 'heart_note_time': self.heart_note_time}
-        if getattr(self, 'heart_idea', None):
-            fields['heart_idea'] = self.heart_idea
-        return fields
+        return ({} if note is None or self.delivered_heart == note
+                else {'heart_note': note, 'heart_note_time': self.heart_note_time})
 
     def separate_heart(self, text):
         """Strip private output before splitting, speech or delivery, even on truncation."""
@@ -109,18 +107,11 @@ class MessageDelivery:
             return pattern.sub('', text[:nested_at]).strip()
         if (getattr(self, 'heart_enabled', False) and len(updates) == 1
                 and updates[0] is not None and updates[0] != getattr(self, 'heart_note', None)):
-            from veil.autonomy.thoughts import split_note
-            feeling, idea = split_note(updates[0])
-            if idea:
-                self.heart_idea = idea
-                if idea not in self.heart_ideas:
-                    self.heart_ideas.append(idea)
-                if not feeling:
-                    return public
-            if feeling and feeling == self.projected_heart and self.heart_note is None:
+            note = updates[0]
+            if note and note == self.projected_heart and self.heart_note is None:
                 self.heart_repeated = True
                 return public
-            self.heart_note = feeling
+            self.heart_note = note
             self.heart_note_time = now()
         return public
 
@@ -283,8 +274,8 @@ class MessageDelivery:
                     self._discard_prepared_message(event)
                 raise
             if track:
-                self.delivered_heart = event.get('heart_note')
-                self.delivered_heart_idea = event.get('heart_idea')
+                if 'heart_note' in event:
+                    self.delivered_heart = event['heart_note']
                 self.sent_messages.append(event['content'])
                 self.sent_message_ids.append(event['message_id'])
             if 'autonomy_run_id' in event or 'virtual_card' in event:
@@ -294,7 +285,8 @@ class MessageDelivery:
             output(ChatOutput(f'{self.cfg.name}: {event["content"]}', event.get('media'),
                               event['message_id'], event['request_id'], event.get('memory_refs'),
                               event.get('attachments'), reply_to=event.get('reply_to'), source=event.get('source'),
-                              virtual_card=event.get('virtual_card')))
+                              virtual_card=event.get('virtual_card'),
+                              has_heart=bool(event.get('heart_note') or (event.get('heart_followup') or {}).get('heart_note'))))
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
@@ -414,16 +406,20 @@ class MessageDelivery:
                 parts = ([p for p in split_bubbles(reply) if isinstance(p, str) and p.strip()] or [reply]) if should_split else [reply]
                 self.last_reply_request_id = request_id
                 self.last_reply_bubbles = []
-                for part in parts:
+                for index, part in enumerate(parts):
                     msg_id = uuid.uuid4().hex
                     event = {'role': 'assistant', 'content': part,
                         'request_id': request_id, 'origin': 'reply',
                         'message_id': msg_id,
-                        **memory_ref_fields(self), **self._heart_fields()}
+                        **memory_ref_fields(self)}
+                    if index == len(parts) - 1:
+                        event.update(self._heart_fields())
+                        if 'heart_note' in event:
+                            self.delivered_heart = event['heart_note']
                     if self.regeneration_parent_message_id:
                         event['regeneration_parent_message_id'] = self.regeneration_parent_message_id
                     self.append_reply(event)
-                    self.last_reply_bubbles.append((part, msg_id))
+                    self.last_reply_bubbles.append((part, msg_id, bool(event.get('heart_note'))))
                 self.last_reply_message_id = self.last_reply_bubbles[-1][1]
                 self.reply_row_saved = True
             if self.has_private_update and not self.autonomy_interrupted and not self.user_stop.is_set():
@@ -431,32 +427,17 @@ class MessageDelivery:
         return self.finish_send_delivery(reply, autonomy, opening_turn, processing_batch, message_ids)
 
     def _commit_private_note(self, request_id, autonomy, message_ids):
-        changed = self.heart_note is not None and self.heart_note != self.delivered_heart
-        late_idea = self.heart_idea if self.heart_idea != self.delivered_heart_idea else None
-        has_source = self.reply_row_saved or (not autonomy and self.sent_messages and self.regeneration_has_reply())
+        if self.heart_note is None or self.heart_note == self.delivered_heart:
+            return
+        note = {'time': self.heart_note_time, 'heart_note': self.heart_note}
         try:
-            if (autonomy and changed) or (not autonomy and self.reply_displayed and (changed or late_idea)):
-                note = {'time': self.heart_note_time if changed else now()}
-                if changed:
-                    note['heart_note'] = self.heart_note
-                if late_idea:
-                    note['heart_idea'] = late_idea
-                has_source = self._save_followup_heart(request_id, autonomy, message_ids, note) or has_source
-            if autonomy or has_source:
-                for idea in self.heart_ideas:
-                    self.thoughts.remember(idea, source=None if autonomy else request_id,
-                                           sources=self.thought_sources)
+            if not self._attach_private_note(request_id, message_ids, note) and autonomy:
+                record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
         except (OSError, UserError) as exc:
-            message = 'Private note or thought could not be saved.'
+            message = 'Private note could not be saved.'
             if autonomy or not self.reply_row_saved:
                 raise RequestFailed(message) from exc
-            self.output(ChatOutput('这次心笺或念头未能保存，聊天回复已保留。', is_error=True))
-
-    def _save_followup_heart(self, request_id, autonomy, message_ids, note):
-        if autonomy:
-            record_experience(self.store, self.cfg, {'kind': 'heart', 'id': 'heart', **note})
-            return
-        return self._attach_private_note(request_id, message_ids, note)
+            self.output(ChatOutput('这次心笺未能保存，聊天回复已保留。', is_error=True))
 
     def finish_send_delivery(self, reply, autonomy, opening_turn, processing_batch, message_ids):
         if opening_turn:
@@ -488,11 +469,12 @@ class MessageDelivery:
         """Emit each saved natural bubble for an ordinary assistant reply."""
         if self.reply_displayed or external_chat_source(getattr(self, 'reply_source', None)):
             return
-        bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id)]
-        for part, msg_id in bubbles:
+        bubbles = getattr(self, 'last_reply_bubbles', None) or [(reply, self.last_reply_message_id, False)]
+        for part, msg_id, has_heart in bubbles:
             output(ChatOutput(f'{self.cfg.name}: {part}', message_id=msg_id,
                               request_id=self.last_reply_request_id, source=getattr(self,'reply_source',None),
-                              memory_refs=self.turn_memory_refs))
+                              memory_refs=self.turn_memory_refs,
+                              has_heart=has_heart))
 
     def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
         if 'transfer' in args and 'gift' in args:
@@ -841,8 +823,8 @@ class MessageDelivery:
                                            and self.autonomy_composing_active())):
                 if pending is None:
                     pending = self._held_autonomy_messages = {}
-                self.delivered_heart = event.get('heart_note')
-                self.delivered_heart_idea = event.get('heart_idea')
+                if 'heart_note' in event:
+                    self.delivered_heart = event['heart_note']
                 pending[key] = event, output
                 return queued
             self._save_prepared_message(event, output)

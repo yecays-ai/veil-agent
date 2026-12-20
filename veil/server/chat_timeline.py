@@ -250,7 +250,9 @@ def publish_interaction_update(hub, chat, payload):
         if payload.get('offer_reply'):
             _offer_reaction_reply(hub, payload)
         return
-    if kind in ('react', 'unreact') and mid:
+    if kind == 'heart' and mid:
+        hub.push('message_updated', '', message_id=mid, has_heart=payload['has_heart'])
+    elif kind in ('react', 'unreact') and mid:
         hub.push('message_updated', '', message_id=mid, reactions=payload.get('reactions') or {})
     elif kind in ('favorite', 'unfavorite') and mid:
         hub.push('message_updated', '', message_id=mid,
@@ -269,6 +271,16 @@ def restore_chat_timeline(hub, chat):
     cutoff = getattr(chat, 'history_window', {}).get('cutoff', '')
     activities = [{'role': 'interaction_activity', 'content': item['text'], 'time': item['time']}
                   for item in recent_interaction_activity(chat, after=cutoff, include_character=True)]
+    # Older split replies copied the same note to every bubble; mark only its last copy.
+    heart_bubbles = {}
+    for row in chat.history_events:
+        if row.get('role') == 'assistant' and not row.get('recalled') and not chat.is_replaced_reply(row):
+            if any(row.get(key) for key in ('heart_idea', 'heart_note')):
+                # Idea-only legacy rows carried no note time.
+                identity = ((row['request_id'], row.get('heart_note_time') or row.get('heart_idea'))
+                            if row.get('request_id') else row['message_id'])
+                heart_bubbles[identity] = row['message_id']
+    heart_ids = set(heart_bubbles.values())
     for message in sorted([*chat.history_events, *activities], key=lambda row: timeline_time(row['time'])):
         if message['role'] == 'interaction_activity':
             hub.push('interaction_activity', message['content'], time=message['time'], history=True)
@@ -284,6 +296,9 @@ def restore_chat_timeline(hub, chat):
                  message_id=message['message_id'], request_id=message.get('request_id'), source=message.get('source'),
                  favorite=message.get('favorite') is True,
                  memory_refs=message.get('memory_refs', []),
+                 **({'has_heart': True} if not message.get('recalled') and message['role'] == 'assistant'
+                    and not chat.is_replaced_reply(message) and (message['message_id'] in heart_ids
+                    or any((message.get('heart_followup') or {}).get(key) for key in ('heart_note', 'heart_idea'))) else {}),
                  **({'reactions': state['reactions']} if state.get('reactions') else {}),
                  **({'character_favorite': True} if state.get('character_favorite') else {}),
                  **({'attachments': attachments} if attachments else {}),

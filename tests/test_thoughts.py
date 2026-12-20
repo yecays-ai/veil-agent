@@ -6,7 +6,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from veil.autonomy.thoughts import ThoughtIndex, split_note, THOUGHT_TOOL
+from veil.autonomy.thoughts import ThoughtIndex, THOUGHT_TOOL
+
+
+def seed_legacy_idea(index, text, **metadata):
+    ideas = index._read()
+    key = f'{len(ideas) + 1:08x}'
+    stamp = index.clock().isoformat()
+    index._save([*ideas, {'id': key, 'text': text, 'state': 'passing', 'touches': 1,
+                           'created_at': stamp, 'last_touched': stamp, 'memory_ids': [], **metadata}])
+    return key
 
 
 class Clock:
@@ -29,16 +38,14 @@ class ThoughtIndexTests(unittest.TestCase):
                                   clock=self.clock, rng=random.Random(1))
 
     def note(self, text, **extra):
-        key = self.index.remember(text, **extra)
-        self.assertTrue(key)
-        return key
+        return seed_legacy_idea(self.index, text, **extra)
 
     def saved(self):
         return json.loads((Path(self.temp.name) / 'peter' / 'thoughts.json').read_text(encoding='utf-8'))['thoughts']
 
     def test_passing_thought_fades_but_one_he_returns_to_stays(self):
         fleeting = self.note('Why do pigeons bob their heads?')
-        lasting = self.note('Build a tiny web-slinging physics toy', memory_id='mem-1')
+        lasting = self.note('Build a tiny web-slinging physics toy', memory_ids=['mem-1'])
         for _ in range(2):
             self.clock.advance(days=1)
             self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': lasting})[1], '成功')
@@ -64,7 +71,8 @@ class ThoughtIndexTests(unittest.TestCase):
         self.assertEqual(self.index.invoke({'action': 'done', 'thought_id': thought})[1], '成功')
 
     def test_line_stays_short_so_the_index_is_not_a_second_memory(self):
-        self.assertIsNone(self.index.remember('x' * 161))
+        key = self.note('small idea')
+        self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': key, 'text': 'x' * 161})[1], '被拒绝')
         self.assertNotIn('note', THOUGHT_TOOL['function']['parameters']['properties']['action']['enum'])
         self.assertEqual(self.index.invoke({'action': 'touch', 'thought_id': 'missing'})[1], '被拒绝')
         self.assertEqual(self.index.invoke({'action': 'note'})[1], '被拒绝')
@@ -85,31 +93,13 @@ class ThoughtIndexTests(unittest.TestCase):
         self.clock.advance(days=1, minutes=1)
         self.assertIn(kept, self.index.offer('shown_at', set()))
 
-    def test_one_note_can_keep_a_feeling_or_an_idea_or_both(self):
-        self.assertEqual(split_note('Proud'), ('Proud', None))
-        self.assertEqual(split_note('Proud\n+ Try a new fold'), ('Proud', 'Try a new fold'))
-        self.assertEqual(split_note('+ Try a new fold'), ('', 'Try a new fold'))
-        self.assertEqual(split_note('2 + 2'), ('2 + 2', None))
-
-    def test_independent_origins_survive_removing_each_other(self):
-        key = self.note('Try a new fold', source='first')
-        self.assertEqual(key, self.note('Try a new fold', source='second', sources={'first'}))
-        self.assertNotIn(key, self.index.offer('shown_at', set()))
+    def test_legacy_multiple_sources_still_control_visibility(self):
+        key = self.note('Try a new fold', source_request='first', other_source_requests=['second'])
+        self.assertNotIn(key, self.index.invoke({'action': 'list'}, sources=set())[0])
         self.assertIn(key, self.index.offer('shown_at', {'second'}))
         self.assertIn(key, self.index.offer('shown_at', {'first'}))
-        self.assertEqual(key, self.note('Try a new fold', sources={'second'}))
-        self.assertIn(key, self.index.offer('shown_at', set()))
-        self.assertEqual(len(self.saved()), 1)
-
-    def test_replay_and_source_removal(self):
-        key = self.note('Try a new fold', source='turn')
-        self.assertEqual(key, self.note('Try a new fold', source='turn', sources={'turn'}))
-        self.assertEqual(len(self.saved()), 1)
-        self.assertFalse(self.index.offer('shown_at', set()))
-        self.assertNotIn(key, self.index.invoke({'action': 'list'}, sources=set())[0])
-        self.assertIn(key, self.index.offer('shown_at', {'turn'}))
         self.index.invoke({'action': 'done', 'thought_id': key})
-        self.assertFalse(self.index.offer('chat_shown_at', {'turn'}))
+        self.assertFalse(self.index.offer('chat_shown_at', {'first'}))
 
     def test_edit_during_dispatch_does_not_consume_the_new_version(self):
         key = self.note('blue')
