@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from veil.server.local_http import Listener
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -58,7 +58,7 @@ window.veilDesktop = new Proxy({
         hub.memory_tools = fixture.native
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory,
                                    message_record=lambda _: (0, {'role': 'assistant', 'memory_refs': [memory_id]}))
-        server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(hub, 'fixture-token'))
+        server = Listener(('127.0.0.1', 0), make_handler(hub, 'fixture-token'))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -71,7 +71,7 @@ window.veilDesktop = new Proxy({
             if not route.startswith('/api/memory/') and route != '/api/message/action':
                 data = {'events': [], 'ready': False, 'items': [], 'records': [], 'packs': []}
                 return {'ok': True, 'status': 200, 'data': data}
-            req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}{route}',
+            req = urllib.request.Request(f'http://127.0.0.1:{server.server_address[1]}{route}',
                                          data=json.dumps(body).encode() if body is not None else None,
                                          headers={'X-Token': 'fixture-token', 'Content-Type': 'application/json'})
             try:

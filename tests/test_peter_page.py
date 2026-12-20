@@ -3,7 +3,7 @@ from veil.persona import persona_versions
 import json
 import tempfile
 import unittest
-from http.server import ThreadingHTTPServer
+from veil.server.local_http import Listener
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -71,7 +71,7 @@ class PeterPageTests(unittest.TestCase):
     def test_phone_profile_edit_is_visible_on_desktop_and_can_restore(self):
         handler = make_handler(self.hub, phone_test.LOCAL_KEY)
         request = phone_test.MobileLanTest().request
-        with phone_test.serve(ThreadingHTTPServer(('127.0.0.1', 0), handler)) as desktop:
+        with phone_test.serve(Listener(('127.0.0.1', 0), handler)) as desktop:
             data = self.root / 'data'
             (data / 'web_service.json').write_text(
                 json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY}), encoding='utf8')

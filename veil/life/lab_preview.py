@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import http.server
 import mimetypes
 import os
 import queue
@@ -133,72 +132,46 @@ def _csp():
             "sandbox allow-scripts allow-same-origin")
 
 
-def _make_handler(lab: Path, failed: list[str], legacy_lab_name='lab'):
+def _preview_resources(lab: Path, failed: list[str], legacy_lab_name='lab'):
     budget = {"requests": 0, "bytes": 0}
     budget_lock = threading.Lock()
 
-    class Handler(http.server.BaseHTTPRequestHandler):
-        server_version = "VEIL-Lab-Preview"
-        sys_version = ""
-
-        def log_message(self, *_args):
-            return
-
-        def do_GET(self):
-            self._serve(head=False)
-
-        def do_HEAD(self):
-            self._serve(head=True)
-
-        def do_POST(self):
-            self.send_error(405)
-
-        def _serve(self, *, head):
+    def load(raw_path):
+        try:
+            with budget_lock:
+                budget["requests"] += 1
+                if budget["requests"] > MAX_RESOURCE_REQUESTS:
+                    raise ValueError("preview resource request limit reached")
+            relative = unquote(raw_path, errors="strict").lstrip("/") or "index.html"
             try:
-                with budget_lock:
-                    budget["requests"] += 1
-                    if budget["requests"] > MAX_RESOURCE_REQUESTS:
-                        raise ValueError("preview resource request limit reached")
-                raw_path = unquote(urlsplit(self.path).path, errors="strict")
-                if raw_path == "/":
-                    raw_path = "/index.html"
-                relative = raw_path.lstrip("/")
-                try:
-                    path = _safe_lab_file(lab, relative)
-                except ValueError as exc:
-                    if 'does not exist' not in str(exc):
-                        raise
-                    path = _safe_lab_file(lab, f'{legacy_lab_name}/{relative}')
-                with path.open("rb") as source:
-                    body = source.read(MAX_PAGE_BYTES + 1)
-                if len(body) > MAX_PAGE_BYTES:
-                    raise ValueError("resource too large")
-                with budget_lock:
-                    if budget["bytes"] + len(body) > MAX_TOTAL_RESOURCE_BYTES:
-                        raise ValueError("preview resource byte limit reached")
-                    budget["bytes"] += len(body)
-            except (OSError, UnicodeError, ValueError) as exc:
-                if len(failed) < MAX_DIAGNOSTICS:
-                    failed.append(f"Missing or rejected Lab resource: {urlsplit(self.path).path[:180]}")
-                self.send_error(429 if "limit reached" in str(exc) else 404)
-                return
+                path = _safe_lab_file(lab, relative)
+            except ValueError as exc:
+                if 'does not exist' not in str(exc):
+                    raise
+                path = _safe_lab_file(lab, f'{legacy_lab_name}/{relative}')
+            with path.open("rb") as source:
+                body = source.read(MAX_PAGE_BYTES + 1)
+            if len(body) > MAX_PAGE_BYTES:
+                raise ValueError("resource too large")
+            with budget_lock:
+                if budget["bytes"] + len(body) > MAX_TOTAL_RESOURCE_BYTES:
+                    raise ValueError("preview resource byte limit reached")
+                budget["bytes"] += len(body)
+        except (OSError, UnicodeError, ValueError) as exc:
+            if len(failed) < MAX_DIAGNOSTICS:
+                failed.append(f"Missing or rejected Lab resource: {raw_path[:180]}")
+            return (429 if "limit reached" in str(exc) else 404), {}, b""
 
-            content_type, _encoding = mimetypes.guess_type(path.name)
-            if path.suffix.casefold() == ".js" or path.suffix.casefold() == ".mjs":
-                content_type = "text/javascript"
-            self.send_response(200)
-            self.send_header("Content-Type", content_type or "application/octet-stream")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Security-Policy", _csp())
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            self.end_headers()
-            if not head:
-                self.wfile.write(body)
+        content_type, _encoding = mimetypes.guess_type(path.name)
+        if path.suffix.casefold() == ".js" or path.suffix.casefold() == ".mjs":
+            content_type = "text/javascript"
+        headers = {"Content-Type": content_type or "application/octet-stream",
+                   "Content-Length": str(len(body)), "Content-Security-Policy": _csp(),
+                   "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                   "Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+        return 200, headers, body
 
-    return Handler
+    return load
 
 
 def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
@@ -211,16 +184,12 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
     errors = []
     blocked = []
     server_failures = []
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), _make_handler(lab, server_failures, legacy_lab_name))
-    server.daemon_threads = True
-    server_thread = threading.Thread(target=server.serve_forever, name="veil-lab-preview-http", daemon=True)
-    server_thread.start()
+    load_resource = _preview_resources(lab, server_failures, legacy_lab_name)
     browser = context = None
     page_loaded = False
     load_reason = ""
     screenshot = None
-    page_url = f"http://127.0.0.1:{server.server_address[1]}/{entry.relative_to(lab).as_posix()}"
+    page_url = f"http://veil-preview.invalid/{entry.relative_to(lab).as_posix()}"
 
     def record_error(value):
         if len(errors) < MAX_DIAGNOSTICS:
@@ -241,8 +210,13 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
 
             def route_request(route):
                 parts = urlsplit(route.request.url)
-                if parts.scheme == "http" and parts.hostname == "127.0.0.1" and parts.port == server.server_address[1]:
-                    route.continue_()
+                if parts.scheme == "http" and parts.netloc == "veil-preview.invalid":
+                    method = route.request.method
+                    if method not in ("GET", "HEAD"):
+                        route.fulfill(status=405)
+                        return
+                    status, headers, body = load_resource(parts.path)
+                    route.fulfill(status=status, headers=headers, body=body if method == "GET" else b"")
                 else:
                     if len(blocked) < MAX_DIAGNOSTICS:
                         blocked.append(f"Blocked external request: {parts.scheme or 'unknown'}://{(parts.hostname or '')[:120]}")
@@ -308,9 +282,6 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
                 browser.close()
             except Exception:
                 pass
-        server.shutdown()
-        server.server_close()
-        server_thread.join(timeout=1)
 
     return {
         "loaded": page_loaded,

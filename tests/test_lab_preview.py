@@ -1,5 +1,4 @@
 import base64
-import io
 import os
 import tempfile
 import threading
@@ -17,7 +16,7 @@ from veil.life.lab_preview import (
     MAX_RESOURCE_REQUESTS,
     LabPreview,
     LabPreviewResult,
-    _make_handler,
+    _preview_resources,
     _safe_lab_file,
 )
 from veil.tools.tools_agent import LAB_ONLY, permitted_tools, tool_policy
@@ -65,19 +64,11 @@ class LabPreviewServerTests(unittest.TestCase):
             legacy.mkdir()
             (legacy / 'game.js').write_text('legacy', encoding='utf-8')
             failures = []
-            handler_type = _make_handler(root, failures, 'experiments')
+            load = _preview_resources(root, failures, 'experiments')
 
             def request():
-                handler = object.__new__(handler_type)
-                handler.path = '/game.js'
-                handler.wfile = io.BytesIO()
-                status = []
-                handler.send_response = status.append
-                handler.send_header = lambda *_args: None
-                handler.end_headers = lambda: None
-                handler.send_error = lambda code: status.append(code)
-                handler._serve(head=False)
-                return status[-1], handler.wfile.getvalue()
+                status, _, body = load('/game.js')
+                return status, body
 
             self.assertEqual(request(), (200, b'legacy'))
             (root / 'game.js').write_text('workspace', encoding='utf-8')
@@ -91,20 +82,7 @@ class LabPreviewServerTests(unittest.TestCase):
             (lab / "index.html").write_text("<h1>game</h1>", encoding="utf-8")
             (root / "private.txt").write_text("private", encoding="utf-8")
             failures = []
-            handler_type = _make_handler(lab, failures)
-
-            def request(path, *, head=False):
-                handler = object.__new__(handler_type)
-                handler.path = path
-                handler.wfile = io.BytesIO()
-                headers = {}
-                status = []
-                handler.send_response = status.append
-                handler.send_header = headers.__setitem__
-                handler.end_headers = lambda: None
-                handler.send_error = lambda code: status.append(code)
-                handler._serve(head=head)
-                return status[-1], headers, handler.wfile.getvalue()
+            request = _preview_resources(lab, failures)
 
             status, headers, body = request("/index.html")
             self.assertEqual(status, 200)
@@ -122,19 +100,10 @@ class LabPreviewServerTests(unittest.TestCase):
             lab.mkdir()
             (lab / "index.html").write_text("ok", encoding="utf-8")
             failures = []
-            handler_type = _make_handler(lab, failures)
+            load = _preview_resources(lab, failures)
 
             def request():
-                handler = object.__new__(handler_type)
-                handler.path = "/index.html"
-                handler.wfile = io.BytesIO()
-                status = []
-                handler.send_response = status.append
-                handler.send_header = lambda *_args: None
-                handler.end_headers = lambda: None
-                handler.send_error = lambda code: status.append(code)
-                handler._serve(head=False)
-                return status[-1]
+                return load('/index.html')[0]
 
             for _ in range(MAX_RESOURCE_REQUESTS):
                 self.assertEqual(request(), 200)

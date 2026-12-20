@@ -1,6 +1,6 @@
 """Ticket 355: the local "how I talk" file reaches every model the same way, and Lan can switch and edit it."""
 import json
-from http.server import ThreadingHTTPServer
+from veil.server.local_http import Listener
 import tempfile
 import unittest
 from pathlib import Path
@@ -133,7 +133,7 @@ output_cny_per_million = "8"
         hub = Hub('Test', ActivityState(data / 'test' / 'resident-state.json'))
         hub.chat = self.chat
         request = MobileLanTest().request
-        desktop = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(hub, LOCAL_KEY))
+        desktop = Listener(('127.0.0.1', 0), make_handler(hub, LOCAL_KEY))
         with serve(desktop) as desktop_port:
             (data / 'web_service.json').write_text(
                 json.dumps({'port': desktop_port, 'token': LOCAL_KEY}), encoding='utf-8')

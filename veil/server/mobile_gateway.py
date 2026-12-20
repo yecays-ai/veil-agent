@@ -1,7 +1,6 @@
 """Opt-in LAN transport for the shared desktop renderer; never expose the desktop server."""
 import argparse
 from http.client import HTTPConnection, HTTPException
-from http.server import ThreadingHTTPServer
 import hmac
 import ipaddress
 import json
@@ -14,7 +13,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
 from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT
-from veil.server.local_http import HTTPTransport
+from veil.server.local_http import HTTPTransport, Listener
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
 
@@ -113,54 +115,70 @@ class MobileGateway(MobileAssets, HTTPTransport):
             return False
         return True
 
-    def setup(self):
-        self.request.settimeout(15)
-        super().setup()
+    @classmethod
+    def routes(cls, server):
+        def route(path, methods, action):
+            def endpoint(request: Request):
+                if request.method not in methods:
+                    return Response(status_code=501)
+                handler = cls(server, request)
+                url = urlsplit(handler.path)
+                if (url.scheme or url.netloc or not handler._same_host()
+                        or ipaddress.ip_address(handler.client_address[0]) not in server.network):
+                    handler._send(403, {'error': 'phone link restricted to home network'})
+                else:
+                    action(handler, request.method == 'POST', url, parse_qs(url.query))
+                return handler.response
+            return Route(path, endpoint, methods=methods)
 
-    def do_GET(self):
-        self.route(False)
+        def missing(h, *_):
+            h._send(404, {'error': 'not available on the phone link'})
 
-    def do_POST(self):
-        self.route(True)
+        def forward(h, post, url, query):
+            allowed = POST if post else GET
+            if url.path not in allowed:
+                return missing(h)
+            h._relay_request(post, url, query, url.path)
 
-    def route(self, post):
-        url = urlsplit(self.path)
-        if (url.scheme or url.netloc or not self._same_host()
-                or ipaddress.ip_address(self.client_address[0]) not in self.server.network):
-            self._send(403, {'error':'phone link restricted to home network'})
-            return
-        query = parse_qs(url.query)
-        path = url.path
-        if not post and (path == '/mobile' or path.startswith('/mobile/')):
-            item = path.removeprefix('/mobile').lstrip('/')
-            if item not in ('', 'assets/pep.png', 'assets/notification-icon') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
-                self._send(404, {'error':'asset not available'})
-                return
-            self._get_mobile(url, query)
-            return
-        preview = not post and re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', path)
-        if preview:
-            path = '/media/' + preview.group(1)
-        file_request = not post and FILES.fullmatch(path) and '..' not in path
-        allowed = (path in {'/api/mobile/background', '/api/mobile/push'}
-                   or (post and path == '/api/mobile/notification-icon')
-                   or path in (POST if post else GET) or file_request)
-        if not allowed:
-            self._send(404, {'error':'not available on the phone link'})
-            return
-        if not self._guard((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
-            return
-        if path == '/api/mobile/push':
-            self._mobile_push(post)
-            return
-        if path == '/api/mobile/notification-icon':
-            self._post_mobile_icon()
-            return
-        if path == '/api/mobile/background':
-            if post:
-                self._post_mobile_background()
+        def file(h, post, url, query):
+            preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', url.path)
+            path = '/media/' + preview.group(1) if preview else url.path
+            if FILES.fullmatch(path) and '..' not in path:
+                h._relay_request(post, url, query, path, file_request=True, preview=preview)
             else:
-                self._get_mobile_background()
+                missing(h)
+
+        def asset(h, post, url, query):
+            item = url.path.removeprefix('/mobile').lstrip('/')
+            if item in ('', 'assets/pep.png', 'assets/notification-icon') or re.fullmatch(
+                    r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
+                h._get_mobile(url, query)
+            else:
+                h._send(404, {'error': 'asset not available'})
+
+        def local(action):
+            def authenticated(h, post, url, query):
+                if h._guard(h.headers.get('X-Token')):
+                    action(h, post)
+            return authenticated
+
+        return [
+            route('/mobile', ['GET'], asset),
+            route('/mobile/{asset:path}', ['GET'], asset),
+            route('/mobile-preview/{preview:path}', ['GET'], file),
+            route('/media/{file:path}', ['GET'], file),
+            route('/sticker/{file:path}', ['GET'], file),
+            route('/api/mobile/push', ['GET', 'POST'], local(lambda h, post: h._mobile_push(post))),
+            route('/api/mobile/background', ['GET', 'POST'], local(
+                lambda h, post: h._post_mobile_background() if post else h._get_mobile_background())),
+            route('/api/mobile/notification-icon', ['POST'], local(lambda h, post: h._post_mobile_icon())),
+            *(route(path, ['GET'], forward) for path in sorted(GET)),
+            *(route(path, ['POST'], forward) for path in sorted(POST)),
+            route('/{path:path}', ['GET', 'POST'], missing),
+        ]
+
+    def _relay_request(self, post, url, query, path, *, file_request=False, preview=None):
+        if not self._guard((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
             return
         try:
             memory_message = self._check_query(path, url, query)
@@ -369,19 +387,6 @@ class MobileGateway(MobileAssets, HTTPTransport):
             observer.close()
 
 
-class GatewayServer(ThreadingHTTPServer):
-    def finish_request(self, request, client_address):
-        if self.tls is None:
-            return super().finish_request(request, client_address)
-        request.settimeout(15)
-        try:
-            secured = self.tls.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError):
-            return
-        with secured:
-            super().finish_request(secured, client_address)
-
-
 def create_server(host, port, network, data_dir, phone_token, character, *, tls=None):
     address = ipaddress.IPv4Address(host)
     network = ipaddress.IPv4Network(network)
@@ -394,9 +399,7 @@ def create_server(host, port, network, data_dir, phone_token, character, *, tls=
         raise ValueError('Invalid character')
     if not address.is_loopback and tls is None:
         raise ValueError('The LAN phone gateway requires HTTPS')
-    server = GatewayServer((host, port), MobileGateway)
-    server.tls = tls
-    server.scheme = 'https' if tls else 'http'
+    server = Listener((host, port), MobileGateway, tls=tls)
     server.network, server.data_dir = network, Path(data_dir)
     server.phone_token, server.character = phone_token, character
     return server

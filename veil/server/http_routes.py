@@ -5,7 +5,7 @@ import logging
 import sqlite3
 import time
 from decimal import Decimal
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
@@ -324,97 +324,79 @@ class ApiRoutes:
             return self._send(400, {'error': str(exc)})
         self._send(200, result)
 
-    def do_GET(self):
-        url = urlparse(self.path)
-        query = parse_qs(url.query)
-        if url.path.startswith('/game/'):
-            return self._get_game(url)
-        if url.path.startswith('/media/'):
-            return self._get_media(url, query)
-        if url.path.startswith('/sticker/'):
-            return self._get_sticker_file(url, query)
-        if not self._guard(self.headers.get('X-Token')):
-            return
-        if url.path == '/api/health':
-            self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
-                             'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
-        elif url.path in ('/api/chat/search', '/api/chat/together'):
-            from veil.server import chat_archive
-            chat = self.hub.chat
-            if chat is None:
-                self._send(503, {'error': '聊天记录还没准备好。'})
-            elif url.path.endswith('/search'):
-                self._send(*chat_archive.search(chat, query))
-            else:
-                self._send(*chat_archive.together(chat))
-        elif url.path.startswith('/api/brain/'):
-            self._get_brain(url, query)
-        elif url.path == '/api/peter-page/versions':
-            from veil.brain.brain_p4_api import learned_versions
-            self._send(200, {'items': learned_versions(self.hub)})
-        elif url.path in ('/api/memory/library', '/api/memory/read',
-                          '/api/memory/events', '/api/memory/event'):
-            self._get_memory(url, query)
-        elif url.path in ('/api/attachment', '/api/attachment-text'):
-            self._get_attachment(url, query)
-        elif url.path == '/api/config/overview':
-            if url.query:
-                self._send(400, {'error': '配置总览不接受查询参数。'})
-                return
-            cfg = getattr(self.hub.chat, 'cfg', None)
-            if not getattr(cfg, 'id', None):
-                self._send(503, {'error': '角色配置尚未就绪。'})
-                return
-            from veil.core.config_registry import (
-                consolidation_config_overview,
-                model_config_overview, recall_runtime_overview,
-            )
-            models = getattr(cfg, 'models', None)
-            try:
-                settings = models.public() if models is not None else None
-            except SettingsError:
-                settings = None
-            chat_model = None
-            if models is not None:
-                try:
-                    selected = models.chosen('peter')
-                    if (isinstance(selected, tuple) and len(selected) >= 3
-                            and selected[2] == cfg.provider):
-                        chat_model = selected[0]
-                except SettingsError:
-                    pass
-            view = model_config_overview(role_id=cfg.id, settings=settings,
-                                         chat_model=chat_model, background_model=self.hub.background_running)
-            if getattr(cfg, 'memory', None) is not None:
-                recall = recall_runtime_overview(cfg, getattr(self.hub.chat, 'memory', None))
-                view['entries'].extend(recall['entries'])
-            cons = getattr(self.hub.chat, 'consolidation', None)
-            if cons is not None:
-                try:
-                    from veil.brain.consolidation_state import load_persisted as load_cons_persisted
-                    persisted_cons = load_cons_persisted(getattr(self.hub.chat, 'store', None), cfg.id)
-                    runtime_cons = cons.settings()
-                    cons_view = consolidation_config_overview(
-                        role_id=cfg.id, persisted=persisted_cons, runtime=runtime_cons,
-                    )
-                    view['entries'].extend(cons_view.get('entries') or [])
-                except (OSError, UserError, ValueError, sqlite3.Error):
-                    logger.exception('Cannot read consolidation settings')
-            self._send(200, view)
-        elif url.path == '/api/budget/summary':
-            self._get_budget_summary(url)
-        elif url.path == '/api/pending-approvals':
-            try:
-                self._send(200, self.hub.pending_approvals())
-            except UserError as exc:
-                self._send(400, {'error': str(exc)})
-        elif url.path == '/api/diagnostics/memory-review':
-            from veil.server.settings_notices import memory_review_action
-            memory_review_action(self)
-        elif route := self._GET_ROUTES.get(url.path):
-            route(self, query)
+    def _get_health(self):
+        self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
+                         'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
+
+    def _get_chat_archive(self, url, query):
+        from veil.server import chat_archive
+        chat = self.hub.chat
+        if chat is None:
+            self._send(503, {'error': '聊天记录还没准备好。'})
+        elif url.path.endswith('/search'):
+            self._send(*chat_archive.search(chat, query))
         else:
-            self._send(404, {'error': 'not found'})
+            self._send(*chat_archive.together(chat))
+
+    def _get_peter_page_versions(self):
+        from veil.brain.brain_p4_api import learned_versions
+        self._send(200, {'items': learned_versions(self.hub)})
+
+    def _get_config_overview(self, url, query):
+        if url.query:
+            self._send(400, {'error': '配置总览不接受查询参数。'})
+            return
+        cfg = getattr(self.hub.chat, 'cfg', None)
+        if not getattr(cfg, 'id', None):
+            self._send(503, {'error': '角色配置尚未就绪。'})
+            return
+        from veil.core.config_registry import (
+            consolidation_config_overview,
+            model_config_overview, recall_runtime_overview,
+        )
+        models = getattr(cfg, 'models', None)
+        try:
+            settings = models.public() if models is not None else None
+        except SettingsError:
+            settings = None
+        chat_model = None
+        if models is not None:
+            try:
+                selected = models.chosen('peter')
+                if (isinstance(selected, tuple) and len(selected) >= 3
+                        and selected[2] == cfg.provider):
+                    chat_model = selected[0]
+            except SettingsError:
+                pass
+        view = model_config_overview(role_id=cfg.id, settings=settings,
+                                     chat_model=chat_model, background_model=self.hub.background_running)
+        if getattr(cfg, 'memory', None) is not None:
+            recall = recall_runtime_overview(cfg, getattr(self.hub.chat, 'memory', None))
+            view['entries'].extend(recall['entries'])
+        cons = getattr(self.hub.chat, 'consolidation', None)
+        if cons is not None:
+            try:
+                from veil.brain.consolidation_state import load_persisted as load_cons_persisted
+                persisted_cons = load_cons_persisted(getattr(self.hub.chat, 'store', None), cfg.id)
+                runtime_cons = cons.settings()
+                cons_view = consolidation_config_overview(
+                    role_id=cfg.id, persisted=persisted_cons, runtime=runtime_cons,
+                )
+                view['entries'].extend(cons_view.get('entries') or [])
+            except (OSError, UserError, ValueError, sqlite3.Error):
+                logger.exception('Cannot read consolidation settings')
+        self._send(200, view)
+
+    def _get_pending_approvals(self):
+        try:
+            self._send(200, self.hub.pending_approvals())
+        except UserError as exc:
+            self._send(400, {'error': str(exc)})
+
+    def _get_memory_review(self):
+        from veil.server.settings_notices import memory_review_action
+        memory_review_action(self)
+
 
     def _post_memory_change(self, url):
         try:
@@ -765,70 +747,67 @@ class ApiRoutes:
         else:
             self._send(404, {'error': 'not found'})
 
-    def do_POST(self):
-        url = urlparse(self.path)
-        if url.path.startswith('/game/'):
-            return self._post_game_score(url)
-        if not self._guard(self.headers.get('X-Token')):
-            return
-        if url.path in ('/api/screen-pop/claim', '/api/screen-pop/event'):
-            self._post_screen_pop(url)
-            return
-        if url.path in MEMORY_CHANGE_PATHS:
-            self._post_memory_change(url)
-            return
-        if url.path == '/api/life':
-            self._post_life()
-            return
-        if url.path == '/api/stickers/upload':
-            self._post_sticker_upload()
-            return
-        if url.path == '/api/media':
-            self._post_media()
-            return
-        if url.path == '/api/voice':
-            self._post_voice()
-            return
-        try:
-            body = self._read_json_body(MAX_BODY)
-        except ValueError:
-            self._send(400, {'error': 'bad request'})
-            return
-        if url.path == '/api/chat/together':
-            from veil.server import chat_archive
-            if self.hub.chat is None:
-                self._send(503, {'error': '聊天记录还没准备好。'})
-            else:
-                self._send(*chat_archive.together(self.hub.chat, body))
-            return
-        if url.path == '/api/chat/translate':
-            from veil.server.chat_translation import translate_bubble
-            self._send(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
-            return
-        if url.path == '/api/message/action':
-            from veil.server.chat_timeline import post_message_action
-            post_message_action(self, body)
-            return
-        if url.path in ('/api/activity', '/api/glance', '/api/quiet-hours'):
-            self._post_switch(url.path, body)
-        elif url.path == '/api/stickers':
-            self._post_stickers(body)
-        elif url.path in ('/api/models', '/api/models/use', '/api/models/fetch'):
-            self._post_models(url, body)
-        elif url.path.startswith('/api/brain/'):
-            self._post_brain(url, body)
-        elif url.path == '/api/pending-approvals':
-            try:
-                self._send(200, {'ok': True, 'item': self.hub.decide_pending(body)})
-            except UserError as exc:
-                self._send(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
-        elif url.path == '/api/diagnostics/memory-review':
-            from veil.server.settings_notices import memory_review_action
-            memory_review_action(self, body)
-        elif url.path in ('/api/diagnostics/handoff', '/api/diagnostics/verify-tool'):
-            from veil.server.settings_notices import post_maintenance_action
-            post_maintenance_action(self, url.path, body)
-        elif route := self._POST_ROUTES.get(url.path):
-            route(self, body)
+    def _post_chat_archive(self, body):
+        from veil.server import chat_archive
+        if self.hub.chat is None:
+            self._send(503, {'error': '聊天记录还没准备好。'})
         else:
-            self._send(404, {'error': 'not found'})
+            self._send(*chat_archive.together(self.hub.chat, body))
+        return
+
+    def _post_translate(self, body):
+        from veil.server.chat_translation import translate_bubble
+        self._send(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
+        return
+
+    def _post_message_action(self, body):
+        from veil.server.chat_timeline import post_message_action
+        post_message_action(self, body)
+        return
+
+    def _post_pending_approvals(self, body):
+        try:
+            self._send(200, {'ok': True, 'item': self.hub.decide_pending(body)})
+        except UserError as exc:
+            self._send(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
+
+    def _post_memory_review(self, body):
+        from veil.server.settings_notices import memory_review_action
+        memory_review_action(self, body)
+
+    def _post_maintenance(self, url, body):
+        from veil.server.settings_notices import post_maintenance_action
+        post_maintenance_action(self, url.path, body)
+
+    ROUTES = (
+        ('GET', ('/game/{path:path}',), lambda h, url, query, body: h._get_game(url), 'public'),
+        ('GET', ('/media/{path:path}',), lambda h, url, query, body: h._get_media(url, query), 'public'),
+        ('GET', ('/sticker/{path:path}',), lambda h, url, query, body: h._get_sticker_file(url, query), 'public'),
+        ('GET', ('/api/health',), lambda h, url, query, body: h._get_health(), 'query'),
+        ('GET', ('/api/chat/search', '/api/chat/together'), lambda h, url, query, body: h._get_chat_archive(url, query), 'query'),
+        ('GET', ('/api/brain/{path:path}',), lambda h, url, query, body: h._get_brain(url, query), 'query'),
+        ('GET', ('/api/peter-page/versions',), lambda h, url, query, body: h._get_peter_page_versions(), 'query'),
+        ('GET', ('/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event'), lambda h, url, query, body: h._get_memory(url, query), 'query'),
+        ('GET', ('/api/attachment', '/api/attachment-text'), lambda h, url, query, body: h._get_attachment(url, query), 'query'),
+        ('GET', ('/api/config/overview',), lambda h, url, query, body: h._get_config_overview(url, query), 'query'),
+        ('GET', ('/api/budget/summary',), lambda h, url, query, body: h._get_budget_summary(url), 'query'),
+        ('GET', ('/api/pending-approvals',), lambda h, url, query, body: h._get_pending_approvals(), 'query'),
+        ('GET', ('/api/diagnostics/memory-review',), lambda h, url, query, body: h._get_memory_review(), 'query'),
+        ('POST', ('/game/{path:path}',), lambda h, url, query, body: h._post_game_score(url), 'public'),
+        ('POST', ('/api/screen-pop/claim', '/api/screen-pop/event'), lambda h, url, query, body: h._post_screen_pop(url), 'raw'),
+        ('POST', MEMORY_CHANGE_PATHS, lambda h, url, query, body: h._post_memory_change(url), 'raw'),
+        ('POST', ('/api/life',), lambda h, url, query, body: h._post_life(), 'raw'),
+        ('POST', ('/api/stickers/upload',), lambda h, url, query, body: h._post_sticker_upload(), 'raw'),
+        ('POST', ('/api/media',), lambda h, url, query, body: h._post_media(), 'raw'),
+        ('POST', ('/api/voice',), lambda h, url, query, body: h._post_voice(), 'raw'),
+        ('POST', ('/api/chat/together',), lambda h, url, query, body: h._post_chat_archive(body), 'json'),
+        ('POST', ('/api/chat/translate',), lambda h, url, query, body: h._post_translate(body), 'json'),
+        ('POST', ('/api/message/action',), lambda h, url, query, body: h._post_message_action(body), 'json'),
+        ('POST', ('/api/activity', '/api/glance', '/api/quiet-hours'), lambda h, url, query, body: h._post_switch(url.path, body), 'json'),
+        ('POST', ('/api/stickers',), lambda h, url, query, body: h._post_stickers(body), 'json'),
+        ('POST', ('/api/models', '/api/models/use', '/api/models/fetch'), lambda h, url, query, body: h._post_models(url, body), 'json'),
+        ('POST', ('/api/brain/{path:path}',), lambda h, url, query, body: h._post_brain(url, body), 'json'),
+        ('POST', ('/api/pending-approvals',), lambda h, url, query, body: h._post_pending_approvals(body), 'json'),
+        ('POST', ('/api/diagnostics/memory-review',), lambda h, url, query, body: h._post_memory_review(body), 'json'),
+        ('POST', ('/api/diagnostics/handoff', '/api/diagnostics/verify-tool'), lambda h, url, query, body: h._post_maintenance(url, body), 'json'),
+    )

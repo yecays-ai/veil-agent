@@ -15,7 +15,6 @@ import threading
 import time
 from collections import OrderedDict
 from decimal import Decimal
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from veil.chat.attachment_utils import MediaFiles, MEDIA_ID_PATTERN
@@ -34,7 +33,7 @@ from veil.server import settings_notices
 from veil.system.ledger_recovery import Store
 from veil.autonomy.autonomy import AutonomyController, GlanceController
 from veil.server.local_http import (
-    LocalRequestHandler, clear_endpoint, save_endpoint,
+    Listener, LocalRequestHandler, clear_endpoint, save_endpoint,
 )
 from veil.server.hub_screen_pop import ScreenPopMixin
 
@@ -899,7 +898,7 @@ def make_handler(hub, token):
 
 
 def start_server(hub, token, port):
-    server = ThreadingHTTPServer(('127.0.0.1', port), make_handler(hub, token))
+    server = Listener(('127.0.0.1', port), make_handler(hub, token))
     hub.game_port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

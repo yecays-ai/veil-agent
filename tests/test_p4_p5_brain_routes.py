@@ -105,10 +105,12 @@ class P4P5BrainRoutesTest(TestCase):
         self.req._send = Mock()
 
     def get(self, path, status=200):
-        self.req.path = path
-        self.req._send.reset_mock()
-        self.req.do_GET()
-        actual, payload = self.req._send.call_args.args
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.req).routes(self.req.server))
+        with TestClient(app, base_url='http://127.0.0.1:65100') as client:
+            response = client.get(path, headers={'X-Token': 'tok-test'})
+        actual, payload = response.status_code, response.json()
         self.assertEqual(actual, status, payload)
         return payload
 

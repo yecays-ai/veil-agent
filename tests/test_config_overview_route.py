@@ -1,3 +1,4 @@
+from urllib.parse import urlparse, parse_qs
 """The configuration view is role-bound and never changes settings."""
 from types import SimpleNamespace
 from unittest import TestCase
@@ -26,7 +27,7 @@ class ConfigOverviewRouteTests(TestCase):
         self.request.path = '/api/config/overview'
 
     def test_get_returns_scoped_safe_projection(self):
-        self.request.do_GET()
+        self.request._get_config_overview(urlparse(self.request.path), parse_qs(urlparse(self.request.path).query))
         status, view = self.request._send.call_args.args
         self.assertEqual(200, status)
         self.assertEqual({'role_id': 'fixture'}, view['scope'])
@@ -36,12 +37,15 @@ class ConfigOverviewRouteTests(TestCase):
 
     def test_cannot_select_another_role(self):
         self.request.path += '?role=another'
-        self.request.do_GET()
+        self.request._get_config_overview(urlparse(self.request.path), parse_qs(urlparse(self.request.path).query))
         self.assertEqual(400, self.request._send.call_args.args[0])
         self.models.public.assert_not_called()
 
     def test_requires_existing_request_guard(self):
         del self.request.headers['X-Token']
-        self.request.do_GET()
-        self.assertEqual(403, self.request._send.call_args.args[0])
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.request).routes(self.request.server))
+        with TestClient(app, base_url='http://127.0.0.1:65000') as client:
+            self.assertEqual(403, client.get(self.request.path).status_code)
         self.models.public.assert_not_called()

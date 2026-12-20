@@ -3,15 +3,24 @@ from veil.persona import persona_versions
 from veil.prompts import instructions
 import base64
 import hmac
-from http.server import BaseHTTPRequestHandler
+import socket
+
+import anyio
+import uvicorn
+from anyio.from_thread import run
+from starlette.applications import Starlette
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import FileResponse, Response
+from starlette.routing import Route
 import json
 import os
 import re
 import threading
+from urllib.parse import parse_qs, urlparse
 
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
 from veil.core.agent_types import identity_text, UserError
-from veil.server.http_routes import ApiRoutes
+from veil.server.http_routes import ApiRoutes, MAX_BODY
 
 
 profile_page_write_lock = threading.Lock()
@@ -64,20 +73,38 @@ def clear_endpoint(path, token):
         pass
 
 
-class HTTPTransport(BaseHTTPRequestHandler):
-    """Request limits and response headers shared by the two listeners."""
+class HTTPTransport:
+    """Translate domain handlers into Starlette request and response objects."""
 
-    def log_message(self, *_):
-        pass  # never log requests: URLs carry the token
+    def __init__(self, server, request: Request):
+        self.server = server
+        self.request = request
+        scope = request.scope
+        self.headers = request.headers
+        self.client_address = scope['client']
+        self.path = scope['raw_path'].decode('latin-1')
+        if scope['query_string']:
+            self.path += '?' + scope['query_string'].decode('latin-1')
+
+    async def _body(self, length):
+        data = bytearray()
+        try:
+            with anyio.fail_after(15):
+                async for chunk in self.request.stream():
+                    if len(data) + len(chunk) > length:
+                        raise ValueError('invalid request')
+                    data.extend(chunk)
+        except (TimeoutError, ClientDisconnect):
+            raise ValueError('invalid request') from None
+        if len(data) != length:
+            raise ValueError('invalid request')
+        return bytes(data)
 
     def _read_body(self, limit, *, allow_empty=False):
         length = int(self.headers.get('Content-Length') or 0)
         if not (0 if allow_empty else 1) <= length <= limit or self.headers.get('Transfer-Encoding'):
             raise ValueError('invalid body')
-        body = self.rfile.read(length)
-        if len(body) != length:
-            raise ValueError('invalid request')
-        return body
+        return run(self._body, length) if length else b''
 
     @staticmethod
     def _json_object(body):
@@ -94,48 +121,116 @@ class HTTPTransport(BaseHTTPRequestHandler):
 
     def _send(self, code, body, ctype='application/json; charset=utf-8', extra_headers=None):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
-        self.send_response(code)
-        self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        for name, value in (extra_headers or {}).items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(data)
+        headers = {'Content-Type': ctype, 'Cache-Control': 'no-store',
+                   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
+        headers.update(extra_headers or {})
+        self.response = Response(data, status_code=code, headers=headers)
+
+
+class Listener:
+    def __init__(self, address, handler, *, tls=None):
+        self.socket = socket.socket()
+        try:
+            self.socket.bind(address)
+            self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.socket.listen()
+        except OSError:
+            self.socket.close()
+            raise
+        self.server_address = self.socket.getsockname()
+        self.RequestHandlerClass = handler
+        self.scheme = 'https' if tls else 'http'
+        app = Starlette(routes=handler.routes(self), exception_handlers={405: self.unsupported})
+        app.router.redirect_slashes = False
+        config = uvicorn.Config(app, access_log=False, log_config=None, lifespan='off',
+                                proxy_headers=False, ws='none', timeout_graceful_shutdown=5)
+        try:
+            config.load()
+        except BaseException:
+            self.socket.close()
+            raise
+        config.ssl = tls
+        self.server = uvicorn.Server(config)
+
+    @staticmethod
+    async def unsupported(_request, _exc):
+        return Response(status_code=501)
+
+    def serve_forever(self):
+        self.thread = threading.current_thread()
+        try:
+            self.server.run(sockets=[self.socket])
+        finally:
+            self.socket.close()
+
+    def shutdown(self):
+        self.server.should_exit = True
+        thread = getattr(self, 'thread', None)
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=7)
+
+    def server_close(self):
+        self.socket.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.server_close()
 
 
 class LocalRequestHandler(ApiRoutes, HTTPTransport):
-    def _drain_body(self):
-        """Read and discard a bounded body so a rejected client cannot wedge this worker."""
-        try:
-            length = int(self.headers.get('Content-Length') or 0)
-            if 0 < length <= 10 * 1024 * 1024:
-                self.connection.settimeout(2.0)
-                try:
-                    self.rfile.read(length)
-                finally:
-                    self.connection.settimeout(None)
-        except (OSError, ValueError):
-            # A client that promises a body and then stalls must not hold the thread.
-            self.close_connection = True
+    @classmethod
+    def routes(cls, server):
+        def endpoint(method, path, action, mode):
+            def respond(request: Request):
+                if request.method != method:
+                    return Response(status_code=501)
+                handler = cls(server, request)
+                url = urlparse(handler.path)
+                raw_match = (url.path.startswith(path.split('{', 1)[0]) if '{' in path
+                             else url.path == path)
+                if not raw_match or mode != 'public':
+                    if not handler._guard(handler.headers.get('X-Token')):
+                        return handler.response
+                if mode == 'json':
+                    try:
+                        body = handler._read_json_body(MAX_BODY)
+                    except ValueError:
+                        handler._send(400, {'error': 'bad request'})
+                        return handler.response
+                else:
+                    body = None
+                if raw_match:
+                    action(handler, url, parse_qs(url.query), body)
+                else:
+                    handler._send(404, {'error': 'not found'})
+                return handler.response
+            return Route(path, respond, methods=[method])
+
+        routes = [endpoint(method, path, action, mode)
+                  for method, paths, action, mode in cls.ROUTES for path in paths]
+        routes.extend(endpoint('GET', path, lambda h, u, q, b, fn=fn: fn(h, q), 'query')
+                      for path, fn in cls._GET_ROUTES.items())
+        routes.extend(endpoint('POST', path, lambda h, u, q, b, fn=fn: fn(h, b), 'json')
+                      for path, fn in cls._POST_ROUTES.items())
+        for method, mode in (('GET', 'query'), ('POST', 'json')):
+            routes.append(endpoint(method, '/{path:path}',
+                                   lambda h, u, q, b: h._send(404, {'error': 'not found'}), mode))
+        return routes
 
     def _guard(self, supplied):
         port = self.server.server_address[1]
         allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
         allowed_origins = {f'http://{h}' for h in allowed_hosts}
         if self.headers.get('Host') not in allowed_hosts:
-            self._drain_body()
             self._send(403, {'error': 'host'})
             return False
         origin = self.headers.get('Origin')
         if origin is not None and origin not in allowed_origins:
-            self._drain_body()
             self._send(403, {'error': 'origin'})
             return False
         if not hmac.compare_digest((supplied or '').encode(), self.token.encode()):
-            self._drain_body()
             self._send(403, {'error': 'token'})
             return False
         return True
@@ -147,7 +242,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         if self.gateway_token and hmac.compare_digest(proof.encode(), self.gateway_token.encode()):
             return 'phone'
         origin = self.headers.get('Origin')
-        if origin in {f'http://127.0.0.1:{self.server.server_port}', f'http://localhost:{self.server.server_port}'}:
+        if origin in {f'http://127.0.0.1:{self.server.server_address[1]}', f'http://localhost:{self.server.server_address[1]}'}:
             return 'desktop'
         return None
 
@@ -155,20 +250,16 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         port = self.server.server_address[1]
         host = self.headers.get('Host')
         if host != f'127.0.0.1:{port}':
-            self._drain_body()
             self._send(403, {'error': 'host'})
             return False
         origin = self.headers.get('Origin')
         if post and origin != f'http://127.0.0.1:{port}':
-            self._drain_body()
             self._send(403, {'error': 'origin'})
             return False
         if origin is not None and origin != f'http://127.0.0.1:{port}':
-            self._drain_body()
             self._send(403, {'error': 'origin'})
             return False
         if post and self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
-            self._drain_body()
             self._send(403, {'error': 'source'})
             return False
         return True
@@ -188,7 +279,6 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             return
         manager = getattr(self.hub, 'game_manager', None)
         if manager is None:
-            self._drain_body()
             self._send(404, {'error': 'game unavailable'})
             return
         try:
@@ -360,7 +450,14 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                      (MAX_VOICE_UPLOAD_BYTES if media.get('kind') == 'voice' else
                       (MAX_ATTACHMENT_BYTES if media.get('kind') == 'attachment' else MAX_MEDIA_BYTES)))
             if attachment_data is None:
-                size = path.stat().st_size
+                stat_result = path.stat()
+                if not path.is_file() or stat_result.st_size > limit:
+                    raise OSError('media unavailable')
+                self.response = FileResponse(path, media_type=media['mime'], stat_result=stat_result, headers={
+                    'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+                    'Referrer-Policy': 'no-referrer',
+                })
+                return
             if size > limit:
                 raise OSError('media too large')
             status = 200
@@ -384,14 +481,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 end = min(end, size - 1)
                 status = 206
             length = max(0, end - start + 1)
-            if attachment_data is not None:
-                data = attachment_data[start:start + length]
-            else:
-                with path.open('rb') as handle:
-                    handle.seek(start)
-                    data = handle.read(length)
-            if len(data) != length:
-                raise OSError('media too large')
+            data = attachment_data[start:start + length]
         except OSError:
             self._send(404, {'error': 'not found'})
         else:
@@ -410,7 +500,6 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
     def _post_game_score(self, url):
         parts = url.path.split('/')
         if len(parts) != 4 or parts[3] != 'score':
-            self._drain_body()
             self._send(404, {'error': 'game endpoint unavailable'})
             return
         if not self._game_origin_guard(post=True):
@@ -425,7 +514,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             length = int(self.headers.get('Content-Length') or 0)
             if not 0 < length <= 2048:
                 raise ValueError('Score body exceeds the limit.')
-            result = manager.save(parts[2], self.rfile.read(length))
+            result = manager.save(parts[2], self._read_body(2048))
         except ValueError as exc:
             self._send(400, {'error': str(exc)})
         except OSError:
