@@ -2114,7 +2114,7 @@ output_cny_per_million = "8"
         self.hub.chat = chat
         self.hub.ready = True
         save_endpoint(self.store.root / 'web_service.json', self.port, TOKEN,
-                      self.server.RequestHandlerClass.gateway_token)
+                      self.server.gateway_token)
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
         gateway.scheme = 'https'
 
@@ -2256,7 +2256,7 @@ output_cny_per_million = "8"
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
         save_endpoint(Path(folder) / 'web_service.json', self.port, TOKEN,
-                      self.server.RequestHandlerClass.gateway_token)
+                      self.server.gateway_token)
         server = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, token, 'test')
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()

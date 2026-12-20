@@ -5,7 +5,6 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
-from veil.server.local_http import Listener
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -13,7 +12,7 @@ import unittest
 import test_event_memory as fixtures
 from veil.core.veil_agent import ActivityState
 from veil.brain.brain_p4_api import memory_sha256
-from veil.server.web_agent import Hub, make_handler
+from veil.server.web_agent import Hub, create_local_server
 
 
 class MemoryUIFlowTests(unittest.TestCase):
@@ -58,7 +57,7 @@ window.veilDesktop = new Proxy({
         hub.memory_tools = fixture.native
         hub.chat = SimpleNamespace(cfg=fixture.cfg, store=fixture.store, memory=fixture.memory,
                                    message_record=lambda _: (0, {'role': 'assistant', 'memory_refs': [memory_id]}))
-        server = Listener(('127.0.0.1', 0), make_handler(hub, 'fixture-token'))
+        server = create_local_server(hub, 'fixture-token', 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -384,7 +383,7 @@ window.veilDesktop = new Proxy({
         self.addCleanup(desk.shutdown)
         (root / 'web_service.json').write_text(json.dumps({
             'port': desk.server_address[1], 'token': 'fixture-token',
-            'gateway_token': desk.RequestHandlerClass.gateway_token,
+            'gateway_token': desk.gateway_token,
         }), encoding='utf-8')
         phone_token = 'phone-fixture-key-' * 2
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', root, phone_token, role)

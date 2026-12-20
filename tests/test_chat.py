@@ -259,11 +259,11 @@ output_cny_per_million = "8"
         self.assertEqual(self.chat.history_events[-1]['heart_note'], note)
         from veil.server.chat_timeline import post_message_action
         from veil.server.mobile_gateway import valid_message_action
-        handler = SimpleNamespace(hub=SimpleNamespace(chat=self.chat), _send=Mock())
+        hub = SimpleNamespace(chat=self.chat)
         body = {'action': 'heart', 'message_id': self.chat.last_reply_message_id}
         self.assertTrue(valid_message_action(body))
-        post_message_action(handler, body)
-        self.assertEqual(handler._send.call_args.args[1]['note'], note)
+        result = post_message_action(hub, body)
+        self.assertEqual(result[1]['note'], note)
         for text in ('second', 'third'):
             self.chat.send(text)
             self.assertIn(note, str(self.model.call_args))
@@ -384,10 +384,10 @@ output_cny_per_million = "8"
         self.assertEqual(source['content'], 'It is okay to say nothing.')
         self.assertIn('Check how blue ink dries', source['heart_followup']['heart_note'])
         from veil.server.chat_timeline import post_message_action
-        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
-        post_message_action(handler, {'action': 'heart', 'message_id': source['message_id']})
-        self.assertEqual(handler._send.call_args.args[0], 409)
-        self.assertNotIn('Check how blue ink dries', str(handler._send.call_args))
+        hub = SimpleNamespace(chat=chat)
+        result = post_message_action(hub, {'action': 'heart', 'message_id': source['message_id']})
+        self.assertEqual(result[0], 409)
+        self.assertNotIn('Check how blue ink dries', str(result))
         self.assertIsNotNone(latest_heart_note(self.store, chat.cfg, chat.private_note_replies()))
         self.assertEqual(chat.thoughts._read(), [])
         self.store.update_record(chat.path, 0, {'recalled': True})
@@ -415,9 +415,9 @@ output_cny_per_million = "8"
         self.assertEqual([(m.row['message_id'], bool(m.row.get('heart_note'))) for m in shown if hasattr(m, 'row')],
                          [(rows[0]['message_id'], True), (rows[1]['message_id'], False)])
         self.assertEqual(updates, [{'kind': 'heart', 'message_id': rows[1]['message_id'], 'has_heart': True}])
-        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
-        post_message_action(handler, {'action': 'heart', 'message_id': rows[-1]['message_id']})
-        self.assertEqual(handler._send.call_args.args[1]['followup']['note'], late)
+        hub = SimpleNamespace(chat=chat)
+        result = post_message_action(hub, {'action': 'heart', 'message_id': rows[-1]['message_id']})
+        self.assertEqual(result[1]['followup']['note'], late)
 
     def test_one_tool_send_places_the_private_note_on_its_last_saved_piece(self):
         from veil.chat.stickers import StickerLibrary, marker
@@ -508,9 +508,9 @@ output_cny_per_million = "8"
         self.assertEqual(row['heart_note'], 'drawing a purple cat')
         self.assertEqual(row['heart_followup']['heart_note'], 'Private follow-up to the purple cat.')
         from veil.server.chat_timeline import post_message_action
-        handler = SimpleNamespace(hub=SimpleNamespace(chat=chat), _send=Mock())
-        post_message_action(handler, {'action': 'heart', 'message_id': row['message_id']})
-        snapshot = handler._send.call_args.args[1]
+        hub = SimpleNamespace(chat=chat)
+        result = post_message_action(hub, {'action': 'heart', 'message_id': row['message_id']})
+        snapshot = result[1]
         self.assertEqual(snapshot['note'], 'drawing a purple cat')
         self.assertEqual(snapshot['followup']['note'], 'Private follow-up to the purple cat.')
         self.store.append(chat.path, {'role': 'assistant', 'content': 'Printed successfully.',

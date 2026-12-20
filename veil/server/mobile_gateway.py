@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
-from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT
+from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, http_response
 from veil.server.local_http import HTTPTransport, Listener
 from starlette.requests import Request
 from starlette.responses import Response
@@ -109,11 +109,9 @@ class MobileGateway(MobileAssets, HTTPTransport):
         return (self.headers.get('Host') == host
                 and self.headers.get('Origin') in (None, f'{self.server.scheme}://{host}'))
 
-    def _guard(self, supplied):
+    def _denial(self, supplied):
         if not hmac.compare_digest((supplied or '').encode(), self.server.phone_token.encode()):
-            self._send(403, {'error': 'token'})
-            return False
-        return True
+            return http_response(403, {'error': 'token'})
 
     @classmethod
     def routes(cls, server):
@@ -125,33 +123,31 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 url = urlsplit(handler.path)
                 if (url.scheme or url.netloc or not handler._same_host()
                         or ipaddress.ip_address(handler.client_address[0]) not in server.network):
-                    handler._send(403, {'error': 'phone link restricted to home network'})
-                else:
-                    action(handler, request.method == 'POST', url, parse_qs(url.query))
-                return handler.response
+                    return http_response(403, {'error': 'phone link restricted to home network'})
+                return action(handler, request.method == 'POST', url, parse_qs(url.query))
             return Route(path, endpoint, methods=methods)
 
         def missing(h, *_):
-            h._send(404, {'error': 'not available on the phone link'})
+            return http_response(404, {'error': 'not available on the phone link'})
 
         def forward(h, post, url, query):
             allowed = POST if post else GET
             if url.path not in allowed:
                 return missing(h)
-            h._relay_request(post, url, query, url.path)
+            return h._relay_request(post, url, query, url.path)
 
         def file(h, post, url, query):
             preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', url.path)
             path = '/media/' + preview.group(1) if preview else url.path
             if FILES.fullmatch(path) and '..' not in path:
-                h._relay_request(post, url, query, path, file_request=True, preview=preview)
-            else:
-                missing(h)
+                return h._relay_request(post, url, query, path, file_request=True, preview=preview)
+            return missing(h)
 
         def local(action):
             def authenticated(h, post, url, query):
-                if h._guard(h.headers.get('X-Token')):
-                    action(h, post)
+                if denied := h._denial(h.headers.get('X-Token')):
+                    return denied
+                return action(h, post)
             return authenticated
 
         return [
@@ -170,15 +166,14 @@ class MobileGateway(MobileAssets, HTTPTransport):
         ]
 
     def _relay_request(self, post, url, query, path, *, file_request=False, preview=None):
-        if not self._guard((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
-            return
+        if denied := self._denial((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
+            return denied
         try:
             memory_message = self._check_query(path, url, query)
             body = self._post_body(path, query) if post else None
         except ValueError as exc:
-            self._send(400, {'error': str(exc)})
-            return
-        self._forward(path, query, body, file_request, preview, memory_message)
+            return http_response(400, {'error': str(exc)})
+        return self._forward(path, query, body, file_request, preview, memory_message)
 
     @staticmethod
     def _check_query(path, url, query):
@@ -269,53 +264,43 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 linked = conn.getresponse()
                 refs = linked.read(16385)
                 if linked.status != 200 or len(refs) > 16384:
-                    self._send(404, {'error':'No linked memory for this message'})
-                    return
+                    return http_response(404, {'error':'No linked memory for this message'})
                 items = json.loads(refs).get('items')
                 if not isinstance(items, list) or query['id'][0] not in items:
-                    self._send(404, {'error':'No linked memory for this message'})
-                    return
+                    return http_response(404, {'error':'No linked memory for this message'})
             if path == '/api/mobile/nowhere':
                 if query:
-                    self._send(400, {'error': 'invalid observer request'})
+                    return http_response(400, {'error': 'invalid observer request'})
                 else:
-                    self._nowhere_observation(conn, headers)
-                return
+                    return self._nowhere_observation(conn, headers)
             if path == '/api/mcp' and body is not None:
                 requested = json.loads(body)
                 conn.request('GET', path, headers=headers)
                 state = conn.getresponse()
                 raw = state.read(512 * 1024 + 1)
                 if state.status != 200 or len(raw) > 512 * 1024:
-                    self._send(503, {'error': 'MCP configuration unavailable'})
-                    return
+                    return http_response(503, {'error': 'MCP configuration unavailable'})
                 current = json.loads(raw)
                 if requested.get('revision') != current['revision']:
-                    self._send(409, {'error': 'MCP settings changed; refresh and retry'})
-                    return
+                    return http_response(409, {'error': 'MCP settings changed; refresh and retry'})
                 try:
                     body = json.dumps(_mcp_config_for_phone(current, requested)).encode()
                 except ValueError:
-                    self._send(400, {'error': '请在电脑上安装、移除或编辑 MCP 程序；手机可以开关已安装的服务'})
-                    return
+                    return http_response(400, {'error': '请在电脑上安装、移除或编辑 MCP 程序；手机可以开关已安装的服务'})
             conn.request('POST' if body is not None else 'GET', target, body, headers)
             upstream = conn.getresponse()
             if 300 <= upstream.status < 400:
-                self._send(502, {'error':'unexpected redirect from desktop'})
-                return
+                return http_response(502, {'error':'unexpected redirect from desktop'})
             result = upstream.read(32 * 1024 * 1024 + 1)
             if len(result) > 32 * 1024 * 1024:
-                self._send(502, {'error':'reply too large'})
-                return
+                return http_response(502, {'error':'reply too large'})
             if preview and upstream.status == 200:
                 if upstream.getheader('Content-Type') != 'application/octet-stream':
-                    self._send(415, {'error':'not an HTML attachment'})
-                    return
-                self._send(200, result, 'text/html; charset=utf-8', {
+                    return http_response(415, {'error':'not an HTML attachment'})
+                return http_response(200, result, 'text/html; charset=utf-8', {
                     'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'",
                     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
                 })
-                return
             if path == '/api/mcp' and upstream.status == 200:
                 view = json.loads(result)
                 result = json.dumps({
@@ -335,12 +320,12 @@ class MobileGateway(MobileAssets, HTTPTransport):
                         }
                     models.pop('presets', None)
                     result = json.dumps(view, ensure_ascii=False).encode()
-            self._send(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
+            return http_response(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
         except TimeoutError:
-            self._send(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'
+            return http_response(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'
                              if body is not None else '桌面读取超时'})
         except (OSError, ValueError, KeyError, TypeError, HTTPException):
-            self._send(503, {'error':'Desktop service unavailable, please retry'})
+            return http_response(503, {'error':'Desktop service unavailable, please retry'})
         finally:
             if conn is not None:
                 conn.close()
@@ -351,8 +336,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
         reply = desktop.getresponse()
         raw = reply.read(512 * 1024 + 1)
         if reply.status != 200 or len(raw) > 512 * 1024:
-            self._send(503, {'error': 'Unable to read the MCP status'})
-            return
+            return http_response(503, {'error': 'Unable to read the MCP status'})
         services = json.loads(raw)['services']
         service = next((row for row in services if row.get('managed') == 'nowhere'
                         and row.get('status') == 'connected'), {})
@@ -361,8 +345,7 @@ class MobileGateway(MobileAssets, HTTPTransport):
         # a client destination, follow a redirect, or forward either token.
         match = re.fullmatch(r'http://127\.0\.0\.1:([0-9]{1,5})/?', origin)
         if not match or not 1 <= int(match[1]) <= 65535:
-            self._send(503, {'error': 'Nowhere is not connected'})
-            return
+            return http_response(503, {'error': 'Nowhere is not connected'})
         observer = HTTPConnection('127.0.0.1', int(match[1]), timeout=5)
         try:
             result = {}
@@ -371,10 +354,9 @@ class MobileGateway(MobileAssets, HTTPTransport):
                 reply = observer.getresponse()
                 raw = reply.read(2 * 1024 * 1024 + 1)
                 if reply.status != 200 or len(raw) > 2 * 1024 * 1024:
-                    self._send(503, {'error': 'Nowhere sent an unavailable page'})
-                    return
+                    return http_response(503, {'error': 'Nowhere sent an unavailable page'})
                 result[name] = json.loads(raw)
-            self._send(200, result)
+            return http_response(200, result)
         finally:
             observer.close()
 

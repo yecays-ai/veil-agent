@@ -3,13 +3,12 @@ from veil.persona import persona_versions
 import json
 import tempfile
 import unittest
-from veil.server.local_http import Listener
 from pathlib import Path
 from unittest.mock import Mock
 
 from veil.core.veil_agent import Budget, Chat, Store, UserError, load_character
 from veil.server.mobile_gateway import create_server
-from veil.server.web_agent import Hub, make_handler
+from veil.server.web_agent import Hub, create_local_server
 
 import test_mobile_lan as phone_test
 
@@ -69,9 +68,8 @@ class PeterPageTests(unittest.TestCase):
         self.assertEqual(saved['user_persona']['text'], 'Lan is a painter.')
 
     def test_phone_profile_edit_is_visible_on_desktop_and_can_restore(self):
-        handler = make_handler(self.hub, phone_test.LOCAL_KEY)
         request = phone_test.MobileLanTest().request
-        with phone_test.serve(Listener(('127.0.0.1', 0), handler)) as desktop:
+        with phone_test.serve(create_local_server(self.hub, phone_test.LOCAL_KEY, 0)) as desktop:
             data = self.root / 'data'
             (data / 'web_service.json').write_text(
                 json.dumps({'port': desktop, 'token': phone_test.LOCAL_KEY}), encoding='utf8')

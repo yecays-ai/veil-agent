@@ -464,15 +464,14 @@ daily_budget_cny = "2"
         return controller, tools, model
 
     def save_activity_limits(self, chat, limits):
-        from veil.server.web_agent import make_handler
+        from veil.server.local_http import LocalRequestHandler
         self.hub.chat = chat
-        handler = make_handler(self.hub, 'test-token')
-        request = handler.__new__(handler)
+        request = LocalRequestHandler.__new__(LocalRequestHandler)
         request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'test-token'}
-        request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
-        request._send = Mock()
-        request._post_category_budget({'limits': limits})
-        self.assertEqual(request._send.call_args.args[0], 200)
+        request.server = SimpleNamespace(hub=self.hub, token='test-token', gateway_token=None, server_address=('127.0.0.1', 65000))
+
+        response = request._post_category_budget({'limits': limits})
+        self.assertEqual(response.status_code, 200)
 
     def test_settings_entry_changes_each_limit_independently_and_survives_restart(self):
         baseline = dict(self.cfg.autonomy)

@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
 from veil.core.agent_types import identity_text, UserError
-from veil.server.http_routes import ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS
+from veil.server.http_routes import ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS, http_response
 
 
 profile_page_write_lock = threading.Lock()
@@ -119,12 +119,6 @@ class HTTPTransport:
     def _read_json_body(self, limit):
         return self._json_object(self._read_body(limit))
 
-    def _send(self, code, body, ctype='application/json; charset=utf-8', extra_headers=None):
-        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
-        headers = {'Content-Type': ctype, 'Cache-Control': 'no-store',
-                   'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
-        headers.update(extra_headers or {})
-        self.response = Response(data, status_code=code, headers=headers)
 
 
 class Listener:
@@ -138,7 +132,6 @@ class Listener:
             self.socket.close()
             raise
         self.server_address = self.socket.getsockname()
-        self.RequestHandlerClass = handler
         self.scheme = 'https' if tls else 'http'
         app = Starlette(routes=handler.routes(self), exception_handlers={405: self.unsupported})
         app.router.redirect_slashes = False
@@ -191,21 +184,18 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 raw_match = (url.path.startswith(path.split('{', 1)[0]) if '{' in path
                              else url.path == path)
                 if not raw_match or mode != 'public':
-                    if not handler._guard(handler.headers.get('X-Token')):
-                        return handler.response
+                    if denied := handler._denial(handler.headers.get('X-Token')):
+                        return denied
                 if mode == 'json':
                     try:
                         body = handler._read_json_body(MAX_BODY)
                     except ValueError:
-                        handler._send(400, {'error': 'bad request'})
-                        return handler.response
+                        return http_response(400, {'error': 'bad request'})
                 else:
                     body = None
-                if raw_match:
-                    action(handler, url, parse_qs(url.query), body)
-                else:
-                    handler._send(404, {'error': 'not found'})
-                return handler.response
+                if not raw_match:
+                    return http_response(404, {'error': 'not found'})
+                return action(handler, url, parse_qs(url.query), body)
             return Route(path, respond, methods=[method])
 
         def get(action, *paths, mode='query'):
@@ -215,7 +205,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             return (endpoint('POST', path, action, mode) for path in paths)
 
         def missing(handler, *_):
-            handler._send(404, {'error': 'not found'})
+            return http_response(404, {'error': 'not found'})
 
         return [
             *get(lambda h, u, q, b: h._get_game(u), '/game/{path:path}', mode='public'),
@@ -294,50 +284,47 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             return 'origin'
         return None
 
-    def _guard(self, supplied):
+    def _denial(self, supplied):
         error = self._origin_error(allow_localhost=True)
-        if error is None and not hmac.compare_digest((supplied or '').encode(), self.token.encode()):
+        if error is None and not hmac.compare_digest((supplied or '').encode(), self.server.token.encode()):
             error = 'token'
         if error:
-            self._send(403, {'error': error})
-        return error is None
+            return http_response(403, {'error': error})
 
-    gateway_token = None
+    @property
+    def hub(self):
+        return self.server.hub
 
     def chat_device(self):
         proof = self.headers.get('X-Veil-Gateway', '')
-        if self.gateway_token and hmac.compare_digest(proof.encode(), self.gateway_token.encode()):
+        if self.server.gateway_token and hmac.compare_digest(proof.encode(), self.server.gateway_token.encode()):
             return 'phone'
         origin = self.headers.get('Origin')
         if origin in {f'http://127.0.0.1:{self.server.server_address[1]}', f'http://localhost:{self.server.server_address[1]}'}:
             return 'desktop'
         return None
 
-    def _game_origin_guard(self, *, post=False):
+    def _game_origin_denial(self, *, post=False):
         error = self._origin_error(require_origin=post)
         if error is None and post and self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
             error = 'source'
         if error:
-            self._send(403, {'error': error})
-        return error is None
+            return http_response(403, {'error': error})
 
     def _get_game(self, url):
         parts = url.path.split('/', 3)
         if len(parts) != 4:
-            self._send(404, {'error': 'game resource unavailable'})
-            return
-        if not self._game_origin_guard():
-            return
+            return http_response(404, {'error': 'game resource unavailable'})
+        if denied := self._game_origin_denial():
+            return denied
         from urllib.parse import unquote
         try:
             parts[3] = unquote(parts[3], errors='strict')
         except UnicodeError:
-            self._send(404, {'error': 'game resource unavailable'})
-            return
+            return http_response(404, {'error': 'game resource unavailable'})
         manager = getattr(self.hub, 'game_manager', None)
         if manager is None:
-            self._send(404, {'error': 'game unavailable'})
-            return
+            return http_response(404, {'error': 'game unavailable'})
         try:
             if parts[3] == 'veil-score.js':
                 from veil.life.lab_games import score_helper
@@ -347,62 +334,55 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             else:
                 body, mime = manager.resource(parts[2], parts[3])
         except (OSError, ValueError):
-            self._send(404, {'error': 'game resource unavailable'})
-            return
+            return http_response(404, {'error': 'game resource unavailable'})
         from veil.life.lab_preview import _csp
-        self._send(200, body, mime, {
+        return http_response(200, body, mime, {
             'Content-Security-Policy': _csp(),
             'Cross-Origin-Resource-Policy': 'same-origin'})
-        return
 
     def _get_attachment(self, url, query):
         media_ids = query.get('id', [])
         if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
-            self._send(400, {'error': 'invalid attachment'})
-            return
+            return http_response(400, {'error': 'invalid attachment'})
         saved = self.hub.media.read_attachment(media_ids[0])
         if not saved:
-            self._send(404, {'error': 'attachment not found'})
-            return
+            return http_response(404, {'error': 'attachment not found'})
         media, raw = saved
         if url.path == '/api/attachment':
-            self._send(200, {'attachment': media})
+            return http_response(200, {'attachment': media})
         elif media.get('view') != 'text':
-            self._send(415, {'error': 'attachment is not plain text'})
+            return http_response(415, {'error': 'attachment is not plain text'})
         else:
             try:
-                self._send(200, {'text': raw.decode('utf-8')})
+                return http_response(200, {'text': raw.decode('utf-8')})
             except UnicodeDecodeError:
-                self._send(415, {'error': 'attachment is not UTF-8 text'})
+                return http_response(415, {'error': 'attachment is not UTF-8 text'})
 
     def _get_stickers(self, _query):
         library = self.hub.sticker_library
         if library is None:
-            self._send(503, {'error': '表情包暂不可用。'})
-            return
+            return http_response(503, {'error': '表情包暂不可用。'})
         try:
-            self._send(200, library.snapshot())
+            return http_response(200, library.snapshot())
         except ValueError as exc:
-            self._send(500, {'error': str(exc)})
+            return http_response(500, {'error': str(exc)})
 
     def _get_sticker_file(self, url, query):
-        if not self._guard((query.get('t') or [''])[0]):
-            return
+        if denied := self._denial((query.get('t') or [''])[0]):
+            return denied
         read = self.hub.sticker_library.read_file(url.path.rsplit('/', 1)[-1]) if self.hub.sticker_library else None
         if not read:
-            self._send(404, {'error': 'not found'})
-            return
+            return http_response(404, {'error': 'not found'})
         data, mime = read
         headers = {}
         if mime == 'image/svg+xml':
             headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"
-        self._send(200, data, mime, headers)
+        return http_response(200, data, mime, headers)
 
     def _post_stickers(self, body):
         library = self.hub.sticker_library
         if library is None:
-            self._send(503, {'error': '表情包暂不可用。'})
-            return
+            return http_response(503, {'error': '表情包暂不可用。'})
         from veil.chat.stickers import StickerError, parse_sticker_text
         action = body.get('action')
         try:
@@ -430,15 +410,12 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 library.delete_sticker(body.get('id'))
                 result = {}
             else:
-                self._send(400, {'error': 'bad request'})
-                return
+                return http_response(400, {'error': 'bad request'})
         except StickerError as exc:
-            self._send(400, {'error': str(exc)})
-            return
+            return http_response(400, {'error': str(exc)})
         except OSError:
-            self._send(500, {'error': '表情包没能保存到本机。'})
-            return
-        self._send(200, {'ok': True, **result, **library.snapshot()})
+            return http_response(500, {'error': '表情包没能保存到本机。'})
+        return http_response(200, {'ok': True, **result, **library.snapshot()})
 
     def _post_sticker_upload(self):
         library = self.hub.sticker_library
@@ -451,48 +428,43 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             if not isinstance(name, str) or not isinstance(pack, str):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
-            self._send(400, {'error': 'bad request'})
-            return
+            return http_response(400, {'error': 'bad request'})
         from veil.chat.stickers import StickerError
         try:
             library.add_bytes(pack, name, raw)
         except StickerError as exc:
-            self._send(400, {'error': str(exc)})
-            return
+            return http_response(400, {'error': str(exc)})
         except OSError:
-            self._send(500, {'error': '表情包没能保存到本机。'})
-            return
-        self._send(200, {'ok': True, **library.snapshot()})
+            return http_response(500, {'error': '表情包没能保存到本机。'})
+        return http_response(200, {'ok': True, **library.snapshot()})
 
     def _get_life(self, _query):
         if self.hub.chat is None:
-            self._send(503, {'error': '服务尚未就绪，请稍后重试。'})
-            return
+            return http_response(503, {'error': '服务尚未就绪，请稍后重试。'})
         try:
             from veil.life.life_records import desktop_records
-            self._send(200, desktop_records(self.hub.chat))
+            return http_response(200, desktop_records(self.hub.chat))
         except (OSError, ValueError, UnicodeError, UserError):
-            self._send(500, {'error': '生活记录无法安全读取。'})
+            return http_response(500, {'error': '生活记录无法安全读取。'})
 
     def _get_screen_pop_next(self, query):
         if query:
-            self._send(400, {'error': 'query'})
+            return http_response(400, {'error': 'query'})
         else:
-            self._send(200, {'commands': self.hub.next_screen_pop()})
+            return http_response(200, {'commands': self.hub.next_screen_pop()})
 
     def _get_desktop_icon_snapshots(self, _query):
         mgr = _get_desktop_icons_manager(self.hub)
         snapshots = mgr.list_snapshots(limit=10)
-        self._send(200, {'snapshots': snapshots})
+        return http_response(200, {'snapshots': snapshots})
 
     def _get_media(self, url, query):
-        if not self._guard((query.get('t') or [''])[0]):
-            return
+        if denied := self._denial((query.get('t') or [''])[0]):
+            return denied
         media_id = url.path.rsplit('/', 1)[-1].split('.', 1)[0]
         media = self.hub.media.info(media_id)
         if not media:
-            self._send(404, {'error': 'not found'})
-            return
+            return http_response(404, {'error': 'not found'})
         try:
             path = self.hub.media.root / media['filename']
             if media.get('kind') == 'attachment':
@@ -510,11 +482,10 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 stat_result = path.stat()
                 if not path.is_file() or stat_result.st_size > limit:
                     raise OSError('media unavailable')
-                self.response = FileResponse(path, media_type=media['mime'], stat_result=stat_result, headers={
+                return FileResponse(path, media_type=media['mime'], stat_result=stat_result, headers={
                     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
                     'Referrer-Policy': 'no-referrer',
                 })
-                return
             if size > limit:
                 raise OSError('media too large')
             status = 200
@@ -532,15 +503,14 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                     start = max(0, size - suffix_length)
                     end = size - 1
                 if start >= size or start > end or end < 0 or not first and not last:
-                    self._send(416, b'', media['mime'], {
+                    return http_response(416, b'', media['mime'], {
                         'Accept-Ranges': 'bytes', 'Content-Range': f'bytes */{size}'})
-                    return
                 end = min(end, size - 1)
                 status = 206
             length = max(0, end - start + 1)
             data = attachment_data[start:start + length]
         except OSError:
-            self._send(404, {'error': 'not found'})
+            return http_response(404, {'error': 'not found'})
         else:
             headers = {'Accept-Ranges': 'bytes'}
             content_type = media['mime']
@@ -552,19 +522,17 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                     content_type = 'text/plain; charset=utf-8'
             if status == 206:
                 headers['Content-Range'] = f'bytes {start}-{end}/{size}'
-            self._send(status, data, content_type, headers)
+            return http_response(status, data, content_type, headers)
 
     def _post_game_score(self, url):
         parts = url.path.split('/')
         if len(parts) != 4 or parts[3] != 'score':
-            self._send(404, {'error': 'game endpoint unavailable'})
-            return
-        if not self._game_origin_guard(post=True):
-            return
+            return http_response(404, {'error': 'game endpoint unavailable'})
+        if denied := self._game_origin_denial(post=True):
+            return denied
         manager = getattr(self.hub, 'game_manager', None)
         if manager is None:
-            self._send(404, {'error': 'game unavailable'})
-            return
+            return http_response(404, {'error': 'game unavailable'})
         try:
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
                 raise ValueError('JSON is required.')
@@ -573,43 +541,36 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 raise ValueError('Score body exceeds the limit.')
             result = manager.save(parts[2], self._read_body(2048))
         except ValueError as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
         except OSError:
-            self._send(500, {'error': 'Score could not be saved.'})
+            return http_response(500, {'error': 'Score could not be saved.'})
         else:
-            self._send(200, result)
-        return
+            return http_response(200, result)
 
     def _post_screen_pop(self, url):
         try:
             body = self._read_json_body(2048)
         except (ValueError, TypeError, UnicodeError):
-            self._send(400, {'error': 'invalid screen-pop request'})
-            return
+            return http_response(400, {'error': 'invalid screen-pop request'})
         if url.path == '/api/screen-pop/claim':
             if set(body) != {'id'} or not isinstance(body.get('id'), str):
-                self._send(400, {'error': 'invalid screen-pop id'})
-                return
+                return http_response(400, {'error': 'invalid screen-pop id'})
             command = self.hub.claim_screen_pop(body['id'])
             if command is None:
-                self._send(409, {'error': 'screen-pop is no longer pending'})
+                return http_response(409, {'error': 'screen-pop is no longer pending'})
             else:
-                self._send(200, {'command': command})
-            return
+                return http_response(200, {'command': command})
         event = body.get('event')
         expected = ({'id', 'event', 'style', 'total'} if event == 'shown'
                     else {'id', 'event', 'item'})
         if set(body) != expected:
-            self._send(409, {'error': 'screen-pop event was rejected'})
-            return
+            return http_response(409, {'error': 'screen-pop event was rejected'})
         try:
             accepted = self.hub.record_screen_pop_event(body)
         except (OSError, UserError):
-            self._send(500, {'error': 'screen-pop event could not be saved'})
-            return
-        self._send(200 if accepted else 409,
+            return http_response(500, {'error': 'screen-pop event could not be saved'})
+        return http_response(200 if accepted else 409,
                    {'ok': True} if accepted else {'error': 'screen-pop event was rejected'})
-        return
 
     def _post_upload(self, *, voice=False):
         kind = 'voice' if voice else 'image'
@@ -630,21 +591,20 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             if not media:
                 raise ValueError
         except (ValueError, TypeError, base64.binascii.Error):
-            return self._send(400, {'error': f'invalid {kind}'})
+            return http_response(400, {'error': f'invalid {kind}'})
         except OSError:
-            return self._send(500, {'error': f'{kind} storage failed'})
+            return http_response(500, {'error': f'{kind} storage failed'})
         if not voice:
-            return self._send(201, {'ok': True, 'media': media})
+            return http_response(201, {'ok': True, 'media': media})
         if body.get('send_first') is True:
             self.hub.start_voice_transcription(media['id'])
             media = self.hub.media.info(media['id'])
-            self._send(202, {'ok': True, 'media': media})
+            return http_response(202, {'ok': True, 'media': media})
         else:
             transcript, error = self.hub.transcribe_voice(media['id'])
             media = self.hub.media.info(media['id'])
-            self._send(200, {'ok': True, 'media': media, 'transcript': transcript,
+            return http_response(200, {'ok': True, 'media': media, 'transcript': transcript,
                              'transcription_error': error})
-        return
 
     def _post_desktop_icons_restore(self, body):
         from veil.windows.desktop_icons import DesktopIconsError
@@ -652,55 +612,53 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         snap_id = body.get('snapshot_id') if isinstance(body, dict) else None
         try:
             res = mgr.restore_snapshot(snapshot_id=snap_id)
-            self._send(200, {'ok': True, 'result': res})
+            return http_response(200, {'ok': True, 'result': res})
         except (DesktopIconsError, UserError, ValueError, OSError) as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
 
     def _post_switch(self, path, body):
         enabled = body.get('enabled')
         if not isinstance(enabled, bool):
-            return self._send(400, {'error': 'enabled'})
+            return http_response(400, {'error': 'enabled'})
         try:
             if path == '/api/activity':
                 if not self.hub.set_activity(enabled):
-                    return self._send(409, {'error': 'stopping'})
+                    return http_response(409, {'error': 'stopping'})
             elif path == '/api/glance':
                 if not self.hub.set_glance(enabled):
-                    return self._send(409, {'error': 'unavailable'})
+                    return http_response(409, {'error': 'unavailable'})
                 enabled = self.hub.glance.enabled()
             else:
                 if not self.hub.set_quiet_hours(enabled):
-                    return self._send(409, {'error': 'unavailable'})
+                    return http_response(409, {'error': 'unavailable'})
                 enabled = self.hub.autonomy.quiet_enabled()
         except UserError as exc:
-            return self._send(500, {'error': str(exc)})
-        self._send(200, {'ok': True, 'enabled': enabled})
+            return http_response(500, {'error': str(exc)})
+        return http_response(200, {'ok': True, 'enabled': enabled})
 
     def _post_models(self, url, body):
         from veil.core.model_settings import SettingsError
         try:
             with self.hub.cond:
                 if self.hub.stopping or self.hub.stopped or self.hub.chat is None or self.hub.chat.cfg.models is None:
-                    self._send(409, {'error': 'unavailable'})
-                    return
+                    return http_response(409, {'error': 'unavailable'})
             if url.path == '/api/models/fetch':
                 fetched = self.hub.chat.cfg.models.fetch_models(
                     endpoint_id=body.get('endpoint_id'),
                     base_url=body.get('base_url'),
                     key=body.get('key'),
                 )
-                self._send(200, {'ok': True, 'models': fetched})
-                return
+                return http_response(200, {'ok': True, 'models': fetched})
             if url.path == '/api/models':
                 view = self.hub.save_models(body)
             else:
                 view = self.hub.use_model(body.get('role'), body.get('model'))
         except SettingsError as exc:
-            self._send(400, {'ok': False, 'message': str(exc)})
+            return http_response(400, {'ok': False, 'message': str(exc)})
         except OSError:
-            self._send(500, {'ok': False, 'message': '模型设置保存结果未确认，请检查磁盘权限，重启后核对再重试。'})
+            return http_response(500, {'ok': False, 'message': '模型设置保存结果未确认，请检查磁盘权限，重启后核对再重试。'})
         else:
-            self._send(200, {'ok': True, 'models': view})
+            return http_response(200, {'ok': True, 'models': view})
 
     def _windows_apps_path(self):
         chat = self.hub.chat
@@ -724,26 +682,25 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         try:
             view = self._windows_apps_view(path, interaction)
         except UserError as exc:
-            self._send(500, {'error': str(exc)})
-            return
-        self._send(200, view)
+            return http_response(500, {'error': str(exc)})
+        return http_response(200, view)
 
     def _get_instructions(self, _query):
         try:
-            self._send(200, instructions.page(self.hub.chat) if self.hub.chat else {'categories': [], 'generated_at': ''})
+            return http_response(200, instructions.page(self.hub.chat) if self.hub.chat else {'categories': [], 'generated_at': ''})
         except UserError as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
         except OSError as exc:
-            self._send(500, {'error': f'读取指令清单失败：{exc}'})
+            return http_response(500, {'error': f'读取指令清单失败：{exc}'})
 
 
     def _post_instructions(self, body):
         try:
-            self._send(200, instructions.save_page(self.hub.chat, body))
+            return http_response(200, instructions.save_page(self.hub.chat, body))
         except UserError as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
         except OSError as exc:
-            self._send(500, {'error': f'保存指令失败：{exc}'})
+            return http_response(500, {'error': f'保存指令失败：{exc}'})
 
     def _get_peter_page(self, _query):
         try:
@@ -751,22 +708,22 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             if isinstance(data, dict) and isinstance(data.get('learned'), dict):
                 from veil.brain.profile_maintenance import cognition_budget_for
                 data['learned']['budget'] = cognition_budget_for(data['learned'])
-            self._send(200, data)
+            return http_response(200, data)
         except UserError as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
         except OSError as exc:
-            self._send(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
+            return http_response(500, {'error': identity_text(f'读取 {{character_name}} 页失败：{exc}', getattr(self.hub.chat, 'cfg', None))})
 
     def _post_peter_page(self, body):
         try:
             with profile_page_write_lock:
                 data = persona_versions.save_peter_page(self.hub.chat, body)
-            self._send(200, data)
+            return http_response(200, data)
         except UserError as exc:
             text = str(exc)
-            self._send(409 if ('又改过' in text or '覆盖' in text) else 400, {'error': text})
+            return http_response(409 if ('又改过' in text or '覆盖' in text) else 400, {'error': text})
         except OSError as exc:
-            self._send(500, {'error': f'保存失败：{exc}'})
+            return http_response(500, {'error': f'保存失败：{exc}'})
 
     def _post_windows_apps(self, body):
         """Lan adds an open app to Peter's list, or removes one she added (both take effect at once)."""
@@ -775,24 +732,22 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         try:
             if path is not None and isinstance(body.get('add'), str):
                 if interaction is None or not interaction.approve_open_app(body['add']):
-                    self._send(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
-                    return
+                    return http_response(400, {'error': '没找到这个软件的窗口，请先把它打开再添加。'})
             elif not (path is not None and isinstance(body.get('remove'), str)
                       and interaction.revoke_approved_app(body['remove'])):
-                self._send(400, {'error': 'remove'})
-                return
-            self._send(200, self._windows_apps_view(path, interaction))
+                return http_response(400, {'error': 'remove'})
+            return http_response(200, self._windows_apps_view(path, interaction))
         except UserError as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
         except OSError as exc:
-            self._send(500, {'error': f'保存失败：{exc}'})
+            return http_response(500, {'error': f'保存失败：{exc}'})
 
 
     def _post_experience_memory(self, body):
         enabled = body.get('enabled')
         experience = getattr(self.hub.chat, 'experience', None)
         if experience is None:
-            self._send(409, {'error': 'unavailable'})
+            return http_response(409, {'error': 'unavailable'})
         else:
             try:
                 if 'daily_budget_cny' in body:
@@ -800,29 +755,28 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 elif isinstance(enabled, bool):
                     experience.set_enabled(enabled)
                 else:
-                    self._send(400, {'error': 'enabled or daily_budget_cny required'})
-                    return
-                self._send(200, {'ok': True, 'experience': experience.status()})
+                    return http_response(400, {'error': 'enabled or daily_budget_cny required'})
+                return http_response(200, {'ok': True, 'experience': experience.status()})
             except ValueError as exc:
-                self._send(400, {'error': str(exc)})
+                return http_response(400, {'error': str(exc)})
             except (OSError, UserError) as exc:
-                self._send(500, {'error': str(exc)})
+                return http_response(500, {'error': str(exc)})
 
     def _post_work_checkpoint(self, body):
         checkpoint = getattr(self.hub.chat, 'investigation', None)
         checkpoint_id = body.get('id')
         if checkpoint is None:
-            self._send(409, {'error': 'unavailable'})
+            return http_response(409, {'error': 'unavailable'})
         elif body.get('action') != 'close' or not isinstance(checkpoint_id, str) or not checkpoint_id:
-            self._send(400, {'error': 'action'})
+            return http_response(400, {'error': 'action'})
         else:
             try:
                 checkpoint.close_work(checkpoint_id)
-                self._send(200, {'ok': True, 'work_checkpoint': checkpoint.work_view()})
+                return http_response(200, {'ok': True, 'work_checkpoint': checkpoint.work_view()})
             except UserError as exc:
-                self._send(409, {'error': str(exc)})
+                return http_response(409, {'error': str(exc)})
             except OSError as exc:
-                self._send(500, {'error': str(exc)})
+                return http_response(500, {'error': str(exc)})
 
     def _post_voice_style(self, body):
         # Ticket 355: Lan switches his "how I talk" reference on or off, or saves an edited text.
@@ -830,33 +784,32 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         enabled, text = body.get('enabled'), body.get('text')
         if (enabled is None) == (text is None) or (enabled is not None and not isinstance(enabled, bool)) \
                 or (text is not None and not isinstance(text, str)):
-            self._send(400, {'error': 'enabled or text'})
+            return http_response(400, {'error': 'enabled or text'})
         elif voice_style is None:
-            self._send(409, {'error': 'unavailable'})
+            return http_response(409, {'error': 'unavailable'})
         else:
             try:
                 if text is not None:
                     voice_style.save(text)
                 else:
                     voice_style.set_enabled(enabled)
-                self._send(200, {'ok': True, 'voice_style': voice_style.status(with_text=True)})
+                return http_response(200, {'ok': True, 'voice_style': voice_style.status(with_text=True)})
             except UserError as exc:
-                self._send(400, {'error': str(exc)})
+                return http_response(400, {'error': str(exc)})
             except OSError as exc:
-                self._send(500, {'error': str(exc)})
+                return http_response(500, {'error': str(exc)})
 
     def _post_exit(self, _body):
         state = self.hub.request_stop()
         active = state in {'accepted', 'stopping'}
-        self._send(202 if active else 200, {'ok': True, 'state': state if active else 'stopped'})
+        return http_response(202 if active else 200, {'ok': True, 'state': state if active else 'stopped'})
 
     def _post_life(self):
         try:
             body = self._read_json_body(20000)
             from veil.life.life_records import edit_desktop_record
             if self.hub.chat is None:
-                self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
-                return
-            self._send(*edit_desktop_record(self.hub.chat, body))
+                return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
+            return http_response(*edit_desktop_record(self.hub.chat, body))
         except (ValueError, TypeError, UnicodeError):
-            self._send(400, {'error': 'invalid life record'})
+            return http_response(400, {'error': 'invalid life record'})

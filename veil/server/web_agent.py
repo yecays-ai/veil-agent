@@ -876,18 +876,14 @@ class Hub(ScreenPopMixin):
         return data
 
 
-def make_handler(hub, token):
-    """Bind a request-handler class to a single loopback listener."""
-    class Handler(LocalRequestHandler):
-        project_root = ROOT
-
-    Handler.hub = hub
-    Handler.token, Handler.gateway_token = token, secrets.token_urlsafe(24)
-    return Handler
+def create_local_server(hub, token, port):
+    server = Listener(('127.0.0.1', port), LocalRequestHandler)
+    server.hub, server.token, server.gateway_token = hub, token, secrets.token_urlsafe(24)
+    return server
 
 
 def start_server(hub, token, port):
-    server = Listener(('127.0.0.1', port), make_handler(hub, token))
+    server = create_local_server(hub, token, port)
     hub.game_port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -1072,7 +1068,7 @@ def main(argv=None):
             except OSError:
                 raise UserError('网页服务未能启动；请稍后重试。')
             port = server.server_address[1]
-            save_endpoint(endpoint_path, port, token, server.RequestHandlerClass.gateway_token)
+            save_endpoint(endpoint_path, port, token, server.gateway_token)
             failed = False
             try:
                 with client, background_client:

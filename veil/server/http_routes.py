@@ -7,6 +7,8 @@ import time
 from decimal import Decimal
 from urllib.parse import urlparse
 
+from starlette.responses import Response
+
 from veil.brain.memory_native import MERGED_MEMORY_LIMIT_BYTES, TITLE_LIMIT, WHY_LIMIT
 from veil.chat.attachment_utils import MEDIA_ID_PATTERN
 from veil.core.agent_types import identity_text, user_name, UserError, format_cny
@@ -26,8 +28,16 @@ MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/ve
                        '/api/memory/event/move')
 
 
+def http_response(code, body, ctype='application/json; charset=utf-8', extra_headers=None):
+    data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
+    headers = {'Content-Type': ctype, 'Cache-Control': 'no-store',
+               'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'}
+    headers.update(extra_headers or {})
+    return Response(data, status_code=code, headers=headers)
+
+
 class ApiRoutes:
-    """Use the server handler transport, authorization and bound application hub."""
+    """Build HTTP responses from the bound application hub."""
 
     def _get_memory(self, url, query):
         if url.path == '/api/memory/library':
@@ -35,15 +45,13 @@ class ApiRoutes:
             try:
                 result = brain_library(self.hub, query)
                 if query.get('id', [''])[0] and not result['items']:
-                    self._send(404, {'error': '找不到这条记忆。'})
+                    return http_response(404, {'error': '找不到这条记忆。'})
                 else:
-                    self._send(200, result)
+                    return http_response(200, result)
             except sqlite3.Error:
-                self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-            return
+                return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         if self.hub.memory_tools is None:
-            self._send(404, {'error': 'Memory is not available.'})
-            return
+            return http_response(404, {'error': 'Memory is not available.'})
         if url.path == '/api/memory/events':
             events = getattr(self.hub.memory_tools, 'events', None)
             items = []
@@ -53,8 +61,7 @@ class ApiRoutes:
                            'story_pending', 'dirty', 'pending_review', 'story_source',
                            'first_at_known', 'last_at_known')}
                          for event in events.visible_events()]
-            self._send(200, {'items': items, 'count': len(items)})
-            return
+            return http_response(200, {'items': items, 'count': len(items)})
         if url.path == '/api/memory/event':
             events = getattr(self.hub.memory_tools, 'events', None)
             event_id = query.get('id', [''])[0]
@@ -64,26 +71,24 @@ class ApiRoutes:
                 if mem_id and hasattr(self.hub.memory_tools, 'memory'):
                     title = self.hub.memory_tools.memory.title_for(mem_id) or mem_id
                     detail.setdefault('linked_memories', [{'memory_id': mem_id, 'title': title}])
-            self._send(200, detail) if detail else self._send(404, {'error': '没有这段经历。'})
-            return
+            return http_response(200, detail) if detail else http_response(404, {'error': '没有这段经历。'})
         memory_id = query.get('id', [''])[0]
         try:
             offset = int(query.get('offset', ['0'])[0])
         except (TypeError, ValueError):
-            self._send(400, {'error': 'Invalid memory offset.'})
-            return
+            return http_response(400, {'error': 'Invalid memory offset.'})
         args = {'memory_id': memory_id, 'offset': offset}
         version = query.get('version', [None])[0]
         if version is not None:
             args['version'] = version
         rendered, state, _ = self.hub.memory_tools.invoke('memory_read', args)
         if state != '成功':
-            self._send(404 if state == '被拒绝' else 503, {'error': rendered})
+            return http_response(404 if state == '被拒绝' else 503, {'error': rendered})
         else:
             try:
-                self._send(200, json.loads(rendered))
+                return http_response(200, json.loads(rendered))
             except (TypeError, ValueError):
-                self._send(503, {'error': 'Brain memory could not be read right now.'})
+                return http_response(503, {'error': 'Brain memory could not be read right now.'})
 
     def _get_events(self, query):
         self.hub.last_client_seen = time.time()
@@ -117,23 +122,21 @@ class ApiRoutes:
                         env_lock.release()
         context = (query.get('context') or ['full'])[0]
         snapshot = self.hub.snapshot(after, compact=compact, context=context)
-        self._send(200, snapshot)
+        return http_response(200, snapshot)
 
     def _get_mcp(self, query):
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
-            self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
+            return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
         else:
             self.hub.chat.mcp_services.schemas(retry=query.get('retry') == ['1'])
-            self._send(200, self.hub.chat.mcp_services.view())
+            return http_response(200, self.hub.chat.mcp_services.view())
 
     def _get_budget_summary(self, url):
         if url.query:
-            self._send(400, {'error': '预算总览不接受查询参数。'})
-            return
+            return http_response(400, {'error': '预算总览不接受查询参数。'})
         budget = getattr(self.hub.chat, 'budget', None)
         if budget is None:
-            self._send(503, {'error': '预算账本尚未就绪。'})
-            return
+            return http_response(503, {'error': '预算账本尚未就绪。'})
         from veil.system.ledger_recovery import is_unverified
         cfg = getattr(self.hub.chat, 'cfg', None)
         try:
@@ -149,8 +152,7 @@ class ApiRoutes:
                               for key, (used, reserved) in totals.items()]
                 unverified = is_unverified(budget.store.root)
         except (UserError, OSError, UnicodeError):
-            self._send(503, {'error': '暂时无法核对费用账本。'})
-            return
+            return http_response(503, {'error': '暂时无法核对费用账本。'})
         consolidation_budget = None
         try:
             from veil.brain.brain_p4_api import consolidation_status
@@ -183,7 +185,7 @@ class ApiRoutes:
         experience_budget = experience.status() if experience is not None else None
         autonomy_limits = self.hub.activity.autonomy_settings(cfg)
         wake_active = getattr(getattr(self.hub, 'autonomy', None), 'active', False)
-        self._send(200, {
+        return http_response(200, {
             'schema_version': 1, 'day': stamp[:10], 'month': stamp[:7],
             # limit_cny is the effective cap (base + today's approved raise); the form must
             # edit base_limit_cny, otherwise saving it folds the raise into the base every day.
@@ -216,61 +218,53 @@ class ApiRoutes:
     def _get_brain_health(self, query, *, export=False):
         chat, root, role, _db = self._health_context()
         if chat is None:
-            return self._send(503, {'error': '服务尚未就绪。'})
+            return http_response(503, {'error': '服务尚未就绪。'})
         from veil.brain.brain_health import export_report, health_report_payload, load_health_settings, load_latest_report
         if export:
             report = load_latest_report(root, role)
             if report is None:
-                return self._send(404, {'error': '尚未生成健康检查报告，请先执行一次只读检查。'})
+                return http_response(404, {'error': '尚未生成健康检查报告，请先执行一次只读检查。'})
             fmt = 'json' if query.get('format', [''])[0] == 'json' else 'markdown'
-            return self._send(200, {'schema_version': 1, 'format': fmt, 'text': export_report(report, fmt=fmt)})
+            return http_response(200, {'schema_version': 1, 'format': fmt, 'text': export_report(report, fmt=fmt)})
         try:
             report = load_latest_report(root, role, query.get('from', [''])[0], query.get('to', [''])[0])
         except ValueError:
-            return self._send(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
+            return http_response(400, {'error': '日期范围格式需为 YYYY-MM-DD。'})
         payload = health_report_payload(report, markdown=query.get('format') == ['markdown'])
-        self._send(200, {**payload, 'settings': load_health_settings(root, role)})
+        return http_response(200, {**payload, 'settings': load_health_settings(root, role)})
 
     def _post_brain_health_scan(self, body):
         from veil.brain.brain_health import health_report_payload, run_target_health_scan
         target = self._health_context()
         if target[0] is None:
-            return self._send(503, {'error': '服务尚未就绪。'})
+            return http_response(503, {'error': '服务尚未就绪。'})
         try:
             report = run_target_health_scan(target, from_date=str(body.get('from') or ''),
                                             to_date=str(body.get('to') or ''))
         except RuntimeError as exc:
             if str(exc) == 'health_scan_in_progress':
-                self._send(409, {'error': '只读健康检查正在进行中，请稍候。'})
-                return
-            self._send(503, {'error': '健康检查执行失败。'})
-            return
+                return http_response(409, {'error': '只读健康检查正在进行中，请稍候。'})
+            return http_response(503, {'error': '健康检查执行失败。'})
         except ValueError:
-            self._send(400, {'error': '日期参数无效，应为 YYYY-MM-DD。'})
-            return
+            return http_response(400, {'error': '日期参数无效，应为 YYYY-MM-DD。'})
         except sqlite3.Error:
-            self._send(503, {'error': 'Brain 数据库暂时无法读取，健康巡检未完成。'})
-            return
+            return http_response(503, {'error': 'Brain 数据库暂时无法读取，健康巡检未完成。'})
         except OSError:
-            self._send(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
-            return
-        self._send(200, health_report_payload(report, markdown=body.get('format') == 'markdown'))
+            return http_response(500, {'error': '巡检完成但报告未能完整保存，请检查磁盘权限后重试。'})
+        return http_response(200, health_report_payload(report, markdown=body.get('format') == 'markdown'))
 
     def _post_brain_health_settings(self, body):
         chat, data_root, role_id, _db = self._health_context()
         if chat is None:
-            self._send(503, {'error': '服务尚未就绪。'})
-            return
+            return http_response(503, {'error': '服务尚未就绪。'})
         from veil.brain.brain_health import save_health_settings
         try:
             updated = save_health_settings(data_root, role_id, body)
         except ValueError as exc:
-            self._send(400, {'error': str(exc)})
-            return
+            return http_response(400, {'error': str(exc)})
         except OSError:
-            self._send(500, {'error': '巡检设置未能保存，请检查磁盘权限后重试。'})
-            return
-        self._send(200, {'schema_version': 1, 'settings': updated})
+            return http_response(500, {'error': '巡检设置未能保存，请检查磁盘权限后重试。'})
+        return http_response(200, {'schema_version': 1, 'settings': updated})
 
     def _get_brain(self, url, query):
         from veil.brain import brain_p4_api as brain
@@ -284,7 +278,7 @@ class ApiRoutes:
         try:
             if path == '/api/brain/overview':
                 if url.query:
-                    return self._send(400, {'error': 'Brain 总览不接受查询参数。'})
+                    return http_response(400, {'error': 'Brain 总览不接受查询参数。'})
                 result = brain.overview(self.hub)
             elif path == '/api/brain/day-changes':
                 result = brain.day_changes(self.hub, date)
@@ -301,7 +295,7 @@ class ApiRoutes:
                 try:
                     page, limit = int(params.get('page', 1)), int(params.get('limit', 20))
                 except ValueError:
-                    return self._send(400, {'error': '分页参数 page 与 limit 必须为整数。'})
+                    return http_response(400, {'error': '分页参数 page 与 limit 必须为整数。'})
                 result = recall_reports.recall_turns(self.hub, page=page, limit=limit, date=date,
                     purpose=params.get('purpose', ''), model=params.get('model', ''), status=params.get('status', ''))
             elif path == '/api/brain/recall-report':
@@ -312,44 +306,42 @@ class ApiRoutes:
                     page = max(1, int(params.get('experience_page', 1)))
                     limit = max(1, min(500, int(params.get('experience_limit', 100))))
                 except ValueError:
-                    return self._send(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
+                    return http_response(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
                 result = brain.consolidation_status(self.hub, runs_limit=runs, experience_page=page, experience_limit=limit)
             else:
-                return self._send(404, {'error': 'not found'})
+                return http_response(404, {'error': 'not found'})
         except sqlite3.Error:
-            return self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
+            return http_response(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
         except UserError as exc:
-            return self._send(503, {'error': str(exc)})
+            return http_response(503, {'error': str(exc)})
         except ValueError as exc:
-            return self._send(400, {'error': str(exc)})
-        self._send(200, result)
+            return http_response(400, {'error': str(exc)})
+        return http_response(200, result)
 
     def _get_health(self):
-        self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
+        return http_response(200, {'name': self.hub.name, 'character_name': self.hub.name,
                          'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
 
     def _get_chat_archive(self, url, query):
         from veil.server import chat_archive
         chat = self.hub.chat
         if chat is None:
-            self._send(503, {'error': '聊天记录还没准备好。'})
+            return http_response(503, {'error': '聊天记录还没准备好。'})
         elif url.path.endswith('/search'):
-            self._send(*chat_archive.search(chat, query))
+            return http_response(*chat_archive.search(chat, query))
         else:
-            self._send(*chat_archive.together(chat))
+            return http_response(*chat_archive.together(chat))
 
     def _get_peter_page_versions(self):
         from veil.brain.brain_p4_api import learned_versions
-        self._send(200, {'items': learned_versions(self.hub)})
+        return http_response(200, {'items': learned_versions(self.hub)})
 
     def _get_config_overview(self, url, query):
         if url.query:
-            self._send(400, {'error': '配置总览不接受查询参数。'})
-            return
+            return http_response(400, {'error': '配置总览不接受查询参数。'})
         cfg = getattr(self.hub.chat, 'cfg', None)
         if not getattr(cfg, 'id', None):
-            self._send(503, {'error': '角色配置尚未就绪。'})
-            return
+            return http_response(503, {'error': '角色配置尚未就绪。'})
         from veil.core.config_registry import (
             consolidation_config_overview,
             model_config_overview, recall_runtime_overview,
@@ -385,17 +377,17 @@ class ApiRoutes:
                 view['entries'].extend(cons_view.get('entries') or [])
             except (OSError, UserError, ValueError, sqlite3.Error):
                 logger.exception('Cannot read consolidation settings')
-        self._send(200, view)
+        return http_response(200, view)
 
     def _get_pending_approvals(self):
         try:
-            self._send(200, self.hub.pending_approvals())
+            return http_response(200, self.hub.pending_approvals())
         except UserError as exc:
-            self._send(400, {'error': str(exc)})
+            return http_response(400, {'error': str(exc)})
 
     def _get_memory_review(self):
         from veil.server.settings_notices import memory_review_action
-        memory_review_action(self)
+        return http_response(*memory_review_action(self.hub))
 
 
     def _post_memory_change(self, url):
@@ -405,35 +397,30 @@ class ApiRoutes:
             if not isinstance(body, dict) or not isinstance(body.get('id'), str):
                 raise ValueError
         except (ValueError, TypeError, UnicodeError):
-            self._send(400, {'error': '无效请求。'})
-            return
+            return http_response(400, {'error': '无效请求。'})
         if self.hub.memory_tools is None:
-            self._send(404, {'error': '记忆服务暂不可用。'})
-            return
+            return http_response(404, {'error': '记忆服务暂不可用。'})
         try:
             tools = self.hub.memory_tools
             extra = {}
             if url.path in ('/api/memory/edit', '/api/memory/restore-version'):
                 expected_sha = body.get('expected_sha256')
                 if not isinstance(expected_sha, str) or not expected_sha:
-                    self._send(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
-                    return
+                    return http_response(400, {'error': '缺少内容校验值，请刷新记忆页后重试。'})
             if url.path == '/api/memory/edit':
                 from veil.brain.brain_p4_api import memory_sha256
                 current_sha = memory_sha256(self.hub, body['id'], full=expected_sha.startswith('v2:'))
                 if not current_sha:
-                    self._send(409, {
+                    return http_response(409, {
                         'error': '这条记忆当前读不到（可能已被删除），这次没有保存。',
                         'conflict': True,
                     })
-                    return
                 if current_sha != expected_sha:
-                    self._send(409, {
+                    return http_response(409, {
                         'error': '这段记忆在你编辑期间已被更新，请刷新核对后再保存（你的草稿仍保留）。',
                         'conflict': True,
                         'server_sha256': current_sha,
                     })
-                    return
                 ok, message = tools.panel_edit(body['id'], body.get('changes') or {}
                                                if isinstance(body.get('changes'), dict) else {},
                                                expected_sha256=expected_sha)
@@ -471,16 +458,15 @@ class ApiRoutes:
         except Exception:
             logger.exception('Memory change failed: %s', url.path)
             ok, message, extra = False, '记忆操作未完成，请刷新核对后重试。', {}
-        self._send(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
-        return
+        return http_response(200 if ok else 409, {'ok': True, 'message': message, **extra} if ok else {'error': message})
 
     def _post_send(self, body):
         text = body.get('text')
         request_id = body.get('request_id')
         if not isinstance(text, str) or not text.strip():
-            self._send(400, {'error': 'empty'})
+            return http_response(400, {'error': 'empty'})
         elif not isinstance(request_id, str) or not request_id or len(request_id) > 100:
-            self._send(400, {'error': 'request_id'})
+            return http_response(400, {'error': 'request_id'})
         else:
             text = text.strip()
             supplied_media = body.get('media') if 'media' in body else None
@@ -493,11 +479,11 @@ class ApiRoutes:
             if result in ('accepted', 'duplicate'):
                 if result == 'accepted' and text == '/quit':
                     self.hub.push('notice', '正在保存并退出，稍等几秒，然后可以关掉这个页面。')
-                self._send(200, {'ok': True, 'duplicate': result == 'duplicate'})
+                return http_response(200, {'ok': True, 'duplicate': result == 'duplicate'})
             elif result == 'media':
-                self._send(400, {'error': 'invalid media'})
+                return http_response(400, {'error': 'invalid media'})
             elif result == 'media_command':
-                self._send(400, {'error': 'media cannot be sent with a command'})
+                return http_response(400, {'error': 'media cannot be sent with a command'})
             else:
                 response = {'error': result}
                 storage = result in ('storage', 'media_storage')
@@ -510,40 +496,39 @@ class ApiRoutes:
                             '{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。',
                             getattr(self.hub.chat, 'cfg', None)))
                     response['media'] = self.hub.media.info(media_id)
-                self._send(500 if storage else 409, response)
+                return http_response(500 if storage else 409, response)
 
     def _post_voice_retry(self, body):
         media_id = body.get('media_id')
         if not isinstance(media_id, str) or not MEDIA_ID_PATTERN.fullmatch(media_id):
-            self._send(400, {'error': 'invalid voice'})
+            return http_response(400, {'error': 'invalid voice'})
         else:
             transcript, error = self.hub.retry_voice_transcription(media_id)
             media = self.hub.media.info(media_id)
             if not media:
-                self._send(404, {'error': 'invalid voice'})
+                return http_response(404, {'error': 'invalid voice'})
             else:
-                self._send(200, {'ok': True, 'media': media, 'transcript': transcript,
+                return http_response(200, {'ok': True, 'media': media, 'transcript': transcript,
                                  'transcription_error': error})
 
     def _post_approve(self, body):
         answer = body.get('answer')
         if answer not in ('y', 'n'):
-            self._send(400, {'error': 'answer'})
+            return http_response(400, {'error': 'answer'})
         elif not self.hub.answer(body.get('id'), answer):
-            self._send(409, {'error': 'no such pending approval'})
+            return http_response(409, {'error': 'no such pending approval'})
         else:
-            self._send(200, {'ok': True})
+            return http_response(200, {'ok': True})
 
     def _post_stop(self, _body):
         if self.hub.stop_turn():
-            self._send(200, {'ok': True})
+            return http_response(200, {'ok': True})
         else:
-            self._send(409, {'error': 'not replying'})
+            return http_response(409, {'error': 'not replying'})
 
     def _post_composing(self, body):
         if not isinstance(body.get('composing'), bool):
-            self._send(400, {'error': 'composing'})
-            return
+            return http_response(400, {'error': 'composing'})
         raw_client_id = body.get('client_id')
         client_id = raw_client_id.strip()[:128] if isinstance(raw_client_id, str) and raw_client_id.strip() else None
         raw_seq = body.get('seq')
@@ -556,57 +541,54 @@ class ApiRoutes:
                         record_typing_cancelled(self.hub.chat)
                 except OSError:
                     pass
-            self._send(200, {'ok': True})
+            return http_response(200, {'ok': True})
         else:
-            self._send(409, {'error': 'stopping'})
+            return http_response(409, {'error': 'stopping'})
 
     def _post_request_reply(self, _body):
         if self.hub.request_reply():
-            self._send(202, {'ok': True})
+            return http_response(202, {'ok': True})
         else:
-            self._send(409, {'error': 'stopping'})
+            return http_response(409, {'error': 'stopping'})
 
     def _post_category_budget(self, body):
-        return settings_notices.post_category_budget(self, body)
+        return http_response(*settings_notices.post_category_budget(self.hub, body))
 
     def _post_mcp(self, body):
         from veil.integrations.mcp_services import MCPConfigError, MCPConflict
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
-            self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
+            return http_response(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
         else:
             try:
                 if not isinstance(body.get('revision'), int) or isinstance(body.get('revision'), bool):
-                    self._send(400, {'error': '缺少 MCP 配置版本，请刷新页面。'})
-                    return
+                    return http_response(400, {'error': '缺少 MCP 配置版本，请刷新页面。'})
                 services = self.hub.chat.mcp_services
                 before = services.view()
                 saved = services.save(body, expected_revision=body['revision'])
                 settings_notices.mcp_changes(self.hub, before, saved)
                 services.schemas()
-                self._send(200, services.view())
+                return http_response(200, services.view())
             except MCPConflict as exc:
-                self._send(409, {'error': str(exc)})
+                return http_response(409, {'error': str(exc)})
             except MCPConfigError as exc:
-                self._send(400, {'error': str(exc)})
+                return http_response(400, {'error': str(exc)})
             except OSError:
-                self._send(500, {'error': 'MCP 配置保存失败。'})
+                return http_response(500, {'error': 'MCP 配置保存失败。'})
 
     def _get_request_snapshots(self, query):
         from veil.system import request_snapshots
         chat = self.hub.chat
         if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
+            return http_response(503, {'error': '服务还没准备好。'})
         raw = (query.get('limit') or ['12'])[0]
         limit = max(1, min(40, int(raw))) if str(raw).isdigit() else 12
-        self._send(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit, include_unsent=True)})
+        return http_response(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit, include_unsent=True)})
 
     def _get_request_snapshot(self, query):
         from veil.system import request_snapshots
         chat = self.hub.chat
         if chat is None:
-            self._send(503, {'error': '服务还没准备好。'})
-            return
+            return http_response(503, {'error': '服务还没准备好。'})
         request_id = (query.get('id') or [''])[0]
         message_id = (query.get('message_id') or [''])[0]
         if message_id and not request_id:
@@ -621,11 +603,9 @@ class ApiRoutes:
                     request_id = row['request_id']
                     break
             if not request_id:
-                self._send(404, {'error': '这条消息没有关联的请求快照。'})
-                return
+                return http_response(404, {'error': '这条消息没有关联的请求快照。'})
         elif not request_id:
-            self._send(400, {'error': '缺少 id 或 message_id。'})
-            return
+            return http_response(400, {'error': '缺少 id 或 message_id。'})
         failure = next((row for row in reversed(diagnostics._rows(
             diagnostics.provider_path(chat.store.root, chat.cfg.id), 400))
             if row.get('request_id') == request_id), None)
@@ -634,23 +614,22 @@ class ApiRoutes:
                    if failure else '')
         bundle = request_snapshots.for_request(chat.store.root, chat.cfg.id, request_id, include_unsent=True)
         if not bundle:
-            self._send(404, {'error': '没有这一轮的快照：可能未生成、已清理或记录失败；无法还原当时的请求。'
+            return http_response(404, {'error': '没有这一轮的快照：可能未生成、已清理或记录失败；无法还原当时的请求。'
                                     + (' 模型失败记录：' + failure if failure else '')})
-            return
         bundle['failure'] = failure
         previous = request_snapshots.previous_request(chat.store.root, chat.cfg.id, bundle['steps'][0])
         for record in bundle['steps']:
             record['comparison'] = request_snapshots.comparison(record, previous)
-        self._send(200, bundle)
+        return http_response(200, bundle)
 
     def _get_diagnostics(self, query):
         chat = self.hub.chat
         if chat is None:
-            return self._send(503, {'error': '服务还没准备好。'})
+            return http_response(503, {'error': '服务还没准备好。'})
         action = urlparse(self.path).path.rsplit('/', 1)[-1]
         if action == 'links':
             # Older desktop pages load this alongside overview; an error hides both.
-            return self._send(200, {'items': []})
+            return http_response(200, {'items': []})
 
         role, root = chat.cfg.id, self.hub.data_root
         params = {key: values[0] for key, values in query.items()}
@@ -662,9 +641,9 @@ class ApiRoutes:
             if action == 'trace':
                 ids = {k: params[k] for k in ('request_id', 'run_id', 'call_id') if params.get(k)}
                 if not ids:
-                    return self._send(400, {'error': '需要 request_id、run_id 或 call_id 之一。'})
+                    return http_response(400, {'error': '需要 request_id、run_id 或 call_id 之一。'})
                 if not all(map(diagnostics.valid_id, ids.values())):
-                    return self._send(400, {'error': '参数不对。'})
+                    return http_response(400, {'error': '参数不对。'})
                 failure = '这一轮的诊断暂时读不到。'
                 from veil.system import request_snapshots
                 chain = diagnostics.trace(root, role, **ids)
@@ -687,7 +666,7 @@ class ApiRoutes:
                 if action == 'report':
                     issue_id = params.get('id', '')
                     if issue_id and not diagnostics.valid_id(issue_id):
-                        return self._send(400, {'error': '参数不对。'})
+                        return http_response(400, {'error': '参数不对。'})
                     failure = '报告暂时生成不了。'
                     single = params.get('scope') == 'issue'
                     text = diagnostics.report_text(root, role, hub=self.hub,
@@ -695,7 +674,7 @@ class ApiRoutes:
                                                    issue_id=issue_id if single else '',
                                                    failures_only=failures_only)
                     if single and not text:
-                        return self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
+                        return http_response(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
                     data = {'text': text, 'characters': len(text)}
                 else:
                     data = diagnostics.overview(root, role, hub=self.hub, failures_only=failures_only)
@@ -709,72 +688,67 @@ class ApiRoutes:
                     diagnostics.snapshot_if_stale(self.hub.data_root, role, data)
         except Exception:
             logger.exception('diagnostics %s failed', action)
-            return self._send(503, {'error': failure})
-        self._send(200, data)
+            return http_response(503, {'error': failure})
+        return http_response(200, data)
 
     def _post_brain(self, url, body):
         path = url.path
         if path == '/api/brain/health/scan':
-            self._post_brain_health_scan(body)
+            return self._post_brain_health_scan(body)
         elif path == '/api/brain/health/settings':
-            self._post_brain_health_settings(body)
+            return self._post_brain_health_settings(body)
         elif path == '/api/brain/layer-toggle':
             from veil.brain.brain_p4_api import toggle_layer
             res = toggle_layer(self.hub, str(body.get('layer_id') or ''), bool(body.get('enabled')))
             code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            self._send(code, res)
+            return http_response(code, res)
         elif path == '/api/brain/consolidation/settings':
             from veil.brain.brain_p4_api import set_consolidation_settings
             values = body.get('values') if isinstance(body.get('values'), dict) else body
             exp_rev = body.get('expected_revision')
             if exp_rev is not None and (type(exp_rev) is bool or not isinstance(exp_rev, int) or exp_rev < 1):
-                self._send(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
-                return
+                return http_response(400, {'ok': False, 'error': 'expected_revision 必须是正整数。'})
             if values is body and 'expected_revision' in body:
                 values = {k: v for k, v in body.items() if k != 'expected_revision'}
             res = set_consolidation_settings(self.hub, values, expected_revision=exp_rev)
             code = 200 if res.get('ok') else int(res.get('status_code') or 400)
-            self._send(code, res)
+            return http_response(code, res)
         elif path == '/api/brain/consolidation/run':
             raw_force = body.get('force', False)
             if type(raw_force) is not bool:
-                self._send(400, {'ok': False, 'error': 'force 必须是布尔值。'})
-                return
+                return http_response(400, {'ok': False, 'error': 'force 必须是布尔值。'})
             from veil.brain.brain_p4_api import run_consolidation
             res = run_consolidation(self.hub, force=raw_force)
             code = 200 if res.get('ok') or res.get('status') in ('skipped', 'budget_exhausted') else int(res.get('status_code') or 500)
-            self._send(code, res)
+            return http_response(code, res)
         else:
-            self._send(404, {'error': 'not found'})
+            return http_response(404, {'error': 'not found'})
 
     def _post_chat_archive(self, body):
         from veil.server import chat_archive
         if self.hub.chat is None:
-            self._send(503, {'error': '聊天记录还没准备好。'})
+            return http_response(503, {'error': '聊天记录还没准备好。'})
         else:
-            self._send(*chat_archive.together(self.hub.chat, body))
-        return
+            return http_response(*chat_archive.together(self.hub.chat, body))
 
     def _post_translate(self, body):
         from veil.server.chat_translation import translate_bubble
-        self._send(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
-        return
+        return http_response(*translate_bubble(body.get('text'), self.hub.config_root, self.hub.data_root))
 
     def _post_message_action(self, body):
         from veil.server.chat_timeline import post_message_action
-        post_message_action(self, body)
-        return
+        return http_response(*post_message_action(self.hub, body))
 
     def _post_pending_approvals(self, body):
         try:
-            self._send(200, {'ok': True, 'item': self.hub.decide_pending(body)})
+            return http_response(200, {'ok': True, 'item': self.hub.decide_pending(body)})
         except UserError as exc:
-            self._send(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
+            return http_response(409 if '已经' in str(exc) or '不在了' in str(exc) else 400, {'error': str(exc)})
 
     def _post_memory_review(self, body):
         from veil.server.settings_notices import memory_review_action
-        memory_review_action(self, body)
+        return http_response(*memory_review_action(self.hub, body))
 
     def _post_maintenance(self, url, body):
         from veil.server.settings_notices import post_maintenance_action
-        post_maintenance_action(self, url.path, body)
+        return http_response(*post_maintenance_action(self.hub, url.path, body))

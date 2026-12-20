@@ -98,11 +98,10 @@ class P4P5BrainRoutesTest(TestCase):
         memory = SimpleNamespace(brain_authority=auth, judge=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'breaker_open': False, 'spent_today': '0.02'}))
         chat = SimpleNamespace(cfg=cfg, store=store, memory=memory, experience=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'pending_chars': 120, 'min_chars': 3000, 'spent_today': '0.01'}), profile=SimpleNamespace(status=lambda **_kw: {'available': True, 'bytes': 200, 'max_bytes': 3000}))
         self.hub = SimpleNamespace(name='Peter', ready=True, stopped=False, data_root=self.data_root, chat=chat, memory_tools=None)
-        handler = web_agent.make_handler(self.hub, 'tok-test')
-        self.req = handler.__new__(handler)
-        self.req.server = SimpleNamespace(server_address=('127.0.0.1', 65100))
+        self.req = web_agent.LocalRequestHandler.__new__(web_agent.LocalRequestHandler)
+        self.req.server = SimpleNamespace(hub=self.hub, token='tok-test', gateway_token=None, server_address=('127.0.0.1', 65100))
         self.req.headers = {'Host': '127.0.0.1:65100', 'X-Token': 'tok-test'}
-        self.req._send = Mock()
+
 
     def get(self, path, status=200):
         from starlette.applications import Starlette
@@ -256,8 +255,8 @@ class P4P5BrainRoutesTest(TestCase):
                                      for key in ('archived', 'restored', 'deleted')])
 
     def test_health_scan_is_strictly_read_only_and_exports_sanitized_report(self):
-        self.req._post_brain_health_scan({})
-        status, payload = self.req._send.call_args.args
+        response = self.req._post_brain_health_scan({})
+        status, payload = response.status_code, json.loads(response.body)
         self.assertEqual(200, status)
         self.assertTrue(payload['read_only'])
         report = payload['report']
@@ -357,8 +356,8 @@ class P4P5BrainRoutesTest(TestCase):
         reports = self.role_dir / 'health-reports'
         reports.mkdir()
         (reports / 'latest.json').mkdir()  # replacing the report must fail loudly
-        self.req._post_brain_health_scan({})
-        status, payload = self.req._send.call_args.args
+        response = self.req._post_brain_health_scan({})
+        status, payload = response.status_code, json.loads(response.body)
         self.assertEqual(500, status)
         self.assertIn('保存', payload['error'])
 
