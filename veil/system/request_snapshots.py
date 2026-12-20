@@ -285,7 +285,7 @@ def save(root, role, record):
 
 
 def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kind, message_ids,
-                     calibration, image_tokens, cache_prefix, sent):
+                     calibration, image_tokens, cache_prefix, sent, cfg=None):
     """Save diagnostics for this request without changing its outcome."""
     try:
         attempt = getattr(getattr(chat, 'memory', None), 'recall_attempt', None)
@@ -295,7 +295,7 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
             getattr(chat.cfg, 'voice_style', None))
         save(chat.store.root, chat.cfg.id, build(
             messages, labels_for(messages), request_id=request_id, step=step,
-            kind=kind, model=chat.cfg.provider.get('model'), message_ids=message_ids, sent=sent,
+            kind=kind, model=(cfg or chat.cfg).provider.get('model'), message_ids=message_ids, sent=sent,
             autonomy_run_id=getattr(chat, 'autonomy_run_id', None),
             estimated_tokens=estimate_request_tokens(messages, tools, calibration,
                                                      image_tokens=image_tokens),
@@ -510,12 +510,12 @@ class TurnSnapshots:
     def labels_for(self, messages):
         return turn_labels(messages, self.context.labels, self.system_labels)
 
-    def step(self, step, messages, tools, sent=True):
+    def step(self, step, messages, tools, sent=True, cfg=None):
         context = self.context
         record_turn_step(
             self.chat, messages, tools, labels_for=self.labels_for, request_id=self.request_id,
             step=step, kind=self.kind, message_ids=context.mids, calibration=context.calibration,
-            image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent)
+            image_tokens=context.image_tokens, cache_prefix=len(context.head), sent=sent, cfg=cfg or context.cfg)
 
     def save_relationship(self, messages=()):
         if self.saved_relationship:
@@ -526,7 +526,6 @@ class TurnSnapshots:
             self.chat, self.request_id, messages, self.labels_for(messages), context.relationship,
             context.relationship_preselected_ids, context.memory_space, context.calibration, context.skip_recall)
 
-    def tool_step(self, step, messages, tools, sent=True):
-        self.step(step, messages, tools, sent=sent)
-        if sent:
-            self.save_relationship(messages)
+    def tool_step(self, step, messages, tools, cfg):
+        self.step(step, messages, tools, cfg=cfg)
+        self.save_relationship(messages)

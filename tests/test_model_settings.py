@@ -567,8 +567,7 @@ output_cny_per_million = "2"
                 first_settlement = [row for row in store.read('costs.jsonl')
                                     if row.get('type') == 'settle' and 'prompt_tokens' in row][-1]
                 self.assertIs(first_settlement['cache_reported'], False)
-                _, name, provider = cfg.models.use('peter', model_id)
-                chat.switch_model(name, provider)
+                cfg.models.use('peter', model_id)
                 chat.send('第二句')
         first, second = requests
         self.assertEqual(str(first.url), 'https://example.invalid/v1/chat/completions')
@@ -687,7 +686,6 @@ output_cny_per_million = "2"
                          'builtin_overrides': {'fake': {'max_input_tokens': 120000,
                                                         'max_output_tokens': 12000,
                                                         'output_cny_per_million': '9'}}})
-        hub.chat._apply_pending_model()
         self.assertEqual(hub.chat.cfg.max_output_tokens, 4000)
         self.assertEqual(hub.chat.cfg.provider['max_input_tokens'], 120000)
         self.assertEqual(hub.chat.cfg.provider['output_cny_per_million'], Decimal(9))
@@ -701,12 +699,9 @@ output_cny_per_million = "2"
             with clients:
                 model([{'role': 'user', 'content': 'test'}])
         self.assertEqual(_request_payload(requests[0])['max_tokens'], 4000)
-        _, name, provider = cfg.models.use('peter', 'builtin:other')
-        hub.chat.switch_model(name, provider)
-        hub.chat._apply_pending_model()
+        hub.use_model('peter', 'builtin:other')
         self.assertEqual(hub.chat.cfg.max_output_tokens, 4000)
         hub.save_models({'output_limits': {'chat': 500, 'tools': 800}})
-        hub.chat._apply_pending_model()
         restarted = load_character(self.root, 'test')
         self.assertEqual(restarted.max_output_tokens, 500)
         self.assertEqual(hub.chat.cfg.max_output_tokens, restarted.max_output_tokens)
@@ -874,6 +869,7 @@ output_cny_per_million = "2"
         self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
 
     def test_separate_autonomy_model_uses_its_own_output_limit(self):
+        (self.root / '.env').write_text('FAKE_KEY=fake\nOTHER_KEY=other\n', encoding='utf-8')
         cfg = load_character(self.root, 'test')
         cfg.models.save({
             'builtin_overrides': {
@@ -884,17 +880,14 @@ output_cny_per_million = "2"
         })
         cfg = load_character(self.root, 'test')
         store = Store(self.root / 'data')
-        seen_limits = []
-
-        def fake_model(messages, **kwargs):
-            seen_limits.append(chat.cfg.max_output_tokens)
-            return ('done', 10, 5, 0)
-
-        chat = Chat(cfg, store, Budget(store), fake_model)
-        self.assertEqual(chat.cfg.max_output_tokens, 12000)
-        self.assertEqual(background_cfg(cfg).max_output_tokens, 2400)
-        chat.send('wake', autonomy=True)
-        self.assertEqual(seen_limits, [2400])
+        requests = []
+        with _capture_model_requests(requests):
+            clients, model = make_model(self.root, cfg)
+            with clients:
+                chat = Chat(cfg, store, Budget(store), model)
+                self.assertEqual(background_cfg(cfg).max_output_tokens, 2400)
+                chat.send('wake', autonomy=True)
+        self.assertEqual(_request_payload(requests[0])['max_tokens'], 2400)
         self.assertEqual(chat.cfg.max_output_tokens, 12000)
 
     def test_saving_endpoint_while_busy_does_not_reject_unchanged_effective_output_limits(self):

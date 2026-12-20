@@ -448,8 +448,7 @@ class ApiRoutes:
                 try:
                     selected = models.chosen('peter')
                     if (isinstance(selected, tuple) and len(selected) >= 3
-                            and selected[2] == cfg.provider
-                            and not getattr(self.hub.chat, 'pending_model', None)):
+                            and selected[2] == cfg.provider):
                         chat_model = selected[0]
                 except SettingsError:
                     pass
