@@ -274,13 +274,15 @@ def restore_chat_timeline(hub, chat):
     # Older split replies copied the same note to every bubble; mark only its last copy.
     heart_bubbles, heart_ids = {}, set()
     for row in chat.history_events:
-        if row.get('role') != 'assistant' or row.get('recalled') or chat.is_replaced_reply(row):
+        followup = row.get('heart_followup') or {}
+        direct = row.get('heart_note') or row.get('heart_idea')
+        delayed = followup.get('heart_note') or followup.get('heart_idea')
+        if not (direct or delayed) or row.get('role') != 'assistant' or row.get('recalled') or chat.is_replaced_reply(row):
             continue
         mid = row['message_id']
-        followup = row.get('heart_followup') or {}
-        if followup.get('heart_note') or followup.get('heart_idea'):
+        if delayed:
             heart_ids.add(mid)
-        if row.get('heart_note') or row.get('heart_idea'):
+        if direct:
             identity = (row['request_id'], row.get('heart_note_time') or row.get('heart_idea')) if row.get('request_id') else mid
             heart_bubbles[identity] = mid
     heart_ids.update(heart_bubbles.values())
