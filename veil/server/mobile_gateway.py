@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
 from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT
-from veil.server.local_http import LocalRequestHandler
+from veil.server.local_http import HTTPTransport
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
 
@@ -100,7 +100,7 @@ def _mcp_config_for_phone(current, requested):
     return {'enabled': requested['enabled'], 'services': config, 'revision': requested['revision']}
 
 
-class MobileGateway(MobileAssets, LocalRequestHandler):
+class MobileGateway(MobileAssets, HTTPTransport):
     def _same_host(self):
         address, port = self.server.server_address
         host = f'{address}:{port}'

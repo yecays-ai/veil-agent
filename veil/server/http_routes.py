@@ -29,12 +29,7 @@ MEMORY_CHANGE_PATHS = ('/api/memory/edit', '/api/memory/delete', '/api/memory/ve
 class ApiRoutes:
     """Use the server handler transport, authorization and bound application hub."""
 
-    def _header_guard(self):
-        return self._guard(self.headers.get('X-Token'))
-
     def _get_memory(self, url, query):
-        if not self._header_guard():
-            return
         if url.path == '/api/memory/library':
             from veil.brain.brain_p4_api import library as brain_library
             try:
@@ -91,43 +86,40 @@ class ApiRoutes:
                 self._send(503, {'error': 'Brain memory could not be read right now.'})
 
     def _get_events(self, query):
-        if self._header_guard():
-            self.hub.last_client_seen = time.time()
-            try:
-                after = max(0, int((query.get('after') or ['0'])[0]))
-            except ValueError:
-                after = 0
-            if (view := self.headers.get('X-Veil-Phone-View')) and self.chat_device() == 'phone':
-                from veil.autonomy.phone_push import record_phone_view
-                record_phone_view(self.hub, view, after)
-            compact = query.get('compact') == ['1']
-            if after == 0 and not compact:
-                self.hub.models_reload_pending = True
-            if self.hub.models_reload_pending and not self.hub.busy:
-                models = getattr(getattr(self.hub.chat, 'cfg', None), 'models', None)
-                env_lock = getattr(models, 'env_lock', None)
-                lock = getattr(models, 'lock', None)
-                if env_lock is None or env_lock.acquire(blocking=False):
-                    try:
-                        if lock is None or lock.acquire(blocking=False):
-                            try:
-                                self.hub.refresh_models(reload=True)
-                                self.hub.models_reload_pending = False
-                            except SettingsError:
-                                self.hub.models_reload_pending = False
-                            finally:
-                                if lock is not None:
-                                    lock.release()
-                    finally:
-                        if env_lock is not None:
-                            env_lock.release()
-            context = (query.get('context') or ['full'])[0]
-            snapshot = self.hub.snapshot(after, compact=compact, context=context)
-            self._send(200, snapshot)
+        self.hub.last_client_seen = time.time()
+        try:
+            after = max(0, int((query.get('after') or ['0'])[0]))
+        except ValueError:
+            after = 0
+        if (view := self.headers.get('X-Veil-Phone-View')) and self.chat_device() == 'phone':
+            from veil.autonomy.phone_push import record_phone_view
+            record_phone_view(self.hub, view, after)
+        compact = query.get('compact') == ['1']
+        if after == 0 and not compact:
+            self.hub.models_reload_pending = True
+        if self.hub.models_reload_pending and not self.hub.busy:
+            models = getattr(getattr(self.hub.chat, 'cfg', None), 'models', None)
+            env_lock = getattr(models, 'env_lock', None)
+            lock = getattr(models, 'lock', None)
+            if env_lock is None or env_lock.acquire(blocking=False):
+                try:
+                    if lock is None or lock.acquire(blocking=False):
+                        try:
+                            self.hub.refresh_models(reload=True)
+                            self.hub.models_reload_pending = False
+                        except SettingsError:
+                            self.hub.models_reload_pending = False
+                        finally:
+                            if lock is not None:
+                                lock.release()
+                finally:
+                    if env_lock is not None:
+                        env_lock.release()
+        context = (query.get('context') or ['full'])[0]
+        snapshot = self.hub.snapshot(after, compact=compact, context=context)
+        self._send(200, snapshot)
 
     def _get_mcp(self, query):
-        if not self._header_guard():
-            return
         if self.hub.chat is None or self.hub.stopping or self.hub.stopped:
             self._send(409, {'error': identity_text('{character_name} 尚未就绪。', getattr(self.hub.chat, 'cfg', None))})
         else:
@@ -135,8 +127,6 @@ class ApiRoutes:
             self._send(200, self.hub.chat.mcp_services.view())
 
     def _get_budget_summary(self, url):
-        if not self._header_guard():
-            return
         if url.query:
             self._send(400, {'error': '预算总览不接受查询参数。'})
             return
@@ -224,8 +214,6 @@ class ApiRoutes:
         return health_target(self.hub) or (None, None, None, None)
 
     def _get_brain_health(self, query, *, export=False):
-        if not self._header_guard():
-            return
         chat, root, role, _db = self._health_context()
         if chat is None:
             return self._send(503, {'error': '服务尚未就绪。'})
@@ -285,136 +273,83 @@ class ApiRoutes:
         self._send(200, {'schema_version': 1, 'settings': updated})
 
     def _get_brain(self, url, query):
+        from veil.brain import brain_p4_api as brain
+        from veil.brain.recall import recall_reports
+
         path = url.path
-        if path == '/api/brain/overview':
-            if not self._header_guard():
-                return
-            if url.query:
-                self._send(400, {'error': 'Brain 总览不接受查询参数。'})
-                return
-            from veil.brain.brain_p4_api import overview as brain_overview
-            try:
-                self._send(200, brain_overview(self.hub))
-            except sqlite3.Error:
-                self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-        elif path == '/api/brain/growth':
-            if not self._header_guard():
-                return
-            from veil.brain.brain_p4_api import growth_analysis
-            try:
-                self._send(200, growth_analysis(
-                    self.hub,
-                    range_key=(query.get('range') or ['7d'])[0],
-                    from_date=(query.get('from_date') or [''])[0],
-                    to_date=(query.get('to_date') or [''])[0],
-                ))
-            except ValueError as exc:
-                self._send(400, {'error': str(exc)})
-            except sqlite3.Error:
-                self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-        elif path == '/api/brain/day-changes':
-            if not self._header_guard():
-                return
-            from veil.brain.brain_p4_api import day_changes
-            try:
-                self._send(200, day_changes(self.hub, (query.get('date') or [''])[0]))
-            except sqlite3.Error:
-                self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-        elif path == '/api/brain/growth-report':
-            if not self._header_guard():
-                return
-            from veil.brain.brain_p4_api import generate_growth_report
-            try:
-                inc_content = (query.get('include_content') or ['1'])[0] not in ('0', 'false', 'False')
-                inc_health = (query.get('include_health') or ['0'])[0] in ('1', 'true', 'True')
-                self._send(200, generate_growth_report(
-                    self.hub,
-                    from_date=(query.get('from_date') or [''])[0],
-                    to_date=(query.get('to_date') or [''])[0],
-                    include_content=inc_content,
-                    include_health=inc_health,
-                    fmt=(query.get('format') or ['full'])[0],
-                ))
-            except ValueError as exc:
-                self._send(400, {'error': str(exc)})
-            except sqlite3.Error:
-                self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
-        elif path == '/api/brain/recall-turns':
-            if not self._header_guard():
-                return
-            from veil.brain.recall.recall_reports import recall_turns
-            try:
-                page_num = int((query.get('page') or ['1'])[0] or 1)
-                limit_num = int((query.get('limit') or ['20'])[0] or 20)
-            except ValueError:
-                self._send(400, {'error': '分页参数 page 与 limit 必须为整数。'})
-                return
-            try:
-                self._send(200, recall_turns(
-                    self.hub,
-                    page=page_num,
-                    limit=limit_num,
-                    date=(query.get('date') or [''])[0],
-                    purpose=(query.get('purpose') or [''])[0],
-                    model=(query.get('model') or [''])[0],
-                    status=(query.get('status') or [''])[0],
-                ))
-            except UserError as exc:
-                self._send(503, {'error': str(exc)})
-        elif path == '/api/brain/recall-report':
-            if not self._header_guard():
-                return
-            from veil.brain.recall.recall_reports import recall_turn_report
-            try:
-                self._send(200, recall_turn_report(self.hub, (query.get('request_id') or [''])[0]))
-            except UserError as exc:
-                self._send(503, {'error': str(exc)})
-        elif path == '/api/brain/consolidation':
-            if not self._header_guard():
-                return
-            from veil.brain.brain_p4_api import consolidation_status
-            try:
-                runs_limit = max(1, min(50, int((query.get('limit') or ['12'])[0] or 12)))
-                experience_page = max(1, int((query.get('experience_page') or ['1'])[0] or 1))
-                experience_limit = max(1, min(500, int((query.get('experience_limit') or ['100'])[0] or 100)))
-            except ValueError:
-                self._send(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
-                return
-            self._send(200, consolidation_status(
-                self.hub, runs_limit=runs_limit,
-                experience_page=experience_page, experience_limit=experience_limit,
-            ))
-        elif path == '/api/brain/health':
-            self._get_brain_health(query)
-        elif path == '/api/brain/health/export':
-            self._get_brain_health(query, export=True)
-        else:
-            self._send(404, {'error': 'not found'})
+        if path in ('/api/brain/health', '/api/brain/health/export'):
+            return self._get_brain_health(query, export=path.endswith('/export'))
+        params = {key: values[0] for key, values in query.items()}
+        date = params.get('date', '')
+        try:
+            if path == '/api/brain/overview':
+                if url.query:
+                    return self._send(400, {'error': 'Brain 总览不接受查询参数。'})
+                result = brain.overview(self.hub)
+            elif path == '/api/brain/day-changes':
+                result = brain.day_changes(self.hub, date)
+            elif path == '/api/brain/growth':
+                result = brain.growth_analysis(self.hub, range_key=params.get('range', '7d'),
+                    from_date=params.get('from_date', ''), to_date=params.get('to_date', ''))
+            elif path == '/api/brain/growth-report':
+                result = brain.generate_growth_report(self.hub,
+                    from_date=params.get('from_date', ''), to_date=params.get('to_date', ''),
+                    include_content=params.get('include_content') not in ('0', 'false', 'False'),
+                    include_health=params.get('include_health') in ('1', 'true', 'True'),
+                    fmt=params.get('format', 'full'))
+            elif path == '/api/brain/recall-turns':
+                try:
+                    page, limit = int(params.get('page', 1)), int(params.get('limit', 20))
+                except ValueError:
+                    return self._send(400, {'error': '分页参数 page 与 limit 必须为整数。'})
+                result = recall_reports.recall_turns(self.hub, page=page, limit=limit, date=date,
+                    purpose=params.get('purpose', ''), model=params.get('model', ''), status=params.get('status', ''))
+            elif path == '/api/brain/recall-report':
+                result = recall_reports.recall_turn_report(self.hub, params.get('request_id', ''))
+            elif path == '/api/brain/consolidation':
+                try:
+                    runs = max(1, min(50, int(params.get('limit', 12))))
+                    page = max(1, int(params.get('experience_page', 1)))
+                    limit = max(1, min(500, int(params.get('experience_limit', 100))))
+                except ValueError:
+                    return self._send(400, {'error': 'limit / experience_page / experience_limit 必须为整数。'})
+                result = brain.consolidation_status(self.hub, runs_limit=runs, experience_page=page, experience_limit=limit)
+            else:
+                return self._send(404, {'error': 'not found'})
+        except sqlite3.Error:
+            return self._send(503, {'error': 'Brain 数据库暂时无法读取，请稍后重试。'})
+        except UserError as exc:
+            return self._send(503, {'error': str(exc)})
+        except ValueError as exc:
+            return self._send(400, {'error': str(exc)})
+        self._send(200, result)
 
     def do_GET(self):
         url = urlparse(self.path)
         query = parse_qs(url.query)
+        if url.path.startswith('/game/'):
+            return self._get_game(url)
+        if url.path.startswith('/media/'):
+            return self._get_media(url, query)
+        if url.path.startswith('/sticker/'):
+            return self._get_sticker_file(url, query)
+        if not self._guard(self.headers.get('X-Token')):
+            return
         if url.path == '/api/health':
-            if self._header_guard():
-                self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
-                                 'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
+            self._send(200, {'name': self.hub.name, 'character_name': self.hub.name,
+                             'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
         elif url.path in ('/api/chat/search', '/api/chat/together'):
-            if self._header_guard():
-                from veil.server import chat_archive
-                chat = self.hub.chat
-                if chat is None:
-                    self._send(503, {'error': '聊天记录还没准备好。'})
-                elif url.path.endswith('/search'):
-                    self._send(*chat_archive.search(chat, query))
-                else:
-                    self._send(*chat_archive.together(chat))
-        elif url.path.startswith('/game/'):
-            self._get_game(url)
+            from veil.server import chat_archive
+            chat = self.hub.chat
+            if chat is None:
+                self._send(503, {'error': '聊天记录还没准备好。'})
+            elif url.path.endswith('/search'):
+                self._send(*chat_archive.search(chat, query))
+            else:
+                self._send(*chat_archive.together(chat))
         elif url.path.startswith('/api/brain/'):
             self._get_brain(url, query)
         elif url.path == '/api/peter-page/versions':
-            if not self._header_guard():
-                return
             from veil.brain.brain_p4_api import learned_versions
             self._send(200, {'items': learned_versions(self.hub)})
         elif url.path in ('/api/memory/library', '/api/memory/read',
@@ -422,11 +357,7 @@ class ApiRoutes:
             self._get_memory(url, query)
         elif url.path in ('/api/attachment', '/api/attachment-text'):
             self._get_attachment(url, query)
-        elif url.path.startswith('/sticker/'):
-            self._get_sticker_file(url, query)
         elif url.path == '/api/config/overview':
-            if not self._header_guard():
-                return
             if url.query:
                 self._send(400, {'error': '配置总览不接受查询参数。'})
                 return
@@ -473,24 +404,15 @@ class ApiRoutes:
         elif url.path == '/api/budget/summary':
             self._get_budget_summary(url)
         elif url.path == '/api/pending-approvals':
-            if not self._header_guard():
-                return
             try:
                 self._send(200, self.hub.pending_approvals())
             except UserError as exc:
                 self._send(400, {'error': str(exc)})
-        elif url.path.startswith('/media/'):
-            self._get_media(url, query)
         elif url.path == '/api/diagnostics/memory-review':
-            if self._header_guard():
-                from veil.server.settings_notices import memory_review_action
-                memory_review_action(self)
+            from veil.server.settings_notices import memory_review_action
+            memory_review_action(self)
         elif route := self._GET_ROUTES.get(url.path):
-            handler, takes_query = route
-            if takes_query:
-                getattr(self, handler)(query)
-            else:
-                getattr(self, handler)()
+            route(self, query)
         else:
             self._send(404, {'error': 'not found'})
 
@@ -594,25 +516,19 @@ class ApiRoutes:
                 self._send(400, {'error': 'invalid media'})
             elif result == 'media_command':
                 self._send(400, {'error': 'media cannot be sent with a command'})
-            elif result == 'storage':
-                self._send(500, {'error': 'storage', 'message': self.hub.submit_errors.pop(request_id, '')})
-            elif result == 'media_storage':
-                response = {'error': 'media_storage', 'message': self.hub.submit_errors.pop(request_id, '')}
-                if (isinstance(supplied_media, dict) and isinstance(media_id, str)
-                        and self.hub.media.info(media_id)
-                        and self.hub.media.info(media_id).get('kind') == 'voice'):
-                    response['media'] = self.hub.media.info(media_id)
-                self._send(500, response)
             else:
                 response = {'error': result}
-                if (isinstance(supplied_media, dict) and isinstance(media_id, str)
-                        and self.hub.media.info(media_id)
-                        and self.hub.media.info(media_id).get('kind') == 'voice'):
-                    self.hub.mark_voice_unsent(
-                        self.hub.media.info(media_id),
-                        identity_text('{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。', getattr(self.hub.chat, 'cfg', None)))
+                storage = result in ('storage', 'media_storage')
+                if storage:
+                    response['message'] = self.hub.submit_errors.pop(request_id, '')
+                info = self.hub.media.info(media_id) if result != 'storage' and isinstance(media_id, str) else None
+                if info and info.get('kind') == 'voice':
+                    if not storage:
+                        self.hub.mark_voice_unsent(info, identity_text(
+                            '{character_name} 正在回复或暂时不可用；录音和识别文字已保留，可以重试发送。',
+                            getattr(self.hub.chat, 'cfg', None)))
                     response['media'] = self.hub.media.info(media_id)
-                self._send(409, response)
+                self._send(500 if storage else 409, response)
 
     def _post_voice_retry(self, body):
         media_id = body.get('media_id')
@@ -636,7 +552,7 @@ class ApiRoutes:
         else:
             self._send(200, {'ok': True})
 
-    def _post_stop(self):
+    def _post_stop(self, _body):
         if self.hub.stop_turn():
             self._send(200, {'ok': True})
         else:
@@ -662,7 +578,7 @@ class ApiRoutes:
         else:
             self._send(409, {'error': 'stopping'})
 
-    def _post_request_reply(self):
+    def _post_request_reply(self, _body):
         if self.hub.request_reply():
             self._send(202, {'ok': True})
         else:
@@ -694,8 +610,6 @@ class ApiRoutes:
                 self._send(500, {'error': 'MCP 配置保存失败。'})
 
     def _get_request_snapshots(self, query):
-        if not self._header_guard():
-            return
         from veil.system import request_snapshots
         chat = self.hub.chat
         if chat is None:
@@ -706,8 +620,6 @@ class ApiRoutes:
         self._send(200, {'items': request_snapshots.recent(chat.store.root, chat.cfg.id, limit, include_unsent=True)})
 
     def _get_request_snapshot(self, query):
-        if not self._header_guard():
-            return
         from veil.system import request_snapshots
         chat = self.hub.chat
         if chat is None:
@@ -750,8 +662,6 @@ class ApiRoutes:
         self._send(200, bundle)
 
     def _get_diagnostics(self, query):
-        if not self._header_guard():
-            return
         chat = self.hub.chat
         if chat is None:
             return self._send(503, {'error': '服务还没准备好。'})
@@ -858,9 +768,8 @@ class ApiRoutes:
     def do_POST(self):
         url = urlparse(self.path)
         if url.path.startswith('/game/'):
-            self._post_game_score(url)
-            return
-        if not self._header_guard():
+            return self._post_game_score(url)
+        if not self._guard(self.headers.get('X-Token')):
             return
         if url.path in ('/api/screen-pop/claim', '/api/screen-pop/event'):
             self._post_screen_pop(url)
@@ -900,7 +809,9 @@ class ApiRoutes:
             from veil.server.chat_timeline import post_message_action
             post_message_action(self, body)
             return
-        if url.path == '/api/stickers':
+        if url.path in ('/api/activity', '/api/glance', '/api/quiet-hours'):
+            self._post_switch(url.path, body)
+        elif url.path == '/api/stickers':
             self._post_stickers(body)
         elif url.path in ('/api/models', '/api/models/use', '/api/models/fetch'):
             self._post_models(url, body)
@@ -918,51 +829,6 @@ class ApiRoutes:
             from veil.server.settings_notices import post_maintenance_action
             post_maintenance_action(self, url.path, body)
         elif route := self._POST_ROUTES.get(url.path):
-            handler, takes_body = route
-            if takes_body:
-                getattr(self, handler)(body)
-            else:
-                getattr(self, handler)()
+            route(self, body)
         else:
             self._send(404, {'error': 'not found'})
-
-    _POST_ROUTES = {
-        '/api/send': ('_post_send', True),
-        '/api/voice/retry': ('_post_voice_retry', True),
-        '/api/approve': ('_post_approve', True),
-        '/api/stop': ('_post_stop', False),
-        '/api/desktop-icons/restore': ('_post_desktop_icons_restore', True),
-        '/api/composing': ('_post_composing', True),
-        '/api/request-reply': ('_post_request_reply', False),
-        '/api/activity': ('_post_activity', True),
-        '/api/glance': ('_post_glance', True),
-        '/api/budget/category': ('_post_category_budget', True),
-        '/api/mcp': ('_post_mcp', True),
-        '/api/quiet-hours': ('_post_quiet_hours', True),
-        '/api/experience-memory': ('_post_experience_memory', True),
-        '/api/work-checkpoint': ('_post_work_checkpoint', True),
-        '/api/voice-style': ('_post_voice_style', True),
-        '/api/instructions': ('_post_instructions', True),
-        '/api/windows-apps': ('_post_windows_apps', True),
-        '/api/peter-page': ('_post_peter_page', True),
-        '/api/exit': ('_post_exit', False),
-    }
-
-    _GET_ROUTES = {
-        '/api/stickers': ('_get_stickers', False),
-        '/api/life': ('_get_life', False),
-        '/api/windows-apps': ('_get_windows_apps', False),
-        '/api/peter-page': ('_get_peter_page', False),
-        '/api/instructions': ('_get_instructions', False),
-        '/api/diagnostics/overview': ('_get_diagnostics', True),
-        '/api/diagnostics/links': ('_get_diagnostics', True),
-        '/api/desktop-icons/snapshots': ('_get_desktop_icon_snapshots', False),
-        '/api/events': ('_get_events', True),
-        '/api/mcp': ('_get_mcp', True),
-        '/api/request-snapshots': ('_get_request_snapshots', True),
-        '/api/request-snapshot': ('_get_request_snapshot', True),
-        '/api/diagnostics/issues': ('_get_diagnostics', True),
-        '/api/diagnostics/trace': ('_get_diagnostics', True),
-        '/api/diagnostics/report': ('_get_diagnostics', True),
-        '/api/screen-pop/next': ('_get_screen_pop_next', True),
-    }

@@ -1047,7 +1047,7 @@ class EventMemoryTests(unittest.TestCase):
         self.assertIn(note, rendered)
         self.assertIn(note, events.timeline(new)[0])
         self.assertEqual(events.timeline(new)[0].count('[chat:blue-ring]'), 1)
-        handler = SimpleNamespace(_header_guard=lambda: True, _send=Mock(), hub=SimpleNamespace(memory_tools=self.native))
+        handler = SimpleNamespace(_send=Mock(), hub=SimpleNamespace(memory_tools=self.native))
         ApiRoutes._get_memory(handler, SimpleNamespace(path='/api/memory/event'), {'id': [new]})
         code, detail = handler._send.call_args.args
         self.assertEqual((code, detail['linked_memories'][0]['memory_id']), (200, moved['memory_id']))

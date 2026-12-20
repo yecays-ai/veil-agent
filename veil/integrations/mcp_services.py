@@ -750,18 +750,28 @@ class MCPServices:
             worker = self._worker(service, retry=retry)
             if not worker or not worker.ready.done():
                 continue
-            if not hasattr(worker, 'schema_entries'):
-                worker.schema_entries = tuple(self._schema_entries(service, worker.tools))
-            for name, description, params in worker.schema_entries:
+            for name, (description, params) in self._catalog(service, worker).items():
                 result.append({'type': 'function', 'function': {'name': name,
                     'description': f"MCP 服务 {service['id']}（{service['permission']}）: {description}",
                     'parameters': params}})
         return result
 
+    def _catalog(self, service, worker):
+        # Only discovery data belongs to the connection. Permissions are checked live.
+        with self.lock:
+            if not hasattr(worker, 'schema_entries'):
+                worker.schema_entries = dict(self._schema_entries(service, worker.tools))
+            return worker.schema_entries
+
     def _schema_entries(self, service, tools):
         for tool in tools:
-            name = self._usable_name(service, tool)
-            if name is None:
+            name = f"{TOOL_PREFIX}{service['id']}__{tool.name}"
+            try:
+                usable = (re.fullmatch(r'[a-zA-Z0-9_]{1,64}', name)
+                          and len(json.dumps(tool.inputSchema, ensure_ascii=False)) <= 12000)
+            except (TypeError, ValueError):
+                usable = False
+            if not usable:
                 self._record_error(service['id'], identity_text('部分 MCP 工具名称或参数说明不兼容，{character_name} 无法调用这些工具。', self.cfg))
                 continue
             params = tool.inputSchema if isinstance(tool.inputSchema, dict) else {'type': 'object', 'properties': {}}
@@ -779,19 +789,7 @@ class MCPServices:
                     'description': 'Optional floor number in this thread to capture instead of the opening view.',
                 }
                 params = {**params, 'properties': props}
-            yield name, str(tool.description or tool.name)[:500], params
-
-    @staticmethod
-    def _usable_name(service, tool):
-        name = f"{TOOL_PREFIX}{service['id']}__{tool.name}"
-        if len(name) > 64 or not re.fullmatch(r'[a-zA-Z0-9_]+', name):
-            return None
-        try:
-            if len(json.dumps(tool.inputSchema, ensure_ascii=False)) > 12000:
-                return None
-        except (TypeError, ValueError):
-            return None
-        return name
+            yield name, (str(tool.description or tool.name)[:500], params)
 
     def _service_available(self, service, host_task):
         return bool(service and self.config['enabled'] and service['enabled']
@@ -1055,7 +1053,8 @@ class MCPServices:
                 connecting = bool(worker and not worker.ready.done() and service['id'] not in self.failed
                                   and self.config['enabled'] and service['enabled'])
                 rows.append({**service, 'status': 'connected' if connected else 'connecting' if connecting else 'error' if service['id'] in self.failed or (retiring and retiring.thread.is_alive()) else 'off',
-                             'tools': [tool.name for tool in worker.tools if self._usable_name(service, tool)] if connected else [],
+                             'tools': [name.removeprefix(f"{TOOL_PREFIX}{service['id']}__")
+                                       for name in self._catalog(service, worker)] if connected else [],
                              'observer_url': worker.observer_url if connected and service.get('managed') == 'nowhere' else None,
                              'error': self.errors.get(service['id']) or (
                                  '该服务工具超过 40 个，仅提供前 40 个。' if connected and worker.tool_limit_hit else None),
@@ -1079,14 +1078,12 @@ class MCPServices:
             else:
                 adapter = None
                 worker = self.workers.get(service_id)
-                if service_id in self.failed or not worker or not worker.thread.is_alive() or not any(
-                        tool.name == tool_name and self._usable_name(service, tool) == name
-                        for tool in worker.tools):
+                if service_id in self.failed or not worker or not worker.thread.is_alive():
                     reason = self.errors.get(service_id)
-                    if service_id in self.failed or not worker or not worker.thread.is_alive():
-                        return (f'MCP 工具不可用：服务 {service_id} 当前没有连上'
-                                + (f'（{reason}）' if reason else '')
-                                + '。程序会自动重试；可调用 mcp_status 查看或立即重连。'), '被拒绝', name
+                    return (f'MCP 工具不可用：服务 {service_id} 当前没有连上'
+                            + (f'（{reason}）' if reason else '')
+                            + '。程序会自动重试；可调用 mcp_status 查看或立即重连。'), '被拒绝', name
+                if not worker.ready.done() or name not in self._catalog(service, worker):
                     return 'MCP 工具不可用。', '被拒绝', name
                 permission = service['permission']
         if adapter:

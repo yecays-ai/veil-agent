@@ -204,30 +204,12 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                         # Every exit (including storage errors and interrupts)
                         # releases the adapter's transaction exactly once.
                         complete(chat.last_send_persisted)
-                except TooLong as exc:
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    continue
-                except RequestFailed as exc:
+                except (TooLong, RequestFailed, EmptyReplyError, BudgetExceeded, RequestNotSent) as exc:
+                    if isinstance(exc, (EmptyReplyError, BudgetExceeded)):
+                        chat.history, chat.rounds = chat.recent()
                     output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
-                    notify_dropped()
-                    continue
-                except EmptyReplyError as exc:
-                    chat.history, chat.rounds = chat.recent()
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    notify_dropped()
-                    continue
-                except BudgetExceeded as exc:
-                    # The daily/monthly cap refused the request before sending: tell Lan and keep the
-                    # session alive. Letting it escape closed the whole service and killed every retry.
-                    chat.history, chat.rounds = chat.recent()
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    notify_dropped()
-                    continue
-                except RequestNotSent as exc:
-                    # missing model/key is a configuration error Lan can fix in settings;
-                    # keep the chat loop and desktop service running instead of exiting the process.
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    notify_dropped()
+                    if not isinstance(exc, TooLong):
+                        notify_dropped()
                     continue
                 chat.emit_reply_bubbles(output, reply)
                 calendar_agreements.consider(text,str(reply))

@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from bisect import bisect_left
 
 from veil import prompts
 from veil.brain.recent_experiences import heart_context, recent_experience_context
@@ -180,18 +181,19 @@ def fit_messages(messages, history_start, history_count, over_limit, *, degrade_
             end = ends[0]
             messages[history_start:stop] = history[end:] + [m for m in history[:end] if is_private_heart(m)]
             return end
-        low, high = 0, len(ends) - 1
-        while low < high:
-            mid = (low + high) // 2
-            messages[history_start:history_start + len(history)] = history[ends[mid]:]
-            too_large = exceeds(ends[mid])
-            messages[history_start:stop - ends[mid]] = history
-            if too_large:
-                low = mid + 1
-            else:
-                high = mid
-        del messages[history_start:history_start + ends[low]]
-        return ends[low]
+
+        def fits(end):
+            del messages[history_start:history_start + end]
+            try:
+                return not exceeds(end)
+            finally:
+                messages[history_start:history_start] = history[:end]
+
+        # If no prefix suffices, exhaust history before trimming recall.
+        cut = ends[bisect_left(ends, True, hi=len(ends) - 1, key=fits)]
+        del messages[history_start:history_start + cut]
+        return cut
+
     if history_allowance is not None:
         def above_share(removed):
             return estimate_message_tokens(messages[history_start:history_start + history_count - removed],

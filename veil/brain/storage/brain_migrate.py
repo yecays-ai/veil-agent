@@ -167,8 +167,7 @@ def _repair_legacy_visibility(db):
         AND NOT EXISTS (SELECT 1 FROM json_each(frontmatter_json,'$.tags') WHERE value='__letter__')
         AND (tags_json IS NULL OR (json_valid(tags_json) AND NOT EXISTS (
             SELECT 1 FROM json_each(CASE WHEN json_valid(tags_json) THEN tags_json END) WHERE value='__letter__')))"""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone():
-        active += " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.status='pending')"
+    active += " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.status='pending')"
     args = (json.dumps(LOOKUP_TYPES),)
     if db.execute(f'SELECT 1 FROM memories WHERE {active} LIMIT 1', args).fetchone():
         brain_writer.verify_trusted_digest(db)
@@ -443,12 +442,14 @@ def migrate_role(store, role, archive_root=None):
              **brain_events.EVENT_LEDGER_FILES, brain_events.EVENT_STATE_FILE: 'event-state'}
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
         files = {name: path.read_bytes() for name in kinds if (path := role_dir / name).is_file()}
+        brain_writer.ensure_schema(db)
         reconcile_sidecar_state(db)
         compact_cards(db)
         stamp = time.strftime('%Y-%m-%dT%H:%M:%S%z')
         with db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("CREATE INDEX IF NOT EXISTS versions_memory_time ON versions(memory_id,time)")
+            db.execute("CREATE INDEX IF NOT EXISTS pending_deletes ON delete_requests(memory_id) WHERE status='pending'")
             db.execute("CREATE INDEX IF NOT EXISTS events_memory ON events(memory_id)")
             db.execute("CREATE INDEX IF NOT EXISTS stages_owner ON event_stages(event_id)")
             db.execute("DROP INDEX IF EXISTS versions_memory")  # the covering index has the same leftmost key

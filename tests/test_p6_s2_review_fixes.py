@@ -299,16 +299,16 @@ class TestVectorRetryGuards(BrainMemoryFixture):
 
     def test_index_retry_failure_does_not_fail_a_committed_bundle(self):
         authority = self.memory.brain_authority
-        real_connect = authority._connect
+        real_connect = brain_writer.connect_write
         calls = {'count': 0}
 
-        def flaky_connect():
+        def flaky_connect(path):
             calls['count'] += 1
             if calls['count'] > 1:
                 raise sqlite3.OperationalError('cannot open database')
-            return real_connect()
+            return real_connect(path)
 
-        with patch.object(authority, '_connect', flaky_connect):
+        with patch.object(brain_writer, 'connect_write', flaky_connect):
             result = authority.commit_event_bundle(
                 event={'event_id': 'evt-retry-1', 'memory_id': 'mem-vec-1',
                        'story': 'a story', 'status': 'active', 'sources': []},

@@ -487,36 +487,6 @@ class MessageDelivery:
         for event in bubbles:
             output(ChatOutput.bubble(self.cfg.name, event))
 
-    def _send_virtual_card_message(self, args, allowed, request_id, tool_call_id):
-        if 'transfer' in args and 'gift' in args:
-            return 'Send a transfer or a gift, not both in one call. Nothing was sent.', '被拒绝', 'send_message'
-        if args.get('voice') is True or 'file' in args or 'sticker' in args:
-            return ('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.',
-                    '被拒绝', 'send_message')
-        kind = 'transfer' if 'transfer' in args else 'gift'
-        try:
-            card = build_card(kind, args.get(kind), 'assistant')
-        except VirtualCardError as exc:
-            return f'{exc.en} Nothing was sent.', '被拒绝', 'send_message'
-        rest = {key: value for key, value in args.items() if key not in ('transfer', 'gift')}
-        has_text = isinstance(rest.get('text'), str) and rest['text'].strip()
-        if has_text:
-            if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
-                    or ('file' in rest and (not isinstance(rest['file'], str) or not rest['file'].strip()
-                                            or len(rest['file']) > 240))
-                    or ('done' in rest and type(rest['done']) is not bool)):
-                return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-            first = self._deliver_message({}, request_id, tool_call_id, None, card=card, include_heart=False)
-            if first[1] not in ('成功', '已存在', '已暂缓'):
-                return first
-            return self._send_plain_bubbles(
-                rest, allowed, None, request_id, f'{tool_call_id}:text' if tool_call_id else tool_call_id,
-                prefix_saved=first[1] != '已存在')
-        if rest:
-            if set(rest) - {'done'} or type(rest.get('done', False)) is not bool:
-                return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
-        return self._deliver_message(rest, request_id, tool_call_id, None, card=card)
-
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
         card = build_card(kind, fields, sender)
@@ -599,105 +569,63 @@ class MessageDelivery:
     def virtual_card_context(self):
         return card_context(self.history_events, self.cfg.name, user_name(self.cfg))
 
-    def _paragraph_bubbles(self, args):
-        """The text of a plain message cut into one bubble per line, or None when it goes out whole."""
-        if (not (self.cfg.tools or {}).get('split_bubbles', True)
-                or not isinstance(args, dict)
-                or any(key not in ('text', 'done')
-                       and not (value is False and key == 'voice' and self.voice is not None)
-                       for key, value in args.items())
-                or not isinstance(args.get('done', True), bool)):
-            return None
-        parts = split_bubbles(args.get('text'))
-        return parts if len(parts) > 1 else None
-
     def send_message(self, arguments, request_id, tool_call_id=None, split=True):
         try:
             args = arguments.copy() if isinstance(arguments, dict) else json.loads(arguments)
         except (ValueError, TypeError):
             args = None
-        if isinstance(args, dict) and isinstance(args.get('text'), str):
-            args['text'] = self.separate_heart(args['text'])
-        allowed = {'text', 'voice', 'done'} if self.voice is not None else {'text', 'done'}
-        allowed.add('reply_to')
-        if callable(self.attachment_reader) and callable(self.attachment_saver):
-            allowed.add('file')
-        if callable(self.attachment_saver):
-            allowed.add('capture_ref')
-        if self.sticker_library is not None:
-            allowed.add('sticker')
         if not isinstance(args, dict):
             return 'send_message requires non-empty text inside a JSON object.', '被拒绝', 'send_message'
+        if isinstance(args.get('text'), str):
+            args['text'] = self.separate_heart(args['text'])
+        allowed = {'text', 'done', 'reply_to'}
+        if self.voice is not None:
+            allowed.add('voice')
+        if callable(self.attachment_saver):
+            allowed.add('capture_ref')
+            if callable(self.attachment_reader):
+                allowed.add('file')
         quote = self.quote_target(args['reply_to']) if 'reply_to' in args else None
         if 'reply_to' in args and quote is None:
             return 'That user message is no longer available to quote; nothing was sent.', '被拒绝', 'send_message'
+
+        card = prefix = None
         if 'transfer' in args or 'gift' in args:
-            return self._send_virtual_card_message(args, allowed - {'reply_to'}, request_id, tool_call_id)
-        if 'sticker' in args and self.sticker_library is not None:
-            # a sticker is sent as the plain-text marker the chat window draws as a picture.
+            if 'transfer' in args and 'gift' in args:
+                return 'Send a transfer or a gift, not both in one call. Nothing was sent.', '被拒绝', 'send_message'
+            if args.get('voice') is True or 'file' in args or 'sticker' in args:
+                return ('A virtual card cannot include voice, a file, or a sticker. Nothing was sent.',
+                        '被拒绝', 'send_message')
+            kind = 'transfer' if 'transfer' in args else 'gift'
+            try:
+                card = build_card(kind, args.get(kind), 'assistant')
+            except VirtualCardError as exc:
+                return f'{exc.en} Nothing was sent.', '被拒绝', 'send_message'
+            del args[kind]
+            if not isinstance(args.get('text'), str) or not args['text'].strip():
+                if set(args) - {'done'} or type(args.get('done', False)) is not bool:
+                    return 'A virtual card is its own message. Nothing was sent.', '被拒绝', 'send_message'
+                return self._deliver_message(args, request_id, tool_call_id, None, card=card)
+            allowed.discard('reply_to')
+            prefix = {}
+        elif 'sticker' in args and self.sticker_library is not None:
             if args.get('voice') is True:
                 return 'A sticker cannot be sent as a voice message; nothing was sent.', '被拒绝', 'send_message'
-            sticker_ref = args['sticker']
+            sticker_ref = args.pop('sticker')
             pack_name, _, sticker_name = (sticker_ref.partition('/') if isinstance(sticker_ref, str) else ('', '', ''))
             found = self.sticker_library.find(pack_name, sticker_name) if sticker_name else None
             if not found:
                 hint = sticker_module.not_found_hint(self.sticker_library, pack_name, sticker_name or None)
                 return ('No sticker "' + str(sticker_ref)[:80] + '"; nothing was sent. ' + hint
                         + ' Use the stickers tool to list a pack, and copy "pack/name" exactly.'), '被拒绝', 'send_message'
+            marker = sticker_module.marker(found['pack'], found['name'])
             if (isinstance(args.get('text'), str) and args['text'].strip()) or 'capture_ref' in args or 'file' in args:
-                # a sticker is always its own bubble. Words or attachments sent with it go next.
-                rest = {k: v for k, v in args.items() if k != 'sticker'}
-                rest.setdefault('text', '')
-                if (not set(rest).issubset(allowed) or not isinstance(rest.get('text'), str)
-                        or ('file' in rest and 'capture_ref' in rest)
-                        or ('file' in rest and (not isinstance(rest['file'], str) or not rest['file'].strip()
-                                                or len(rest['file']) > 240))
-                        or ('capture_ref' in rest and (not isinstance(rest['capture_ref'], str)
-                                                       or not rest['capture_ref'].strip()
-                                                       or rest['capture_ref'].strip() not in (getattr(self, '_turn_captures', None) or {})))
-                        or ('done' in rest and type(rest['done']) is not bool)):
-                    return 'send_message arguments are invalid; nothing was sent.', '被拒绝', 'send_message'
-                marker = sticker_module.marker(found['pack'], found['name'])
-                first = self._deliver_message({'text': marker}, request_id, tool_call_id, None, include_heart=False)
-                if first[1] not in ('成功', '已存在', '已暂缓'):
-                    return first
-                if 'reply_to' in rest:
-                    quote = self.quote_target(rest['reply_to'])
-                    if quote is None:
-                        if first[1] != '已存在':
-                            self._commit_private_note(request_id, self.autonomy_mode, ())
-                        return 'That user message is no longer available to quote; nothing was sent.', '被拒绝', 'send_message'
-                return self._send_plain_bubbles(
-                    rest, allowed, quote, request_id, f'{tool_call_id}:text' if tool_call_id else tool_call_id,
-                    prefix_saved=first[1] != '已存在')
-            args = {**args, 'text': sticker_module.marker(found['pack'], found['name'])}
-            del args['sticker']
-        return self._send_plain_bubbles(args, allowed, quote, request_id, tool_call_id, split=split)
+                prefix = {'text': marker}
+                args.setdefault('text', '')
+            else:
+                args['text'] = marker
 
-    def _send_plain_bubbles(self, args, allowed, quote, request_id, tool_call_id, *, split=True, prefix_saved=False):
-        # A split send uses one composing window. The last real piece owns its private note.
-        parts = self._paragraph_bubbles(args) if split else None
-        gate = self.autonomy_message_lock if parts and self.autonomy_mode else None
-        saved = prefix_saved
-        with gate if gate is not None else nullcontext():
-            try:
-                if not parts:
-                    return self._send_plain_message(args, allowed, quote, request_id, tool_call_id)
-                for index, part in enumerate(parts):
-                    last = index == len(parts) - 1
-                    piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
-                    outcome = self._send_plain_message(
-                        piece, allowed, None, request_id,
-                        f'{tool_call_id}:{index}' if tool_call_id else tool_call_id, include_heart=last)
-                    saved |= outcome[1] in ('成功', '已暂缓')
-                    if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
-                        break
-                return outcome
-            finally:
-                if saved:
-                    self._commit_private_note(request_id, self.autonomy_mode, ())
-
-    def _send_plain_message(self, args, allowed, quote, request_id, tool_call_id, *, include_heart=True):
+        # Validate the complete call before emitting a card or sticker.
         if not set(args).issubset(allowed):
             unknown = sorted(set(args) - allowed)
             return f'send_message requires non-empty text (or supported attachments); unknown field(s): {", ".join(unknown)}.', '被拒绝', 'send_message'
@@ -724,8 +652,39 @@ class MessageDelivery:
         if 'file' in args and (not isinstance(args['file'], str) or
                                not args['file'].strip() or len(args['file']) > 240):
             return 'send_message file must be one Lab-relative path.', '被拒绝', 'send_message'
-        return self._deliver_message(args, request_id, tool_call_id, capture_payload,
-                                     reply_to=quote['message_id'] if quote else None, include_heart=include_heart)
+        saved = False
+        if prefix is not None:
+            first = self._deliver_message(prefix, request_id, tool_call_id, None, card=card, include_heart=False)
+            if first[1] not in ('成功', '已存在', '已暂缓'):
+                return first
+            saved = first[1] != '已存在'
+            if tool_call_id:
+                tool_call_id += ':text'
+            split = True
+        parts = []
+        if (split and (self.cfg.tools or {}).get('split_bubbles', True)
+                and not args.get('voice') and args.keys() <= {'text', 'done', 'voice'}):
+            parts = split_bubbles(args['text'])
+        gate = self.autonomy_message_lock if len(parts) > 1 and self.autonomy_mode else None
+        with gate if gate is not None else nullcontext():
+            try:
+                if len(parts) <= 1:
+                    if prefix is not None and quote and not self.quote_target(args['reply_to']):
+                        return 'That user message is no longer available to quote; nothing was sent.', '被拒绝', 'send_message'
+                    return self._deliver_message(args, request_id, tool_call_id, capture_payload,
+                                                 reply_to=quote['message_id'] if quote else None)
+                for index, part in enumerate(parts):
+                    last = index == len(parts) - 1
+                    piece = {'text': part, **({'done': args['done']} if last and 'done' in args else {})}
+                    piece_id = f'{tool_call_id}:{index}' if tool_call_id else tool_call_id
+                    outcome = self._deliver_message(piece, request_id, piece_id, None, include_heart=last)
+                    saved |= outcome[1] in ('成功', '已暂缓')
+                    if outcome[1] not in ('成功', '已存在', '已暂缓') or self.turn_done:
+                        break
+                return outcome
+            finally:
+                if saved:
+                    self._commit_private_note(request_id, self.autonomy_mode, ())
 
     def _deliver_message(self, args, request_id, tool_call_id, capture_payload, *, print_receipt=None, reply_to=None, card=None, include_heart=True):
         text = args.get('text', '')

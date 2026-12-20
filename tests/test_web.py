@@ -1564,9 +1564,9 @@ output_cny_per_million = "8"
         self.assertFalse((isolated_data / 'web_service.json').exists())
 
     def test_route_permission_matrix_keeps_token_and_game_origin_boundaries(self):
-        from veil.server.http_routes import ApiRoutes
+        from veil.server.local_http import LocalRequestHandler
 
-        get_paths = set(ApiRoutes._GET_ROUTES) | {
+        get_paths = set(LocalRequestHandler._GET_ROUTES) | {
             '/api/health', '/api/config/overview', '/api/budget/summary',
             '/api/pending-approvals', '/api/peter-page/versions',
             '/api/memory/library', '/api/memory/read', '/api/memory/events',
@@ -1574,7 +1574,8 @@ output_cny_per_million = "8"
             '/api/brain/health', '/api/brain/health/export',
             '/api/diagnostics/memory-review', '/media/missing', '/sticker/missing',
         }
-        post_paths = set(ApiRoutes._POST_ROUTES) | {
+        post_paths = set(LocalRequestHandler._POST_ROUTES) | {
+            '/api/activity', '/api/glance', '/api/quiet-hours',
             '/api/brain/health/scan', '/api/brain/health/settings',
             '/api/memory/edit', '/api/life', '/api/media', '/api/voice',
             '/api/stickers/upload',

@@ -90,8 +90,6 @@ def verify_trusted_digest(connection):
 
 
 def ensure_schema(connection):
-    if getattr(connection, '_schema_ensured', False) and not connection.in_transaction:
-        return
     columns = {row[1] for row in connection.execute('PRAGMA table_info(memories)')}
     need_vector_state = 'vector_state' not in columns
     present = {row[0] for row in connection.execute(
@@ -100,8 +98,6 @@ def ensure_schema(connection):
     if not need_vector_state and not missing_tables:
         if connection.in_transaction:
             connection.commit()
-        if isinstance(connection, _TrackedWrite):
-            connection._schema_ensured = True
         return
     # P6-S2 review: run schema DDL and apply_digest() in ONE transaction (avoid executescript(),
     # which breaks transaction boundaries). Otherwise creating empty experience_recoveries before
@@ -128,8 +124,6 @@ def ensure_schema(connection):
             # write or import stores the digest.
             pass
         connection.commit()
-        if isinstance(connection, _TrackedWrite):
-            connection._schema_ensured = True
     except Exception:
         if connection.in_transaction:
             connection.rollback()

@@ -18,6 +18,7 @@ import hashlib
 import os
 import re
 import time
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -306,56 +307,16 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
             auto_arrange = bool(style & 0x0100)  # LVS_AUTOARRANGE
             align_to_grid = bool(style & 0x0800)  # LVS_ALIGNLEFT / grid style
         else:
-            # Query via Shell COM folder view settings
-            need_uninit = False
-            info_retrieved = False
             try:
-                import pythoncom
-                try:
-                    pythoncom.CoInitialize()
-                    need_uninit = True
-                except pythoncom.com_error:
-                    need_uninit = False
-                import win32com.client as wcomcli
-                from win32com.shell import shell, shellcon
-
-                SWC_DESKTOP = 0x08
-                SWFO_NEEDDISPATCH = 0x01
-                CLSID_ShellWindows = '{9BA05972-F6A8-11CF-A442-00A0C90A8F39}'
-
-                shell_windows = wcomcli.Dispatch(CLSID_ShellWindows)
-                dispatch = shell_windows.FindWindowSW(
-                    wcomcli.VARIANT(pythoncom.VT_I4, shellcon.CSIDL_DESKTOP),
-                    wcomcli.VARIANT(pythoncom.VT_EMPTY, None),
-                    SWC_DESKTOP,
-                    0,
-                    SWFO_NEEDDISPATCH,
-                )
-                if dispatch:
-                    service_provider = dispatch._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
-                    browser = service_provider.QueryService(shell.SID_STopLevelBrowser, shell.IID_IShellBrowser)
-                    shell_view = browser.QueryActiveShellView()
-                    info = shell_view.GetCurrentInfo()
-                    if info and len(info) >= 2:
-                        flags = int(info[1])
-                        auto_arrange = bool(flags & 0x0001)  # FWF_AUTOARRANGE
-                        align_to_grid = bool(flags & 0x0004)  # FWF_SNAPTOGRID
-                        info_retrieved = True
-            except Exception:
-                pass
-            finally:
-                dispatch = None
-                service_provider = None
-                browser = None
-                shell_view = None
-                shell_windows = None
-                if need_uninit:
+                with self._shell_view() as view:
                     try:
-                        pythoncom.CoUninitialize()
-                    except Exception:
-                        pass
-            if not info_retrieved:
-                raise DesktopIconsUnavailable('未能通过 Windows 桌面视图获取布局配置。')
+                        flags = int(view.GetCurrentInfo()[1])
+                    finally:
+                        del view
+            except Exception as exc:
+                raise DesktopIconsUnavailable('未能通过 Windows 桌面视图获取布局配置。') from exc
+            auto_arrange = bool(flags & 0x0001)  # FWF_AUTOARRANGE
+            align_to_grid = bool(flags & 0x0004)  # FWF_SNAPTOGRID
 
         scale_factor = 1.0
         try:
@@ -383,73 +344,60 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
             time.sleep(0.05)
         raise DesktopIconsUnavailable('无法从 Windows Explorer 视图读取桌面图标真实物理坐标。')
 
-    def _read_via_folder_view(self) -> List[DesktopIcon]:
-        need_uninit = False
-        try:
-            import pythoncom
-            pythoncom.CoInitialize()
-            need_uninit = True
-        except Exception:
-            pass
-        try:
-            import win32com.client as wcomcli
-            from win32com.shell import shell, shellcon
+    @staticmethod
+    @contextmanager
+    def _shell_view():
+        import pythoncom
+        import win32com.client as client
+        from win32com.shell import shell, shellcon
 
-            SWC_DESKTOP = 0x08
-            SWFO_NEEDDISPATCH = 0x01
-            CLSID_ShellWindows = '{9BA05972-F6A8-11CF-A442-00A0C90A8F39}'
-            IID_IFolderView = '{CDE725B0-CCC9-4519-917E-325D72FAB4CE}'
-
-            shell_windows = wcomcli.Dispatch(CLSID_ShellWindows)
-            dispatch = shell_windows.FindWindowSW(
-                wcomcli.VARIANT(pythoncom.VT_I4, shellcon.CSIDL_DESKTOP),
-                wcomcli.VARIANT(pythoncom.VT_EMPTY, None),
-                SWC_DESKTOP,
-                0,
-                SWFO_NEEDDISPATCH,
+        initialized = False
+        try:
+            with suppress(pythoncom.com_error):
+                pythoncom.CoInitialize()
+                initialized = True
+            windows = client.Dispatch('{9BA05972-F6A8-11CF-A442-00A0C90A8F39}')
+            desktop = windows.FindWindowSW(
+                client.VARIANT(pythoncom.VT_I4, shellcon.CSIDL_DESKTOP),
+                client.VARIANT(pythoncom.VT_EMPTY, None),
+                0x08, 0, 0x01,  # SWC_DESKTOP, SWFO_NEEDDISPATCH
             )
-            if not dispatch:
-                return []
-            service_provider = dispatch._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
-            browser = service_provider.QueryService(shell.SID_STopLevelBrowser, shell.IID_IShellBrowser)
-            shell_view = browser.QueryActiveShellView()
-            folder_view = shell_view.QueryInterface(IID_IFolderView)
+            provider = desktop._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
+            browser = provider.QueryService(shell.SID_STopLevelBrowser, shell.IID_IShellBrowser)
+            yield browser.QueryActiveShellView()
+        finally:
+            browser = provider = desktop = windows = None
+            if initialized:
+                with suppress(Exception):
+                    pythoncom.CoUninitialize()
 
-            desktop_folder = shell.SHGetDesktopFolder()
-            count = folder_view.ItemCount(shellcon.SVGIO_ALLVIEW)
+    def _items(self, folder):
+        from win32com.shell import shell, shellcon
 
-            results: List[DesktopIcon] = []
-            seen_ids: set[str] = set()
+        desktop = shell.SHGetDesktopFolder()
+        seen = set()
+        for index in range(folder.ItemCount(shellcon.SVGIO_ALLVIEW)):
+            pidl = folder.Item(index)
+            name = desktop.GetDisplayNameOf([pidl], shellcon.SHGDN_NORMAL)
+            kind = self._determine_item_type(name)
+            yield generate_icon_id(name, kind, seen), name, kind, pidl, index
 
-            for i in range(count):
-                pidl = folder_view.Item(i)
-                name = desktop_folder.GetDisplayNameOf([pidl], shellcon.SHGDN_NORMAL)
-                x, y = folder_view.GetItemPosition(pidl)
-                item_type = self._determine_item_type(name)
-                icon_id = generate_icon_id(name, item_type, seen_ids)
-                results.append(DesktopIcon(
-                    icon_id=icon_id,
-                    name=name,
-                    item_type=item_type,
-                    x=int(x),
-                    y=int(y),
-                ))
-            return results
+    def _read_via_folder_view(self) -> List[DesktopIcon]:
+        try:
+            with self._shell_view() as view:
+                try:
+                    folder = view.QueryInterface(self.IID_IFolderView)
+                    results = []
+                    for key, name, kind, pidl, _ in self._items(folder):
+                        x, y = folder.GetItemPosition(pidl)
+                        results.append(DesktopIcon(icon_id=key, name=name, item_type=kind, x=int(x), y=int(y)))
+                    return results
+                finally:
+                    folder = view = None
         except Exception:
             return []
-        finally:
-            dispatch = None
-            service_provider = None
-            browser = None
-            shell_view = None
-            folder_view = None
-            desktop_folder = None
-            shell_windows = None
-            if need_uninit:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
+
+    IID_IFolderView = '{CDE725B0-CCC9-4519-917E-325D72FAB4CE}'
 
     def _determine_item_type(self, name: str) -> str:
         lower = name.lower()
@@ -470,74 +418,24 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
         pos_map = {item[0]: (item[1], item[2]) for item in positions}
         id_to_item: Dict[str, Tuple[Any, int]] = {}
 
-        need_uninit = False
-        try:
-            import pythoncom
-            pythoncom.CoInitialize()
-            need_uninit = True
-        except Exception:
-            pass
-
-        # Using IFolderView if accessible (primary method on Windows 10/11)
-        try:
-            import win32com.client as wcomcli
-            from win32com.shell import shell, shellcon
-
-            SWC_DESKTOP = 0x08
-            SWFO_NEEDDISPATCH = 0x01
-            CLSID_ShellWindows = '{9BA05972-F6A8-11CF-A442-00A0C90A8F39}'
-            IID_IFolderView = '{CDE725B0-CCC9-4519-917E-325D72FAB4CE}'
-
-            shell_windows = wcomcli.Dispatch(CLSID_ShellWindows)
-            dispatch = shell_windows.FindWindowSW(
-                wcomcli.VARIANT(pythoncom.VT_I4, shellcon.CSIDL_DESKTOP),
-                wcomcli.VARIANT(pythoncom.VT_EMPTY, None),
-                SWC_DESKTOP,
-                0,
-                SWFO_NEEDDISPATCH,
-            )
-            if dispatch:
-                service_provider = dispatch._oleobj_.QueryInterface(pythoncom.IID_IServiceProvider)
-                browser = service_provider.QueryService(shell.SID_STopLevelBrowser, shell.IID_IShellBrowser)
-                shell_view = browser.QueryActiveShellView()
-                folder_view = shell_view.QueryInterface(IID_IFolderView)
-                desktop_folder = shell.SHGetDesktopFolder()
-
-                count = folder_view.ItemCount(shellcon.SVGIO_ALLVIEW)
-
-                # Build exact 1-to-1 mapping matching get_icons logic
-                seen_ids: set[str] = set()
-                for i in range(count):
-                    pidl = folder_view.Item(i)
-                    name = desktop_folder.GetDisplayNameOf([pidl], shellcon.SHGDN_NORMAL)
-                    item_type = self._determine_item_type(name)
-                    icon_id = generate_icon_id(name, item_type, seen_ids)
-                    id_to_item[icon_id] = (pidl, i)
-
-                verified: Dict[str, Tuple[int, int]] = {}
-                for icon_id, (target_x, target_y) in pos_map.items():
-                    if icon_id in id_to_item:
-                        pidl, _ = id_to_item[icon_id]
-                        folder_view.SelectAndPositionItem(pidl, (int(target_x), int(target_y)), 0)
-                        actual_x, actual_y = folder_view.GetItemPosition(pidl)
-                        verified[icon_id] = (int(actual_x), int(actual_y))
+        with suppress(Exception), self._shell_view() as view:
+            try:
+                folder = view.QueryInterface(self.IID_IFolderView)
+                for key, _, _, pidl, index in self._items(folder):
+                    if key in pos_map:
+                        id_to_item[key] = (pidl, index)
+                verified = {}
+                for key, (x, y) in pos_map.items():
+                    if key not in id_to_item:
+                        continue
+                    pidl, _ = id_to_item[key]
+                    folder.SelectAndPositionItem(pidl, (int(x), int(y)), 0)
+                    x, y = folder.GetItemPosition(pidl)
+                    verified[key] = (int(x), int(y))
                 if verified:
                     return verified
-        except Exception:
-            pass
-        finally:
-            dispatch = None
-            service_provider = None
-            browser = None
-            shell_view = None
-            folder_view = None
-            desktop_folder = None
-            shell_windows = None
-            if need_uninit:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
+            finally:
+                folder = view = None
 
         # Win32 SendMessage fallback (LVM_SETITEMPOSITION = 0x1000 + 15 = 4111)
         hwnd = self._get_listview_hwnd()

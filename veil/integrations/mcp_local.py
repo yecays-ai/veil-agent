@@ -130,8 +130,8 @@ def change_local(services, args, stop, *, folder=None):
             raise MCPConfigError('Task stopped.') from None
         raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
     try:
-        names = [services._usable_name(row, tool) for tool in worker.tools]
-        if not names or not all(names) or len(set(names)) != len(names):
+        names = services._catalog(row, worker)
+        if not names or len(names) != len(worker.tools):
             raise MCPConfigError('No usable tools or invalid/duplicate schema.')
         with services.lock:
             if services.local_blocked(row) or stop.is_set() or not worker.thread.is_alive() or sid in services.retiring:

@@ -64,8 +64,8 @@ def clear_endpoint(path, token):
         pass
 
 
-class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
-    """Local HTTP transport and adapters for media and device operations."""
+class HTTPTransport(BaseHTTPRequestHandler):
+    """Request limits and response headers shared by the two listeners."""
 
     def log_message(self, *_):
         pass  # never log requests: URLs carry the token
@@ -105,6 +105,8 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+
+class LocalRequestHandler(ApiRoutes, HTTPTransport):
     def _drain_body(self):
         """Read and discard a bounded body so a rejected client cannot wedge this worker."""
         try:
@@ -207,8 +209,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         return
 
     def _get_attachment(self, url, query):
-        if not self._header_guard():
-            return
         media_ids = query.get('id', [])
         if len(query) != 1 or len(media_ids) != 1 or not MEDIA_ID_PATTERN.fullmatch(media_ids[0]):
             self._send(400, {'error': 'invalid attachment'})
@@ -228,9 +228,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             except UnicodeDecodeError:
                 self._send(415, {'error': 'attachment is not UTF-8 text'})
 
-    def _get_stickers(self):
-        if not self._header_guard():
-            return
+    def _get_stickers(self, _query):
         library = self.hub.sticker_library
         if library is None:
             self._send(503, {'error': '表情包暂不可用。'})
@@ -319,9 +317,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         self._send(200, {'ok': True, **library.snapshot()})
 
-    def _get_life(self):
-        if not self._header_guard():
-            return
+    def _get_life(self, _query):
         if self.hub.chat is None:
             self._send(503, {'error': '服务尚未就绪，请稍后重试。'})
             return
@@ -332,16 +328,12 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(500, {'error': '生活记录无法安全读取。'})
 
     def _get_screen_pop_next(self, query):
-        if not self._header_guard():
-            return
         if query:
             self._send(400, {'error': 'query'})
         else:
             self._send(200, {'commands': self.hub.next_screen_pop()})
 
-    def _get_desktop_icon_snapshots(self):
-        if not self._header_guard():
-            return
+    def _get_desktop_icon_snapshots(self, _query):
         mgr = _get_desktop_icons_manager(self.hub)
         snapshots = mgr.list_snapshots(limit=10)
         self._send(200, {'snapshots': snapshots})
@@ -532,31 +524,25 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         except (DesktopIconsError, UserError, ValueError, OSError) as exc:
             self._send(400, {'error': str(exc)})
 
-    def _post_activity(self, body):
+    def _post_switch(self, path, body):
         enabled = body.get('enabled')
         if not isinstance(enabled, bool):
-            self._send(400, {'error': 'enabled'})
-        else:
-            try:
+            return self._send(400, {'error': 'enabled'})
+        try:
+            if path == '/api/activity':
                 if not self.hub.set_activity(enabled):
-                    self._send(409, {'error': 'stopping'})
-                else:
-                    self._send(200, {'ok': True, 'enabled': enabled})
-            except UserError as exc:
-                self._send(500, {'error': str(exc)})
-
-    def _post_glance(self, body):
-        enabled = body.get('enabled')
-        if not isinstance(enabled, bool):
-            self._send(400, {'error': 'enabled'})
-        else:
-            try:
+                    return self._send(409, {'error': 'stopping'})
+            elif path == '/api/glance':
                 if not self.hub.set_glance(enabled):
-                    self._send(409, {'error': 'unavailable'})
-                else:
-                    self._send(200, {'ok': True, 'enabled': self.hub.glance.enabled()})
-            except UserError as exc:
-                self._send(500, {'error': str(exc)})
+                    return self._send(409, {'error': 'unavailable'})
+                enabled = self.hub.glance.enabled()
+            else:
+                if not self.hub.set_quiet_hours(enabled):
+                    return self._send(409, {'error': 'unavailable'})
+                enabled = self.hub.autonomy.quiet_enabled()
+        except UserError as exc:
+            return self._send(500, {'error': str(exc)})
+        self._send(200, {'ok': True, 'enabled': enabled})
 
     def _post_models(self, url, body):
         from veil.core.model_settings import SettingsError
@@ -601,9 +587,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             candidates = interaction.list_candidates()
         return {'apps': approved, 'builtin': builtin, 'candidates': candidates}
 
-    def _get_windows_apps(self):
-        if not self._header_guard():
-            return
+    def _get_windows_apps(self, _query):
         path, interaction = self._windows_apps_path()
         try:
             view = self._windows_apps_view(path, interaction)
@@ -612,9 +596,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             return
         self._send(200, view)
 
-    def _get_instructions(self):
-        if not self._header_guard():
-            return
+    def _get_instructions(self, _query):
         try:
             self._send(200, instructions.page(self.hub.chat) if self.hub.chat else {'categories': [], 'generated_at': ''})
         except UserError as exc:
@@ -631,9 +613,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         except OSError as exc:
             self._send(500, {'error': f'保存指令失败：{exc}'})
 
-    def _get_peter_page(self):
-        if not self._header_guard():
-            return
+    def _get_peter_page(self, _query):
         try:
             data = persona_versions.peter_page(self.hub.chat)
             if isinstance(data, dict) and isinstance(data.get('learned'), dict):
@@ -675,19 +655,6 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
         except OSError as exc:
             self._send(500, {'error': f'保存失败：{exc}'})
 
-
-    def _post_quiet_hours(self, body):
-        enabled = body.get('enabled')
-        if not isinstance(enabled, bool):
-            self._send(400, {'error': 'enabled'})
-        else:
-            try:
-                if not self.hub.set_quiet_hours(enabled):
-                    self._send(409, {'error': 'unavailable'})
-                else:
-                    self._send(200, {'ok': True, 'enabled': self.hub.autonomy.quiet_enabled()})
-            except UserError as exc:
-                self._send(500, {'error': str(exc)})
 
     def _post_experience_memory(self, body):
         enabled = body.get('enabled')
@@ -746,7 +713,7 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             except OSError as exc:
                 self._send(500, {'error': str(exc)})
 
-    def _post_exit(self):
+    def _post_exit(self, _body):
         state = self.hub.request_stop()
         if state == 'accepted':
             self._send(202, {'ok': True, 'state': 'accepted'})
@@ -765,3 +732,41 @@ class LocalRequestHandler(ApiRoutes, BaseHTTPRequestHandler):
             self._send(*edit_desktop_record(self.hub.chat, body))
         except (ValueError, TypeError, UnicodeError):
             self._send(400, {'error': 'invalid life record'})
+
+    _POST_ROUTES = {
+        '/api/send': ApiRoutes._post_send,
+        '/api/voice/retry': ApiRoutes._post_voice_retry,
+        '/api/approve': ApiRoutes._post_approve,
+        '/api/stop': ApiRoutes._post_stop,
+        '/api/desktop-icons/restore': _post_desktop_icons_restore,
+        '/api/composing': ApiRoutes._post_composing,
+        '/api/request-reply': ApiRoutes._post_request_reply,
+        '/api/budget/category': ApiRoutes._post_category_budget,
+        '/api/mcp': ApiRoutes._post_mcp,
+        '/api/experience-memory': _post_experience_memory,
+        '/api/work-checkpoint': _post_work_checkpoint,
+        '/api/voice-style': _post_voice_style,
+        '/api/instructions': _post_instructions,
+        '/api/windows-apps': _post_windows_apps,
+        '/api/peter-page': _post_peter_page,
+        '/api/exit': _post_exit,
+    }
+
+    _GET_ROUTES = {
+        '/api/stickers': _get_stickers,
+        '/api/life': _get_life,
+        '/api/windows-apps': _get_windows_apps,
+        '/api/peter-page': _get_peter_page,
+        '/api/instructions': _get_instructions,
+        '/api/diagnostics/overview': ApiRoutes._get_diagnostics,
+        '/api/diagnostics/links': ApiRoutes._get_diagnostics,
+        '/api/desktop-icons/snapshots': _get_desktop_icon_snapshots,
+        '/api/events': ApiRoutes._get_events,
+        '/api/mcp': ApiRoutes._get_mcp,
+        '/api/request-snapshots': ApiRoutes._get_request_snapshots,
+        '/api/request-snapshot': ApiRoutes._get_request_snapshot,
+        '/api/diagnostics/issues': ApiRoutes._get_diagnostics,
+        '/api/diagnostics/trace': ApiRoutes._get_diagnostics,
+        '/api/diagnostics/report': ApiRoutes._get_diagnostics,
+        '/api/screen-pop/next': _get_screen_pop_next,
+    }

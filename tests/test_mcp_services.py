@@ -104,9 +104,10 @@ class MCPServicesTest(unittest.TestCase):
         self.await_status('connected')
         self.assertIsNone(self.manager.problem_note())
         self.assertEqual([s['function']['name'] for s in self.manager.schemas()], ['mcp__echo__echo', 'mcp__echo__slow'])
-        self.assertEqual(self.manager.view()['services'][0]['status'], 'connected')
-        self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'n')[1], '被拒绝')
-        result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
+        with patch.object(self.manager, '_schema_entries', side_effect=AssertionError('rediscovered a live tool')):
+            self.assertEqual(self.manager.view()['services'][0]['tools'], ['echo', 'slow'])
+            self.assertEqual(self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'n')[1], '被拒绝')
+            result, state, _ = self.manager.invoke('mcp__echo__echo', {'text': 'hello'}, lambda _: 'y')
         self.assertEqual((result, state), ('hello', '成功'))
         self.manager.save(self.config(service_enabled=False))
         self.assertEqual(self.manager.schemas(), [])
