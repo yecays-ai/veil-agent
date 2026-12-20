@@ -199,17 +199,7 @@ class HostJobs(JobRecords):
                     output_chunk=capture, detach=detach,
                     detach_handoff=(lambda release: self._detach_handoff(data, active, release)) if detach else None,
                 )
-            if result.error:
-                status = 'unknown' if result.started else 'launch_failed'
-            elif not result.cleanup_confirmed:
-                status = 'unknown'
-            elif result.timed_out:
-                status = 'timed_out'
-            elif result.stopped:
-                status = 'stopped'
-            else:
-                status = 'done' if result.exit_code == 0 else 'failed'
-            data.update(status=status, exit_code=result.exit_code, error=result.error,
+            data.update(status=result.status, exit_code=result.exit_code, error=result.error,
                         stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
                         log_errors=sorted(log_errors), stdout_tail=result.stdout[-400:], stderr_tail=result.stderr[-400:])
         except Exception:

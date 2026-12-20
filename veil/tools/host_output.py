@@ -131,19 +131,15 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     if result.stopped and not result.started:
         return f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)', '被拒绝'
     header_lines = [f'cwd: {result.cwd}']
-    if not result.cleanup_confirmed:
+    status = result.status
+    state = '失败' if status == 'unknown' else '成功' if status == 'done' else '出错'
+    if status == 'unknown':
         trigger = 'timed_out' if result.timed_out else 'stop requested' if result.stopped else 'shell exited'
         header_lines.append(f'status: unknown ({trigger}; process tree exit not verified)')
-        state = '失败'
-    elif result.stopped:
-        header_lines.append(f'status: stopped after {result.duration_seconds:.2f}s (process tree terminated)')
-        state = '出错'
-    elif result.timed_out:
-        header_lines.append(f'status: timed_out after {result.duration_seconds:.2f}s (process tree terminated)')
-        state = '出错'
+    elif status in ('stopped', 'timed_out'):
+        header_lines.append(f'status: {status} after {result.duration_seconds:.2f}s (process tree terminated)')
     else:
         header_lines.append(f'exit_code: {result.exit_code}')
-        state = '成功' if result.exit_code == 0 else '出错'
 
     header = '\n'.join(header_lines)
     header_bytes = len(header.encode('utf-8'))

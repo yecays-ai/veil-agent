@@ -72,6 +72,16 @@ class HostCommandResult:
     started: bool = False
     cleanup_confirmed: bool = True
 
+    @property
+    def status(self):
+        if self.error:
+            return 'unknown' if self.started else 'launch_failed'
+        if not self.cleanup_confirmed:
+            return 'unknown'
+        if self.timed_out or self.stopped:
+            return 'timed_out' if self.timed_out else 'stopped'
+        return 'done' if self.exit_code == 0 else 'failed'
+
 
 if os.name == 'nt':
     from ctypes import wintypes
