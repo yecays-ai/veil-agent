@@ -189,7 +189,7 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
     page_loaded = False
     load_reason = ""
     screenshot = None
-    page_url = f"http://veil-preview.invalid/{entry.relative_to(lab).as_posix()}"
+    page_url = f"https://veil-preview.invalid/{entry.relative_to(lab).as_posix()}"
 
     def record_error(value):
         if len(errors) < MAX_DIAGNOSTICS:
@@ -210,7 +210,7 @@ def _playwright_render(lab: Path, entry: Path, stopped, legacy_lab_name='lab'):
 
             def route_request(route):
                 parts = urlsplit(route.request.url)
-                if parts.scheme == "http" and parts.netloc == "veil-preview.invalid":
+                if parts.scheme == "https" and parts.netloc == "veil-preview.invalid":
                     method = route.request.method
                     if method not in ("GET", "HEAD"):
                         route.fulfill(status=405)

@@ -303,15 +303,16 @@ document.cookie = 'private=local-only';
 localStorage.setItem('profile', 'must-not-persist');
 fetch('https://example.invalid/data').catch(() => {});
 fetch('file:///C:/Windows/win.ini').catch(() => {});
-setTimeout(() => { throw new Error('deliberate preview error'); }, 10);
+const roundId = window.isSecureContext && crypto.randomUUID();
+if (roundId) setTimeout(() => { throw new Error('started round ' + roundId); }, 10);
 </script></body></html>""", encoding="utf-8")
             preview = LabPreview(lab.parent, platform_enabled=True)
             result, state, _ = preview.invoke({"path": "lab/index.html"})
             self.assertEqual(state, "成功", str(result))
             self.assertIn("Page loaded: yes", result)
-            self.assertIn("JavaScript exception", result)
+            self.assertRegex(result, r"JavaScript exception: started round [0-9a-f-]{36}")
             self.assertIn("missing.css", result)
-            self.assertIn("example.invalid", result)
+            self.assertRegex(result, r"example\.invalid/data[^\n]*(?:blocked|Refused)")
             self.assertIsNotNone(observation_image_message(result))
             second, second_state, _ = preview.invoke({"path": "lab/index.html"})
             self.assertEqual(second_state, "成功", str(second))
