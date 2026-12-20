@@ -425,7 +425,6 @@ class MCPServices:
         self.healer = None
         self.healer_stop = threading.Event()
         self.adapters = {}
-        self.initial_services = list(initial_services or [])
         self.managed_env = dict(managed_env or {})
         self.card_renderer = None
         self.config = {'enabled': False, 'services': []}
@@ -438,81 +437,62 @@ class MCPServices:
             pass
         except (OSError, ValueError, TypeError) as exc:
             self._record_error('_config', str(exc))
+        if '_config' in self.errors:
+            return
         initial_integrations = {**(initial_integrations or {}), **{sid: False for sid, filename in ROLE_ADAPTER_CONFIGS.items()
                                if (self.path.parent / filename).is_file()}}
-        if initial_integrations and '_config' not in self.errors:
-            existing = {item['id'] for item in self.config['services']}
-            existing_adapters = {item.get('adapter', item['id']) for item in self.config['services']
-                                 if item.get('builtin')}
-            additions = [{'id': service_id, 'adapter': service_id, 'builtin': True, 'enabled': bool(enabled)}
-                         for service_id, enabled in initial_integrations.items()
-                         if service_id in BUILTIN_ADAPTERS and service_id not in existing_adapters]
-            for row in additions:
-                if row['id'] in existing:
-                    base = 'veil_' + row['adapter']
-                    candidate, suffix = base, 2
-                    while candidate in existing:
-                        candidate = f'{base}_{suffix}'
-                        suffix += 1
-                    row['id'] = candidate
-            if additions:
-                try:
-                    migration_enabled = self.config['enabled'] or (not config_existed and any(row['enabled'] for row in additions))
-                    migrated = self._validate({'enabled': migration_enabled,
-                                               'services': [*self.config['services'], *additions]})
-                    self.path.parent.mkdir(parents=True, exist_ok=True)
-                    temp = self.path.with_suffix('.tmp')
-                    temp.write_text(json.dumps(migrated, ensure_ascii=False, indent=2), encoding='utf-8')
-                    os.replace(temp, self.path)
-                    self.config = migrated
-                except OSError as exc:
-                    self._record_error('_config', str(exc))
-        if self.initial_services and '_config' not in self.errors:
-            existing_managed = {item.get('managed'): index for index, item in enumerate(self.config['services'])
-                                if item.get('managed')}
-            additions = []
-            existing_ids = {item['id'] for item in self.config['services']}
-            changed = False
-            for item in self.initial_services:
-                if item.get('managed') in existing_managed:
-                    index = existing_managed[item['managed']]
-                    current = self.config['services'][index]
-                    refreshed = {**current, 'command': item['command'], 'args': item['args'],
-                                 'cwd': item['cwd'], 'managed': item['managed'],
-                                 'permission': item['permission'],
-                                 'direct_grant': current.get('direct_grant') is True}
-                    if refreshed['enabled'] and not refreshed['direct_grant']:
-                        refreshed['enabled'] = False
-                    if refreshed != current:
-                        self.config['services'][index] = refreshed
-                        changed = True
-                    continue
-                row = dict(item)
-                if row['id'] in existing_ids:
-                    prefix = re.sub(r'[^a-z0-9_]', '_', getattr(self.cfg, 'id', 'veil').lower())
-                    if not prefix[:1].isalpha():
-                        prefix = 'veil_' + prefix
-                    base = f"{prefix}_{row['id']}"
-                    row['id'], suffix = base[:32], 2
-                    while row['id'] in existing_ids:
-                        tail = f'_{suffix}'
-                        row['id'] = base[:32 - len(tail)] + tail
-                        suffix += 1
-                existing_ids.add(row['id'])
-                additions.append(row)
-            if additions or changed:
-                try:
-                    migration_enabled = self.config['enabled'] or (
-                        not config_existed and any(row.get('enabled') is True for row in additions))
-                    migrated = self._validate({'enabled': migration_enabled,
-                                               'services': [*self.config['services'], *additions]})
-                    self.path.parent.mkdir(parents=True, exist_ok=True)
-                    temp = self.path.with_suffix('.tmp')
-                    temp.write_text(json.dumps(migrated, ensure_ascii=False, indent=2), encoding='utf-8')
-                    os.replace(temp, self.path)
-                    self.config = migrated
-                except (OSError, ValueError, TypeError) as exc:
-                    self._record_error('_config', str(exc))
+        rows = list(self.config['services'])
+        existing_ids = {item['id'] for item in rows}
+        existing_adapters = {item['adapter'] for item in rows if item.get('builtin')}
+        additions = [{'id': sid, 'adapter': sid, 'builtin': True, 'enabled': bool(enabled)}
+                     for sid, enabled in initial_integrations.items()
+                     if sid in BUILTIN_ADAPTERS and sid not in existing_adapters]
+        for row in additions:
+            if row['id'] in existing_ids:
+                base = 'veil_' + row['adapter']
+                candidate, suffix = base, 2
+                while candidate in existing_ids:
+                    candidate = f'{base}_{suffix}'
+                    suffix += 1
+                row['id'] = candidate
+            existing_ids.add(row['id'])
+        existing_managed = {row.get('managed'): i for i, row in enumerate(rows) if row.get('managed')}
+        for item in initial_services or ():
+            if item.get('managed') in existing_managed:
+                index = existing_managed[item['managed']]
+                current = rows[index]
+                refreshed = {**current, 'command': item['command'], 'args': item['args'],
+                             'cwd': item['cwd'], 'managed': item['managed'],
+                             'permission': item['permission'],
+                             'direct_grant': current.get('direct_grant') is True}
+                if refreshed['enabled'] and not refreshed['direct_grant']:
+                    refreshed['enabled'] = False
+                rows[index] = refreshed
+                continue
+            row = dict(item)
+            if row['id'] in existing_ids:
+                prefix = re.sub(r'[^a-z0-9_]', '_', getattr(self.cfg, 'id', 'veil').lower())
+                if not prefix[:1].isalpha():
+                    prefix = 'veil_' + prefix
+                base = f"{prefix}_{row['id']}"
+                row['id'], suffix = base[:32], 2
+                while row['id'] in existing_ids:
+                    tail = f'_{suffix}'
+                    row['id'] = base[:32 - len(tail)] + tail
+                    suffix += 1
+            existing_ids.add(row['id'])
+            additions.append(row)
+        if additions or rows != self.config['services']:
+            try:
+                enabled = self.config['enabled'] or (not config_existed and any(r.get('enabled') is True for r in additions))
+                migrated = self._validate({'enabled': enabled, 'services': [*rows, *additions]})
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                temp = self.path.with_suffix('.tmp')
+                temp.write_text(json.dumps(migrated, ensure_ascii=False, indent=2), encoding='utf-8')
+                os.replace(temp, self.path)
+                self.config = migrated
+            except (OSError, ValueError, TypeError) as exc:
+                self._record_error('_config', str(exc))
 
     def _record_error(self, service_id, message, *, overwrite=True):
         """Record an MCP error while keeping the original occurrence timestamp."""
