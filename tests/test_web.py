@@ -2355,7 +2355,7 @@ output_cny_per_million = "8"
                          ('current-autonomy', '[图片]', 'phone'))
         self.assertEqual(self._phone_send(self.port, TOKEN, 'unknown entrance', 'unknown-source'), 200)
         unknown = self.hub.inbox.get_nowait()
-        self.assertIsNone(unknown[-1])
+        self.assertIsNone(unknown.source)
         index = next(i for i, row in enumerate(self.store.read('test/chat.jsonl'))
                      if row.get('message_id') == 'phone-steer')
         self.store.update_record('test/chat.jsonl', index, {'content': '[Message recalled]', 'recalled': True})
