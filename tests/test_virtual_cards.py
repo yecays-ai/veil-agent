@@ -162,7 +162,7 @@ output_cny_per_million = "8"
         self.assertEqual(gift['virtual_card']['icon'], '🌷')
         self.assertEqual(words['content'], '给你')
         self.assertTrue(self.chat.turn_done)
-        self.assertEqual(self.outputs[0].virtual_card['type'], 'gift')
+        self.assertEqual(self.outputs[0].row['virtual_card']['type'], 'gift')
         self.assertIsNone(self.chat.virtual_card_context())
 
         with self.assertRaises(VirtualCardError):
@@ -200,8 +200,8 @@ output_cny_per_million = "8"
         rows = self.rows()
         self.assertEqual([r['virtual_card']['content'] if 'virtual_card' in r else r['content']
                           for r in rows], ['first', 'second', 'third', 'fourth'])
-        self.assertEqual([output.message_id for output in self.outputs], [r['message_id'] for r in rows])
-        self.assertEqual([o.virtual_card['content'] for o in self.outputs if o.virtual_card], ['second', 'fourth'])
+        self.assertEqual([output.row['message_id'] for output in self.outputs], [r['message_id'] for r in rows])
+        self.assertEqual([o.row['virtual_card']['content'] for o in self.outputs if o.row.get('virtual_card')], ['second', 'fourth'])
         self.model.assert_not_called()
 
     def test_card_only_send_can_end_the_turn_and_a_declined_gift_is_final(self):

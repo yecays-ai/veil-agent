@@ -155,7 +155,7 @@ class VoiceOutputTests(unittest.TestCase):
         self.assertEqual(result[0], 'Sent as a voice message.')
         saved = self.store.read('peter/chat.jsonl')[-1]
         self.assertEqual((saved['content'], saved['media']['path']), ('hello', media['path']))
-        self.assertEqual(getattr(output[-1], 'media'), media)
+        self.assertEqual(output[-1].row, saved)
 
     def test_failed_voice_tool_turn_creates_only_the_marked_text_bubble(self):
         call = SimpleNamespace(id='voice-call', function=SimpleNamespace(
