@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 """B1 2.2: Peter's one-off requests, grants and the existing pending-decisions card."""
 import tempfile
 import unittest
@@ -171,7 +172,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         glance = GlanceController(self.chat, self.hub)
         self.budget.glance_daily = 0
         self.assertTrue(glance._budget_available()[1])
-        self.chat.glance_mode = True
+        self.chat.bg = BackgroundContext(glance_steps=4)
         with self.budget.glancing(self.chat.cfg.id):
             self.chat.send('look', persist_user=False, autonomy=True)
         self.assertEqual(self.model.call_count, 2)
@@ -199,7 +200,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
     def test_chat_and_glance_grants_survive_requests_that_never_leave(self):
         self.budget.daily = self.budget.monthly = Decimal('0.000001')
         for activity in ('chat', 'glance'):
-            self.chat.glance_mode = activity == 'glance'
+            self.chat.bg = BackgroundContext(glance_steps=4) if activity == 'glance' else None
             approved = self.chat.pending_approvals.add(activity, kind='budget', amount_cny='1',
                                                       target={'activity': activity})
             self.hub.decide_pending({'id': approved['id'], 'decision': 'approved'})
@@ -259,7 +260,7 @@ class AutonomyBudgetRequestTests(unittest.TestCase):
         def stopped_before_dispatch(*args, **kwargs):
             reservation = self.budget.reserve_amount(self.cfg.id, 'fake-model', Decimal('0.01'), 'test')
             self.budget.release_not_sent(reservation[0])
-            self.chat.autonomy_interrupted = True
+            self.chat.turn.autonomy_interrupted = True
             return ''
 
         self.chat.send = stopped_before_dispatch

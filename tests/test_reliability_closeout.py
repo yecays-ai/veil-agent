@@ -1,4 +1,5 @@
 """Isolated reliability closeout checks using fictional roles and local services."""
+from veil.chat import tool_schemas as chat_tools
 import json
 import os
 from datetime import datetime, timedelta
@@ -63,9 +64,9 @@ class ScheduledAutonomyCloseoutTests(unittest.TestCase):
             hub = Hub(cfg.name, activity)
             controller = AutonomyController(chat, hub)
             hub.autonomy = controller
-            hub.activity_transition = lambda enabled: chat.set_activity_enabled(activity, enabled)
-            hub.current_capabilities = chat.current_capability_snapshot
-            hub.capability_record = lambda: chat.capability_history_record
+            hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, activity, enabled)
+            hub.current_capabilities = lambda: chat_tools.current_capability_snapshot(chat)
+            hub.capability_record = lambda: chat_tools.capability_history_record(chat)
             chat.activity_enabled = activity.enabled
 
             past = datetime.now().astimezone() - timedelta(minutes=3)

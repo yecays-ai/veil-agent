@@ -296,11 +296,11 @@ def record_turn_step(chat, messages, tools, *, labels_for, request_id, step, kin
         save(chat.store.root, chat.cfg.id, build(
             messages, labels_for(messages), request_id=request_id, step=step,
             kind=kind, model=(cfg or chat.cfg).provider.get('model'), message_ids=message_ids, sent=sent,
-            autonomy_run_id=getattr(chat, 'autonomy_run_id', None),
+            autonomy_run_id=chat.bg.run_id if getattr(chat, 'bg', None) else None,
             estimated_tokens=estimate_request_tokens(messages, tools, calibration,
                                                      image_tokens=image_tokens),
             cache_prefix=cache_prefix, trim_note=chat.trim_note or '',
-            memory_ids=refs if isinstance(refs, list) else getattr(chat, 'turn_memory_refs', []), tools=tools,
+            memory_ids=refs if isinstance(refs, list) else (chat.turn.memory_refs if hasattr(chat, 'turn') else []), tools=tools,
             created_at=now(), sources=sources, cfg=chat.cfg,
             thought_alias=chat.tool_aliases.get('thought')))
     except Exception:

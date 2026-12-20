@@ -341,7 +341,8 @@ def execute_chat_search(chat, args, wrap_untrusted_tool_data):
         return result, '成功'
     reader = user_name(chat.cfg)
     limit = (chat.cfg.tools or {}).get('max_result_bytes', DEFAULT_RESULT_BYTES)
-    rows = [row for row in chat._chat_rows() if not chat.is_replaced_reply(row)]
+    from veil.chat.interactions import chat_rows, is_replaced_reply
+    rows = [row for row in chat_rows(chat) if not is_replaced_reply(chat, row)]
     if favorites_only:
         states = project_message_states(chat)
         rows = [row for row in rows if states.get(row.get('message_id'), {}).get('character_favorite')]

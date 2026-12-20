@@ -367,7 +367,7 @@ def deliver(chat, payload, output):
             chat.user_notices.mark_wake_delivered(ids)
         if receipt:
             chat.pending_approvals.mark_told((item_id,))
-        chat.emit_reply_bubbles(output)
+        delivery.emit_reply_bubbles(chat, output)
     finally:
         if ids:
             chat.history, chat.rounds = chat.recent()
@@ -392,7 +392,7 @@ def daily_due(chat, due, output):
     if failure:
         output(str(failure))
     elif reply:
-        chat.emit_reply_bubbles(output)
+        delivery.emit_reply_bubbles(chat, output)
 
 
 def calendar_read_error(chat):
@@ -447,7 +447,7 @@ def calendar_due(chat, due, output):
         event_id = f"interrupted:calendar:{due['id']}:{due['schedule_revision']}"
         if not delivery.interrupted_wake(chat, reply, output, f'系统通知：定时/待办唤醒被用户打断（{label}），未发出回复。', event_id):
             if str(reply or '').strip():
-                chat.emit_reply_bubbles(output)
+                delivery.emit_reply_bubbles(chat, output)
             else:
                 output(LifeNotice('⏰ ' + label + '（日历提醒）', due['id']))
     chat.life_records.complete_due_reminder(due)

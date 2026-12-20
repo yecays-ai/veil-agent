@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 """Permission checks plus opt-in real Chromium scenarios; no paid model or user profile."""
 import asyncio
 import json
@@ -250,7 +251,7 @@ class BrowserLoopIntegrationTests(unittest.TestCase):
                         return '{"title":"公开视频", "videos":[{"paused":true}]}', '成功', 'isolated public browser'
                     with patch.object(manager.browser_tools, 'invoke', side_effect=invoke):
                         chat = Chat(cfg, helper.store, helper.budget, model, tools=manager, output=lambda _: None)
-                        chat.autonomy_should_yield = lambda: False
+                        chat.bg = BackgroundContext(should_yield=lambda: False)
                         chat.send('Find an interesting public video', autonomy=autonomous)
                     self.assertIn('browser', [item['function']['name'] for item in permitted_tools(manager.tools)])
                     evidence = [item for item in seen[-1] if item.get('role') == 'tool']

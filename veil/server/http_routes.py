@@ -689,7 +689,7 @@ class ApiRoutes:
                         from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
                         data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(
-                            chat.store, role, getattr(chat, 'autonomy_run_id', None), recent_limit=20))
+                            chat.store, role, bg.run_id if (bg := getattr(chat, 'bg', None)) else None, recent_limit=20))
                         if not self.hub.busy:
                             data['unverified_actions'].extend(unresolved_foreground_actions(chat.store, role))
                     diagnostics.snapshot_if_stale(self.hub.data_root, role, data)

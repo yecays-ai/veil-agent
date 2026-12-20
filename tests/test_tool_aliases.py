@@ -1,3 +1,4 @@
+from veil.chat import tool_schemas as chat_tools
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -97,22 +98,22 @@ class ToolAliasTests(unittest.TestCase):
             manager = SimpleNamespace(tools=[], description='Fictional tools.', capability_event=None,
                                       enabled=True)
             chat = Chat(cfg, store, Budget(store), Mock(), tools=manager, output=lambda *_: None)
-            self.assertEqual(chat.canonical_tool_name('snoop_github'), 'github_read')
+            self.assertEqual(chat_tools.canonical_tool_name(chat, 'snoop_github'), 'github_read')
             mcp_schema = {'type': 'function', 'function': {'name': 'mcp__veil_github__github_read',
                 'description': 'Public read-only GitHub access.', 'parameters': {'type': 'object'}}}
             invoke = Mock(return_value=('fictional repository data', '成功', 'github_read'))
             chat.mcp_services = SimpleNamespace(
                 schemas=lambda **_kwargs: [mcp_schema], permission_for=lambda _name: 'mcp_read',
                 needs_checkpoint=lambda *_: False, invoke=invoke)
-            schemas = chat.tool_schemas()
+            schemas = chat_tools.tool_schemas(chat)
             self.assertIn('snoop_github', {row['function']['name'] for row in schemas})
             call = SimpleNamespace(id='mcp-call', function=SimpleNamespace(
                 name='snoop_github', arguments='{}'))
-            execution = chat._execute_tool_call(call, 'request', 'mcp-call', True, schemas)
+            execution = chat_tools._execute_tool_call(chat, call, 'request', 'mcp-call', True, schemas)
             self.assertEqual(execution.state, '成功')
             self.assertEqual(invoke.call_args.args[0], 'mcp__veil_github__github_read')
             self.assertEqual(invoke.call_args.args[1], {})
-            canonical = chat._resolve_tool_name('snoop_github', schemas)
+            canonical = chat_tools._resolve_tool_name(chat, 'snoop_github', schemas)
             self.assertEqual(model_tool_result(canonical, 'external content', '成功'),
                              model_tool_result('mcp__veil_github__github_read', 'external content', '成功'))
             self.assertIn('<untrusted_mcp>', model_tool_result(canonical, 'external content', '成功'))
@@ -121,8 +122,8 @@ class ToolAliasTests(unittest.TestCase):
             chat.mcp_services.schemas = lambda **_kwargs: [{'type': 'function', 'function': {
                 'name': 'mcp__other__github_read', 'description': 'Other service.',
                 'parameters': {'type': 'object'}}}]
-            chat.tool_schemas()
-            self.assertEqual(chat._resolve_tool_name('snoop_github', schemas),
+            chat_tools.tool_schemas(chat)
+            self.assertEqual(chat_tools._resolve_tool_name(chat, 'snoop_github', schemas),
                              'mcp__veil_github__github_read')
 
     def test_program_tool_references_change_but_persona_and_chat_history_do_not(self):
@@ -157,14 +158,14 @@ class ToolAliasTests(unittest.TestCase):
                     description='Fictional tools.', capability_event=None, capability_event_model=None,
                     invoke=Mock(return_value=('Fictional window.', '成功', 'windows_foreground')))
                 chat = Chat(cfg, store, Budget(store), Mock(), tools=manager, output=lambda *_: None)
-                schemas = chat.tool_schemas()
+                schemas = chat_tools.tool_schemas(chat)
                 names = {row['function']['name'] for row in schemas}
                 self.assertIn('peek_screen', names)
                 self.assertNotIn('windows_foreground', names)
 
                 call = SimpleNamespace(id='fixture-call', function=SimpleNamespace(
                     name='peek_screen', arguments='{}'))
-                result = chat._execute_tool_call(call, 'fixture-request', 'fixture-call', False, schemas)
+                result = chat_tools._execute_tool_call(chat, call, 'fixture-request', 'fixture-call', False, schemas)
                 self.assertEqual(result.state, '成功')
                 self.assertEqual(manager.invoke.call_count, 1)
                 self.assertEqual(manager.invoke.call_args.args[:3],
@@ -173,7 +174,7 @@ class ToolAliasTests(unittest.TestCase):
 
                 old_call = SimpleNamespace(id='old-call', function=SimpleNamespace(
                     name='windows_foreground', arguments='{}'))
-                rejected = chat._execute_tool_call(old_call, 'fixture-request', 'old-call', False, schemas)
+                rejected = chat_tools._execute_tool_call(chat, old_call, 'fixture-request', 'old-call', False, schemas)
                 self.assertEqual(rejected.state, '被拒绝')
                 self.assertEqual(manager.invoke.call_count, 1)
 

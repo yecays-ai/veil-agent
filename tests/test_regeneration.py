@@ -1,3 +1,4 @@
+from veil.chat import delivery as chat_delivery
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,7 +48,7 @@ class RegenerationTests(unittest.TestCase):
             {'role': 'assistant', 'content': 'again', 'request_id': 'r2', 'message_id': 'a2',
              'regeneration_parent_message_id': 'u1'}])
         with self.assertRaises(UserError):
-            chat.prepare_regeneration('a2')
+            chat_delivery.prepare_regeneration(chat, 'a2')
 
     def test_autonomous_message_is_not_tied_to_an_older_user_turn(self):
         chat = self.chat([
@@ -56,15 +57,15 @@ class RegenerationTests(unittest.TestCase):
             {'role': 'assistant', 'content': 'woke up', 'request_id': 'w1', 'message_id': 'a1',
              'autonomy_run_id': 'run1', 'origin': 'autonomy'}])
         with self.assertRaises(UserError):
-            chat.prepare_regeneration('a1')
+            chat_delivery.prepare_regeneration(chat, 'a1')
 
     def test_regeneration_collects_the_memories_the_replaced_reply_was_given(self):
         chat = self.chat([
             {'role': 'user', 'content': 'q', 'request_id': 'r1', 'message_id': 'u1'},
             {'role': 'assistant', 'content': 'a', 'request_id': 'r1', 'message_id': 'a1',
              'memory_refs': ['m1', 'm2']}])
-        chat.prepare_regeneration('a1')
-        self.assertEqual(chat.regeneration_release_refs, ['m1', 'm2'])
+        chat_delivery.prepare_regeneration(chat, 'a1')
+        self.assertEqual(chat.turn.regeneration_release_refs, ['m1', 'm2'])
 
     def test_a_turn_that_delivers_nothing_gives_back_its_recall_cooldown(self):
         chat = self.chat([])

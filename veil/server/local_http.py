@@ -205,6 +205,21 @@ class HTTPTransport:
     async def _read_json_body_async(self, limit):
         return self._json_object(await self._read_body_async(limit))
 
+    @classmethod
+    def routes(cls, server):
+        dispatch = cls._dispatcher(server)
+        return [Route('/{path:path}', dispatch, methods=['GET', 'POST'])]
+
+    @classmethod
+    def asgi(cls, server):
+        dispatch = cls._dispatcher(server)
+
+        async def app(scope, receive, send):
+            response = await dispatch(Request(scope, receive))
+            await response(scope, receive, send)
+
+        return app
+
 
 class Listener:
     def __init__(self, address, handler, *, tls=None):
@@ -345,21 +360,6 @@ def _raw_routes_post():
 class LocalRequestHandler(ApiRoutes, HTTPTransport):
     GET_ROUTES = _raw_routes_get()
     POST_ROUTES = _raw_routes_post()
-
-    @classmethod
-    def routes(cls, server):
-        dispatch = cls._dispatcher(server)
-        return [Route('/{path:path}', dispatch, methods=['GET', 'POST'])]
-
-    @classmethod
-    def asgi(cls, server):
-        dispatch = cls._dispatcher(server)
-
-        async def app(scope, receive, send):
-            response = await dispatch(Request(scope, receive))
-            await response(scope, receive, send)
-
-        return app
 
     @classmethod
     def _dispatcher(cls, server):

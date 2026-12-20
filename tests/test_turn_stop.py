@@ -75,7 +75,7 @@ class TurnStopTests(unittest.TestCase):
         reply = chat.send('fictional goodnight')
         self.assertEqual(model.call_count, 1)
         self.assertEqual(reply, 'sleep well')
-        self.assertTrue(chat.reply_displayed)
+        self.assertTrue(chat.turn.reply_displayed)
         self.assertEqual(self.assistant_rows(), ['night', 'sleep well'])
         self.assertTrue(self.balanced())
 

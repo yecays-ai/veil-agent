@@ -1,4 +1,5 @@
 """End-to-end tests for unified bidirectional interaction awareness (from the character's perspective)."""
+from veil.chat import interactions as chat_interactions
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -196,7 +197,7 @@ class InteractionAwarenessTests(unittest.TestCase):
             row = {'role': 'user', 'content': body, 'message_id': mid, 'time': datetime.now(timezone.utc).isoformat()}
             chat.store.append(chat.path, row)
             chat.send(body, message_id=mid, user_events=[{**row, 'persisted': True}])
-        chat.favorite_message('owner-only', True)
+        chat_interactions.favorite_message(chat, 'owner-only', True)
         chat.send('Here is a new topic', message_id='later')
         chat.send('What did you bookmark before?', message_id='reopen')
 

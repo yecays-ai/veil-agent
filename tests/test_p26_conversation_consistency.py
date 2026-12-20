@@ -1,3 +1,4 @@
+from veil.chat import delivery as chat_delivery, tool_schemas as chat_tools
 import copy
 import json
 import unittest
@@ -102,7 +103,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         hub.submit('Second line', 'second')
         steer=hub._chat_batch(hub.inbox.get_nowait())
         steer.user_events.append(dict(steer.user_events[0]))
-        chat.accept_steer(steer, 'owner-request')
+        chat_delivery.accept_steer(chat, steer, 'owner-request')
         users=[row for row in self.store.read('test/chat.jsonl') if row['role']=='user']
         self.assertEqual([row['message_id'] for row in users], ['first','second'])
         receipts=self.store.read('test/incoming-submissions.jsonl')
@@ -352,9 +353,9 @@ class ConversationConsistencyTests(unittest.TestCase):
         )
 
         chat, hub, shown = self.make_chat(model)
-        chat._execute_tool_call = execute
         inputs = iter(['save a fact', ChatAction('request_reply', {}), '/quit'])
-        run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        with patch.object(chat_tools, '_execute_tool_call', execute):
+            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
         self.assertTrue(any('already completed' in str(message) for message in sent[-1][0]))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl') if r['role'] == 'user'],
@@ -398,20 +399,20 @@ class ConversationConsistencyTests(unittest.TestCase):
                                  RuntimeError('provider unavailable'))
 
         chat, _, _ = self.make_chat(model)
-        chat._execute_tool_call = execute
         chat.investigation.record('separate unfinished task', 'old-request', 'profile_edit',
                                   _fact_edit('unrelated'), '\u6210\u529f', 'other file', 'saved')
         chat.investigation.interrupt('tool_failure', 'old-request')
-        with self.assertRaises(RequestFailed):
-            chat.send('save the current fact')
+        with patch.object(chat_tools, '_execute_tool_call', execute):
+            with self.assertRaises(RequestFailed):
+                chat.send('save the current fact')
         self.assertEqual(chat.investigation.read()['request_id'], 'old-request')
 
         actions = iter([_tool_message(('again', 'profile_edit', args)),
                         _text_message('the current fact was already saved')])
         reopened, _, shown = self.make_chat(lambda *a, **k: (next(actions), 10, 2, 0))
-        reopened._execute_tool_call = execute
         inputs = iter([ChatAction('request_reply', {}), '/quit'])
-        run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        with patch.object(chat_tools, '_execute_tool_call', execute):
+            run_chat(reopened, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 1)
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'replied')
         self.assertEqual(reopened.investigation.read()['request_id'], 'old-request')
@@ -444,9 +445,9 @@ class ConversationConsistencyTests(unittest.TestCase):
             _text_message('a fresh reply'),
         )
         chat, hub, shown = self.make_chat(model)
-        chat._execute_tool_call = Mock(return_value=_ToolExecution('saved', '成功', 'file'))
         inputs = iter(['old failed task', '/new', ChatAction('request_reply', {}), '/quit'])
-        run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        with patch.object(chat_tools, '_execute_tool_call', Mock(return_value=_ToolExecution('saved', '成功', 'file'))):
+            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertNotIn('continue investigation', str(sent[-1][0]))
         self.assertIn('Lan pressed Request Reply.', str(sent[-1][0]))
         self.assertEqual(self.store.read('test/message-processing.jsonl')[-1]['state'], 'failed')
@@ -462,19 +463,18 @@ class ConversationConsistencyTests(unittest.TestCase):
             _tool_message(('a-again', 'profile_edit', _fact_edit('fact A'))), _text_message('version three'),
         )
         chat, hub, shown = self.make_chat(model)
-        chat._execute_tool_call = execute
-        chat.send('save facts', message_id='original-facts')
-        for _ in range(2):
-            chat, hub, shown = self.make_chat(model)
-            chat._execute_tool_call = execute
-            replaced_reply_id = chat.history_events[-1]['message_id']
-            parent, removed = chat.prepare_regeneration(replaced_reply_id)
-            self.assertEqual(parent['message_id'], 'original-facts')
-            self.assertEqual(removed, [replaced_reply_id])
-            inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
-            run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+        with patch.object(chat_tools, '_execute_tool_call', execute):
+            chat.send('save facts', message_id='original-facts')
+            for _ in range(2):
+                chat, hub, shown = self.make_chat(model)
+                replaced_reply_id = chat.history_events[-1]['message_id']
+                parent, removed = chat_delivery.prepare_regeneration(chat, replaced_reply_id)
+                self.assertEqual(parent['message_id'], 'original-facts')
+                self.assertEqual(removed, [replaced_reply_id])
+                inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
+                run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
         self.assertEqual(execute.call_count, 2)
-        self.assertEqual([json.loads(c.args[0].function.arguments)['ops'][0]['text'] for c in execute.call_args_list],
+        self.assertEqual([json.loads(c.args[1].function.arguments)['ops'][0]['text'] for c in execute.call_args_list],
                          ['fact A', 'fact B'])
         reopened = Chat(self.cfg, self.store, Budget(self.store), Mock())
         self.assertNotIn('version one', str(reopened.history))
@@ -512,7 +512,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         chat.send('Fictional historical photo', message_id='older-photo',
                   media={'id': 'fixture', 'filename': 'fixture.png', 'mime': 'image/png'})
         self.store.append('test/message-processing.jsonl',
-                          {'viewed_message_ids': [chat.last_reply_message_id], 'time': now()})
+                          {'viewed_message_ids': [chat.turn.reply_message_id], 'time': now()})
         events = [
             {'content': 'compare this', 'message_id': 'one',
              'media': {'id': 'second-photo', 'filename': 'fixture.png', 'mime': 'image/png'}},
@@ -523,7 +523,7 @@ class ConversationConsistencyTests(unittest.TestCase):
         original_parts = prompts[-1][-1]['content']
         user_count = sum(m['role'] == 'user' for m in prompts[-1])
         for _ in range(2):
-            parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
+            parent, removed = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
             inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
             run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
             sent = prompts[-1]
@@ -548,19 +548,20 @@ class ConversationConsistencyTests(unittest.TestCase):
                               _text_message('check the earlier result first')])
                 chat, hub, shown = self.make_chat(lambda *a, **k: (next(calls), 10, 2, 0))
                 execute = Mock()
-                chat._execute_tool_call = execute
-                chat.send('save a fact')
+                with patch.object(chat_tools, '_execute_tool_call', execute):
+                    chat.send('save a fact')
                 self.store.append('test/tools.jsonl', {
-                    'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
+                    'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
                     'tool': 'profile_edit', 'state': '进行中',
                     'arguments_hash': tool_arguments_hash(json.dumps(arguments))})
                 if state != '进行中':
                     self.store.append('test/tools.jsonl', {
-                        'request_id': chat.last_reply_request_id, 'call_id': 'uncertain',
+                        'request_id': chat.turn.reply_request_id, 'call_id': 'uncertain',
                         'tool': 'profile_edit', 'state': state, 'detail': 'interrupted during execution'})
-                parent, removed = chat.prepare_regeneration(chat.last_reply_message_id)
+                parent, removed = chat_delivery.prepare_regeneration(chat, chat.turn.reply_message_id)
                 inputs = iter([ChatAction('regenerate', {'user': parent, 'remove_ids': removed}), '/quit'])
-                run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
+                with patch.object(chat_tools, '_execute_tool_call', execute):
+                    run_chat(chat, input_fn=lambda _: next(inputs), output=shown.append, drop=lambda: 0, start_notes=False)
                 execute.assert_not_called()
                 self.assertIn('check the earlier result first', str(chat.history))
 

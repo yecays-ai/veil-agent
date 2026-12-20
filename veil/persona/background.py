@@ -309,7 +309,8 @@ def append_context_log(store, character_id, row, keep=CONTEXT_LOG_KEEP):
 
 def request_kind(chat, autonomy):
     if autonomy:
-        return 'glance' if getattr(chat, 'glance_mode', False) else 'autonomy'
+        bg = getattr(chat, 'bg', None)
+        return 'glance' if (bg and bg.is_glance) else 'autonomy'
     return 'chat'
 
 

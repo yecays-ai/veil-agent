@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 """Exercise shell-confirmed text -> persisted glance -> repeated/reopened chat requests."""
 import json
 import time
@@ -88,8 +89,7 @@ class GlanceContinuityTests(unittest.TestCase):
 
         stamp = now()
         hub, pop_id = self.shell(stamp)
-        self.chat.autonomy_run_id = 'glance:' + stamp
-        self.chat.autonomy_message_output = hub.output
+        self.chat.bg = BackgroundContext(run_id='glance:' + stamp, on_message=hub.output)
         shown = {'id': pop_id, 'event': 'shown', 'style': 'danmaku', 'total': 1}
         second_pop_id = 'b' * 32
         first = hub.screen_pop_requests[pop_id]
@@ -105,7 +105,7 @@ class GlanceContinuityTests(unittest.TestCase):
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertTrue(hub.record_screen_pop_event({'id': pop_id, 'event': 'finished', 'item': 1}))
             notify.assert_called_once()
-            self.chat.autonomy_message_output(SavedBubble('Test', {'content': 'visible bubble', 'message_id': 'saved'}))
+            self.chat.bg.on_message(SavedBubble('Test', {'content': 'visible bubble', 'message_id': 'saved'}))
             hub.output(SavedBubble('Test', {'content': 'next ordinary bubble', 'message_id': 'saved-next'}))
             self.assertTrue(hub.record_screen_pop_event({**shown, 'id': second_pop_id, 'style': 'popup'}))
             assistant_events = [event for event in hub.events if event['kind'] == 'assistant']

@@ -268,7 +268,7 @@ class ModelRouter:
     def primary_config(self, chat, role):
         """Activity settings belong to this turn, never to the shared character."""
         cfg = chat.cfg
-        limit = (cfg.autonomy or {}).get('max_input_tokens') if chat.autonomy_mode else None
+        limit = (cfg.autonomy or {}).get('max_input_tokens') if chat.turn.autonomy else None
         if cfg.models and role != 'peter':
             try:
                 model_id, name, provider = cfg.models.chosen(role)
@@ -398,7 +398,7 @@ class ModelRouter:
                 if tools is None:
                     return cfg
                 return replace(cfg, max_output_tokens=(cfg.tools or {}).get('max_output_tokens', cfg.max_output_tokens))
-            if candidate['is_default'] and chat.autonomy_mode and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
+            if candidate['is_default'] and chat.turn.autonomy and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
                 provider = {**provider, 'max_input_tokens': min(limit, provider['max_input_tokens'])}
             plain, tool = cfg.models.output_for(provider, role)
             return replace(cfg, provider=provider, provider_name=candidate['name'],
@@ -462,7 +462,7 @@ class ModelRouter:
         default_item = next((c for c in candidates if c['is_default']), candidates[0] if candidates else None)
         configured = _model_info(default_item) if default_item else None
         override = getattr(self.turn, 'override', None)
-        actual = chat.last_actual_model or configured or {
+        actual = chat.turn.actual_model or configured or {
             'id': '', 'channel': chat.cfg.provider_name, 'model': chat.cfg.provider.get('model', ''), 'label': ''}
         temporary = bool(configured and actual['id'] != configured['id'])
         active = ({k: v for k, v in override.items() if k != 'provider'} if override else
@@ -565,8 +565,9 @@ class ModelRouter:
                          and thinking_enabled(cfg.provider))
         short_receipt = short_receipt or (thinking_wake and tools is None)
         ceiling = min(ceiling or cfg.max_output_tokens, 512) if short_receipt else ceiling or cfg.max_output_tokens
-        wake_id = getattr(chat, 'autonomy_run_id', None)
-        run_budget = getattr(chat, 'autonomy_run_budget', None)
+        bg = getattr(chat, 'bg', None)
+        wake_id = bg.run_id if bg else None
+        run_budget = bg.run_budget if bg else None
         wake_room = (run_budget - chat.budget.wake_cost(cfg.id, wake_id)
                      if role == 'autonomy' and tools is not None and wake_id and run_budget is not None else None)
         notices = getattr(chat, 'user_notices', None)
@@ -652,7 +653,7 @@ class ModelRouter:
         # Hard check: if ledger is unverified/unreadable, never dispatch or failover.
         chat.budget._require_verified()
         chat.budget.totals()
-        previous_id = (chat.last_actual_model or {}).get('id')
+        previous_id = (chat.turn.actual_model or {}).get('id')
         active_id = getattr(self.turn, 'candidate_id', None)
         override = getattr(self.turn, 'override', None)
         preferred = override['id'] if override else None
@@ -662,7 +663,7 @@ class ModelRouter:
             ordered = [c for c in ordered if c['id'] == active_id]
         has_real_models = self._should_check_key(chat)
         paused_id = getattr(self.turn, 'paused_task_id', None)
-        run_id = str(getattr(chat, 'autonomy_run_id', '') or '') if autonomy else ''
+        run_id = str((chat.bg.run_id if chat.bg else '') or '') if autonomy else ''
         source = 'glance' if run_id.startswith('glance:') else 'autonomy' if run_id else 'chat'
         total_attempts = 0
         budget_error = provider_failure = None
@@ -693,7 +694,7 @@ class ModelRouter:
                 if (((not autonomy or paused_id) and chat.user_stop.is_set())
                         or (paused_id and chat.paused_tasks.is_paused_task_cancelled(paused_id))):
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
-                if total_attempts and autonomy and chat.autonomy_should_yield and chat.autonomy_should_yield():
+                if total_attempts and autonomy and chat.bg and chat.bg.should_yield and chat.bg.should_yield():
                     raise ModelStopped('Autonomous activity yielded before retry.')
                 try:
                     reserved = chat.budget.matching_hold(hold, cand_cfg)
@@ -745,7 +746,7 @@ class ModelRouter:
                     raise ModelStopped(f'已停止：{chat.cfg.name} 这一轮还没有发出消息。')
                 if attempt_messages is not messages:
                     messages[:] = attempt_messages
-                chat.last_actual_model = _model_info(candidate)
+                chat.turn.actual_model = _model_info(candidate)
                 self.turn.candidate_id = cand_id
                 switched = bool(previous_id and previous_id != cand_id)
                 return response, cand_cfg, sent_bytes, latency, model_messages, switched
@@ -759,7 +760,7 @@ class ModelRouter:
             raise budget_error
         if provider_failure and provider_failure[0] == 'image_unsupported':
             if role == 'glance':
-                chat.last_transient_image_rejected = True
+                chat.turn.transient_image_rejected = True
             err = RequestFailed('当前模型接口不接收这张图。已保留图片，没有改成纯文字重试。')
             err.chat_message = str(err)
         elif provider_failure:

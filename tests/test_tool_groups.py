@@ -1,3 +1,4 @@
+from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import unittest
@@ -57,7 +58,7 @@ tool_groups = ["web", "github"]
         self.addCleanup(schemas.stop)
 
     def names(self):
-        return {schema['function']['name'] for schema in self.chat.tool_schemas()}
+        return {schema['function']['name'] for schema in chat_tools.tool_schemas(self.chat)}
 
     def test_external_mcp_groups_match_their_product_surfaces(self):
         for name, group in {
@@ -78,7 +79,7 @@ tool_groups = ["web", "github"]
                                                    'parameters': {'type': 'object', 'properties': {}}}}
                    for name in ('mcp__printer__print_note', 'mcp__printer__preview_image')]
         with patch.object(self.chat.mcp_services, 'schemas', return_value=printer):
-            schemas = {s['function']['name']: s['function'] for s in self.chat.tool_schemas()}
+            schemas = {s['function']['name']: s['function'] for s in chat_tools.tool_schemas(self.chat)}
         self.assertIn('mcp__printer__print_note', schemas)
         self.assertNotIn('mcp__printer__preview_image', schemas)
         self.assertNotIn('printing a note', schemas['expand_capability']['description'])
@@ -91,9 +92,9 @@ tool_groups = ["web", "github"]
         self.cfg.tools['host_execution'] = True
         chat = Chat(self.cfg, store, Budget(store), Mock(), tools=FilesystemTools(root, self.cfg, store))
         chat.host_turn.owner_host_turn = True
-        names = lambda: {item['function']['name'] for item in chat.tool_schemas()}
+        names = lambda: {item['function']['name'] for item in chat_tools.tool_schemas(chat)}
         self.assertNotIn('subagent', names())
-        self.assertIn('subagent', chat.expand_capability('{"groups":["lab"]}')[0])
+        self.assertIn('subagent', chat_tools.expand_capability(chat, '{"groups":["lab"]}')[0])
         self.assertIn('subagent', names())
         self.assertNotIn('delegate', names())
         chat.tool_groups = ('web', 'github')
@@ -102,12 +103,12 @@ tool_groups = ["web", "github"]
         chat.tool_groups = ('lab',)
         chat.cfg.tools['enabled'] = False
         self.assertNotIn('subagent', names())
-        _, state, _ = chat._invoke_subagent_tool({'action': 'start', 'task': 'Inspect'}, autonomy=False)
+        _, state, _ = chat_tools._invoke_subagent_tool(chat, {'action': 'start', 'task': 'Inspect'}, autonomy=False)
         self.assertEqual(state, '被拒绝')
 
     def test_model_expands_groups_through_dispatch_without_unlocking_other_tools(self):
         def group_schema():
-            return next(s['function'] for s in self.chat.tool_schemas() if s['function']['name'] == 'expand_capability')
+            return next(s['function'] for s in chat_tools.tool_schemas(self.chat) if s['function']['name'] == 'expand_capability')
 
         def groups():
             return group_schema()['parameters']['properties']['groups']['items']['enum']
@@ -121,7 +122,7 @@ tool_groups = ["web", "github"]
         def dispatch(name, arguments, step):
             call = SimpleNamespace(id=f'c{step}', function=SimpleNamespace(
                 name=name, arguments=json.dumps(arguments)))
-            return self.chat._execute_tool_call(call, 'req', f'step:{step}', False, self.chat.tool_schemas())
+            return chat_tools._execute_tool_call(self.chat, call, 'req', f'step:{step}', False, chat_tools.tool_schemas(self.chat))
 
         self.assertEqual(dispatch('expand_capability', {'groups': ['web']}, 0).state, '成功')
         self.assertIn('web_search', self.names())
@@ -137,29 +138,29 @@ tool_groups = ["web", "github"]
     def test_bad_expand_requests_are_rejected(self):
         for arguments in ('{}', '{"groups": []}', '{"groups": ["lab"]}', '{"groups": [1]}',
                           '{"groups": ["web"], "extra": 1}', '[]'):
-            result, state, _ = self.chat.expand_capability(arguments)
+            result, state, _ = chat_tools.expand_capability(self.chat, arguments)
             self.assertEqual(state, '被拒绝', arguments)
         self.assertNotIn('web_search', self.names())
 
     def test_chat_groups_age_out_and_a_wake_starts_closed(self):
-        self.chat.expand_capability(json.dumps({'groups': ['web']}))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
         for _ in range(CHAT_WARM_REQUESTS):
-            self.chat._tick_expanded_groups(False)
+            chat_tools._tick_expanded_groups(self.chat, False)
             self.assertIn('web_search', self.names())
-        self.chat._tick_expanded_groups(False)
+        chat_tools._tick_expanded_groups(self.chat, False)
         self.assertNotIn('web_search', self.names())
-        self.chat.expand_capability(json.dumps({'groups': ['web']}))
-        self.chat._tick_expanded_groups(True)
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
+        chat_tools._tick_expanded_groups(self.chat, True)
         self.assertNotIn('web_search', self.names())
 
     def test_a_group_opened_in_a_wake_closes_when_the_next_request_starts(self):
         self.tools.tools.append(tool('web_research'))
-        self.chat.autonomy_mode = True
+        self.chat.turn.autonomy = True
         self.assertNotIn('web_research', self.names())
-        self.chat.expand_capability(json.dumps({'groups': ['web']}))
+        chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web']}))
         self.assertIn('web_research', self.names())
         self.assertIn('web_research', self.names())  # still open on later steps of the same wake
-        self.chat._tick_expanded_groups(False)
+        chat_tools._tick_expanded_groups(self.chat, False)
         self.assertNotIn('web_research', self.names())
         self.assertIn('web_search', self.names())  # wake lookup does not depend on the open group
 
@@ -167,7 +168,7 @@ tool_groups = ["web", "github"]
         store = Store(Path(self.tmp.name) / 'data2')
         cfg = replace(self.cfg, tools={**self.cfg.tools, 'tool_groups': ()})
         chat = Chat(cfg, store, Budget(store), Mock(), tools=self.tools, output=lambda *_: None)
-        names = {schema['function']['name'] for schema in chat.tool_schemas()}
+        names = {schema['function']['name'] for schema in chat_tools.tool_schemas(chat)}
         self.assertIn('web_search', names)
         self.assertNotIn('expand_capability', names)
 

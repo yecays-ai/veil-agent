@@ -48,8 +48,34 @@ def oversized(path, before, after):
                     yield f"{path}:{name}: {size} lines (limit {limit})"
 
 
+def ticket01_structure_violations(path, source):
+    """Guard ticket-01 architectural boundaries: no Chat mixins, single processing-log owner, no vars().update."""
+    tree = ast.parse(source)
+    if path == "veil/core/veil_agent.py":
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "Chat":
+                if node.bases:
+                    yield f"{path}: Chat must not inherit mixins ({len(node.bases)} base(s))"
+                if any(isinstance(sub, ast.FunctionDef) and sub.name == "_reset_turn" for sub in node.body):
+                    yield f"{path}: Chat must not reintroduce _reset_turn()"
+                if any(isinstance(sub, ast.FunctionDef) and sub.name in {"__getattr__", "__setattr__"} for sub in node.body):
+                    yield f"{path}: Chat must not proxy turn/background attributes via __getattr__/__setattr__"
+    if path not in {"veil/chat/delivery.py", "veil/chat/interactions.py"}:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and "message-processing.jsonl" in node.value:
+                yield f"{path}: only veil/chat message modules may access message-processing.jsonl"
+                break
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "update" and isinstance(node.func.value, ast.Call)
+                and isinstance(node.func.value.func, ast.Name) and node.func.value.func.id == "vars"):
+            yield f"{path}: do not mutate object state via vars(...).update(...)"
+            break
+
+
 def boundary_violations(path, before, after):
     """Protect the runtime entry direction and avoid new SQLite connections outside storage."""
+    yield from ticket01_structure_violations(path, after)
     def imports_and_sqlite(source):
         tree = ast.parse(source)
         module = path.removesuffix(".py").replace("/", ".")

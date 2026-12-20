@@ -1,4 +1,5 @@
 """B5-2 regression tests: config read/write consolidation across UI, runtime, ledger, and restart."""
+from veil.chat import tool_schemas as chat_tools
 import json
 import tempfile
 import threading
@@ -117,7 +118,7 @@ def _boot(root: Path, *, acceptance_limits=None, bind_budget=True):
     hub.acceptance_limits = acceptance_limits
     hub.chat = chat
     hub.activity.bind(chat)
-    hub.activity_transition = lambda enabled: chat.set_activity_enabled(hub.activity, enabled)
+    hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, hub.activity, enabled)
     chat.activity_enabled = hub.activity.enabled
     hub.autonomy = AutonomyController(chat, hub)
     hub.glance = GlanceController(chat, hub)

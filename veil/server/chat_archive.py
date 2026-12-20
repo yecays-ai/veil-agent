@@ -4,8 +4,11 @@ from datetime import date, datetime, timedelta
 import json
 
 
+from veil.chat.interactions import chat_rows
+
+
 def _rows(chat):
-    return [row for row in chat._chat_rows()
+    return [row for row in chat_rows(chat)
             if row.get('role') in ('user', 'assistant') and not row.get('recalled')]
 
 

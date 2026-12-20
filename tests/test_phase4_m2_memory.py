@@ -1,4 +1,5 @@
 """Phase 4 M2 acceptance tests: memory autonomy, full-section compaction, event rewrite/merge, and P7 pause."""
+from veil.chat import tool_schemas as chat_tools
 import json
 import sys
 import tempfile
@@ -179,7 +180,7 @@ class Phase4M2MemoryTests(unittest.TestCase):
             chat = Chat(cfg, store, Budget(store), model)
             self.addCleanup(chat.stop_memory_background_tasks)
 
-            tool_names = [t['function']['name'] for t in chat.tool_schemas()]
+            tool_names = [t['function']['name'] for t in chat_tools.tool_schemas(chat)]
             self.assertNotIn('experience_reflect', tool_names)
 
             chat.send('hello')

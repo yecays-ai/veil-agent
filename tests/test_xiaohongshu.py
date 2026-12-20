@@ -1,4 +1,5 @@
 """Offline account, transport and safety scenarios; no real cookies or paid API."""
+from veil.chat import tool_schemas as chat_tools
 import io
 import json
 import os
@@ -544,8 +545,8 @@ class XiaohongshuTests(unittest.TestCase):
         hub = Hub('Test', activity)
         chat = Chat(cfg, store, Budget(store), model, tools=manager, output=hub.output)
         self.assertIn('mcp__xiaohongshu__xiaohongshu',
-                      {row['function']['name'] for row in chat.tool_schemas()})
-        self.assertIn('callable tools', chat.current_capability_snapshot())
+                      {row['function']['name'] for row in chat_tools.tool_schemas(chat)})
+        self.assertIn('callable tools', chat_tools.current_capability_snapshot(chat))
         with patch('veil.integrations.xiaohongshu_tools.MIN_INTERVAL', 0):
             AutonomyController(chat, hub).run()
         self.assertEqual((manager.lab / 'xiaohongshu-draft.md').read_text(encoding='utf-8'), draft)

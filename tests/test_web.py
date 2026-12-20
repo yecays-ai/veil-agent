@@ -1,3 +1,6 @@
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
+from veil.chat import interactions as chat_interactions
 from veil.server.chat_timeline import message_action
 from io import BytesIO
 import json
@@ -136,7 +139,7 @@ output_cny_per_million = "8"
         chat.history, chat.rounds = chat.recent()
         self.hub.push('assistant', 'A real saved bubble', message_id='late')
         with patch.object(phone_push, 'notify') as push:
-            self.assertTrue(chat._attach_private_note('late-request', (), {'time': stamp, 'heart_note': note}))
+            self.assertTrue(chat_interactions.attach_private_note(chat, 'late-request', (), {'time': stamp, 'heart_note': note}))
             push.assert_not_called()
         events = self.call('/api/events')[1]['events']
         self.assertEqual([(e['kind'], e['message_id']) for e in events if e.get('has_heart')],
@@ -191,7 +194,7 @@ output_cny_per_million = "8"
         latest = next(m['content'] for m in request
                       if m['role'] == 'assistant' and '(latest-voice)' in m['content'])
         self.assertNotIn('Reactions: Lan: ❤️', latest)
-        self.assertFalse(any(row.get('role') == 'user' for row in chat._chat_rows()))
+        self.assertFalse(any(row.get('role') == 'user' for row in chat_interactions.chat_rows(chat)))
         events = self.call('/api/events')[1]['events']
         self.assertTrue(any(e['kind'] == 'assistant' and e['text'] == 'Caught that heart.' for e in events))
         self.hub.busy = False
@@ -1402,7 +1405,7 @@ output_cny_per_million = "8"
             duplicate, _ = self.call('/api/send', {'text': '[voice message] hello Peter',
                                                    'request_id': request_id, 'media': {'id': media['id']}})
             self.assertEqual(duplicate, 200)
-            self.assertTrue(self.wait(lambda: not self.hub.busy))
+            self._wait_web_event(kind='assistant')
 
         self.run_loop(scenario)
         rows = [row for row in self.store.read('test/chat.jsonl') if row['role'] == 'user']
@@ -1428,7 +1431,7 @@ output_cny_per_million = "8"
             serve_chat(chat, self.hub)
         model_messages = self.model.call_args.args[0]
         self.assertFalse(any(item['content'].startswith('CURRENT CAPABILITIES') for item in model_messages))
-        self.assertEqual(self.hub.snapshot(0)['current_capabilities'], chat.current_capability_snapshot())
+        self.assertEqual(self.hub.snapshot(0)['current_capabilities'], chat_tools.current_capability_snapshot(chat))
 
     def test_chat_append_failure_releases_photo_output_buffer_and_stops_service(self):
         hub = self.hub
@@ -1646,7 +1649,7 @@ output_cny_per_million = "8"
         toolset = SimpleNamespace(tools=[], files=manager, description='Fictional tools.',
             capability_event=None, capability_event_model=None, capability_record=None)
         chat = Chat(self.cfg, self.store, Budget(self.store), self.model, tools=toolset)
-        self.hub.activity_transition = lambda enabled: chat.set_activity_enabled(self.hub.activity, enabled)
+        self.hub.activity_transition = lambda enabled: chat_tools.set_activity_enabled(chat, self.hub.activity, enabled)
         self.assertTrue(self.hub.set_activity(True))
         self.assertTrue(self.hub.set_activity(True))  # No event without a state transition.
         self.assertTrue(self.hub.set_activity(False))
@@ -1772,7 +1775,7 @@ output_cny_per_million = "8"
         self.assertEqual([e['text'] for e in self.hub.events if e['kind'] == 'assistant'], ['answer to both'])
 
     def test_provider_failure_next_message_and_immediate_reply_are_distinct_http_actions(self):
-        from veil.chat.delivery import _record_reply_later_processing
+        from veil.chat.delivery import record_processing
 
         self.model.side_effect = [
             RuntimeError('private provider detail'), ('Reply to new text', 100, 20, 10),
@@ -1793,7 +1796,7 @@ output_cny_per_million = "8"
             send('retry-target')
             self._wait_web_event(kind='error', request='retry-target')
             self._wait_web_idle()
-            _record_reply_later_processing(self.hub.chat, {'id': 'unrelated'}, 'replied')
+            record_processing(self.hub.chat, 'unrelated', 'replied')
             self.assertEqual(self.call('/api/request-reply', {})[0], 202)
             self._wait_web_event(text='Recovered reply')
 
@@ -2365,7 +2368,7 @@ output_cny_per_million = "8"
         steer = self.hub.claim_steer(wait=False)
         self.assertIsNotNone(steer)
         self.hub.chat = reopened
-        parts = reopened.accept_steer(steer, 'current-autonomy')['content']
+        parts = chat_delivery.accept_steer(reopened, steer, 'current-autonomy')['content']
         self.assertEqual([part['text'] for part in parts if part['type'] == 'text'],
                          ['[from phone] What do you see in this photo?'])
         last = self.store.read('test/chat.jsonl')[-1]

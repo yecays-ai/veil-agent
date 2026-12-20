@@ -381,9 +381,11 @@ class QQAdapter(Social):
             if sync_main and peer == self.protocol.owner:
                 chat = self.hub.chat
                 local_id = (row.get('main') or {}).get('message_id', ref)
-                original = chat.finish_message_recall(local_id, 'assistant', qq_message_id=row['remote'])
+                from veil.chat.delivery import publish_own_recall
+                from veil.chat.interactions import finish_message_recall
+                original = finish_message_recall(chat, local_id, 'assistant', qq_message_id=row['remote'])
                 if original:
-                    chat.publish_own_recall(original)
+                    publish_own_recall(chat, original)
             if row.get('main'):
                 chat = self.hub.chat
                 (chat.store.root / chat.cfg.id / 'qq-pending' / (ref + '.json')).unlink(missing_ok=True)
@@ -418,7 +420,8 @@ class QQAdapter(Social):
                     }
                     if attachments:
                         event['attachments'] = attachments
-                chat._save_prepared_message(event, self.hub.output, track=False)
+                from veil.chat.delivery import _save_prepared_message
+                _save_prepared_message(chat, event, self.hub.output, track=False)
             self.history.state(row['key'], 'projected')
             if main:
                 (chat.store.root / chat.cfg.id / 'qq-pending' / (row['key'] + '.json')).unlink(missing_ok=True)

@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 """Ticket 391: the read-only record of where each recall candidate went."""
 import unittest
 from dataclasses import replace
@@ -69,12 +70,12 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         hub.chat = chat
         chat.send('garden roses')
         self.assertEqual(self.counts(hub)['rose'], 1)
-        chat.glance_mode = True
+        chat.bg = BackgroundContext(glance_steps=4)
         for stopped in (False, False, True):
             chat.send('generic glance', autonomy=True, persist_user=False)
             self.assertEqual(self.counts(hub)['rose'], 1)
         self.assertEqual(len(self.store.read('fake/recall-diagnostics.jsonl')), 1)
-        chat.glance_mode = stopped = False
+        chat.bg, stopped = None, False
         self.memory.rotation.forget('rose')
         chat.send('garden roses')
         self.assertEqual(self.counts(hub)['rose'], 2)
@@ -199,7 +200,7 @@ class RecallDiagnosticsTests(RecallMemoryFixture, unittest.TestCase):
         self.assertNotIn('OUTDATED_GARDEN_STORY', '\n'.join(captured))
         self.assertIn('rose', self.memory.surfaced_ids)
         self.assertIn('rose', self.memory.rotation.last)
-        self.assertIn('rose', chat.turn_memory_refs)
+        self.assertIn('rose', chat.turn.memory_refs)
 
     def test_final_fit_does_not_unlock_or_forget_a_trimmed_memory(self):
         self.memory.rotation.last['rose'] = -5

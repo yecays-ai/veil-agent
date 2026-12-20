@@ -53,12 +53,13 @@ def _time_span(chunk_groups):
 
 
 def _chunk_messages(chat, cfg, chunk_groups, system):
+    from veil.chat.interactions import message_id_for
     reader = user_name(chat.cfg)
     lines = []
     for group in chunk_groups:
         for row in group:
             who = reader if row.get('role') == 'user' else chat.cfg.name
-            mid = chat._message_id(row)
+            mid = message_id_for(row)
             text = ' '.join(str(row.get('content') or '').split())
             if text:
                 ref = f'[chat:{mid}] ' if mid else ''
@@ -107,7 +108,8 @@ def _eligible_chunks(chat, groups=None):
         raw_groups = groups[idx * CHUNK_ROUNDS:(idx + 1) * CHUNK_ROUNDS]
         if len(raw_groups) != CHUNK_ROUNDS:
             continue
-        visible = [[row for row in group if not row.get('recalled') and not chat.is_replaced_reply(row)]
+        from veil.chat.interactions import is_replaced_reply
+        visible = [[row for row in group if not row.get('recalled') and not is_replaced_reply(chat, row)]
                    for group in raw_groups]
         if any(visible):
             result.append((idx, _chunk_id(conv_key, idx, visible), visible))

@@ -1,4 +1,4 @@
-"""Small, service-local autonomy timer and durable activity log."""
+"""Service-local autonomy timer, wake controls, glance check-ins, and durable activity log."""
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -10,22 +10,21 @@ import time
 import uuid
 
 from veil import prompts
-from veil.chat.chat_search import lab_files_changed
 from veil.autonomy import wake_context
 from veil.autonomy.wake_record import finish_result
-from veil.tools import approvals
+from veil.chat import tool_schemas as chat_tools
+from veil.chat.chat_search import lab_files_changed
 from veil.core.agent_types import (
     BudgetExceeded, EmptyReplyError, RequestFailed, RequestNotSent, TooLong, UserError, identity_text, not_asked, now,
 )
-from veil.paths import atomic_write_bytes
 from veil.core.facts import (
-    UNCONFIRMED_STATES, activity_view, autonomy_tool_refs,
-    short_activity_text as _short_context_value, tool_state,
+    UNCONFIRMED_STATES, activity_view, autonomy_tool_refs, short_activity_text as _short_context_value, tool_state,
 )
-
+from veil.paths import atomic_write_bytes
+from veil.tools import approvals
 
 MAX_CONTEXT_BYTES = 32 * 1024
-WAKE_PREVIOUS_TOOL_LIMIT = 10   # last activity's tool list in the next wake prompt; a 60-tool wake must not crowd it out
+WAKE_PREVIOUS_TOOL_LIMIT = 10
 MAX_ALARM_DAYS = 7
 MAX_ALARM_REASON_CHARS = 300
 ALARM_STATES = {'pending', 'consumed', 'missed', 'cancelled'}
@@ -33,18 +32,21 @@ ALARM_HISTORY_LIMIT = 10
 MAX_PENDING_ALARMS = 12
 RHYTHM_MODES = ('normal', 'quieter', 'silent', 'custom')
 QUIETER_FACTOR = 2.5
-MIN_RHYTHM_MINUTES = 15
-MAX_RHYTHM_MINUTES = 72 * 60
-MIN_CUSTOM_INTERVAL = 30
-MAX_CUSTOM_INTERVAL = 360
+MIN_RHYTHM_MINUTES, MAX_RHYTHM_MINUTES = 15, 72 * 60
+MIN_CUSTOM_INTERVAL, MAX_CUSTOM_INTERVAL = 30, 360
 MIN_NATURAL_GAP = 20
-LAB_LIST_LIMIT = 12
-LAB_PREVIEW_BYTES = 600
-LAB_PREVIEW_HEAD_BYTES = 300
+LAB_LIST_LIMIT, LAB_PREVIEW_BYTES, LAB_PREVIEW_HEAD_BYTES = 12, 600, 300
 EARLIER_ACTIVITY_COUNT = 2
-# a saved long task nobody has touched for this long is not placed in the wake context
-# (it stays saved; long_task_status still shows it).
 STALE_TASK_DAYS = 3
+
+
+def _load_json(path, default, error_msg):
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise UserError(error_msg) from exc
 
 
 class AutonomyController:
@@ -57,47 +59,37 @@ class AutonomyController:
         return self.chat.budget.autonomy_daily
 
     def __init__(self, chat, hub):
-        self.chat, self.hub = chat, hub
-        self.chat.autonomy_controller = self
-        self.activity = hub.activity
+        self.chat, self.hub, self.activity = chat, hub, hub.activity
+        chat.autonomy_controller = self
         self.activity.bind(chat)
         chat.budget.autonomy_daily = chat.cfg.autonomy['daily_budget_cny']
+        root = chat.store.root / chat.cfg.id
         self.path = f'{chat.cfg.id}/autonomy.jsonl'
-        self.active_path = chat.store.root / chat.cfg.id / 'autonomy-active.json'
-        self.alarm_path = chat.store.root / chat.cfg.id / 'autonomy-alarm.json'
-        self.rhythm_path = chat.store.root / chat.cfg.id / 'autonomy-rhythm.json'
+        self.active_path, self.alarm_path = root / 'autonomy-active.json', root / 'autonomy-alarm.json'
+        self.rhythm_path, self.quiet_path = root / 'autonomy-rhythm.json', root / 'autonomy-quiet.json'
         self.interval = timedelta(minutes=chat.cfg.autonomy['interval_minutes'])
         self.min_alarm_gap = timedelta(minutes=chat.cfg.autonomy.get('min_alarm_gap_minutes', 15))
         self.quiet_hours = chat.cfg.autonomy.get('quiet_hours')
         self.quiet_default = chat.cfg.autonomy.get('quiet_hours_enabled', self.quiet_hours is not None)
-        self.quiet_path = chat.store.root / chat.cfg.id / 'autonomy-quiet.json'
         self.started_at = datetime.fromisoformat(now())
-        self.rows = self.chat.store.read(self.path)
+        self.rows = chat.store.read(self.path)
         self._recover_active()
         self._validate_rows()
         self._read_alarms()
         self._read_rhythm()
-        self.active = False
-        self.claimed_wake_reason = None
-        self.missed_shown = set()
+        self.active, self.claimed_wake_reason, self.missed_shown = False, None, set()
 
     def _validate_rows(self):
-        required = ('started_at', 'finished_at', 'decision', 'reason', 'tools',
-                    'lab_files_changed', 'result', 'result_reason', 'current_focus',
-                    'next_step', 'cost_cny')
+        str_fields = ('started_at', 'finished_at', 'decision', 'reason', 'result_reason', 'current_focus', 'next_step')
+        required = (*str_fields, 'tools', 'lab_files_changed', 'result', 'cost_cny')
         for row in self.rows:
             try:
-                if (not isinstance(row, dict) or any(key not in row for key in required)
+                if (not isinstance(row, dict) or any(k not in row for k in required)
                         or row['result'] not in ('完成', '部分完成', '搁置', '失败', '被打断')
                         or not isinstance(row['tools'], list)
-                        or not all(isinstance(item, dict) and all(isinstance(item.get(key), str)
-                                                                  for key in ('tool', 'path', 'state'))
-                                   for item in row['tools'])
-                        or not isinstance(row['lab_files_changed'], list)
-                        or not all(isinstance(item, str) for item in row['lab_files_changed'])
-                        or not all(isinstance(row[key], str) for key in
-                                   ('started_at', 'finished_at', 'decision', 'reason', 'result_reason',
-                                    'current_focus', 'next_step'))):
+                        or not all(isinstance(i, dict) and all(isinstance(i.get(k), str) for k in ('tool', 'path', 'state')) for i in row['tools'])
+                        or not isinstance(row['lab_files_changed'], list) or not all(isinstance(i, str) for i in row['lab_files_changed'])
+                        or not all(isinstance(row[k], str) for k in str_fields)):
                     raise ValueError('invalid record')
                 datetime.fromisoformat(row['started_at'])
                 datetime.fromisoformat(row['finished_at'])
@@ -107,51 +99,40 @@ class AutonomyController:
             except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 raise UserError('自主活动记录不完整，已停止；请保留 data 文件夹。') from exc
 
-    # Peter's own wake controls. Alarms he sets are exact; his natural rhythm is
-    # a hazard that builds after each wake (idea from Kli Space's Wake Veil, written fresh here).
-    # Lan's limits (pause, quiet hours, daily runs, budget) stay above both.
-
     @staticmethod
     def _valid_alarm(alarm):
-        if (not isinstance(alarm, dict)
-                or not isinstance(alarm.get('alarm_id'), str) or not alarm['alarm_id']
-                or not isinstance(alarm.get('state'), str) or alarm['state'] not in ALARM_STATES
-                or not isinstance(alarm.get('at'), str)
-                or not isinstance(alarm.get('reason'), str)
-                or len(alarm['reason']) > MAX_ALARM_REASON_CHARS):
+        if (not isinstance(alarm, dict) or not isinstance(alarm.get('alarm_id'), str) or not alarm['alarm_id']
+                or alarm.get('state') not in ALARM_STATES or not isinstance(alarm.get('at'), str)
+                or not isinstance(alarm.get('reason'), str) or len(alarm['reason']) > MAX_ALARM_REASON_CHARS):
             raise UserError('Scheduled wake state is incomplete. Keep the data folder intact.')
+        cleaned = {k: v for k, v in alarm.items() if k != 'time'}
         if alarm['state'] == 'cancelled':
-            return {key: value for key, value in alarm.items() if key != 'time'}
+            return cleaned
         try:
             datetime.fromisoformat(alarm['at']).astimezone()
         except (ValueError, OverflowError, OSError) as exc:
             raise UserError('Scheduled wake time is invalid. Keep the data folder intact.') from exc
         if alarm['state'] == 'pending' and not alarm['reason'].strip():
             raise UserError('Scheduled wake reason is missing. Keep the data folder intact.')
-        return {key: value for key, value in alarm.items() if key != 'time'}
+        return cleaned
 
     def _read_alarms(self):
-        try:
-            data = json.loads(self.alarm_path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
+        data = _load_json(self.alarm_path, None, 'Scheduled wake state could not be read safely. Keep the data folder intact.')
+        if data is None:
             return []
-        except (OSError, ValueError, UnicodeError) as exc:
-            raise UserError('Scheduled wake state could not be read safely. Keep the data folder intact.') from exc
         if isinstance(data, dict) and 'alarms' in data:
             if not isinstance(data['alarms'], list):
                 raise UserError('Scheduled wake state is incomplete. Keep the data folder intact.')
-            return [self._valid_alarm(alarm) for alarm in data['alarms']]
-        return [self._valid_alarm(data)]  # one alarm saved before ticket 139
+            return [self._valid_alarm(a) for a in data['alarms']]
+        return [self._valid_alarm(data)]
 
     def _save_alarms(self, alarms):
-        keep = [alarm for alarm in alarms
-                if alarm['state'] == 'pending' or (alarm['state'] == 'missed' and not alarm.get('missed_reported'))]
-        done = [alarm for alarm in alarms if alarm not in keep][-ALARM_HISTORY_LIMIT:]
+        keep = [a for a in alarms if a['state'] == 'pending' or (a['state'] == 'missed' and not a.get('missed_reported'))]
+        done = [a for a in alarms if a not in keep][-ALARM_HISTORY_LIMIT:]
         self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-alarm.json', {'alarms': done + keep})
 
     def _pending_alarms(self):
-        pending = [alarm for alarm in self._read_alarms() if alarm['state'] == 'pending']
-        return sorted(pending, key=lambda alarm: self._local_time(alarm['at']))
+        return sorted((a for a in self._read_alarms() if a['state'] == 'pending'), key=lambda a: self._local_time(a['at']))
 
     @staticmethod
     def _local_time(value):
@@ -172,23 +153,21 @@ class AutonomyController:
     def set_next_wake(self, args):
         if not isinstance(args, dict):
             return 'The scheduled wake was not changed because the arguments are invalid.', '被拒绝', 'set_next_wake'
-        at = args.get('at')
-        reason = args.get('reason', '')
-        cancel = args.get('cancel', '')
+        at, reason, cancel = args.get('at'), args.get('reason', ''), args.get('cancel', '')
         if not isinstance(at, str) or not isinstance(cancel, str):
             return 'The at value must be a local ISO timestamp, or an empty string to cancel.', '被拒绝', 'set_next_wake'
         if not at.strip():
             target = cancel.strip()
             if not target:
                 return 'To cancel a scheduled wake, give its ID or use cancel: all.', '被拒绝', 'set_next_wake'
-            chosen = [alarm for alarm in self._pending_alarms() if target == 'all' or alarm['alarm_id'] == target]
+            chosen = [a for a in self._pending_alarms() if target == 'all' or a['alarm_id'] == target]
             if not chosen:
                 return 'There is no matching scheduled wake to cancel.', '成功', 'no scheduled wake'
             try:
-                self._transition_alarms({alarm['alarm_id'] for alarm in chosen}, 'cancelled')
+                self._transition_alarms({a['alarm_id'] for a in chosen}, 'cancelled')
             except UserError:
                 return 'The scheduled wake could not be cancelled safely; its previous state was preserved.', '出错', 'cancel scheduled wake'
-            return (f'Cancelled {len(chosen)} scheduled wake(s).', '成功', 'cancel scheduled wake')
+            return f'Cancelled {len(chosen)} scheduled wake(s).', '成功', 'cancel scheduled wake'
         if not self.activity.enabled():
             return 'Autonomous activity is paused. Resume it before scheduling a wake.', '被拒绝', 'set_next_wake'
         if not isinstance(reason, str):
@@ -200,134 +179,101 @@ class AutonomyController:
             scheduled = datetime.fromisoformat(at.strip()).astimezone()
         except (ValueError, OverflowError, OSError):
             return 'The at value must be a valid local ISO timestamp.', '被拒绝', 'set_next_wake'
-        current_time = datetime.now().astimezone()
-        earliest = current_time + self.min_alarm_gap
-        latest = current_time + timedelta(days=MAX_ALARM_DAYS)
-        if scheduled < earliest:
-            return (f'The wake time cannot be earlier than {earliest.isoformat()}. No alarm was saved.',
-                    '被拒绝', 'set_next_wake')
-        if scheduled > latest:
+        current = datetime.now().astimezone()
+        if scheduled < (earliest := current + self.min_alarm_gap):
+            return f'The wake time cannot be earlier than {earliest.isoformat()}. No alarm was saved.', '被拒绝', 'set_next_wake'
+        if scheduled > current + timedelta(days=MAX_ALARM_DAYS):
             return f'The scheduled time cannot be more than {MAX_ALARM_DAYS} days from now.', '被拒绝', 'set_next_wake'
         if self.quiet_enabled() and self._quiet_bounds(scheduled):
             return (identity_text(f'{scheduled.isoformat()} is inside the night quiet hours ({self.quiet_text()}) {{user_name}} set; '
-                    'no autonomous wake happens then. Choose a time outside them.', getattr(getattr(self, 'chat', None), 'cfg', None)), '被拒绝', 'set_next_wake')
+                                  'no autonomous wake happens then. Choose a time outside them.', getattr(self.chat, 'cfg', None)), '被拒绝', 'set_next_wake')
         try:
             alarms = self._read_alarms()
-            if sum(1 for alarm in alarms if alarm['state'] == 'pending') >= MAX_PENDING_ALARMS:
-                return (f'You already have {MAX_PENDING_ALARMS} scheduled wakes waiting. Cancel one first.',
-                        '被拒绝', 'set_next_wake')
-            alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason,
-                     'state': 'pending', 'set_at': current_time.isoformat()}
+            if sum(a['state'] == 'pending' for a in alarms) >= MAX_PENDING_ALARMS:
+                return f'You already have {MAX_PENDING_ALARMS} scheduled wakes waiting. Cancel one first.', '被拒绝', 'set_next_wake'
+            alarm = {'alarm_id': uuid.uuid4().hex[:8], 'at': scheduled.isoformat(), 'reason': reason, 'state': 'pending', 'set_at': current.isoformat()}
             self._save_alarms(alarms + [alarm])
         except OSError:
             return 'The scheduled wake could not be saved safely; the previous state was preserved.', '出错', 'set_next_wake'
         day = self._today(scheduled)
-        used = self._eligible_count(day)
-        day_limit = self.activity.wake_limit(self.chat.cfg, day)
-        if used >= day_limit:
-            note = (f' All {day_limit} wakes for that day are already used, so it will not happen; '
-                    'choose a later day.')
-        else:
-            note = (f' That day has {day_limit - used} of {day_limit} wakes left so far; '
-                    'regular wakes use them too.')
-        return (f'Wake {alarm["alarm_id"]} is scheduled for {scheduled.isoformat()}. Your note: {reason}' + note
-                + ' It rings even if your natural rhythm is set to quiet or off.',
-                '成功', f'{scheduled.isoformat()} | {reason}')
+        used, limit = self._eligible_count(day), self.activity.wake_limit(self.chat.cfg, day)
+        note = (f' All {limit} wakes for that day are already used, so it will not happen; choose a later day.' if used >= limit
+                else f' That day has {limit - used} of {limit} wakes left so far; regular wakes use them too.')
+        return (f'Wake {alarm["alarm_id"]} is scheduled for {scheduled.isoformat()}. Your note: {reason}{note}'
+                ' It rings even if your natural rhythm is set to quiet or off.', '成功', f'{scheduled.isoformat()} | {reason}')
 
     def _read_rhythm(self):
-        """Peter's current rhythm choice; anything expired or missing means normal."""
-        try:
-            data = json.loads(self.rhythm_path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
+        data = _load_json(self.rhythm_path, None, 'Wake rhythm setting could not be read safely. Keep the data folder intact.')
+        if data is None:
             return {'mode': 'normal'}
-        except (OSError, ValueError, UnicodeError) as exc:
-            raise UserError('Wake rhythm setting could not be read safely. Keep the data folder intact.') from exc
         try:
-            mode = data['mode']
-            until = datetime.fromisoformat(data['until']).astimezone()
-            set_at = datetime.fromisoformat(data['set_at']).astimezone()
+            mode, until, set_at = data['mode'], datetime.fromisoformat(data['until']).astimezone(), datetime.fromisoformat(data['set_at']).astimezone()
             if mode not in RHYTHM_MODES or mode == 'normal' or not isinstance(data.get('reason'), str):
                 raise ValueError(mode)
-            if mode == 'custom':
-                minutes = data['interval_minutes']
-                if type(minutes) is not int or not MIN_CUSTOM_INTERVAL <= minutes <= MAX_CUSTOM_INTERVAL:
-                    raise ValueError(minutes)
+            if mode == 'custom' and (type(data['interval_minutes']) is not int or not MIN_CUSTOM_INTERVAL <= data['interval_minutes'] <= MAX_CUSTOM_INTERVAL):
+                raise ValueError(data['interval_minutes'])
         except (KeyError, TypeError, ValueError) as exc:
             raise UserError('Wake rhythm setting is invalid. Keep the data folder intact.') from exc
         if datetime.now().astimezone() >= until:
             return {'mode': 'normal', 'since': until}
-        return {**{key: value for key, value in data.items() if key != 'time'},
-                'until': until, 'set_at': set_at, 'since': set_at}
+        return {**{k: v for k, v in data.items() if k != 'time'}, 'until': until, 'set_at': set_at, 'since': set_at}
 
     def set_wake_rhythm(self, args):
         if not isinstance(args, dict) or args.get('mode') not in RHYTHM_MODES:
-            return ('mode must be one of: ' + ', '.join(RHYTHM_MODES) + '.', '被拒绝', 'set_wake_rhythm')
-        mode = args['mode']
-        current_time = datetime.now().astimezone()
+            return 'mode must be one of: ' + ', '.join(RHYTHM_MODES) + '.', '被拒绝', 'set_wake_rhythm'
+        mode, current = args['mode'], datetime.now().astimezone()
         if mode == 'normal':
             if self._read_rhythm()['mode'] == 'normal':
                 return 'Your natural wake rhythm is already normal.', '成功', 'rhythm normal'
             try:
-                self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', {
-                    'mode': 'quieter', 'until': current_time.isoformat(), 'set_at': current_time.isoformat(),
-                    'reason': 'ended early'})
+                self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json',
+                                        {'mode': 'quieter', 'until': current.isoformat(), 'set_at': current.isoformat(), 'reason': 'ended early'})
             except OSError:
                 return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'set_wake_rhythm'
             return 'Your natural wake rhythm is back to normal now.', '成功', 'rhythm normal'
         minutes, reason = args.get('minutes'), args.get('reason', '')
         if type(minutes) is not int or not MIN_RHYTHM_MINUTES <= minutes <= MAX_RHYTHM_MINUTES:
-            return (f'minutes must be a whole number from {MIN_RHYTHM_MINUTES} to {MAX_RHYTHM_MINUTES}; '
-                    'the setting ends by itself after that.', '被拒绝', 'set_wake_rhythm')
+            return f'minutes must be a whole number from {MIN_RHYTHM_MINUTES} to {MAX_RHYTHM_MINUTES}; the setting ends by itself after that.', '被拒绝', 'set_wake_rhythm'
         if not isinstance(reason, str) or not ' '.join(reason.split()) or len(reason) > MAX_ALARM_REASON_CHARS:
             return f'The reason must contain 1 to {MAX_ALARM_REASON_CHARS} characters.', '被拒绝', 'set_wake_rhythm'
-        record = {'mode': mode, 'until': (current_time + timedelta(minutes=minutes)).isoformat(),
-                  'set_at': current_time.isoformat(), 'reason': ' '.join(reason.split())}
+        record = {'mode': mode, 'until': (current + timedelta(minutes=minutes)).isoformat(), 'set_at': current.isoformat(), 'reason': ' '.join(reason.split())}
         if mode == 'custom':
             interval = args.get('interval_minutes')
             if type(interval) is not int or not MIN_CUSTOM_INTERVAL <= interval <= MAX_CUSTOM_INTERVAL:
-                return (f'custom needs interval_minutes from {MIN_CUSTOM_INTERVAL} to {MAX_CUSTOM_INTERVAL}.',
-                        '被拒绝', 'set_wake_rhythm')
+                return f'custom needs interval_minutes from {MIN_CUSTOM_INTERVAL} to {MAX_CUSTOM_INTERVAL}.', '被拒绝', 'set_wake_rhythm'
             record['interval_minutes'] = interval
         try:
             self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-rhythm.json', record)
         except OSError:
             return 'The rhythm could not be changed safely; the previous setting stays.', '出错', 'set_wake_rhythm'
         return (identity_text(f'Natural wake rhythm set: {self.rhythm_text()} Scheduled wakes you set still ring. '
-                '{user_name}\'s daily limit and quiet hours still apply.', getattr(getattr(self, 'chat', None), 'cfg', None)), '成功', f'rhythm {mode} {minutes}min')
+                              "{user_name}'s daily limit and quiet hours still apply.", getattr(self.chat, 'cfg', None)), '成功', f'rhythm {mode} {minutes}min')
 
     def _mean_interval(self, rhythm):
-        """Average minutes between natural wakes for this rhythm, or None when they are off."""
         base = self.interval.total_seconds() / 60
-        if rhythm['mode'] == 'silent':
-            return None
-        if rhythm['mode'] == 'quieter':
-            return base * QUIETER_FACTOR
-        if rhythm['mode'] == 'custom':
-            return float(rhythm['interval_minutes'])
-        return base
+        return {'silent': None, 'quieter': base * QUIETER_FACTOR, 'custom': float(rhythm.get('interval_minutes', base))}.get(rhythm['mode'], base)
 
     def rhythm_text(self):
         rhythm = self._read_rhythm()
         if rhythm['mode'] == 'normal':
             return f'normal (natural wakes about every {round(self._mean_interval(rhythm))} minutes on average).'
-        until = rhythm['until'].strftime('%H:%M')
         left = max(int((rhythm['until'] - datetime.now().astimezone()).total_seconds() // 60), 0)
-        what = {'quieter': 'quieter', 'silent': 'no natural wakes',
-                'custom': f'custom, about every {rhythm.get("interval_minutes")} minutes'}[rhythm['mode']]
-        if rhythm['mode'] == 'quieter':
-            what += f' (about every {round(self._mean_interval(rhythm))} minutes)'
-        return (f'{what} until {until} ({left} min left), then normal again. You set it because: '
-                + json.dumps(rhythm['reason'], ensure_ascii=False) + '.')
+        mode = rhythm['mode']
+        if mode == 'quieter':
+            what = f'quieter (about every {round(self._mean_interval(rhythm))} minutes)'
+        elif mode == 'silent':
+            what = 'no natural wakes'
+        else:
+            what = f'custom, about every {rhythm["interval_minutes"]} minutes'
+        return f'{what} until {rhythm["until"].strftime("%H:%M")} ({left} min left), then normal again. You set it because: {json.dumps(rhythm["reason"], ensure_ascii=False)}.'
 
     def _natural_wait(self, reference, mean):
-        # Seed per cycle so merely checking again (or restarting) never rolls a new time.
         rng = random.Random(f'{reference.isoformat()}|{mean:.1f}')
         return max(min(rng.gammavariate(3, 1 / 3) * mean, 3 * mean), min(MIN_NATURAL_GAP, mean / 3))
 
     def _periodic_next_wake(self, state):
-        enabled_at = state['enabled_at']
         try:
-            reference = max(datetime.fromisoformat(enabled_at), self.started_at) if enabled_at else self.started_at
+            reference = max(datetime.fromisoformat(state['enabled_at']), self.started_at) if state['enabled_at'] else self.started_at
         except (TypeError, ValueError) as exc:
             raise UserError('自主活动开关状态损坏，已停止；请保留 data 文件夹。') from exc
         for row in reversed(self.rows):
@@ -341,17 +287,12 @@ class AutonomyController:
         rhythm = self._read_rhythm()
         if rhythm.get('since'):
             reference = max(reference, rhythm['since'])
-        mean = self._mean_interval(rhythm)
-        if mean is None:
+        if (mean := self._mean_interval(rhythm)) is None:
             return None
         next_at = reference + timedelta(minutes=self._natural_wait(reference, mean))
         if rhythm['mode'] != 'normal' and next_at >= rhythm['until']:
-            # The setting ends first; the next cycle starts from the moment it ends.
-            normal = self._mean_interval({'mode': 'normal'})
-            next_at = rhythm['until'] + timedelta(minutes=self._natural_wait(rhythm['until'], normal))
-        if next_at < self.started_at:
-            return self.started_at + timedelta(minutes=self._natural_wait(self.started_at, mean))
-        return next_at
+            next_at = rhythm['until'] + timedelta(minutes=self._natural_wait(rhythm['until'], self._mean_interval({'mode': 'normal'})))
+        return self.started_at + timedelta(minutes=self._natural_wait(self.started_at, mean)) if next_at < self.started_at else next_at
 
     def _next_wake_details(self):
         state = self.activity.snapshot()
@@ -360,10 +301,8 @@ class AutonomyController:
         if self._eligible_count() >= self.daily_max_runs:
             return None, '今日自主活动次数已用完。'
         periodic = self._periodic_next_wake(state)
-        if periodic is not None and self.quiet_enabled():
-            bounds = self._quiet_bounds(max(periodic, datetime.now().astimezone()))
-            if bounds:
-                periodic = max(periodic, bounds[1])
+        if periodic is not None and self.quiet_enabled() and (bounds := self._quiet_bounds(max(periodic, datetime.now().astimezone()))):
+            periodic = max(periodic, bounds[1])
         for alarm in self._pending_alarms():
             alarm_at = self._local_time(alarm['at'])
             if self.quiet_enabled() and self._quiet_bounds(alarm_at):
@@ -373,7 +312,7 @@ class AutonomyController:
             break
         if periodic is None:
             rhythm = self._read_rhythm()
-            return None, identity_text(f'{{character_name}} 自己暂停了自然醒，{rhythm["until"].strftime("%H:%M")} 恢复；他定的闹钟照常。', getattr(getattr(self, 'chat', None), 'cfg', None))
+            return None, identity_text(f'{{character_name}} 自己暂停了自然醒，{rhythm["until"].strftime("%H:%M")} 恢复；他定的闹钟照常。', getattr(self.chat, 'cfg', None))
         return periodic, None
 
     def _recover_active(self):
@@ -389,55 +328,43 @@ class AutonomyController:
             datetime.fromisoformat(active['started_at'])
         except ValueError as exc:
             raise UserError('自主活动中断标记时间损坏，已停止；请保留 data 文件夹。') from exc
-        if any(row.get('started_at') == active['started_at'] for row in self.rows):
+        wake_id = active['started_at']
+        if any(r.get('started_at') == wake_id for r in self.rows):
             self.active_path.unlink(missing_ok=True)
             return
-        pending = getattr(self.chat, 'pending_approvals', None)
-        wake_id = active['started_at']
-        if (pending is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id)
-                and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id)):
+        if (pending := getattr(self.chat, 'pending_approvals', None)) is not None and not self.chat.budget.wake_cost(self.chat.cfg.id, wake_id) and not self.chat.budget.wake_dispatched(self.chat.cfg.id, wake_id):
             pending.release_unsent_budget_grant(wake_id)
-        projected_tools = {}
-        for index, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
-            if row.get('autonomy_run_id') != active['started_at']:
+        projected = {}
+        for idx, row in enumerate(self.chat.store.read(f'{self.chat.cfg.id}/tools.jsonl')):
+            if row.get('autonomy_run_id') != wake_id:
                 continue
-            if not all(isinstance(row.get(key), str) for key in ('tool', 'path', 'state')):
+            if not all(isinstance(row.get(k), str) for k in ('tool', 'path', 'state')):
                 raise UserError('中断任务的工具记录损坏，请保留 data 文件夹。')
-            call_id = row.get('call_id')
-            key = (call_id if isinstance(call_id, str) and call_id else
-                   f"legacy:{row.get('request_id', '')}:{row.get('time', '')}:{index}")
-            if key not in projected_tools:
-                projected_tools[key] = {'tool': row['tool'], 'path': row['path'], 'state': '结果未确认'}
-            item = projected_tools[key]
-            item.update({field: row[field] for field in ('tool', 'path', 'state')}, **autonomy_tool_refs(row))
+            cid = row.get('call_id')
+            key = cid if isinstance(cid, str) and cid else f"legacy:{row.get('request_id', '')}:{row.get('time', '')}:{idx}"
+            item = projected.setdefault(key, {'tool': row['tool'], 'path': row['path'], 'state': '结果未确认'})
+            item.update({k: row[k] for k in ('tool', 'path', 'state')}, **autonomy_tool_refs(row))
             if row.get('result_state') in ('结果过长', '已截断'):
                 item['result_state'] = row['result_state']
             if isinstance(row.get('lab_outputs'), list):
                 item.update(lab_outputs=row['lab_outputs'], canonical_name=row.get('canonical_name'))
-        tools = list(projected_tools.values())
-        for item in tools:
-            if item['state'] in ('进行中', *UNCONFIRMED_STATES):
-                item['state'] = '结果未确认'
-        files = lab_files_changed(tools, self.chat.canonical_tool_name)
-        cost = self.chat.budget.wake_cost(self.chat.cfg.id, wake_id, recover_legacy=True)
-        self._append({'started_at': active['started_at'], 'finished_at': now(),
-                      'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
-                      'tools': tools, 'lab_files_changed': files,
-                      'result': '部分完成' if any(item['state'] in ('成功', '已降级', '部分完成', '结果未确认') for item in tools) else '失败',
-                      'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。',
-                      'current_focus': '', 'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
-                      'cost_cny': str(cost)})
+        tools = [{**i, 'state': '结果未确认' if i['state'] in ('进行中', *UNCONFIRMED_STATES) else i['state']} for i in projected.values()]
+        self._append({
+            'started_at': wake_id, 'finished_at': now(), 'decision': '服务异常停止，本次不会自动重试。', 'reason': '',
+            'tools': tools, 'lab_files_changed': lab_files_changed(tools, lambda n: chat_tools.canonical_tool_name(self.chat, n)),
+            'result': '部分完成' if any(i['state'] in ('成功', '已降级', '部分完成', '结果未确认') for i in tools) else '失败',
+            'result_reason': '后台任务中断；存在未确认的工具结果时，必须先核实效果再继续。', 'current_focus': '',
+            'next_step': '先核实所有“结果未确认”的操作及已留存文件，再继续，勿重复写入。',
+            'cost_cny': str(self.chat.budget.wake_cost(self.chat.cfg.id, wake_id, recover_legacy=True)),
+        })
         self.active_path.unlink(missing_ok=True)
 
     def quiet_enabled(self):
         if not self.quiet_hours:
             return False
-        try:
-            state = json.loads(self.quiet_path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
+        state = _load_json(self.quiet_path, None, 'Quiet-hours setting could not be read safely. Keep the data folder intact.')
+        if state is None:
             return bool(self.quiet_default)
-        except (OSError, ValueError, UnicodeError) as exc:
-            raise UserError('Quiet-hours setting could not be read safely. Keep the data folder intact.') from exc
         if not isinstance(state, dict) or type(state.get('enabled')) is not bool:
             raise UserError('Quiet-hours setting is invalid. Keep the data folder intact.')
         return state['enabled']
@@ -447,17 +374,15 @@ class AutonomyController:
             return False
         previous = self.quiet_enabled()
         self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-quiet.json', {'enabled': bool(enabled)})
-        if previous != enabled:
-            record = getattr(self.chat, 'record_capability_change', None)
-            if callable(record):
-                try:
-                    record(identity_text(f'{{user_name}} turned night quiet hours ({self.quiet_text()}) {"on" if enabled else "off"}: ', getattr(getattr(self, 'chat', None), 'cfg', None))
-                           + ('no autonomous wakes happen during them.' if enabled else
-                              'autonomous wakes may happen at night again.'),
-                           failure_context='未切换夜间安静时段')
-                except Exception:
-                    self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-quiet.json', {'enabled': previous})
-                    raise
+        if previous != enabled and self.chat is not None:
+            try:
+                chat_tools.record_capability_change(
+                    self.chat, identity_text(f'{{user_name}} turned night quiet hours ({self.quiet_text()}) {"on" if enabled else "off"}: ', getattr(self.chat, 'cfg', None))
+                    + ('no autonomous wakes happen during them.' if enabled else 'autonomous wakes may happen at night again.'),
+                    failure_context='未切换夜间安静时段')
+            except Exception:
+                self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-quiet.json', {'enabled': previous})
+                raise
         return True
 
     def quiet_text(self):
@@ -467,7 +392,6 @@ class AutonomyController:
         return f'{sh:02d}:{sm:02d}-{eh:02d}:{em:02d}'
 
     def _quiet_bounds(self, stamp):
-        """The quiet window containing stamp as (start, end), or None."""
         (sh, sm), (eh, em) = self.quiet_hours
         for offset in (0, -1):
             day = stamp + timedelta(days=offset)
@@ -480,23 +404,17 @@ class AutonomyController:
         return None
 
     def in_quiet(self, stamp=None):
-        if not self.quiet_enabled():
-            return False
-        return self._quiet_bounds(stamp or datetime.now().astimezone()) is not None
+        return bool(self.quiet_enabled() and self._quiet_bounds(stamp or datetime.now().astimezone()))
 
     def wake_count_text(self):
-        used = self._eligible_count()
-        text = prompts.fill(prompts.text('autonomy.wake_count'),
-                            {'used': used, 'max': self.daily_max_runs})
+        parts = [prompts.fill(prompts.text('autonomy.wake_count'), {'used': self._eligible_count(), 'max': self.daily_max_runs})]
         if self.quiet_enabled():
-            text += ' ' + prompts.fill(prompts.text('autonomy.wake_quiet'), {'hours': self.quiet_text()})
-        text += ' ' + prompts.fill(prompts.text('autonomy.wake_rhythm'), {'rhythm': self.rhythm_text()})
-        pending = self._pending_alarms()
-        if pending:
-            text += ' ' + prompts.fill(prompts.text('autonomy.wake_scheduled'), {'alarms': '; '.join(
-                f'{alarm["alarm_id"]} at {self._local_time(alarm["at"]).strftime("%Y-%m-%d %H:%M")} '
-                + json.dumps(alarm['reason'], ensure_ascii=False) for alarm in pending)})
-        return text
+            parts.append(prompts.fill(prompts.text('autonomy.wake_quiet'), {'hours': self.quiet_text()}))
+        parts.append(prompts.fill(prompts.text('autonomy.wake_rhythm'), {'rhythm': self.rhythm_text()}))
+        if pending := self._pending_alarms():
+            parts.append(prompts.fill(prompts.text('autonomy.wake_scheduled'), {'alarms': '; '.join(
+                f'{a["alarm_id"]} at {self._local_time(a["at"]).strftime("%Y-%m-%d %H:%M")} {json.dumps(a["reason"], ensure_ascii=False)}' for a in pending)}))
+        return ' '.join(parts)
 
     def _today(self, stamp=None):
         return stamp.date().isoformat() if stamp else self.chat.budget.clock()[:10]
@@ -507,26 +425,18 @@ class AutonomyController:
     def next_wake(self):
         return self._next_wake_details()[0]
 
-    def _due_alarms(self, current_time):
-        return [alarm for alarm in self._pending_alarms() if self._local_time(alarm['at']) <= current_time]
-
-    def _wake_blocked(self, current_time, due_alarms):
-        """Lan's limits come first; alarms caught by them become missed, never replayed."""
+    def _wake_blocked(self, current, due_alarms):
         if self._eligible_count() >= self.daily_max_runs:
             if due_alarms:
-                self._transition_alarms({alarm['alarm_id'] for alarm in due_alarms}, 'missed',
-                                        'daily wake limit reached')
+                self._transition_alarms({a['alarm_id'] for a in due_alarms}, 'missed', 'daily wake limit reached')
             return True
-        if self.in_quiet(current_time):
+        if self.in_quiet(current):
             if due_alarms:
-                self._transition_alarms({alarm['alarm_id'] for alarm in due_alarms}, 'missed',
-                                        'night quiet hours')
+                self._transition_alarms({a['alarm_id'] for a in due_alarms}, 'missed', 'night quiet hours')
             return True
-        # An alarm whose time fell inside quiet hours does not ring late once they end.
-        quiet_ids = {alarm['alarm_id'] for alarm in due_alarms if self.in_quiet(self._local_time(alarm['at']))}
-        if quiet_ids:
+        if quiet_ids := {a['alarm_id'] for a in due_alarms if self.in_quiet(self._local_time(a['at']))}:
             self._transition_alarms(quiet_ids, 'missed', 'night quiet hours')
-            due_alarms[:] = [alarm for alarm in due_alarms if alarm['alarm_id'] not in quiet_ids]
+            due_alarms[:] = [a for a in due_alarms if a['alarm_id'] not in quiet_ids]
         return wake_context.routes_cooling(self.chat)
 
     def due(self, *, allow_periodic=True):
@@ -538,19 +448,18 @@ class AutonomyController:
     def _scheduled_wake(self, allow_periodic, *, claim):
         if not self.activity.enabled():
             return False
-        current_time = datetime.now().astimezone()
-        alarms = self._due_alarms(current_time)
-        if self._wake_blocked(current_time, alarms):
+        current = datetime.now().astimezone()
+        alarms = [a for a in self._pending_alarms() if self._local_time(a['at']) <= current]
+        if self._wake_blocked(current, alarms):
             return False
         if alarms:
             if claim:
-                # A crash may miss an already claimed alarm but must not replay it.
-                self._transition_alarms({alarm['alarm_id'] for alarm in alarms}, 'consumed')
-                notes = [alarm['reason'] for alarm in alarms]
+                self._transition_alarms({a['alarm_id'] for a in alarms}, 'consumed')
+                notes = [a['reason'] for a in alarms]
                 self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
         next_at = self.next_wake() if allow_periodic else None
-        if next_at is None or current_time < next_at:
+        if next_at is None or current < next_at:
             return False
         if claim:
             self.claimed_wake_reason = None
@@ -559,136 +468,96 @@ class AutonomyController:
     def status(self):
         next_at, next_reason = self._next_wake_details()
         last = activity_view(self.rows[-1]) if self.rows else None
-        result = ''
-        if last:
-            result = last['result'] + '：' + last['result_reason']
-        if next_at is None and next_reason is None:
-            next_reason = '当前没有已排定的唤醒时间。'
         return {
             'next_wake_at': next_at.isoformat() if next_at else None,
-            'next_wake_reason': next_reason,
-            'last_result': result[:180],
-            'last_activity': last,
-            'activity_history': [activity_view(row) for row in self.rows[-20:]],
-            'autonomy_busy': self.active,
-            'wakes_today': self._eligible_count(),
-            'daily_max_runs': self.daily_max_runs,
-            'quiet_hours': self.quiet_text() or None,
-            'quiet_enabled': self.quiet_enabled(),
-            'rhythm': self.rhythm_text(),
-            'scheduled_wakes': [{'id': alarm['alarm_id'], 'at': alarm['at'], 'note': alarm['reason']}
-                                for alarm in self._pending_alarms()],
+            'next_wake_reason': '当前没有已排定的唤醒时间。' if next_at is None and next_reason is None else next_reason,
+            'last_result': (f"{last['result']}：{last['result_reason']}" if last else '')[:180],
+            'last_activity': last, 'activity_history': [activity_view(r) for r in self.rows[-20:]],
+            'autonomy_busy': self.active, 'wakes_today': self._eligible_count(), 'daily_max_runs': self.daily_max_runs,
+            'quiet_hours': self.quiet_text() or None, 'quiet_enabled': self.quiet_enabled(), 'rhythm': self.rhythm_text(),
+            'scheduled_wakes': [{'id': a['alarm_id'], 'at': a['at'], 'note': a['reason']} for a in self._pending_alarms()],
         }
 
     @staticmethod
     def _task_is_stale(task, stamp):
         if task.get('pending_action'):
-            return False  # an interrupted side effect must stay visible until its outcome is checked
+            return False
         try:
             return stamp - datetime.fromisoformat(task['updated_at']) > timedelta(days=STALE_TASK_DAYS)
         except (KeyError, TypeError, ValueError):
             return False
 
     def _lab_context(self):
-        # a short look at the newest piece plus a list of the rest; Peter reads any
-        # file in full himself when he wants to continue it.
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        lab = getattr(files, 'lab', None)
+        lab = getattr(getattr(self.chat.tools, 'files', self.chat.tools), 'lab', None)
         if not lab or not lab.is_dir() or lab.is_symlink():
             return 'Recent lab output: unavailable.'
         try:
             root = lab.resolve(strict=True)
-            candidates = []
-            for path in root.rglob('*'):
-                if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root):
-                    candidates.append((path.stat().st_mtime, path))
-            candidates.sort(key=lambda item: item[0], reverse=True)
+            candidates = sorted(((p.stat().st_mtime, p) for p in root.rglob('*')
+                                 if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(root)), reverse=True)
             if not candidates:
                 return 'Recent lab output: no files are available.'
-            lines = []
-            for index, (mtime, path) in enumerate(candidates[:LAB_LIST_LIMIT]):
-                stamp = datetime.fromtimestamp(mtime).astimezone().strftime('%Y-%m-%d %H:%M')
-                lines.append(f'- {path.relative_to(root).as_posix()} ({path.stat().st_size} bytes, changed {stamp})')
+            lines = [f'- {p.relative_to(root).as_posix()} ({p.stat().st_size} bytes, changed {datetime.fromtimestamp(mt).astimezone().strftime("%Y-%m-%d %H:%M")})'
+                     for mt, p in candidates[:LAB_LIST_LIMIT]]
             newest = candidates[0][1]
             raw = newest.read_bytes()
-            if len(raw) <= LAB_PREVIEW_BYTES + LAB_PREVIEW_HEAD_BYTES:
-                head = raw.decode('utf-8', errors='replace')
-            else:
-                # A growing file (diary, notes): show its start and where it stopped.
-                head = (raw[:LAB_PREVIEW_HEAD_BYTES].decode('utf-8', errors='replace') + '\n...\n'
-                        + raw[-LAB_PREVIEW_BYTES:].decode('utf-8', errors='replace'))
+            head = (raw.decode('utf-8', errors='replace') if len(raw) <= LAB_PREVIEW_BYTES + LAB_PREVIEW_HEAD_BYTES else
+                    raw[:LAB_PREVIEW_HEAD_BYTES].decode('utf-8', errors='replace') + '\n...\n' + raw[-LAB_PREVIEW_BYTES:].decode('utf-8', errors='replace'))
             more = len(candidates) - LAB_LIST_LIMIT
             return (prompts.text('autonomy.lab.frame') + '\n' + '\n'.join(lines)
                     + ('\n' + prompts.fill(prompts.text('autonomy.lab.more'), {'count': more}) if more > 0 else '')
-                    + '\n' + prompts.fill(prompts.text('autonomy.lab.newest'),
-                                          {'name': newest.relative_to(root).as_posix()}) + '\n' + head)
+                    + '\n' + prompts.fill(prompts.text('autonomy.lab.newest'), {'name': newest.relative_to(root).as_posix()}) + '\n' + head)
         except OSError:
             return 'Recent lab output: temporarily unreadable.'
 
     def _recall_query(self):
-        """The wake judge's three evidence sources, kept short and separate from the model's full wake prompt."""
         stamp = datetime.now().astimezone()
-        history = [row for row in getattr(self.chat, 'history_events', [])
-                   if isinstance(row, dict) and row.get('role') in ('user', 'assistant')
-                   and not row.get('recalled') and isinstance(row.get('content'), str)]
-        recent = '\n'.join(
-            f'{row["role"]}: {row["content"].strip()[:65]}' for row in history[-3:]) or '(none)'
+        history = [r for r in getattr(self.chat, 'history_events', [])
+                   if isinstance(r, dict) and r.get('role') in ('user', 'assistant') and not r.get('recalled') and isinstance(r.get('content'), str)]
+        recent = '\n'.join(f'{r["role"]}: {r["content"].strip()[:65]}' for r in history[-3:]) or '(none)'
         task = self.chat.long_tasks.read()
-        active_task = (task.get('title', '')[:80]
-                       if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp)
-                       else '(none)')
-        previous = activity_view(self.rows[-1]) if self.rows else None
-        focus = _short_context_value((previous or {}).get('current_focus'), 80) if previous else ''
-        next_step = _short_context_value((previous or {}).get('next_step'), 80) if previous else ''
-        return (f'Recent chat:\n{recent}\nActive long task: {active_task}\n'
-                f'Previous wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}')[:600]
+        active_task = task.get('title', '')[:80] if task and task.get('status') != 'completed' and not self._task_is_stale(task, stamp) else '(none)'
+        prev = activity_view(self.rows[-1]) if self.rows else None
+        focus = _short_context_value((prev or {}).get('current_focus'), 80) if prev else ''
+        next_step = _short_context_value((prev or {}).get('next_step'), 80) if prev else ''
+        return f'Recent chat:\n{recent}\nActive long task: {active_task}\nPrevious wake focus: {focus or "(none)"}\nPrevious wake next step: {next_step or "(none)"}'[:600]
 
     def _threads_text(self):
-        if not self.chat.cfg.autonomy.get('threads', True) or len(self.rows) < 2:
-            return ''
-        return wake_context.threads_text(*wake_context.thread_lines(self.rows))
+        return wake_context.threads_text(*wake_context.thread_lines(self.rows)) if self.chat.cfg.autonomy.get('threads', True) and len(self.rows) >= 2 else ''
 
     def _reads_text(self):
         if not self.chat.cfg.autonomy.get('threads', True) or not self.rows:
             return ''
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        workspace = getattr(files, 'workspace', None)
+        workspace = getattr(getattr(self.chat.tools, 'files', self.chat.tools), 'workspace', None)
         if not isinstance(workspace, (str, os.PathLike)):
             return ''
         try:
             tool_rows = self.chat.store.read_tail(f'{self.chat.cfg.id}/tools.jsonl', 3000)
         except (OSError, UserError, ValueError):
             return ''
-        return wake_context.reads_text(
-            wake_context.unchanged_read_lines(self.rows, tool_rows, workspace, self.chat.canonical_tool_name))
+        return wake_context.reads_text(wake_context.unchanged_read_lines(self.rows, tool_rows, workspace, lambda n: chat_tools.canonical_tool_name(self.chat, n)))
 
-    def _capture_approval(self, prompt): return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, self.chat.autonomy_run_id)
+    def _capture_approval(self, prompt):
+        bg = getattr(self.chat, 'bg', None)
+        return approvals.capture_deferred_action(getattr(self.chat, 'pending_approvals', None), prompt, bg.run_id if bg else None)
 
     def _request_budget_approval(self):
         return approvals.request_autonomy_budget_shortfall(self)
 
     def _context(self, wake_reason=None):
         return wake_context.build_wake_context(
-            self,
-            stamp=datetime.now().astimezone(),
-            wake_reason=wake_reason,
-            max_context_bytes=MAX_CONTEXT_BYTES,
-            previous_tool_limit=WAKE_PREVIOUS_TOOL_LIMIT,
-            earlier_activity_count=EARLIER_ACTIVITY_COUNT,
-        )
+            self, stamp=datetime.now().astimezone(), wake_reason=wake_reason,
+            max_context_bytes=MAX_CONTEXT_BYTES, previous_tool_limit=WAKE_PREVIOUS_TOOL_LIMIT, earlier_activity_count=EARLIER_ACTIVITY_COUNT)
 
     def _missed_alarm_text(self):
-        """Missed wakes Peter has not been told about; marked told only after the wake request succeeds."""
         try:
             alarms = self._read_alarms()
         except UserError:
             return ''
-        missed = [alarm for alarm in alarms if alarm['state'] == 'missed' and not alarm.get('missed_reported')]
-        self.missed_shown = {alarm['alarm_id'] for alarm in missed}
-        return ''.join(
-            f'The wake you scheduled for {alarm["at"]} did not happen '
-            f'({alarm.get("missed_reason") or "daily wake limit reached"}). Your note was: '
-            + json.dumps(alarm['reason'], ensure_ascii=False) + '\n' for alarm in missed)
+        missed = [a for a in alarms if a['state'] == 'missed' and not a.get('missed_reported')]
+        self.missed_shown = {a['alarm_id'] for a in missed}
+        return ''.join(f'The wake you scheduled for {a["at"]} did not happen ({a.get("missed_reason") or "daily wake limit reached"}). '
+                       f'Your note was: {json.dumps(a["reason"], ensure_ascii=False)}\n' for a in missed)
 
     def _mark_missed_reported(self):
         shown, self.missed_shown = self.missed_shown, set()
@@ -696,33 +565,24 @@ class AutonomyController:
             return
         try:
             alarms = self._read_alarms()
-            for alarm in alarms:
-                if alarm['alarm_id'] in shown:
-                    alarm['missed_reported'] = True
+            for a in alarms:
+                if a['alarm_id'] in shown:
+                    a['missed_reported'] = True
             self._save_alarms(alarms)
         except (OSError, UserError):
             pass
 
     def should_yield(self):
-        return (self.hub.stopped or self.hub.autonomy_interrupted.is_set()
-                or not self.activity.enabled())
+        return self.hub.stopped or self.hub.autonomy_interrupted.is_set() or not self.activity.enabled()
 
     def run(self):
-        wake_reason = self.claimed_wake_reason
-        self.claimed_wake_reason = None
-        started_at = now()
-        self.chat.last_tool_summaries = []
-        self.chat.tool_stop_reason = ''
-        self.active = True
-        record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '',
-                  'tools': [], 'lab_files_changed': [], 'result': '失败', 'result_reason': '',
-                  'current_focus': '', 'next_step': '', 'cost_cny': '0'}
-        old_run_budget = getattr(self.chat, 'autonomy_run_budget', None)
-        delivery = ExitStack()
-        grant = Decimal(0)
-        budget_exhausted = False
+        wake_reason, self.claimed_wake_reason = self.claimed_wake_reason, None
+        started_at, self.active = now(), True
+        record = {'started_at': started_at, 'finished_at': None, 'decision': '', 'reason': '', 'tools': [],
+                  'lab_files_changed': [], 'result': '失败', 'result_reason': '', 'current_focus': '', 'next_step': '', 'cost_cny': '0'}
+        delivery, grant, budget_exhausted, bg, turn = ExitStack(), Decimal(0), False, None, None
         try:
-            delivery.enter_context(self.chat.background_turn(
+            bg = delivery.enter_context(self.chat.background_turn(
                 started_at, hub=self.hub, should_yield=self.should_yield, approval=self._capture_approval))
             atomic_write_bytes(self.active_path, (json.dumps({'started_at': started_at}) + '\n').encode('utf-8'))
             pending_approvals = getattr(self.chat, 'pending_approvals', None)
@@ -730,88 +590,62 @@ class AutonomyController:
                 grant = pending_approvals.take_next_budget_grant(self.should_yield, wake_id=started_at)
             if grant:
                 delivery.enter_context(self.chat.budget.granted(grant))
-            self.chat.autonomy_run_budget = self.activity.wake_budget(
-                self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
-            record['allocated_cny'] = str(self.chat.autonomy_run_budget)
+            run_budget = self.activity.wake_budget(self.chat.cfg, self.chat.budget)['next_run_budget_cny'] + grant
+            if bg is not None:
+                bg.run_budget = run_budget
+            record['allocated_cny'] = str(run_budget)
+            interrupted = False
             with self.chat.budget.autonomous(self.chat.cfg.id, wake_id=started_at):
                 if self.should_yield():
-                    self.chat.autonomy_interrupted = True
-                    answer = ''
+                    interrupted, answer = True, ''
                 else:
                     answer = self.chat.send(self._context(wake_reason), autonomy=True, memory_query=self._recall_query())
                     self._mark_missed_reported()
-            snaps = getattr(self.chat, '_autonomy_snapshots', None)
-            run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
-            if isinstance(run_snap, dict):
-                snap_tools = list(run_snap.get('tools') or [])
-            else:
-                snap_tools = list(self.chat.last_tool_summaries or [])
-            record['tools'] = snap_tools
-            record['allocated_cny'] = (run_snap or {}).get('run_budget_cny', record['allocated_cny'])
+            turn = bg.turn if bg is not None else None
+            record['tools'] = [dict(i) for i in (turn.tool_summaries if turn else ())]
             note = answer.strip()[:1000]
-            record['note'] = note
-            record['decision'] = note[:300] or (
-                '本次安静结束。' if getattr(self.chat, 'has_private_update', False) else '本次没有留下想法。')
-            record['reason'] = ''
-            if self.chat.autonomy_interrupted:
-                record['result'] = '被打断'
-                record['result_reason'] = '在当前工具步骤后让位给聊天、暂停或服务退出。'
-            elif self.chat.autonomy_budget_limited:
+            record.update(note=note, reason='', decision=note[:300] or ('本次安静结束。' if turn and turn.has_private_update else '本次没有留下想法。'))
+            if interrupted or (turn and turn.autonomy_interrupted):
+                record.update(result='被打断', result_reason='在当前工具步骤后让位给聊天、暂停或服务退出。')
+            elif turn and turn.autonomy_budget_limited:
                 budget_exhausted = True
-                record['result'] = '搁置'
-                record['result_reason'] = self.chat.autonomy_budget_reason or '后台预算池或程序总预算已到上限。'
-            elif self.chat.autonomy_cost_limited and not self.chat.autonomy_step_limited:
-                record['result'] = '搁置'
-                cap = (run_snap or {}).get('run_budget_cny', '0')
-                record['result_reason'] = f'达到本次动态分配约 ¥{Decimal(cap):.6f} 的停止开工具阈值；可能另有收尾调用。'
-            elif self.chat.autonomy_step_limited:
-                record['result'] = '搁置'
-                autonomy_cfg = self.activity.autonomy_settings(self.chat.cfg)
-                limit = autonomy_cfg.get('max_tool_steps', (self.chat.cfg.tools or {}).get('max_steps', 1))
-                record['result_reason'] = f'达到每次 {limit} 个工具步骤的硬上限。'
+                record.update(result='搁置', result_reason=turn.autonomy_budget_reason or '后台预算池或程序总预算已到上限。')
+            elif turn and turn.autonomy_cost_limited and not turn.autonomy_step_limited:
+                record.update(result='搁置', result_reason=f'达到本次动态分配约 ¥{Decimal(record["allocated_cny"]):.6f} 的停止开工具阈值；可能另有收尾调用。')
+            elif turn and turn.autonomy_step_limited:
+                limit = self.activity.autonomy_settings(self.chat.cfg).get('max_tool_steps', (self.chat.cfg.tools or {}).get('max_steps', 1))
+                record.update(result='搁置', result_reason=f'达到每次 {limit} 个工具步骤的硬上限。')
             elif self.should_yield() and not self.activity.enabled():
-                record['result'] = '被打断'
-                record['result_reason'] = '自主活动已暂停。'
+                record.update(result='被打断', result_reason='自主活动已暂停。')
             else:
-                record['result'] = '完成' if any(item.get('state') == '成功' for item in record['tools']) else '搁置'
-                record['result_reason'] = f'按 {self.chat.cfg.name} 本次决定结束。'
+                record.update(result='完成' if any(i.get('state') == '成功' for i in record['tools']) else '搁置',
+                              result_reason=f'按 {self.chat.cfg.name} 本次决定结束。')
         except BudgetExceeded as exc:
-            record['result'] = '搁置'
-            record['result_reason'] = str(exc)
-            record['decision'] = '后台预算不足，本次没有继续调用。'
             budget_exhausted = True
+            record.update(result='搁置', result_reason=str(exc), decision='后台预算不足，本次没有继续调用。')
             if not grant and not self.should_yield() and not self.chat.budget.wake_cost(self.chat.cfg.id, started_at):
                 self._request_budget_approval()
         except (EmptyReplyError, RequestFailed, RequestNotSent, TooLong) as exc:
-            record['result'] = '失败'
-            record['result_reason'] = str(exc)
-            record['decision'] = '本次自主请求未完成。'
+            record.update(result='失败', result_reason=str(exc), decision='本次自主请求未完成。')
         except UserError as exc:
-            record['result'] = '失败'
-            record['result_reason'] = str(exc)
+            record.update(result='失败', result_reason=str(exc))
             raise
         finally:
             try:
-                # Never replace this run's own snapshot with Chat's shared live list: a concurrent
-                # chat turn may have moved on. Only pop from _autonomy_snapshots if the try-block
-                if 'run_snap' not in locals() or run_snap is None:
-                    snaps = getattr(self.chat, '_autonomy_snapshots', None)
-                    run_snap = snaps.pop(started_at, None) if isinstance(snaps, dict) else None
-                if isinstance(run_snap, dict):
-                    record['tools'] = list(run_snap.get('tools') or [])
-                record['lab_files_changed'] = lab_files_changed(record['tools'], self.chat.canonical_tool_name)
-                finish_result(record, self.chat.tool_stop_reason, budget_exhausted)
+                turn = bg.turn if turn is None and bg is not None else turn
+                if not record['tools'] and turn is not None and turn.autonomy:
+                    record['tools'] = [dict(i) for i in turn.tool_summaries]
+                record['lab_files_changed'] = lab_files_changed(record['tools'], lambda n: chat_tools.canonical_tool_name(self.chat, n))
+                finish_result(record, turn.tool_stop_reason if turn is not None else '', budget_exhausted)
                 record['finished_at'] = now()
                 cost = self.chat.budget.wake_cost(self.chat.cfg.id, started_at)
                 record['cost_cny'] = str(cost)
                 if grant and not cost and not self.chat.budget.wake_dispatched(self.chat.cfg.id, started_at):
                     pending_approvals.release_unsent_budget_grant(started_at)
-                # which model actually served this wake, for later comparison.
-                actual = getattr(self.chat, 'last_actual_model', None) or getattr(self.chat.cfg, 'provider', None) or {}
+                actual = (turn.actual_model or getattr(self.chat.cfg, 'provider', None) or {}) if turn is not None else {}
                 record['model'] = str(actual.get('label') or actual.get('model') or '')
             finally:
                 delivery.close()
-                self.chat.autonomy_run_budget = old_run_budget
                 self.active = False
             if not self.rows or self.rows[-1].get('started_at') != started_at:
                 self._append(record)
@@ -824,20 +658,17 @@ class AutonomyController:
     def command(self):
         task = self.chat.long_tasks.summary()
         task_line = '' if task is None else (
-            f"长期任务：{task['title']}（{task['status']}）\n"
-            f"最近进度/结果：{task['progress']}\n下一步：{task['next_step']}\n"
-            f"等待确认：{task['waiting_for'] or '无'}\n")
+            f"长期任务：{task['title']}（{task['status']}）\n最近进度/结果：{task['progress']}\n"
+            f"下一步：{task['next_step']}\n等待确认：{task['waiting_for'] or '无'}\n")
         if not self.rows:
             return task_line + ('还没有自主活动记录。' if not task_line else '')
         lines = []
         for saved in reversed(self.rows[-10:]):
             row = activity_view(saved)
-            lines.append(f"{row['started_at']} | {row['decision'] or '未留下决定'} | "
-                         f"{row['result']}：{row['result_reason']} | ¥{row['cost_cny']}")
+            lines.append(f"{row['started_at']} | {row['decision'] or '未留下决定'} | {row['result']}：{row['result_reason']} | ¥{row['cost_cny']}")
             if row['lab_files_changed']:
                 lines.append('已留存文件：' + '、'.join(row['lab_files_changed']))
-            for item in row['tools']:
-                lines.append(f"工具：{item['tool']} | {item['path']} | {tool_state(item)}")
+            lines.extend(f"工具：{i['tool']} | {i['path']} | {tool_state(i)}" for i in row['tools'])
             if row['next_step']:
                 lines.append('下一步：' + row['next_step'])
         return task_line + '\n'.join(lines)
@@ -847,26 +678,16 @@ class GlanceController:
     """Short-lived, Windows-only check-ins while Lan is actively using the desktop."""
 
     def __init__(self, chat, hub, *, clock=None, rng=None):
-        self.chat, self.hub = chat, hub
-        self.activity = hub.activity
+        self.chat, self.hub, self.activity = chat, hub, hub.activity
         self.config = getattr(chat.cfg, 'glance', None) or {}
-        self.platform_enabled = (sys.platform == 'win32' and bool(self.config)
-                                 and self.config.get('enabled') is True)
-        self.minimum = int(self.config.get('min_interval_minutes', 15))
-        self.maximum = int(self.config.get('max_interval_minutes', 40))
-        self.idle_seconds_limit = int(self.config.get('idle_seconds', 300))
-        self.max_steps = int(self.config.get('max_steps', 4))
+        self.platform_enabled = sys.platform == 'win32' and bool(self.config) and self.config.get('enabled') is True
+        self.minimum, self.maximum = int(self.config.get('min_interval_minutes', 15)), int(self.config.get('max_interval_minutes', 40))
+        self.idle_seconds_limit, self.max_steps = int(self.config.get('idle_seconds', 300)), int(self.config.get('max_steps', 4))
         self.activity.bind(chat)
         chat.budget.glance_daily = self.config.get('daily_budget_cny', Decimal('1'))
-        self.last_path = f'{chat.cfg.id}/glance-last.json'
-        self.settings_path = chat.store.root / chat.cfg.id / 'glance-settings.json'
-        self._rng = rng or random
-        self._next_at = None
-        self._last_lock_check = 0.0
-        self._desktop_ready = False
-        self._budget_day, self._budget_cap = datetime.now().astimezone().date().isoformat(), None
-        self._budget_checked_at = 0.0
-        self._budget_available_cache = True
+        self.last_path, self.settings_path = f'{chat.cfg.id}/glance-last.json', chat.store.root / chat.cfg.id / 'glance-settings.json'
+        self._rng, self._next_at, self._last_lock_check, self._desktop_ready = rng or random, None, 0.0, False
+        self._budget_day, self._budget_cap, self._budget_checked_at, self._budget_available_cache = datetime.now().astimezone().date().isoformat(), None, 0.0, True
         self._input_clock = clock
         if self.platform_enabled and self._input_clock is None:
             from veil.windows.desktop_access import IdleClock, _windows_input_clock, register_input_tracker
@@ -879,13 +700,11 @@ class GlanceController:
             return False
         try:
             value = json.loads(self.settings_path.read_text(encoding='utf-8'))
-            if type(value.get('enabled')) is bool:
-                return value['enabled']
+            return value['enabled'] if type(value.get('enabled')) is bool else True
         except FileNotFoundError:
-            pass
+            return True
         except (OSError, ValueError, UnicodeError, AttributeError):
             return False
-        return True
 
     def enabled(self):
         return self.platform_enabled and self._enabled
@@ -900,23 +719,17 @@ class GlanceController:
         return self.enabled()
 
     def _desktop_is_open(self):
-        if not self.enabled() or self.hub.stopping or self.hub.stopped:
-            return False
-        return self.desktop_recent_unlocked(self.idle_seconds_limit)
+        return self.enabled() and not (self.hub.stopping or self.hub.stopped) and self.desktop_recent_unlocked(self.idle_seconds_limit)
 
     def desktop_recent_unlocked(self, idle_seconds=300):
-        """Use the shared input clock and lock check without requiring glance itself to be on."""
         try:
             if self._input_clock is None or self._input_clock.idle_seconds() >= idle_seconds:
                 return False
-            current = time.monotonic()
-            if current - self._last_lock_check >= 1.0:
-                self._desktop_ready = wake_context.desktop_unlocked()
-                self._last_lock_check = current
+            if (current := time.monotonic()) - self._last_lock_check >= 1.0:
+                self._desktop_ready, self._last_lock_check = wake_context.desktop_unlocked(), current
             return self._desktop_ready
         except Exception:
-            self._desktop_ready = False
-            self._last_lock_check = time.monotonic()
+            self._desktop_ready, self._last_lock_check = False, time.monotonic()
             return False
 
     def invalidate_budget_cache(self):
@@ -929,28 +742,25 @@ class GlanceController:
         spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
         if pending > 0 and spent + pending >= cap:
             try:
-                settled = self.chat.budget.settle_stale_glance()
+                if self.chat.budget.settle_stale_glance():
+                    spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
             except (OSError, UserError):
-                settled = 0  # leave it for the next check; never break scheduling
-            if settled:
-                spent, pending = self.chat.budget.category_totals(self.chat.cfg.id, category='glance')
-        self._budget_day, self._budget_cap = today, cap
-        self._budget_checked_at = time.monotonic()
+                pass
+        self._budget_day, self._budget_cap, self._budget_checked_at = today, cap, time.monotonic()
         grant = self.chat.pending_approvals.next_budget_grant('glance') if spent + pending >= cap else None
         self._budget_available_cache = spent + pending < cap + (Decimal(grant['amount_cny']) if grant else 0)
         return today, self._budget_available_cache
 
     def due(self):
-        previous_day = self._budget_day
-        today, budget_available = self._budget_available() if self._desktop_is_open() else (previous_day, False)
-        if previous_day != today or not budget_available:
+        prev_day = self._budget_day
+        today, ok = self._budget_available() if self._desktop_is_open() else (prev_day, False)
+        if prev_day != today or not ok:
             self._next_at = None
-        if not budget_available:
+        if not ok:
             return False
         current = datetime.now().astimezone()
         if self._next_at is None:
-            minutes = self._rng.randint(self.minimum, self.maximum)
-            self._next_at = current + timedelta(minutes=minutes)
+            self._next_at = current + timedelta(minutes=self._rng.randint(self.minimum, self.maximum))
             return False
         return current >= self._next_at
 
@@ -965,118 +775,77 @@ class GlanceController:
         return desktop_item_names()
 
     def _observe(self):
-        files = getattr(self.chat.tools, 'files', self.chat.tools)
-        tools = getattr(files, 'windows_tools', None)
+        tools = getattr(getattr(self.chat.tools, 'files', self.chat.tools), 'windows_tools', None)
         if tools is None:
-            return None, None, 'Windows 桌面观察不可用。'
-        foreground, state, _ = tools.invoke('windows_foreground', {})
-        if state not in ('成功', '已降级'):
-            return None, str(foreground), None
-        if state == '已降级':
-            reason, _, details = str(foreground).partition('\n')
-            metadata = json.loads(details) if details else {}
-            if metadata.get('application') != 'desktop':
-                return metadata, reason, None
-            listing = self.desktop_items()
-            if listing is None:
-                items = 'Her desktop items could not be listed.'
-            else:
-                names, more = listing
-                items = ('Items on her desktop, newest first: ' + ', '.join(names) + (', …' if more else '')
-                         if names else 'Her desktop has no items on it.')
-            return metadata, reason + ' ' + items, None
+            return None, None, '当前未启用桌面观察。'
+        meta, meta_state, _ = tools.invoke('active_window', {}, not_asked)
+        if meta_state != '成功':
+            return None, None, f'无法确认当前窗口：{meta}'
         try:
-            metadata = json.loads(str(foreground).partition('\n')[2])
-            window_id = metadata['window_id']
-            if not isinstance(window_id, str):
-                raise ValueError
-        except (ValueError, TypeError, KeyError):
-            return None, None, '无法安全确认当前前台窗口。'
-        if callable(getattr(tools, 'begin_request', None)):
-            tools.begin_request()
-        observed, state, _ = tools.invoke(
-            'windows_observe', {'window_id': window_id, 'visual_fallback': 'force'},
-            should_stop=self.should_yield)
-        if state != '成功':
-            # Window known but its contents unreadable (games, canvases, or protected):
-            # keep the glance going with the application name and title only, never faking sight.
-            return metadata, (
-                identity_text(f"{{user_name}}'s front window is {metadata.get('application')!s:.80} titled "
-                f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}", getattr(getattr(self, 'chat', None), 'cfg', None))), None
+            metadata = json.loads(meta)
+        except ValueError:
+            return None, None, '无法解析当前窗口信息。'
+        if metadata.get('state') == 'blocked':
+            return metadata, None, '当前窗口属于隐私保护范围，本次跳过。'
+        if metadata.get('application') == 'desktop':
+            items = self.desktop_items()
+            shown = ('Desktop items: ' + ', '.join(items[:24]) + (f' (+{len(items) - 24} more)' if len(items) > 24 else '')) if items else 'Desktop has no visible items.'
+            return metadata, identity_text(f"{{user_name}} is on the Windows desktop (no active app window).\n{shown}", getattr(self.chat, 'cfg', None)), None
+        observed, obs_state, _ = tools.invoke('read_active_window', {'include_image': True}, not_asked)
+        if obs_state != '成功':
+            return metadata, (identity_text(f"{{user_name}}'s front window is {metadata.get('application')!s:.80} titled "
+                                            f"{metadata.get('title')!s:.200}; its contents could not be read. Reason: {str(observed)[:300]}", getattr(self.chat, 'cfg', None))), None
         return metadata, observed, None
 
     def should_yield(self):
-        return (self.hub.stopping or self.hub.stopped or self.hub.autonomy_interrupted.is_set()
-                or not self._desktop_is_open())
+        return self.hub.stopping or self.hub.stopped or self.hub.autonomy_interrupted.is_set() or not self._desktop_is_open()
 
     def run(self):
         started_at = now()
         from veil.brain.recent_experiences import begin_glance, glance_activity_outcome, record_glance
-        self.chat.last_tool_summaries = []
-        row = {'started_at': started_at, 'finished_at': None, 'decision': '',
-               'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
-        before = Decimal(0)
-        delivery = ExitStack()
+        row = {'started_at': started_at, 'finished_at': None, 'decision': '', 'result': '搁置', 'result_reason': '', 'foreground': {}, 'tools': [], 'cost_cny': '0'}
+        before, delivery, bg = Decimal(0), ExitStack(), None
         try:
-            delivery.enter_context(self.chat.background_turn(
-                'glance:' + started_at, hub=self.hub, should_yield=self.should_yield,
-                approval=not_asked, glance_steps=self.max_steps))
+            bg = delivery.enter_context(self.chat.background_turn(
+                'glance:' + started_at, hub=self.hub, should_yield=self.should_yield, approval=not_asked, glance_steps=self.max_steps))
             begin_glance(self.chat.store, self.chat.cfg, started_at)
             before = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
             metadata, observed, error = self._observe()
             if metadata:
-                row['foreground'] = {key: metadata.get(key) for key in ('application', 'title', 'state')}
+                row['foreground'] = {k: metadata.get(k) for k in ('application', 'title', 'state')}
                 record_glance(self.chat.store, self.chat.cfg, row)
             if error:
                 row['result_reason'] = error
                 return
-            transient_image = getattr(observed, 'image_data_uri', None)
-            captured_image = isinstance(transient_image, str) and transient_image.startswith('data:image/')
-            if captured_image:
-                row['visual_status'] = 'not_sent'
-            elif (metadata or {}).get('application') == 'desktop':
-                row['visual_status'] = 'not_applicable'
-                transient_image = None
-            else:
-                row['visual_status'] = 'unavailable'
-                transient_image = None
-            context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg),
-                                 str(observed), prompts.text('autonomy.glance.note')))
-            send_kwargs = {'autonomy': True, 'extra_context': context}
-            if captured_image:
-                send_kwargs['transient_images'] = [transient_image]
+            img = getattr(observed, 'image_data_uri', None)
+            captured = isinstance(img, str) and img.startswith('data:image/')
+            row['visual_status'] = 'not_sent' if captured else ('not_applicable' if (metadata or {}).get('application') == 'desktop' else 'unavailable')
+            context = '\n'.join((identity_text(prompts.text('autonomy.glance.rules'), self.chat.cfg), str(observed), prompts.text('autonomy.glance.note')))
+            send_kwargs = {'autonomy': True, 'extra_context': context, **({'transient_images': [img]} if captured else {})}
             try:
                 with self.chat.budget.glancing(self.chat.cfg.id):
-                    answer = self.chat.send(
-                        identity_text('Take a brief look at what {user_name} is doing now.', getattr(getattr(self, 'chat', None), 'cfg', None)), **send_kwargs)
+                    answer = self.chat.send(identity_text('Take a brief look at what {user_name} is doing now.', getattr(self.chat, 'cfg', None)), **send_kwargs)
             finally:
-                # Immediately drop the transient screenshot reference; never persist image bytes.
-                transient_image = None
+                img = None
                 send_kwargs.pop('transient_images', None)
-            if captured_image:
-                row['visual_status'] = (
-                    'rejected_by_model' if getattr(self.chat, 'last_transient_image_rejected', False)
-                    else 'seen'
-                )
-            row['decision'] = answer.strip()[:1000] or '这次安静离开。'
-            row['note'] = row['decision']
-            row['result_reason'] = row['decision']
-            row['result'] = '完成'  # The finally block records the confirmed tool results.
+            gturn = bg.turn if bg is not None else None
+            if captured:
+                row['visual_status'] = 'rejected_by_model' if (gturn and gturn.transient_image_rejected) else 'seen'
+            decision = answer.strip()[:1000] or '这次安静离开。'
+            row.update(decision=decision, note=decision, result_reason=decision, result='完成')
         except BudgetExceeded as exc:
             row['result_reason'] = str(exc)
         except (EmptyReplyError, RequestFailed, TooLong, UserError) as exc:
             row.update(result='失败', result_reason=str(exc)[:500])
-            if getattr(self.chat, 'last_transient_image_rejected', False):
+            if bg and bg.turn and bg.turn.transient_image_rejected:
                 row['visual_status'] = 'rejected_by_model'
         except Exception:
-            row['result'] = '失败'
-            row['result_reason'] = '瞄一眼意外中断；没有自动重试。'
+            row.update(result='失败', result_reason='瞄一眼意外中断；没有自动重试。')
         finally:
             try:
                 row['finished_at'] = now()
-                row['tools'] = self.chat.last_tool_summaries
-                after = sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance'))
-                row['cost_cny'] = str(max(after - before, Decimal(0)))
+                row['tools'] = list(bg.turn.tool_summaries) if bg and bg.turn else []
+                row['cost_cny'] = str(max(sum(self.chat.budget.category_totals(self.chat.cfg.id, category='glance')) - before, Decimal(0)))
                 self.invalidate_budget_cache()
                 self.chat.store.replace(self.last_path, {'activity': {**row, 'result': glance_activity_outcome(row, self.chat.cfg)['result']}})
                 record_glance(self.chat.store, self.chat.cfg, row)
@@ -1094,7 +863,5 @@ class GlanceController:
             last = json.loads((self.chat.store.root / self.last_path).read_text(encoding='utf-8')).get('activity')
         except (OSError, ValueError, UnicodeError, AttributeError):
             last = None
-        history = [glance_activity_outcome(last, self.chat.cfg)] if isinstance(last, dict) else []
         return {'glance_enabled': enabled, 'glance_next_at': self._next_at.isoformat() if self._next_at else None,
-                'glance_activity': history}
-
+                'glance_activity': [glance_activity_outcome(last, self.chat.cfg)] if isinstance(last, dict) else []}

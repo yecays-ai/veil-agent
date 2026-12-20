@@ -1,3 +1,4 @@
+from veil.chat.delivery import BackgroundContext
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -62,9 +63,9 @@ class GlanceModelTests(unittest.TestCase):
             clients, model = make_model(self.root, cfg)
             self.addCleanup(clients.close)
             chat = Chat(cfg, store, Budget(store), model)
-            chat.glance_mode = True
+            chat.bg = BackgroundContext(glance_steps=4)
             chat.send('look', autonomy=True)
-            chat.glance_mode = False
+            chat.bg = None
             chat.send('hello')
         self.assertEqual([_request_payload(r)['model'] for r in requests], ['[x]grok-4.6', 'fake-model'])
         self.assertEqual(cfg.provider['model'], 'fake-model')

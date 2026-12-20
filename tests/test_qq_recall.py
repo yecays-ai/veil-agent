@@ -1,5 +1,6 @@
 """QQ withdrawal updates the shared timeline only after an owned remote receipt."""
 
+from veil.chat import interactions as chat_interactions
 import json
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -69,10 +70,10 @@ class QQWithdrawalTest(QQFixture):
         first_id = row['message_id']
         self.endpoint.responses['delete_msg'] = lambda _: web.json_response({'status': 'async', 'retcode': 1})
         with self.assertRaisesRegex(RecallRejected, '未确认'):
-            self.chat.recall_message(first_id, role='assistant')
+            chat_interactions.recall_message(self.chat, first_id, role='assistant')
         self.restart_product()
         with self.assertRaisesRegex(RecallRejected, 'already attempted'):
-            self.chat.recall_message(first_id, role='assistant')
+            chat_interactions.recall_message(self.chat, first_id, role='assistant')
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])
         self.assertFalse(any(m.get('recalled') for m in self.store.read(self.chat.path)))
 
@@ -91,14 +92,14 @@ class QQWithdrawalTest(QQFixture):
         )
         self.chat.history, self.chat.rounds = self.chat.recent()
         with self.assertRaisesRegex(RecallRejected, '请在原 QQ 会话'):
-            self.chat.recall_message('incoming-fixture', role='user')
+            chat_interactions.recall_message(self.chat, 'incoming-fixture', role='user')
         path = self.store.root / 'test/qq-account.json'
         config = json.loads(path.read_text(encoding='utf-8'))
         config['owner'] = '1201'
         path.write_text(json.dumps(config), encoding='utf-8')
         self.restart_product()
         with self.assertRaisesRegex(RecallRejected, 'does not belong'):
-            self.chat.recall_message(row['message_id'], role='assistant')
+            chat_interactions.recall_message(self.chat, row['message_id'], role='assistant')
         self.assertFalse(self.withdrawals())
         # Expired or missing recall keeps the row; ledger errors are never masked as RecallRejected.
         from veil.core.agent_types import UserError
@@ -106,22 +107,22 @@ class QQWithdrawalTest(QQFixture):
                                            'request_id': 'r1', 'time': '2026-10-31T10:00:00+08:00'})
         self.chat.history, self.chat.rounds = self.chat.recent()
         with self.assertRaisesRegex(RecallRejected, '两分钟'):
-            self.chat.recall_message('a_old', role='assistant')
+            chat_interactions.recall_message(self.chat, 'a_old', role='assistant')
         with self.assertRaises(RecallRejected):
-            self.chat.recall_message('missing', role='assistant')
+            chat_interactions.recall_message(self.chat, 'missing', role='assistant')
         self.assertFalse(self.store.read(self.chat.path)[-1].get('recalled'))
-        with patch.object(self.chat, '_chat_rows', side_effect=UserError('本机账本损坏')):
+        with patch.object(chat_interactions, 'chat_rows', side_effect=UserError('本机账本损坏')):
             with self.assertRaisesRegex(UserError, '账本损坏') as caught:
-                self.chat.check_recallable('a_old', 'assistant')
+                chat_interactions.check_recallable(self.chat, 'a_old', 'assistant')
         self.assertNotIsInstance(caught.exception, RecallRejected)
 
     def test_confirmed_remote_withdrawal_is_not_repeated_if_timeline_update_fails(self):
         row = self.new_reply()
         with patch.object(self.store, 'update_record', side_effect=OSError('local disk error')):
             with self.assertRaises(OSError):
-                self.chat.recall_message(row['message_id'], role='assistant')
+                chat_interactions.recall_message(self.chat, row['message_id'], role='assistant')
         self.restart_product()
-        self.chat.recall_message(row['message_id'], role='assistant')
+        chat_interactions.recall_message(self.chat, row['message_id'], role='assistant')
         self.assertEqual(self.withdrawals(), [{'message_id': REMOTE}])
         self.assertTrue(any(m.get('recalled') for m in self.store.read(self.chat.path)))
 

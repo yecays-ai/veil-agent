@@ -1,3 +1,6 @@
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
+from veil.chat import interactions as chat_interactions
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,7 +121,7 @@ max_result_bytes = 500
             chat.send('Print something.')
         self.assertNotIn(private_text, str(record.call_args_list))
         self.assertNotIn(private_text, str(self.store.read('test/tools.jsonl')))
-        self.assertNotIn(private_text, str(chat.last_tool_summaries))
+        self.assertNotIn(private_text, str(chat.turn.tool_summaries))
         self.assertNotIn(private_text, str(outputs))
         rows = self.store.read('test/chat.jsonl')
         notices = [row for row in rows if row.get('print_receipt')]
@@ -373,7 +376,7 @@ max_result_bytes = 500
                                                   'call_id': f'filler:{index}'})
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         self.assertNotIn('garden_reply', recent_tool_facts_context(self.store, 'test'))
-        result = chat._execute_tool_call(
+        result = chat_tools._execute_tool_call(chat,
             self.tool_call('search_chat_history', '{"tool":"garden_reply","since":"2026-11-02","until":"2026-11-02"}'),
             'now', 'query', False)
         self.assertIn('thread_id=4 | result: floor=7', result.result)
@@ -572,7 +575,7 @@ max_result_bytes = 500
         self.assertEqual(att_row['capture_source']['source'], 'garden:thread=12:floor=2')
         saved_file = media_dir / att_row['attachments'][0]['filename']
         self.assertEqual(saved_file.read_bytes(), FAKE_PNG)
-        self.assertEqual(chat._turn_captures, {})
+        self.assertEqual(chat.turn.captures, {})
         self.assertEqual(set(media_dir.glob('*.png')), {saved_file})
 
         # tools.jsonl must NOT contain raw binary/PNG image bytes.
@@ -585,23 +588,23 @@ max_result_bytes = 500
         self.assertTrue(any('garden:thread=12:floor=2' in m['content'] for m in reopened.history))
 
         # Forged or expired capture_ref is rejected cleanly, and unsent captures leave 0 disk files.
-        res_forged, st_forged, _ = chat.send_message(json.dumps({'capture_ref': 'cap_forged'}), 'r-f')
+        res_forged, st_forged, _ = chat_delivery.send_message(chat, json.dumps({'capture_ref': 'cap_forged'}), 'r-f')
         self.assertEqual(st_forged, '被拒绝')
         self.assertIn('invalid', res_forged)
 
         # Combining file and capture_ref is rejected cleanly.
         chat.attachment_reader = Mock(return_value={'name': 'a.txt', 'mime': 'text/plain', 'view': 'text', 'size': 2, 'data': b'hi'})
-        chat._turn_captures = {'cap_temp': payload}
-        res_both, st_both, _ = chat.send_message(
+        chat.turn.captures = {'cap_temp': payload}
+        res_both, st_both, _ = chat_delivery.send_message(chat,
             json.dumps({'capture_ref': 'cap_temp', 'file': 'lab/a.txt', 'text': 'hi'}), 'r-b'
         )
         self.assertEqual(st_both, '被拒绝')
         self.assertIn('not both', res_both)
-        chat._turn_captures.clear()
+        chat.turn.captures.clear()
 
         # Recall clears capture_source & attachments and hub cleanup deletes media file.
         hub.chat = reopened
-        recalled = reopened.recall_message(att_row['message_id'], role='assistant')
+        recalled = chat_interactions.recall_message(reopened, att_row['message_id'], role='assistant')
         self.assertEqual(recalled['attachments'][0]['id'], att_row['attachments'][0]['id'])
         hub._remove_unreferenced_media([recalled.get('media'), *(recalled.get('attachments') or [])])
         self.assertFalse(saved_file.exists())

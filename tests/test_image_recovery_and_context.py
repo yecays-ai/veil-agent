@@ -63,7 +63,8 @@ max_steps = 2
         self.assertEqual(pending[0]['request_id'], req_id)
 
         # 2. Simulate send triggering TooLong
-        with patch.object(self.chat, 'current_request_tool_schemas', return_value=[]):
+        from veil.chat import tool_schemas as chat_tools
+        with patch.object(chat_tools, 'current_request_tool_schemas', return_value=[]):
             # Force limit to 1 token so preflight fails
             self.chat.cfg.provider['max_input_tokens'] = 1
             with self.assertRaises(TooLong):

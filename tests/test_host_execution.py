@@ -1,5 +1,6 @@
 """Host command execution, real-path file tools, process-tree cleanup and direct task permissions."""
 
+from veil.chat import tool_schemas as chat_tools
 import json
 import os
 import signal
@@ -991,7 +992,7 @@ enabled = true
         controller = AutonomyController(chat, hub)
         hub.autonomy = controller
         chat.activity_enabled = activity.enabled
-        chat.set_activity_enabled(activity, True)
+        chat_tools.set_activity_enabled(chat, activity, True)
         with patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop):
             controller.run()
         self.assertEqual(len(self.store.read(f'{self.cfg.id}/autonomy.jsonl')), 1)
@@ -1113,7 +1114,7 @@ enabled = true
         retired = {'search_files', 'directory_tree', 'get_file_info', 'list_directory_with_sizes',
                    'edit_file', 'delete_file', 'create_directory', 'append_file', 'read_multiple_files'}
         self.assertFalse(seen_schemas[0] & retired)
-        self.assertFalse({item['function']['name'] for item in chat.tool_schemas(full=True)} & retired)
+        self.assertFalse({item['function']['name'] for item in chat_tools.tool_schemas(chat, full=True)} & retired)
         self.assertIn('Working directory does not exist', seen_tool_results[0])
         self.assertIn('exit_code: 1', seen_tool_results[1])
         self.assertIn('AssertionError', seen_tool_results[1])

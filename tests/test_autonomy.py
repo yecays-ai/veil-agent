@@ -1,3 +1,7 @@
+from veil.chat.delivery import BackgroundContext
+from veil.chat import delivery as chat_delivery
+from veil.chat import tool_schemas as chat_tools
+from veil.chat import interactions as chat_interactions
 import json
 import queue
 import tempfile
@@ -216,7 +220,7 @@ daily_budget_cny = "2"
             bubble = next(row for row in reversed(self.store.read(self.chat.path)) if row.get('autonomy_run_id'))
             self.assertNotIn('heart_note', bubble)
             self.assertNotIn('heart_followup', bubble)
-            self.chat.recall_message(bubble['message_id'], role='assistant')
+            chat_interactions.recall_message(self.chat, bubble['message_id'], role='assistant')
             self.model.side_effect = None
             self.model.return_value = (_text_message('Welcome back.'), 100, 20, 0)
             self.chat.send(f'New subject {inline}.')
@@ -245,13 +249,13 @@ daily_budget_cny = "2"
             self.assertTrue(self.chat._held_autonomy_messages, i)
             if flush:
                 with patch.object(self.store, 'append', side_effect=OSError('disk write failed')):
-                    self.chat.flush_autonomy_messages()
+                    chat_delivery.flush_autonomy_messages(self.chat)
                 self.assertTrue(any(event.is_error and '未能确认送达' in event for event in shown))
             else:
-                self.assertTrue(self.chat.cancel_autonomy_messages())
+                self.assertTrue(chat_delivery.cancel_autonomy_messages(self.chat))
             self.assertFalse(any(row.get('content') == bubble for row in self.store.read(self.chat.path)))
             restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
-            saved = latest_heart_note(restarted.store, cfg, restarted.private_note_replies())
+            saved = latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted))
             self.assertEqual(saved['text'] if saved else None, note)
 
     def test_queued_inline_release_survives_cancel_with_an_old_note(self):
@@ -274,9 +278,9 @@ daily_budget_cny = "2"
         self.model.reset_mock()
         self.controller.run()
         self.assertIn(note, str(self.model.call_args_list[0].args[0]))
-        self.assertTrue(self.chat.cancel_autonomy_messages())
+        self.assertTrue(chat_delivery.cancel_autonomy_messages(self.chat))
         restarted = Chat(cfg, Store(self.store.root), self.budget, self.model)
-        self.assertIsNone(latest_heart_note(restarted.store, cfg, restarted.private_note_replies()))
+        self.assertIsNone(latest_heart_note(restarted.store, cfg, chat_interactions.private_note_replies(restarted)))
 
     def test_blank_autonomous_provider_response_does_not_dispatch_again(self):
         from test_free_reply import _text_message
@@ -340,7 +344,7 @@ daily_budget_cny = "2"
                 raise RuntimeError('fictional send error')
         self.assertFalse(self.hub.autonomy_busy)
         self.assertFalse(self.hub.autonomy_interrupted.is_set())
-        self.assertIsNone(self.chat.autonomy_run_id)
+        self.assertIsNone(self.chat.bg)
         self.assertIs(self.chat.output,original)
 
     def test_wake_context_trims_the_optional_section_not_matching_lab_text(self):
@@ -647,28 +651,25 @@ daily_budget_cny = "2"
     def test_autonomous_message_gate_and_recovery_never_duplicate_a_saved_call(self):
         chat, model = self.autonomous_message_chat([])
         run_id = '2026-10-21T12:00:00+08:00'
-        chat.autonomy_mode = True
-        chat.autonomy_run_id = run_id
-        chat.autonomy_message_lock = self.hub.cond
-        chat.autonomy_message_output = self.hub.output
-        chat.autonomy_should_yield = lambda: False
+        chat.turn.autonomy = True
+        chat.bg = BackgroundContext(run_id=run_id, message_lock=self.hub.cond, on_message=self.hub.output, should_yield=lambda: False)
         text = '恢复时不要重复。\n\n这句也不要。'
         args = json.dumps({'text': text}, ensure_ascii=False)
 
-        first = chat.send_message(args, 'request-1', 'call-1')
-        duplicate = chat.send_message(args, 'request-1', 'call-1')
+        first = chat_delivery.send_message(chat, args, 'request-1', 'call-1')
+        duplicate = chat_delivery.send_message(chat, args, 'request-1', 'call-1')
 
         self.assertEqual(first[1], '成功')
         self.assertEqual(duplicate[1], '已存在')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
         self.assertEqual(len(self.hub.snapshot(0)['events']), 2)
 
-        chat.autonomy_should_yield = lambda: True
-        blocked = chat.send_message(json.dumps({'text': '不应再插入。'}), 'request-2', 'call-2')
+        chat.bg.should_yield = lambda: True
+        blocked = chat_delivery.send_message(chat, json.dumps({'text': '不应再插入。'}), 'request-2', 'call-2')
         self.assertEqual(blocked[1], '被拒绝')
         self.assertEqual(len(self.store.read('test/chat.jsonl')), 2)
 
-        chat.autonomy_should_yield = None
+        chat.bg.should_yield = None
         controller = AutonomyController(chat, self.hub)
         controller.active_path.parent.mkdir(parents=True, exist_ok=True)
         controller.active_path.write_text(json.dumps({'started_at': run_id}), encoding='utf-8')
@@ -875,7 +876,7 @@ daily_budget_cny = "2"
     def test_peter_manages_own_life_records_and_old_alarms_through_model_requests(self):
         from veil.tools.tools_agent import tool_policy
 
-        self.assertIn('set_next_wake', {tool['function']['name'] for tool in self.chat.tool_schemas()})
+        self.assertIn('set_next_wake', {tool['function']['name'] for tool in chat_tools.tool_schemas(self.chat)})
         self.assertEqual(tool_policy('set_next_wake'), 'allow')
         self.activity.set(True)
         cfg = replace(self.cfg, id='peter', tools={'enabled': True, 'max_steps': 10, 'max_output_tokens': 50},
@@ -1134,6 +1135,40 @@ daily_budget_cny = "2"
             self.assertFalse({'first', 'second'} & stored)
             upcoming = self.hub.claim_steer(wait=False)
             self.assertEqual([row['message_id'] for row in upcoming.user_events], ['first', 'second'])
+
+    def test_silent_rhythm_is_saved_and_read_by_status_and_model_context(self):
+        _, state, _ = self.controller.set_wake_rhythm({
+            'mode': 'silent', 'minutes': 30, 'reason': 'Let the work rest.'})
+        self.assertEqual(state, '成功')
+        self.hub.chat, self.hub.autonomy = self.chat, self.controller
+        self.assertIn('no natural wakes', self.hub.snapshot(0)['rhythm'])
+        self.assertIn('no natural wakes', self.controller.wake_count_text())
+
+    def test_stopping_during_voice_wait_does_not_forward_transcript(self):
+        from veil.server.web_agent import ChatInput
+        self.hub.chat = self.chat
+        for shutdown in (False, True):
+            with self.subTest(shutdown=shutdown):
+                self.hub.stopping = False
+                self.chat.user_stop.clear()
+                self.hub.busy = True
+                def finish_transcript(_timeout):
+                    if shutdown:
+                        self.hub.request_stop()
+                    else:
+                        self.chat.user_stop.set()
+                    return True
+                complete = Mock()
+                item = ChatInput('', {'id': 'fixture', 'kind': 'voice'}, complete)
+                with patch.object(self.hub, 'start_voice_transcription', return_value=Mock(wait=finish_transcript)):
+                    if shutdown:
+                        with self.assertRaises(EOFError):
+                            self.hub._chat_input(item)
+                    else:
+                        self.assertIsNone(self.hub._chat_input(item))
+                complete.assert_called_once_with(False)
+                self.assertFalse(self.hub.transcribing_voice)
+                self.model.assert_not_called()
 
     def test_chat_queued_during_due_check_wins_over_autonomy_wake(self):
         self.activity.set(True)
@@ -1416,7 +1451,7 @@ daily_budget_cny = "2"
         chat = Chat(cfg, self.store, self.budget, model, tools=tools, output=lambda _: None)
         controller = AutonomyController(chat, self.hub)
         run_id = self.budget.clock()
-        chat.autonomy_run_id = run_id
+        chat.bg = BackgroundContext(run_id=run_id)
         controller.active_path.parent.mkdir(parents=True, exist_ok=True)
         controller.active_path.write_text(json.dumps({'started_at': run_id}), encoding='utf-8')
         with self.assertRaises(RequestFailed):
@@ -1439,13 +1474,17 @@ daily_budget_cny = "2"
         other = {'tool': 'read_file', 'state': '成功', 'path': 'other.txt'}
 
         def send(*args, **kwargs):
-            # The turn ran one tool, then a concurrent chat turn moved the shared live list on,
-            # and only then did this wake fail.
-            self.chat._autonomy_snapshots[self.chat.autonomy_run_id] = {'tools': [own]}
-            self.chat.last_tool_summaries = [other]
+            # The turn ran one tool on its own TurnState, then a concurrent chat turn replaced
+            # chat.turn before this wake failed.
+            from veil.chat.delivery import TurnState
+            wake_turn = TurnState(autonomy=True)
+            wake_turn.tool_summaries = [own]
+            self.chat.bg.turn = wake_turn
+            chat_turn = TurnState(autonomy=False)
+            chat_turn.tool_summaries = [other]
+            self.chat.turn = chat_turn
             raise RequestFailed('synthetic provider failure')
 
-        self.chat._autonomy_snapshots = {}
         self.chat.send = send
         self.controller.run()
         record = self.controller.rows[-1]
@@ -1457,7 +1496,7 @@ daily_budget_cny = "2"
         other = {'tool': 'write_file', 'state': '成功', 'path': 'other.txt'}
 
         def send(*args, **kwargs):
-            self.chat.last_tool_summaries = [other]
+            self.chat.turn.tool_summaries = [other]
             raise RequestFailed('synthetic provider failure')
 
         self.chat.send = send
@@ -1520,14 +1559,14 @@ daily_budget_cny = "2"
         expected = ['first line', 'second line', '[表情包：dogs/hello]', 'sticker caption', 'attached']
 
         def send_while_composing(*args, **kwargs):
-            self.chat.autonomy_mode = True
-            self.chat.turn_memory_refs = ['fictional-memory']
+            self.chat.turn.autonomy = True
+            self.chat.turn.memory_refs = ['fictional-memory']
             for n, payload in enumerate(({'text': 'first line\nsecond line', 'done': True},
                                          {'sticker': 'dogs/hello', 'text': 'sticker caption'},
                                          {'file': 'notes.txt', 'text': 'attached'})):
                 for _ in range(2):
-                    result, state, _tool = self.chat.send_message(
-                        json.dumps(payload), self.chat.autonomy_run_id, f'call-{n}')
+                    result, state, _tool = chat_delivery.send_message(self.chat,
+                        json.dumps(payload), self.chat.bg.run_id, f'call-{n}')
                     self.assertEqual(state, '已暂缓')
                     self.assertIn('queued', result)
             return '决定：已经排队。'
@@ -1539,7 +1578,7 @@ daily_budget_cny = "2"
             self.assertEqual(self.store.read(self.chat.path), [])
             self.hub._flush_autonomy_messages()
             self.assertEqual(self.store.read(self.chat.path), [])
-            self.chat.turn_memory_refs = []
+            self.chat.turn.memory_refs = []
             self.hub.set_composing(False)
             self.hub.next_calendar_poll = float('inf')
             with patch.object(self.hub.inbox, 'get_nowait', side_effect=queue.Empty), \
@@ -1561,11 +1600,10 @@ daily_budget_cny = "2"
         self.hub.chat = self.chat
         self.chat.output = self.hub.output
         self.hub.set_composing(True)
-        self.chat.autonomy_mode = True
-        self.chat.autonomy_run_id = 'wake-before-batch'
-        self.chat.autonomy_composing_active = self.hub.is_user_composing
-        self.assertEqual(self.chat.send_message('{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
-        self.chat.autonomy_mode = False
+        self.chat.turn.autonomy = True
+        self.chat.bg = BackgroundContext(run_id='wake-before-batch', composing_active=self.hub.is_user_composing)
+        self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "held"}', 'wake', 'tool')[1], '已暂缓')
+        self.chat.turn.autonomy = False
 
         self.hub.inbox.put('first')
         self.hub.inbox.put('second')
@@ -1583,10 +1621,9 @@ daily_budget_cny = "2"
     def test_stop_cancels_a_queued_autonomous_bubble(self):
         self.hub.chat = self.chat
         self.hub.set_composing(True)
-        self.chat.autonomy_mode = True
-        self.chat.autonomy_run_id = 'wake-1'
-        self.chat.autonomy_composing_active = self.hub.is_user_composing
-        self.assertEqual(self.chat.send_message('{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
+        self.chat.turn.autonomy = True
+        self.chat.bg = BackgroundContext(run_id='wake-1', composing_active=self.hub.is_user_composing)
+        self.assertEqual(chat_delivery.send_message(self.chat, '{"text": "queued"}', 'reply', 'tool')[1], '已暂缓')
         self.assertTrue(self.hub.stop_turn())
         self.hub.set_composing(False)
         self.hub._flush_autonomy_messages()
@@ -1598,18 +1635,42 @@ daily_budget_cny = "2"
         self.chat.output = self.hub.output
 
         def fail_after_defer(*args, **kwargs):
-            self.chat.autonomy_mode = True
-            self.chat.send_message(
+            self.chat.turn.autonomy = True
+            chat_delivery.send_message(self.chat,
                 json.dumps({'text': '差点没说出的念头'}),
-                self.chat.autonomy_run_id,
+                self.chat.bg.run_id,
                 'call-defer-fail',
             )
             raise RequestFailed('synthetic provider failure')
 
         self.chat.send = fail_after_defer
         self.controller.run()
-        self.chat.flush_autonomy_messages()
+        chat_delivery.flush_autonomy_messages(self.chat)
         self.assertEqual([r['content'] for r in self.store.read(self.chat.path)], ['差点没说出的念头'])
+
+
+    def test_autonomous_wake_confirms_memory_delivery_instead_of_rolling_back(self):
+        memory = Mock()
+        memory.context.return_value = []
+        memory.bind_recall_request.side_effect = lambda req_id: req_id
+        chat = Chat(self.cfg, self.store, self.budget, self.model, memory=memory)
+        self.model.return_value = ('Autonomous summary.', 100, 20, 0)
+        controller = AutonomyController(chat, self.hub)
+        self.activity.set(True)
+        controller.run()
+        self.assertEqual(memory.confirm_delivery.call_count, 1)
+        self.assertEqual(memory.rollback_recall.call_count, 0)
+
+    def test_failed_wake_before_send_does_not_leak_previous_turn_stop_reason_or_model(self):
+        self.activity.set(True)
+        self.chat.turn.tool_stop_reason = 'stale_stop_from_previous_turn'
+        self.chat.turn.actual_model = {'model': 'stale-model-x', 'label': 'StaleModel'}
+        with patch.object(self.controller, '_context', side_effect=RequestFailed('prep failed')):
+            self.controller.run()
+        record = self.controller.rows[-1]
+        self.assertEqual(record['result'], '失败')
+        self.assertNotIn('stale_stop_from_previous_turn', record['result_reason'])
+        self.assertEqual(record['model'], '')
 
 
 if __name__ == '__main__':

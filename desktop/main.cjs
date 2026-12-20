@@ -24,18 +24,18 @@ const chatURL = pathToFileURL(path.join(__dirname, 'chat.html')).href;
 const screenPopURL = pathToFileURL(path.join(__dirname, 'screen-pop.html')).href;
 const viewURL = view => `${chatURL}?view=${view}&detached=1`;
 const menuURL = pathToFileURL(path.join(__dirname, 'menu.html')).href;
+function isChatMediaAllowed(contents, permission, details, currentChat = chat) {
+  const detached = detachedWindows.get('chat');
+  const match = (win, url) => win && !win.isDestroyed() && contents === win.webContents && details?.requestingUrl === url;
+  return Boolean(permission === 'media' && (match(currentChat, chatURL) || match(detached, viewURL('chat'))));
+}
 function canRequestChatMedia(contents, permission, details, currentChat = chat) {
-  const audioOnly = Array.isArray(details?.mediaTypes) && details.mediaTypes.length === 1 && details.mediaTypes[0] === 'audio';
-  const detachedChat = detachedWindows.get('chat');
-  const allowedWindow = (currentChat && !currentChat.isDestroyed() && contents === currentChat.webContents && details?.requestingUrl === chatURL) ||
-    (detachedChat && !detachedChat.isDestroyed() && contents === detachedChat.webContents && details?.requestingUrl === viewURL('chat'));
-  return Boolean(allowedWindow && permission === 'media' && audioOnly);
+  return isChatMediaAllowed(contents, permission, details, currentChat) &&
+    Array.isArray(details?.mediaTypes) && details.mediaTypes.length === 1 && details.mediaTypes[0] === 'audio';
 }
 function canCheckChatMedia(contents, permission, details, currentChat = chat) {
-  const detachedChat = detachedWindows.get('chat');
-  const allowedWindow = (currentChat && !currentChat.isDestroyed() && contents === currentChat.webContents && details?.requestingUrl === chatURL) ||
-    (detachedChat && !detachedChat.isDestroyed() && contents === detachedChat.webContents && details?.requestingUrl === viewURL('chat'));
-  return Boolean(allowedWindow && permission === 'media' && details?.mediaType === 'audio' && details?.isMainFrame === true);
+  return isChatMediaAllowed(contents, permission, details, currentChat) &&
+    details?.mediaType === 'audio' && details?.isMainFrame === true;
 }
 const runtimeDataPath = process.env.VEIL_DESKTOP_DATA || (app.isPackaged
   ? path.join(app.getPath('appData'), 'VEIL Desktop')

@@ -38,7 +38,8 @@ def _tool_rows(chat):
     """One row per tool this role offers. Keyed by the canonical tool name, titled as he sees it."""
     rows = []
     try:
-        schemas = chat.tool_schemas(full=True)
+        from veil.chat.tool_schemas import tool_schemas
+        schemas = tool_schemas(chat, full=True)
     except Exception:
         return rows
     overrides = prompts.tool_overrides()
