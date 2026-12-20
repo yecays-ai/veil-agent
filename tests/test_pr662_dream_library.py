@@ -56,6 +56,9 @@ class DreamLibraryReviewTest(TestCase):
         full = {m['id']: m for m in read_dream_memories(self.db)}
         self.assertEqual(read_dream_memories(self.db, a), [full[a]])
         self.assertEqual(full[a]['links'], [b])
+        self.assertEqual(read_dream_memories(self.db, [a, c, 'missing']),
+                         [m for mid, m in full.items() if mid in (a, c)])
+        self.assertEqual(read_dream_memories(self.db, []), [])
 
     def test_dream_filters_closed_before_picking_in_utc_order(self):
         east = ('east', '2026-05-01T20:00:00+08:00', 'open', '')

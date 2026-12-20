@@ -500,13 +500,16 @@ def read_dream_memories(db, memory_id=None, *, select=None):
     with BrainRead(db) as reader:
         conn = reader.connection
         conn.execute('BEGIN')
-        where, args = (' AND memory_id=:id', {'id': memory_id}) if memory_id is not None else ('', {})
+        ids = [memory_id] if isinstance(memory_id, str) else memory_id
+        args = {'ids': json.dumps(list(ids))} if ids is not None else {}
+        scope = ' IN (SELECT value FROM json_each(:ids))'
+        where = ' AND memory_id' + scope if args else ''
         # Historic activation counters are optional and are never populated by the live writer.
         activated = conn.execute("SELECT 1 FROM sqlite_master WHERE name='memory_activation' AND type='table'").fetchone()
         activation = 'a.delivery_count,a.distinct_days' if activated else '0 AS delivery_count,0 AS distinct_days'
         activation_join = 'LEFT JOIN memory_activation a ON a.memory_id=m.id' if activated else ''
-        stage_scope = ' AND event_id=(SELECT event_id FROM picked WHERE n=1)' if args else ''
-        memory_scope = ' AND m.id=:id' if args else ''
+        stage_scope = ' AND event_id IN (SELECT event_id FROM picked WHERE n=1)' if args else ''
+        memory_scope = ' AND m.id' + scope if args else ''
         rows = conn.execute(f"""
             WITH picked AS (
                 SELECT memory_id,event_id,title,first_at,updated_at,status,payload_json,
@@ -534,9 +537,9 @@ def read_dream_memories(db, memory_id=None, *, select=None):
         links = reader.experience_links(row['id'] for row in rows)
 
         reasons = stage_reasons(conn, [row['event_id'] for row in rows if row['event_id']])
-        direct_event = rows[0]['event_id'] if args else None
+        direct_id = memory_id if isinstance(memory_id, str) else None
         user_chat_refs, latest_user_evidence, stage_chat = _dream_chat_evidence(
-            conn, memory_id=memory_id, event_id=direct_event)
+            conn, memory_id=direct_id, event_id=rows[0]['event_id'] if direct_id is not None else None)
 
         memories = []
         for row in rows:

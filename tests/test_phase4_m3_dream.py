@@ -137,6 +137,23 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
                                 and note in m['content'] for m in model.calls[0]))
 
+    def test_dream_does_not_send_an_anchor_edited_while_ranking(self):
+        _, _, budget, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        for title in ('Anchor', 'New memory'):
+            self.hold(native, title, title + ' fixture', why_remembered='Our project')
+        cons = self.dream(memory, profile, now_fn=budget.clock)
+        old = cons._read_db_memories()[0]
+        def rank(db, chosen, pool, *args):
+            with closing(sqlite3.connect(db, timeout=0.1)) as conn, conn:
+                conn.execute("UPDATE memories SET title='Changed since selection' WHERE id=?", (old['id'],))
+            return [m for m in pool if m['id'] == old['id']]
+        with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank), \
+             patch.object(cons, '_read_db_memories', wraps=cons._read_db_memories) as reads:
+            batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}}, cons.settings())
+        self.assertEqual([call.args for call in reads.call_args_list], [(), ([old['id']],)])
+        self.assertEqual(batch['anchor_memories'], [])
+        self.assertNotIn('memory:' + old['id'], batch['batch_refs'])
+
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
         now = ['2026-12-03T23:40:00+08:00']
         store, cfg, budget, memory, profile, native = self.brain(now)
@@ -213,7 +230,8 @@ class Phase4M3DreamTests(unittest.TestCase):
             for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
         ]
         known = {m['id']: m['fingerprint'] for m in memories[:2]}
-        with patch.object(cons, '_read_db_memories', side_effect=lambda *, select: select(memories, lambda *a, **kw: None)):
+        with patch.object(cons, '_read_db_memories', side_effect=lambda ids=None, *, select=None: (
+                [m for m in memories if m['id'] in ids] if ids is not None else select(memories, lambda *a, **kw: None))):
             batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                          {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
         self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))

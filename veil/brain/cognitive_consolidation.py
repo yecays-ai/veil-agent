@@ -462,14 +462,11 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 if not ranked:
                     break
 
-                def hydrate(rows, load):
-                    by_id = {m['id']: m for m in rows}
-                    eligible = [by_id[m['id']] for m in ranked if m['id'] in by_id
-                                and by_id[m['id']]['fingerprint'] == m['fingerprint']]
-                    load(eligible)
-                    return [m for m in eligible if not _contains_secret(m['title'], m['body'], m['event_story'])]
-
-                anchors = self._read_db_memories(select=hydrate)
+                # Ranking releases the read transaction. Recheck only its winners in a fresh snapshot.
+                current = {m['id']: m for m in self._read_db_memories([m['id'] for m in ranked])}
+                anchors = [m for old in ranked if (m := current.get(old['id']))
+                           and m['fingerprint'] == old['fingerprint']
+                           and not _contains_secret(m['title'], m['body'], m['event_story'])]
                 if len(anchors) == len(ranked):
                     break
                 rejected = {m['id'] for m in ranked} - {m['id'] for m in anchors}
