@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import os
+import time
 from pathlib import Path
 
 from veil.paths import PROJECT_ROOT as ROOT
@@ -26,33 +27,49 @@ def env_file(cfg=None):
     return (Path(cfg).resolve() if isinstance(cfg, (str, Path)) else config_root(cfg)) / '.env'
 
 
+def lock_file(handle, *, timeout=0):
+    """Hold the existing process lock until this handle is closed."""
+    deadline = None if timeout is None else time.monotonic() + max(0, float(timeout))
+    if os.name == 'nt':
+        import msvcrt
+        import pywintypes
+        import win32con
+        import win32file
+
+        def attempt():
+            try:
+                win32file.LockFileEx(msvcrt.get_osfhandle(handle.fileno()),
+                                     win32con.LOCKFILE_EXCLUSIVE_LOCK | win32con.LOCKFILE_FAIL_IMMEDIATELY,
+                                     1, 0, pywintypes.OVERLAPPED())  # legacy msvcrt byte 0
+            except pywintypes.error as exc:
+                if exc.winerror != 33:  # ERROR_LOCK_VIOLATION
+                    raise OSError(exc.winerror, str(exc)) from exc
+                raise BlockingIOError from exc
+    else:
+        import fcntl
+
+        def attempt():
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    while True:
+        try:
+            attempt()
+            return
+        except BlockingIOError as exc:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError('File lock is busy') from exc
+            time.sleep(0.05)
+
+
 @contextmanager
 def exclusive_file_lock(path):
     """Serialize updates to a local file across processes."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle = path.open('a+b')
-    try:
+    with path.open('a+b') as handle:
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
             handle.write(b'0')
             handle.flush()
             os.fsync(handle.fileno())
-        handle.seek(0)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        lock_file(handle, timeout=10 if os.name == 'nt' else None)
         yield
-    finally:
-        try:
-            handle.seek(0)
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        finally:
-            handle.close()
