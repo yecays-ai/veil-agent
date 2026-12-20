@@ -84,7 +84,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             if action == 'regenerate':
                 user = raw_text.payload['user']
                 try:
-                    reply = chat.send(user['content'], extra_context=pending_deletion_context(chat),
+                    chat.send(user['content'], extra_context=pending_deletion_context(chat),
                                       media=user.get('media'), persist_user=False,
                                       user_events=user.get('user_events'),
                                       regeneration_parent_message_id=user.get('message_id'))

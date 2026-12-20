@@ -1096,7 +1096,7 @@ def request_reply(chat, queued, output):
         checkpoint = chat.investigation.read()
         resume = bool(current_request and checkpoint and checkpoint.get('request_id') == current_request
                       and checkpoint.get('status') in ('active', 'interrupted'))
-        reply = chat.send(
+        chat.send(
             identity_text('{user_name} pressed Request Reply.', chat.cfg),
             persist_user=False, force_reply=True, allow_auto_resume=False,
             reply_route=deferred.get('reply_route', [deferred.get('reply_source')]) if deferred else
