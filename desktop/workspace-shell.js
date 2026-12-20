@@ -413,6 +413,7 @@
       finally{mcpSaving=false;mcpGeneration++}
     }
     function renderMCP(){
+      $('mcp-add').hidden=Boolean(window.veilMobile);
       $('mcp-add').disabled=!mcpReady;$('mcp-enabled').disabled=!mcpReady;
       $('mcp-enabled').checked=mcpView.enabled;
       $('mcp-status').textContent=mcpActionError||mcpView.error||`${mcpView.services.length} 个服务`;
@@ -467,7 +468,7 @@
           observe.onclick=()=>window.veilDesktop.openNowhere(service.observer_url);
           actions.append(observe)
         }
-        if(!service.builtin&&!service.managed){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑';edit.onclick=()=>openMCPForm(service);
+        if(!window.veilMobile&&!service.builtin&&!service.managed){const edit=document.createElement('button');edit.type='button';edit.textContent='编辑';edit.onclick=()=>openMCPForm(service);
           const remove=document.createElement('button');
           remove.type='button';
           remove.textContent='移除';
