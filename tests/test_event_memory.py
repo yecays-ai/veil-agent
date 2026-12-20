@@ -455,8 +455,9 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(events.events()[event_id]['story'], story)
         self.assertEqual(self.rows()[memory_id]['content'], story)
         self.assertEqual(events.story.read_ledger('event-revision')[-1]['state'], 'done')
-        self.assertEqual(events.dream_pass('tidy'), 0)
-        self.assertEqual(len(events.story.read_ledger('event-dream-report')), 2)
+        for receipt in ({'state': 'begin', 'revision_id': 'legacy-written'}, {'revision_id': 'no-state'}):
+            events.append_ledger('event-revision', {**receipt, 'event_id': event_id})
+        self.assertEqual((events.dream_pass('tidy'), len(events.story.read_ledger('event-dream-report'))), (0, 2))
 
     def test_stage_bounds_are_instants_not_local_clock_strings(self):
         from veil.brain.storage.brain_events import belief_history, ordered_stages, stage_summary

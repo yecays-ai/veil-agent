@@ -377,21 +377,22 @@ def revision_recorded(connection, source_key):
     """, (source_key,)).fetchone() is not None
 
 
+_VALID_REVISION = "CASE WHEN json_valid(payload_json) THEN payload_json END"
+_REVISION_FIELDS = "json_extract({0},'$.state'),json_extract({0},'$.revision_id')"
+REVISION_INDEX = ("CREATE INDEX IF NOT EXISTS event_revision_states ON event_ledger(kind,json_valid(payload_json),"
+                  + _REVISION_FIELDS.format(_VALID_REVISION) + ") WHERE kind='event-revision'")
+
+
 def pending_revisions(connection):
-    return [json.loads(row[0]) for row in connection.execute("""
-        WITH revisions AS MATERIALIZED (
-            SELECT id, json_extract(payload_json, '$.revision_id') AS revision_id,
-                   json_extract(payload_json, '$.state') AS state
-            FROM event_ledger WHERE kind='event-revision'
-        )
-        SELECT entry.payload_json
-        FROM revisions AS begin JOIN event_ledger AS entry ON entry.id=begin.id
-        WHERE begin.state='begin' AND NOT EXISTS (
-            SELECT 1 FROM revisions AS receipt WHERE receipt.revision_id IS begin.revision_id
-              AND receipt.state IN ('done', 'superseded')
-        )
-        ORDER BY entry.ledger_seq, entry.id
-    """)]
+    # Cold/imported non-standard JSON keeps SQLite's original interpretation and error reporting.
+    legacy = connection.execute("SELECT 1 FROM event_ledger WHERE kind='event-revision' AND json_valid(payload_json)=0 LIMIT 1").fetchone()
+    fields = _REVISION_FIELDS.format('payload_json' if legacy else _VALID_REVISION)
+    return [json.loads(r[0]) for r in connection.execute(f"""
+        WITH r(id,seq,raw,state,rid) AS NOT MATERIALIZED (SELECT id,ledger_seq,payload_json,{fields}
+            FROM event_ledger WHERE kind='event-revision' {'' if legacy else 'AND json_valid(payload_json)=1'}),
+        pending AS MATERIALIZED (SELECT * FROM r b WHERE state='begin' AND NOT EXISTS (
+            SELECT 1 FROM r WHERE rid IS b.rid AND state IN ('done','superseded')))
+        SELECT raw FROM pending ORDER BY seq,id""")]
 
 
 def has_pending_recovery(connection, *, check_duplicates=False):

@@ -521,6 +521,7 @@ def migrate_role(store, role, archive_root=None):
                 brain_writer.verify_trusted_digest(db)
                 brain_events.ensure_schema(db, commit=False)
                 brain_writer.apply_digest(db)
+            db.execute(brain_events.REVISION_INDEX)
             _compact_event_extensions(db)
             manifest = {}
             if files:
