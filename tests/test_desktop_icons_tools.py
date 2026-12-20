@@ -116,6 +116,17 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.assertEqual((restored['icon_calc_shortcut'].x, restored['icon_calc_shortcut'].y), (10, 10))
         self.assertEqual((restored['icon_paint_shortcut'].x, restored['icon_paint_shortcut'].y), (10, 110))
 
+    def test_arrange_reports_obstruction_in_activity_summary(self):
+        self.backend = FakeDesktopIconsBackend(icons=self.icons, metrics=self.metrics,
+                                               obstructions=['桌面整理软件正在运行'])
+        self.interaction_tools.desktop_icons_manager.backend = self.backend
+        result, state, _ = self.interaction_tools.invoke('desktop_icons_arrange', {
+            'moves': [{'icon_id': 'icon_calc_shortcut', 'x': 300, 'y': 300}],
+        })
+        self.assertEqual(state, '成功')
+        self.assertFalse(json.loads(result.split('\n', 1)[1])['verified'])
+        self.assertIn('屏幕上可能看不到变化', result.activity_detail)
+
     def test_invoke_desktop_icons_arrange_validation_failure(self):
         # Out of bounds move
         bad_moves = [{'icon_id': 'icon_calc_shortcut', 'x': -500, 'y': 100}]

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 import tempfile
 import unittest
+import os
 from pathlib import Path
 
 from veil.core.agent_types import UserError
@@ -25,10 +26,15 @@ class PendingApprovalsTests(unittest.TestCase):
             self.pending.add('A new request', 'run-1')
         self.assertEqual(self.pending.path.read_bytes(), original)
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX file mode')
+    def test_approval_file_is_private(self):
+        self.pending.add('First request', 'run-1')
+        self.assertEqual(self.pending.path.stat().st_mode & 0o777, 0o600)
+
     def test_atomic_replace_failure_leaves_previous_approval_readable(self):
         existing = self.pending.add('First request', 'run-1')
         before = self.pending.path.read_bytes()
-        with patch('veil.tools.approvals.os.replace', side_effect=OSError('replace refused')):
+        with patch('veil.paths.os.replace', side_effect=OSError('replace refused')):
             with self.assertRaises(UserError):
                 self.pending.add('Second request', 'run-2')
         self.assertEqual(self.pending.path.read_bytes(), before)

@@ -193,7 +193,7 @@ class TurnStopTests(unittest.TestCase):
             output, _, _ = invoke_run_command(
                 self.root, {'command': 'echo should-not-run', 'background': True}, jobs=jobs,
                 should_stop=hub.chat.user_stop.is_set)
-        self.assertIn('needs an active owner chat task', output)
+        self.assertIn('Stopped before starting the background job.', output)
         self.assertEqual(jobs.snapshot(), [])
 
     def test_hub_stop_distinguishes_chat_from_active_wake(self):

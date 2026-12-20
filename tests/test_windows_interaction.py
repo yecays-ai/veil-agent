@@ -183,6 +183,7 @@ class WindowsInteractionTests(unittest.TestCase):
                 self.assertEqual(focus.call_count, int(denied))
                 api.AttachThreadInput.assert_not_called()
 
+    @unittest.skipUnless(os.name == 'nt', 'pywin32 is only available on Windows')
     def test_pywin32_set_foreground_error_falls_back_to_uia_focus(self):
         import pywintypes
         state = {'foreground': 200}

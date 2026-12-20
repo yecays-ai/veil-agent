@@ -528,6 +528,9 @@ class WindowsInteractionTools:
             detail = (f'整理桌面图标 {moved} 个（备份快照: {res["snapshot_id"]}）。' if not res.get('interrupted')
                       else f'整理桌面图标被用户操作打断，已完成 {moved} 个。')
             msg = f'已整理 {moved} 个桌面图标。' if not res.get('interrupted') else '用户操作打断图标整理。'
+            if res.get('obstructions'):
+                detail += ' 注意：桌面被整理软件覆盖，屏幕上可能看不到变化。'
+                msg += '（屏幕上可能看不到变化）'
             return self._success(res, detail, msg)
 
         return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)

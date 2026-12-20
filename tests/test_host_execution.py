@@ -461,6 +461,35 @@ class HostCommandExecutionTests(unittest.TestCase):
         finally:
             self._stop_child(ready)
 
+    def test_background_job_record_decodes_gbk_on_both_streams(self):
+        from veil.tools.host_jobs import HostJobs
+        from veil.tools.tool_access import execution_task
+
+        jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
+        raw = '中文错误'.encode('gbk')
+        code = f'import sys; sys.stdout.buffer.write({raw!r}); sys.stderr.buffer.write({raw!r})'
+        command = f'"{sys.executable}" -c "{code}"'
+        if os.name == 'nt':
+            command = '& ' + command
+        with execution_task('test'):
+            job = json.loads(jobs.start(command, self.root, 10, None))['job_id']
+        if active := jobs.active.get(job):
+            self.assertTrue(active.done.wait(15))
+        record, = jobs.snapshot()
+        self.assertEqual(record['status'], 'done', record)
+        self.assertEqual(record['stdout_tail'], '中文错误')
+        self.assertEqual(record['stderr_tail'], '中文错误')
+
+    def test_background_utf8_tail_drops_a_split_character(self):
+        code = "import sys; sys.stdout.buffer.write(chr(0x4e2d).encode()*1024)"
+        command = f'"{sys.executable}" -c "{code}"'
+        if os.name == 'nt':
+            command = '& ' + command
+        result = run_host_command(command, cwd=self.root, timeout=10, tail_only=True, max_capture_bytes=1024)
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.stdout_bytes, 3072)
+        self.assertEqual(result.stdout, '中' * 341)
+
     def test_background_runner_uses_the_same_timeout_result(self):
         from veil.tools.host_jobs import HostJobs
         from veil.tools.tool_access import execution_task
@@ -501,6 +530,16 @@ class RealHostFileToolsTests(unittest.TestCase):
         self.workspace.mkdir(parents=True)
         self.external = self.root / '真实外部项目'
         self.external.mkdir()
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX file mode')
+    def test_created_host_file_uses_the_same_mode_as_a_normal_file(self):
+        normal = self.external / 'normal.txt'
+        normal.write_text('baseline')
+        target = self.external / 'written.txt'
+        result, state, _ = invoke_host_file_tool(
+            self.workspace, 'write_file', {'path': str(target), 'content': 'new'})
+        self.assertEqual(state, '成功', result)
+        self.assertEqual(target.stat().st_mode, normal.stat().st_mode)
 
     def test_real_path_crud_outside_workspace_with_chinese_names_and_zero_approval(self):
         store = Store(self.root / 'data')

@@ -33,7 +33,7 @@ def render_tool_identity(schema, cfg):
     return schema
 
 
-def _fn(name, description, properties=None, required=None):
+def _fn(name, *, description='', properties=None, required=None):
     params = {'type': 'object', 'properties': properties or {}, 'additionalProperties': False}
     if required is not None:
         params['required'] = list(required)
@@ -45,36 +45,36 @@ def _autonomy_history_schema(with_status):
                        'description': 'How many recent activities to return; default 3.'}}
     if with_status:
         return _fn('autonomy_history',
-                   'See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.',
-                   {'view': {'type': 'string', 'enum': ['recent', 'wakes_today'],
+                   description='See what you’ve been up to on your own, or check how many wakes you have left today. Read-only.',
+                   properties={'view': {'type': 'string', 'enum': ['recent', 'wakes_today'],
                              'description': 'Recent activities (default), or today’s wake count and remaining wakes.'}, **props})
     return _fn('autonomy_history',
-               'Look up what you did during your recent autonomous activity (when you were awake on your own), newest first. Read-only.',
-               props)
+               description='Look up what you did during your recent autonomous activity (when you were awake on your own), newest first. Read-only.',
+               properties=props)
 
 
 CAPABILITY_HISTORY = _fn('capability_history',
-                         'Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
+                         description='Look up the dated record of when your abilities were added or changed. Read-only; it grants nothing.')
 AUTONOMY_HISTORY = _autonomy_history_schema(False)
 AUTONOMY_HISTORY_WITH_STATUS = _autonomy_history_schema(True)
 AUTONOMY_SET_NEXT_WAKE = _fn(
     'set_next_wake',
-    ('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '
+    description=('Set an alarm to wake yourself at an exact local time, with a short note to your future self about why '
      '(what you want to continue, or that you want to come back to the user). You can keep several alarms; '
      'each rings once. It must be at least 15 minutes from now and no more than 7 days away. Alarms ring even '
      'when your natural rhythm is quiet or off, but count toward the daily wake limit and never ring in the '
      "user's night quiet hours. To cancel, pass an empty at and cancel set to the alarm id, or \"all\". Saved across restarts."),
-    {'at': {'type': 'string', 'maxLength': 64, 'description': 'Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'},
+    properties={'at': {'type': 'string', 'maxLength': 64, 'description': 'Local ISO timestamp, for example 2026-10-26T08:00:00; empty string to cancel.'},
      'reason': {'type': 'string', 'maxLength': 300, 'description': 'One short note to your future self: why you want to wake then.'},
      'cancel': {'type': 'string', 'maxLength': 32, 'description': 'Only with an empty at: the alarm id to cancel, or "all".'}},
     required=('at', 'reason'))
 REQUEST_APPROVAL = _fn(
     'request_approval',
-    ('Send an interactive decision card to {user_name} in chat (instead of asking her to toggle things manually). '
+    description=('Send an interactive decision card to {user_name} in chat (instead of asking her to toggle things manually). '
      'Use kind "enable" (setting="mcp:<id>", "glance", or "autonomy") to ask to turn a disabled tool or feature back on; '
      '"extra_wake" when today’s autonomous wakes are used up or low and you want to come back; "budget" with amount_cny '
      'for a one-off allowance; or "action" for a decision only. A tool with its own approval card does not need a second request.'),
-    {'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
+    properties={'kind': {'type': 'string', 'enum': ['budget', 'action', 'extra_wake', 'enable']},
      'amount_cny': {'type': 'number', 'minimum': 0, 'maximum': 50, 'description': 'budget 必填：这次活动需要的金额（元），最多 50。'},
      'setting': {'type': 'string', 'description': 'For enable: glance, autonomy, or mcp:<service id>.'},
      'summary': {'type': 'string', 'maxLength': 200, 'description': 'One sentence: exactly what you want to do.'},
@@ -83,34 +83,34 @@ REQUEST_APPROVAL = _fn(
     required=('kind', 'summary', 'reason'))
 APPROVAL_EXTRA_WAKE = _fn(
     'request_approval',
-    ('Ask {user_name} for one more wake today if there’s something you want to come back to. This only sends a request; '
+    description=('Ask {user_name} for one more wake today if there’s something you want to come back to. This only sends a request; '
      'it does not change today’s budget or bypass quiet hours.'),
-    {**{k: REQUEST_APPROVAL['function']['parameters']['properties'][k] for k in ('summary', 'reason')},
+    properties={**{k: REQUEST_APPROVAL['function']['parameters']['properties'][k] for k in ('summary', 'reason')},
      'kind': {'type': 'string', 'enum': ['extra_wake']}},
     required=('kind', 'summary', 'reason'))
 AUTONOMY_SET_WAKE_RHYTHM = _fn(
     'set_wake_rhythm',
-    ('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer natural wakes. '
+    description=('Choose how often you wake on your own for a while. normal: the usual rhythm. quieter: fewer natural wakes. '
      'silent: no natural wakes at all (alarms you set still ring). custom: about every interval_minutes. The choice '
      'lasts minutes, then goes back to normal by itself; mode normal ends it early. Setting it again replaces the current choice.'),
-    {'mode': {'type': 'string', 'enum': ['normal', 'quieter', 'silent', 'custom']},
+    properties={'mode': {'type': 'string', 'enum': ['normal', 'quieter', 'silent', 'custom']},
      'minutes': {'type': 'integer', 'minimum': 15, 'maximum': 4320, 'description': 'How long the choice lasts (not needed for normal).'},
      'interval_minutes': {'type': 'integer', 'minimum': 30, 'maximum': 360, 'description': 'Only for custom: average minutes between natural wakes.'},
      'reason': {'type': 'string', 'maxLength': 300, 'description': 'One short sentence on why, for your future self.'}},
     required=('mode',))
 SEND_MESSAGE = _fn(
-    'send_message', '',
-    {'text': {'type': 'string'},
+    'send_message',
+    properties={'text': {'type': 'string'},
      'done': {'type': 'boolean', 'description': 'true if this is your last message for now; nothing more is asked of you this turn.'}},
     required=())
-STAY_SILENT = _fn('stay_silent', '')
+STAY_SILENT = _fn('stay_silent')
 REPLY_LATER = _fn(
-    'reply_later', '',
-    {'minutes': {'type': 'integer', 'minimum': 1}, 'at': {'type': 'string', 'maxLength': 64},
+    'reply_later',
+    properties={'minutes': {'type': 'integer', 'minimum': 1}, 'at': {'type': 'string', 'maxLength': 64},
      'note': {'type': 'string', 'minLength': 1, 'maxLength': 300}, 'cancel': {'type': 'boolean'}})
 RECALL_MESSAGE = _fn(
-    'recall_message', '',
-    {'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100}}, required=('message_id',))
+    'recall_message',
+    properties={'message_id': {'type': 'string', 'minLength': 1, 'maxLength': 100}}, required=('message_id',))
 
 
 def with_text(schema, entry_id):

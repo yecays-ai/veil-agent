@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+import uuid
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,10 +52,15 @@ def sync_directory(path):
 
 def atomic_write_bytes(path, content, mode=0o600, *, sync_parent=True, expected=None, replace=True):
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.', suffix='.tmp')
-    tmp = Path(name)
+    if mode is None and expected is None and os.name != 'nt':
+        tmp = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+        stream = tmp.open('xb')  # Ordinary files inherit the process umask.
+    else:
+        descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f'.{path.name}.', suffix='.tmp')
+        tmp = Path(name)
+        stream = os.fdopen(descriptor, 'wb')
     try:
-        with os.fdopen(descriptor, 'wb') as stream:
+        with stream:
             if mode is not None and expected is None:
                 os.chmod(tmp, mode)
             stream.write(content)

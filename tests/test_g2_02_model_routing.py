@@ -318,7 +318,7 @@ class G202ModelRoutingTests(unittest.TestCase):
             else:
                 self.assertTrue(any(t['function']['name'] == 'run_command' for t in request['tools']))
                 if current >= 3:
-                    self.assertTrue(any('positive seconds' in str(m.get('content')) for m in request['messages']))
+                    self.assertTrue(any('positive integer seconds' in str(m.get('content')) for m in request['messages']))
                 if current >= 10:
                     return _fixture_reply('fake-primary', 'Gave up.')
                 calls = [_tool_call(f'command-{current}', 'run_command', {'command': 'unused', 'timeout': 0})]

@@ -37,7 +37,7 @@ def read_items(path):
 def write_items(path, data):
     payload = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     try:
-        atomic_write_bytes(path, payload, mode=None, sync_parent=False)
+        atomic_write_bytes(path, payload, sync_parent=False)
     except OSError as exc:
         raise UserError(f'写 {path.name} 失败：{exc}') from exc
 
