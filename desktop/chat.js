@@ -164,6 +164,7 @@ function showEvent(e,motion=false){
       discardBubbleTranslation(node);
       closeMessageActions();
       moveAssistantHeadToNext(node);
+      node.classList.remove('has-heart');
       node.classList.add('recalled');
       node.replaceChildren();
       node.textContent='已撤回这条消息';
@@ -177,6 +178,10 @@ function showEvent(e,motion=false){
   }
   if(e.kind==='interaction_activity'||e.kind==='interaction_notice'){scrollIfFollowing(()=>col.insertBefore(window.veilInteractions.activityLine(e),timelineEnd()));return}
   if(e.kind==='message_updated'){
+    if(typeof e.has_heart==='boolean'){
+      const bubble=findMessageBubble(e.message_id);
+      if(bubble?.matches('.assistant:not(.recalled)'))bubble.classList.toggle('has-heart',e.has_heart);
+    }
     window.veilInteractions?.applyMessageUpdate(e,{findMessageBubble,stickerBubble,render,updateFavoriteBadge,drawMessageQuote,queueBubbleTranslation,refreshMessageQuotes,renderVirtualCard});
     return;
   }
@@ -324,6 +329,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     }
     const grouped=previousMessage&&previousMessage.kind===kind&&Math.abs(stamp-previousMessage.time)<GROUP_GAP;
     d.className='msg '+kind+(grouped?' grouped':'');
+    if(!preview&&kind==='assistant'&&messageId&&event?.has_heart===true&&!event.recalled)d.classList.add('has-heart');
     d.dataset.messageText=text;
     d.dataset.time=time||'';
     if(!preview&&time&&Number.isFinite(Date.parse(time))){

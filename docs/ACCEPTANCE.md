@@ -452,7 +452,7 @@ P6-2 / P6-3 v5 的旧扫描与固定清单整理条目已由 v7 A/B/C1/C2 取代
 
 ## 还需验证的场景
 
-- [ ] **A · 心境与念头（#650）**：聊天、瞄一眼和自主醒来都能留下和看见念头；当前感受放下后仍可继续，完成后退出。桌面与手机能查看原消息留下的私笺；重生成不继承作废念头。以换题、和好、隔夜、无指派和普通闲聊对照实际旧版。分开记录情绪延续、个人意愿与真实行动，真实模型及手机体验待验。
+- [ ] **A · 心境延续**：聊天、瞄一眼和自主醒来读同一份私笺，既可保留混合感受和独立愿望，也可自然改写或放下。桌面与手机只有实际留下内容的气泡右下角显示小点，原「偷看心情」仍可用；重生成不继承被替换的心笺。以无和好换题、正面余韵、隔夜、无指派和普通闲聊对照实际旧版。分开记录情绪延续、个人意愿和真实行动；真实模型及 iPhone 体验待验。
 - [ ] **互动感知（本地候选）**：自主醒来前听完旧语音、打开转写并重播，系统通知时间在上、动作在下；单次播放不拆两条，下一次真实请求应收到原消息 ID 并可精确回查旧语音；空闲时给 Peter 最新气泡首次贴表情可触发一次普通聊天，允许他不回；撤掉、改贴和旧消息只记录。Peter 只贴表情也应完成当前回复的已读。桌面/手机的「聊天里显示互动通知」只隐藏用户侧系统行，不隐藏 Peter 的上下文。Peter 收藏或给旧消息贴新表情时，启用手机推送的设备在后台可收到带摘录的通知；撤销和重复操作不推送。
 
 - [ ] **后台回合交付（待日常体验）**：Peter 醒来或瞄一眼时继续打字。结束输入后，只收到已经暂存的气泡一次；遇到线路不可用后续跑仍接原活动，普通聊天的输出和审批恢复原样。隔离假供应商已走过失败、重启续跑、暂存发送和回归普通聊天；不为此在正式环境故意制造故障。
@@ -546,3 +546,5 @@ P6-2 / P6-3 v5 的旧扫描与固定清单整理条目已由 v7 A/B/C1/C2 取代
 旧报告和工单的章节号指向整理前的清单，不是新验收任务：[§0.2 基础体验与缺陷闭环](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md#L158-L165)、[§3 B-11 自主闲暇自然联想（工单 463）](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md#L363-L373)、[§3 B-13 后台认知巩固验收](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md#L383-L395)。
 
 [整理前完整清单（含 B-11、自验、暂缓和历史通过记录）](https://github.com/yecays-ai/veil-agent/blob/89971eb5e1c6e0f2ac3e5bf3f492823e24d60e7b/docs/ACCEPTANCE.md)；当前进度见 [STATUS.md](../STATUS.md)，交接见 [HANDOFF.md](../HANDOFF.md)。
+
+For the shared private note, a wake records the current note (or explicit release) before a pending bubble is published; the bubble is an inspection marker, not the only copy. A rollback to a build before this change still reads wake notes and releases, but will not carry a card-only ordinary-chat note into context. Its text remains in the original timeline record and is readable again after updating.

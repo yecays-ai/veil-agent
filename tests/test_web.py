@@ -96,6 +96,42 @@ output_cny_per_million = "8"
             return exc.code, json.loads(exc.read() or b'{}')
 
 
+    def test_heart_badge_is_per_bubble_and_private_on_the_live_and_saved_timeline(self):
+        from veil.autonomy import phone_push
+        from veil.server.chat_timeline import restore_chat_timeline
+
+        note = 'Fictional private note never placed on the public timeline'
+        stamp = datetime.now(timezone.utc).isoformat()
+        chat = Chat(self.cfg, self.store, Budget(self.store), self.model, output=self.hub.output)
+        self.hub.chat = chat
+        for mid in ('legacy-first', 'legacy-last', 'recalled'):
+            chat.store.append(chat.path, {'role': 'assistant', 'origin': 'reply', 'time': stamp,
+                              'message_id': mid, 'request_id': 'legacy', 'content': mid,
+                              'heart_note': note, 'heart_note_time': stamp, 'recalled': mid == 'recalled'})
+        for mid in ('idea-first', 'idea-last'):
+            chat.store.append(chat.path, {'role': 'assistant', 'origin': 'reply', 'time': stamp,
+                              'message_id': mid, 'request_id': 'old-idea', 'content': mid, 'heart_idea': note})
+        chat.history, chat.rounds = chat.recent()
+        restore_chat_timeline(self.hub, chat)
+        events = self.call('/api/events')[1]['events']
+        self.assertEqual([e['message_id'] for e in events if e.get('has_heart')], ['legacy-last', 'idea-last'])
+        self.assertNotIn(note, str(events))
+
+        # A note written after a streamed reply is a boolean update on only that saved bubble.
+        chat.store.append(chat.path, {'role': 'assistant', 'origin': 'reply', 'time': stamp,
+                          'message_id': 'late', 'request_id': 'late-request', 'content': 'A real saved bubble'})
+        chat.history, chat.rounds = chat.recent()
+        self.hub.push('assistant', 'A real saved bubble', message_id='late')
+        with patch.object(phone_push, 'notify') as push:
+            self.assertTrue(chat._attach_private_note('late-request', (), {'time': stamp, 'heart_note': note}))
+            push.assert_not_called()
+        events = self.call('/api/events')[1]['events']
+        self.assertEqual([(e['kind'], e['message_id']) for e in events if e.get('has_heart')],
+                         [('assistant', 'legacy-last'), ('assistant', 'idea-last'), ('message_updated', 'late')])
+        self.assertNotIn(note, str(events))
+        result = self.call('/api/message/action', {'action': 'heart', 'message_id': 'late'})[1]
+        self.assertEqual(result['followup']['note'], note)
+
     def test_reacting_to_the_latest_fresh_reply_can_start_one_normal_turn(self):
         from veil.server.chat_timeline import restore_chat_timeline
 

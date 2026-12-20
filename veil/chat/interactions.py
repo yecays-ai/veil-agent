@@ -506,36 +506,42 @@ class MessageInteractions:
         encoded = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return 'legacy-' + uuid.uuid5(uuid.NAMESPACE_URL, encoded).hex
 
+    def _private_note_reply(self, row):
+        return (self.replaceable_reply(row) or (row.get('role') == 'assistant'
+                and row.get('virtual_card') and not row.get('recalled'))) and not self.is_replaced_reply(row)
+
     def private_note_replies(self):
         return [row for row in self.store.read_incremental(self.path)
-                if ((self.replaceable_reply(row) and not self.is_replaced_reply(row))
-                    or (row.get('role') == 'user' and row.get('heart_followup') and not row.get('recalled')))]
+                if ('heart_note' in row or row.get('heart_idea') or row.get('heart_followup'))
+                and (self._private_note_reply(row) or (row.get('role') == 'user'
+                     and row.get('heart_followup') and not row.get('recalled')))]
 
     def private_note_sources(self, replies=None):
         if replies is None:
             replies = self.private_note_replies()
         sources = set()
         for row in replies:
-            followup = row.get('heart_followup')
-            if isinstance(followup, dict) and followup.get('heart_idea'):
-                source = followup.get('request_id') or row.get('request_id')
-                if isinstance(source, str):
-                    sources.add(source)
-            if row.get('heart_idea') and isinstance(row.get('request_id'), str):
-                sources.add(row['request_id'])
+            if row.get('virtual_card'):
+                continue
+            for note in (row, row.get('heart_followup')):
+                if isinstance(note, dict) and note.get('heart_idea'):
+                    source = note.get('request_id') or row.get('request_id')
+                    if isinstance(source, str):
+                        sources.add(source)
         return sources
 
     def _attach_private_note(self, request_id, message_ids, note):
-        # A late private note belongs to its reply, not to an autonomous wake
-        # or a permanent side-effect receipt. The original bubble snapshot stays as it was.
+        # Keep a late note on the exact last completed reply, even in a wake.
+        target = None
         with self.store.mutex:
             rows = self.store.read_incremental(self.path)
             for index in range(len(rows) - 1, -1, -1):
                 row = rows[index]
-                if row.get('request_id') == request_id and self.replaceable_reply(row):
+                if row.get('request_id') == request_id and self._private_note_reply(row):
                     self.store.update_record(self.path, index, {'heart_followup': note})
-                    return True
-            if self.silent_chosen:
+                    target = row
+                    break
+            if target is None and self.silent_chosen:
                 for index in range(len(rows) - 1, -1, -1):
                     row = rows[index]
                     if (row.get('role') == 'user' and not row.get('recalled')
@@ -543,7 +549,10 @@ class MessageInteractions:
                                  or (message_ids and row.get('message_id') == message_ids[-1]))):
                         self.store.update_record(self.path, index, {'heart_followup': {**note, 'request_id': request_id}})
                         return True
-        return False
+        if target is not None and callable(callback := getattr(self, 'interaction_updated', None)):
+            callback({'kind': 'heart', 'message_id': target.get('message_id'),
+                      'has_heart': bool(note['heart_note'] or target.get('heart_note') or target.get('heart_idea'))})
+        return target is not None
 
     def _chat_rows(self):
         rows = self.store.read(self.path)
