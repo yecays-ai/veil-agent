@@ -561,7 +561,7 @@ class EventMemoryTests(unittest.TestCase):
             self.assertEqual([(x['event_id'], x['source_key'], x['state']) for x in receipts], [(event,key,'done')])
         self.assertTrue(veil_brain.check_db(dbpath)['digest_ok'])
 
-    def test_legacy_extension_story_agrees_before_migration_and_survives_rewrite(self):
+    def test_legacy_extension_story_upgrades_before_live_recall_and_survives_rewrite(self):
         from contextlib import closing
         from veil.brain.brain_growth import memory_changes
         from veil.brain.storage import brain_events, brain_migrate, brain_writer, veil_brain
@@ -592,7 +592,8 @@ class EventMemoryTests(unittest.TestCase):
             db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.story','keep historical copy',"
                        "'$.memory_id',?) WHERE event_id='detached'", (mid,))
             brain_writer.apply_digest(db)
-        check()  # old role still read-only before upgrade
+        changes, _ = memory_changes(dbpath, '2026-05-01', '2026-05-01')
+        self.assertIn(full, [row.get('content') for row in changes])  # offline reports may predate startup
         brain_migrate.migrate_role(self.base_store, self.cfg.id)
         check()
         with closing(brain_writer.connect_write(dbpath)) as db, db:

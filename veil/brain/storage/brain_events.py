@@ -267,8 +267,7 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
     terms, args = (['event_id=?'], (event_id,)) if event_id is not None else ([], ())
     headers, export = event_scope == 'headers', event_scope == 'export'
     if table == 'events':
-        field = event_columns(connection)
-        active = current_event_sql(field('status'))
+        active = current_event_sql()
         if memory_id is not None:
             terms, args = ['memory_id=?', active], (memory_id,)
         elif event_ids is not None:
@@ -276,9 +275,9 @@ def read_rows(connection, table, event_id=None, *, record_stage=None, memory_id=
         elif event_scope == 'dirty':
             terms, args = [_RUNNABLE_DIRTY_EVENTS], ()
         elif event_scope == 'duplicates':
-            terms, args = [active, f"memory_id IN ({_duplicate_memories(field('status'))})"], ()
+            terms, args = [active, f"memory_id IN ({_duplicate_memories('status')})"], ()
         keys, required, order = _EVENT_KEYS, ('first_at', 'last_at'), 'event_id'
-        fields = ('NULL' if headers and col == 'story' else field(col) for col in EVENT_FIELDS)
+        fields = ('NULL' if headers and col == 'story' else col for col in EVENT_FIELDS)
     elif table == 'event-stages':
         table, keys, order = 'event_stages', _STAGE_KEYS, 'ord,stage_id'
         fields = ("NULLIF(facts_json,'')" if col == 'facts_json' else col for col in STAGE_FIELDS)
@@ -410,4 +409,4 @@ def has_pending_recovery(connection, *, check_duplicates=False):
         if str(exc) != 'malformed JSON':
             raise
     return check_duplicates and connection.execute(
-        _duplicate_memories(event_columns(connection)('status'))).fetchone() is not None
+        _duplicate_memories('status')).fetchone() is not None

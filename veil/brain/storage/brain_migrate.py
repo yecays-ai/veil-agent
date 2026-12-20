@@ -513,11 +513,18 @@ def migrate_role(store, role, archive_root=None):
             _repair_legacy_visibility(db)
             if brain_writer.migrate_continuations(db):
                 brain_writer.apply_digest(db)
+            event_tables = {'event_ledger', 'event_ledger_imports', 'event_state'}
+            if (files or any(not columns.keys() <= brain_events._columns(db, table) for table, columns in
+                             (('events', brain_events.EVENT_COLUMNS), ('event_stages', brain_events.STAGE_COLUMNS)))
+                    or not event_tables <= {row[0] for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'")}):
+                brain_writer.verify_trusted_digest(db)
+                brain_events.ensure_schema(db, commit=False)
+                brain_writer.apply_digest(db)
             _compact_event_extensions(db)
             manifest = {}
             if files:
                 brain_writer.verify_trusted_digest(db)
-                brain_events.ensure_schema(db, commit=False)
                 manifest = {name: _import_file(db, name, kinds[name], raw, stamp) for name, raw in files.items()}
                 brain_writer.apply_digest(db)
             _reconcile_panel_stories(db)

@@ -224,6 +224,35 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertFalse((role / "memory-versions.jsonl").exists())
         self.assertFalse((role / "events.jsonl").exists())
 
+    def test_cold_legacy_event_payload_becomes_the_live_sqlite_story_on_startup(self):
+        from contextlib import closing
+
+        from tests.test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+        from veil.brain.storage.brain_migrate import migrate_role
+        from veil.brain.storage.brain_read import BrainRead, read_dream_memories
+        from veil.brain.storage.brain_writer import refresh_digest
+        from veil.core.veil_agent import Store
+
+        path = self.source / 'data' / 'fixture' / 'brain.db'
+        with closing(_init_db(path)) as db:
+            _seed_memory(db, 'live', 'short projection')
+            _seed_event(db, 'old-story', 'live', 'old full story')
+            db.execute("DELETE FROM meta WHERE key='event_native_fields_v1'")
+            db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.story',story)")
+            db.execute('ALTER TABLE events DROP COLUMN story')
+            db.commit()
+            refresh_digest(db)
+        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
+        root = self.target / 'data'
+        db_path = root / 'fixture' / 'brain.db'
+        migrate_role(Store(root), 'fixture')
+        with BrainRead(db_path) as reader:
+            self.assertEqual(reader.experience_candidates(['live'], events=True)['live']['event_story'],
+                             'old full story')
+            self.assertEqual(reader.recall_ownership(['live'], narratives=True)['stories'],
+                             {'old-story': 'old full story'})
+        self.assertEqual(read_dream_memories(db_path, 'live')[0]['event_story'], 'old full story')
+
     def test_restore_refuses_conflicts_rolls_back_failures_and_keeps_a_safety_copy(self):
         backup = self._create()
         originals = {
