@@ -718,5 +718,5 @@ class DesktopIconsManager:
                 'interrupted': interrupted,
                 'verified': verified,
                 **self._visibility_fields(obstructions),
-                'positions': {icon_id: final_map.get(icon_id) for icon_id, _, _ in valid_moves[:restored_count]},
+                'positions': {e['icon_id']: final_map.get(e['icon_id']) for e in executed if e['icon_id'] in final_map},
             }

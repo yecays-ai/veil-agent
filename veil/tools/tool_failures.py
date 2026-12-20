@@ -65,7 +65,7 @@ def _redact_text(text):
     return text
 
 
-def redact(value):
+def redact(value, *, limit=1000):
     """Strip credentials before arguments leave the program (ticket 415).
 
     Truncation is not redaction: a token, password or secret in the arguments must
@@ -85,7 +85,7 @@ def redact(value):
         text = value if isinstance(value, str) else str(value)
     text = _redact_text(text)
     try:
-        return safe_tool_activity_detail(text, limit=1000)
+        return safe_tool_activity_detail(text, limit=limit)
     except (ValueError, RecursionError):
         return '[arguments withheld]'
 

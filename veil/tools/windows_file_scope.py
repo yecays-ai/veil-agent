@@ -174,7 +174,7 @@ class WindowsFileScope:
             ledger.pop(key, None)
             receipt = f'Removed your file; recoverable copy: {backup}.'
         else:
-            atomic_write_bytes(target, data, sync_parent=False, expected=expected, replace=False)
+            atomic_write_bytes(target, data, mode=None, sync_parent=False, expected=expected, replace=False)
             info = target.lstat()
             if ledger is not None:
                 ledger[key] = {'file': _owner(info), 'initial': _snapshot(info)}
@@ -187,7 +187,7 @@ class WindowsFileScope:
             except FileNotFoundError:
                 ledger_expected = None
             atomic_write_bytes(self.ledger, json.dumps(ledger, ensure_ascii=False).encode(),
-                               sync_parent=False, expected=ledger_expected, replace=False)
+                               mode=None, sync_parent=False, expected=ledger_expected, replace=False)
         except OSError:
             receipt += ' File operation confirmed; ownership record could not be updated. Do not retry the operation.'
         return receipt, '成功', raw

@@ -698,7 +698,7 @@ class ChatToolsMixin:
                 'time': now(), 'error_id': error_id, 'tool': tool,
                 'type': type(exc).__name__,
                 'arguments': tool_failures.redact(arguments) if arguments else None,
-                'traceback': tool_failures.redact(traceback.format_exc())[:8000],
+                'traceback': tool_failures.redact(traceback.format_exc(), limit=8000),
             })
         except Exception:
             pass

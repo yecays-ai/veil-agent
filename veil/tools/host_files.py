@@ -503,7 +503,7 @@ def _build_tree(root, exclude_patterns, visible, *, scoped=False):
     return json.dumps(walk(root), ensure_ascii=False, indent=2)
 
 
-def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, prefix=''):
+def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, prefix='', display_base=None):
     if not root.exists():
         raise FileNotFoundError(f'Directory not found: {root}')
     if not root.is_dir():
@@ -514,7 +514,10 @@ def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, pre
     matches = []
 
     def add(entry):
-        matches.append(prefix + entry.relative_to(root).as_posix() if prefix else str(entry))
+        if prefix:
+            matches.append(prefix + entry.relative_to(display_base or root).as_posix())
+        else:
+            matches.append(str(entry))
         return len(matches) >= MAX_SEARCH_RESULTS
 
     def report_error(exc):
@@ -582,7 +585,7 @@ def _handle_write(target, summary, args, version_hook):
     old_bytes = target.read_bytes() if existed and version_hook else None
     if old_bytes is not None and version_hook:
         version_hook(target, old_bytes)
-    atomic_write_bytes(target, data, sync_parent=False, expected=expected, replace=False)
+    atomic_write_bytes(target, data, mode=None, sync_parent=False, expected=expected, replace=False)
     action = 'Overwrote' if existed else 'Wrote'
     return f'{action} {target} ({len(data)} bytes).', '成功', summary
 
@@ -657,7 +660,7 @@ def _handle_edit(target, summary, args, version_hook):
         return 'The edited text cannot be encoded as UTF-8. Nothing was changed.', '被拒绝', summary
     if version_hook:
         version_hook(target, old_raw)
-    atomic_write_bytes(target, data, sync_parent=False, expected=expected, replace=False)
+    atomic_write_bytes(target, data, mode=None, sync_parent=False, expected=expected, replace=False)
     return f'Edited {target} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
 
 
@@ -722,7 +725,7 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
         if name == 'search_files':
             target = resolve_path(workspace, args.get('path', '.'))
             text = _search_files(target, args.get('pattern'), args.get('excludePatterns'),
-                                 visible, scoped=scoped, prefix=search_prefix)
+                                 visible, scoped=scoped, prefix=search_prefix, display_base=workspace)
             return _truncate_result(text, max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'get_file_info':

@@ -55,7 +55,7 @@ def atomic_write_bytes(path, content, mode=0o600, *, sync_parent=True, expected=
     tmp = Path(name)
     try:
         with os.fdopen(descriptor, 'wb') as stream:
-            if mode is not None:
+            if mode is not None and expected is None:
                 os.chmod(tmp, mode)
             stream.write(content)
             stream.flush()

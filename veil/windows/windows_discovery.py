@@ -273,10 +273,12 @@ class WindowsAppDiscoveryBackend:
         if os.name != 'nt':
             return '', '', ''
         pythoncom = None
+        initialized = False
         try:
             import pythoncom
             import win32com.client
             pythoncom.CoInitialize()
+            initialized = True
             shortcut = win32com.client.Dispatch('WScript.Shell').CreateShortcut(lnk_path)
             return (
                 str(shortcut.TargetPath or '').strip(),
@@ -286,7 +288,7 @@ class WindowsAppDiscoveryBackend:
         except Exception:
             return '', '', ''
         finally:
-            if pythoncom is not None:
+            if initialized:
                 pythoncom.CoUninitialize()
 
     def read_registry_app_paths(self) -> Dict[str, str]:

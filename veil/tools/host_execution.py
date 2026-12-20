@@ -166,9 +166,8 @@ class _WinJobObject:
             return
         handle, self.handle = self.handle, None
         import pywintypes
-        import win32api
         try:
-            handle.Close() if hasattr(handle, 'Close') else win32api.CloseHandle(handle)
+            handle.Close()
         except pywintypes.error:
             pass
 
@@ -254,16 +253,24 @@ def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_onl
         except OSError:
             pass
     if tail_only:
-        return bytes(tail), total
+        kept = bytes(tail)
+        if total > len(kept):
+            idx = 0
+            while idx < len(kept) and 0x80 <= kept[idx] < 0xC0:
+                idx += 1
+            kept = kept[idx:]
+        return kept, total
     if not truncated:
         return bytes(head), total
     marker = f'\n...[output truncated in capture, total {total} bytes]...\n'.encode('utf-8')
     return bytes(head) + marker + bytes(tail), total
 
 
-def _decode_host_bytes(raw):
+def _decode_host_bytes(raw, *, utf8_only=False):
     if not raw:
         return ''
+    if utf8_only:
+        return raw.decode('utf-8', errors='replace')
     for encoding in ('utf-8', 'gbk', 'cp1252'):
         try:
             return raw.decode(encoding)
@@ -324,8 +331,10 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
     return '\n'.join(sections), state
 
 
-def _validate_timeout(timeout):
-    return timeout is None or (type(timeout) is int and 1 <= timeout <= sys.float_info.max)
+def _validate_timeout(timeout, *, allow_none=False):
+    if timeout is None:
+        return allow_none
+    return type(timeout) is int and 1 <= timeout <= sys.float_info.max
 
 
 def resolve_host_shell(*, platform=None):
@@ -428,7 +437,7 @@ def terminate_process_tree(proc, *, job_handle=None, grace_seconds=1.5):
         if os.name == 'nt':
             if job_handle is not None:
                 confirmed = job_handle.terminate(wait_seconds=max(grace_seconds, 1.5))
-            elif proc.poll() is None:
+            if proc.poll() is None:
                 try:
                     subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
@@ -469,7 +478,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
                      max_capture_bytes=MAX_CAPTURE_BYTES, platform=None, output_chunk=None, detach=False,
                      detach_handoff=None, tail_only=False):
     started = time.monotonic()
-    if not _validate_timeout(timeout):
+    if not _validate_timeout(timeout, allow_none=True):
         return HostCommandResult(command=command, cwd=str(cwd), exit_code=None,
                                  error='Timeout must be a positive integer within the clock range.')
     deadline = started + timeout if timeout is not None else float('inf')
@@ -564,7 +573,8 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         cleanup_confirmed=cleanup_confirmed and not any(reader.is_alive() for reader in readers),
         exit_code=None if (timed_out or stopped or read_error) else proc.returncode,
         error=read_error,
-        stdout=_decode_host_bytes(out_box[0]), stderr=_decode_host_bytes(err_box[0]),
+        stdout=_decode_host_bytes(out_box[0], utf8_only=tail_only),
+        stderr=_decode_host_bytes(err_box[0], utf8_only=tail_only),
         stdout_bytes=out_box[1], stderr_bytes=err_box[1],
         timed_out=timed_out, stopped=stopped,
         duration_seconds=round(time.monotonic() - started, 3),
@@ -606,7 +616,7 @@ def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_B
     if type(background) is not bool or (background and jobs is None):
         return 'Background execution is unavailable or background is not boolean.', '被拒绝', HOST_COMMAND_TOOL_NAME
     timeout = args.get('timeout', None if background else DEFAULT_COMMAND_TIMEOUT)
-    if 'timeout' in args and not _validate_timeout(timeout):
+    if 'timeout' in args and not _validate_timeout(timeout, allow_none=False):
         return 'Use positive integer seconds for timeout, within the clock range.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if not background and timeout > MAX_COMMAND_TIMEOUT:
         return 'Use at most 600 seconds for a foreground timeout.', '被拒绝', HOST_COMMAND_TOOL_NAME

@@ -298,7 +298,7 @@ class LabPython:
                         data = base64.b64decode(artifacts[name], validate=True)
                         if len(data) > min(remaining, MAX_OUTPUT_FILE_BYTES):
                             continue
-                        atomic_write_bytes(self._lab_path(relative), data, sync_parent=False, replace=False)
+                        atomic_write_bytes(self._lab_path(relative), data, mode=None, sync_parent=False, replace=False)
                     except (KeyError, OSError, ValueError):
                         continue
                     remaining -= len(data)

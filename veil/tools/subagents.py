@@ -116,13 +116,12 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
 
 
 def _trim_messages_to_fit(messages, tools, cfg, budget):
-    from veil.chat.request_context import _clip_tool_text
     limit = cfg.provider['max_input_tokens']
     size = budget.input_tokens(cfg, messages, tools)
     if size > limit:
         for msg in messages[2:]:
-            if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content']) > 600:
-                msg['content'] = _clip_tool_text(msg['content'], 600, '\n...[truncated]')
+            if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content'].encode('utf-8')) > 600:
+                msg['content'] = truncate_utf8_middle(msg['content'], 600)
         size = budget.input_tokens(cfg, messages, tools)
         while len(messages) > 6 and size > limit:
             # Drop a complete exchange, including any images attached to its tool results.

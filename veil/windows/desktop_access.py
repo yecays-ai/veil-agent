@@ -64,12 +64,15 @@ class IdleClock:
         self.own_input_until = int(self.now_ms()) & 0xFFFFFFFF
 
     def idle_seconds(self):
+        now_ms = int(self.now_ms()) & 0xFFFFFFFF
         last = int(self.last_input_ms()) & 0xFFFFFFFF
         reference = (self.human_input if self.own_input_until is None
                      else (self.own_input_until + OWN_INPUT_MARGIN_MS) & 0xFFFFFFFF)
         if tick_is_after(last, reference):
             self.human_input = last
-        return tick_delta(self.now_ms(), self.human_input) / 1000
+            self.own_input_until = None
+        delta = tick_delta(now_ms, self.human_input)
+        return 0.0 if delta >= 0x80000000 else delta / 1000
 
     def observed_idle_seconds(self):
         idle = self.idle_seconds()
