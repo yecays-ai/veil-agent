@@ -20,8 +20,8 @@ from veil.windows import guest_profiles
 from veil.windows.desktop_access import program_input_made, register_input_tracker
 from veil.windows.windows_discovery import sensitive_control_label
 from veil.windows.windows_observer import (
-    MAX_CONTROLS, ObservationError, ObservationPaused, ProtectedWindow, WindowsDesktopBackend, WindowsToolResult,
-    _control_identity, _control_patterns, _text,
+    ObservationError, ProtectedWindow, WindowsDesktopBackend, WindowsToolResult,
+    _control_identity, _control_patterns,
 )
 
 _IDLE_TICK_MARGIN_MS = 35
@@ -144,68 +144,31 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         self._cancelled(stopped)
         current = self._revalidate(selected, stopped)
         auto = self._uia()
-        root = auto.ControlFromHandle(current['handle'])
-        if not root:
-            raise ObservationError('The selected window no longer has a UI Automation root.')
         matches = []
-        pending = [(root, 0, (), None, ())]
-        count = 0
-        while pending and count < MAX_CONTROLS:
-            self._cancelled(stopped)
-            control, depth, path, parent_type, ancestor_labels = pending.pop()
-            count += 1
-            try:
-                kind = str(control.ControlTypeName or '')
-                name = _text(control.Name, 240)
-                automation_id = _text(control.AutomationId, 160)
+
+        def match(control, path, metadata, labels):
+            kind, name = metadata['type'], metadata['name']
+            if _control_identity(current['id'], control, path) == control_id:
+                if (kind in ('EditControl', 'DocumentControl')
+                        and sensitive_control_label(control, name, metadata['automation_id'], *labels)):
+                    raise ProtectedWindow('A protected security or credential input was detected.')
+                metadata = {'control_id': control_id, **metadata}
+                metadata.update(ancestor_labels=labels, enabled=bool(control.IsEnabled),
+                                offscreen=bool(control.IsOffscreen), patterns=_control_patterns(control))
                 if kind in ('EditControl', 'DocumentControl'):
-                    try:
-                        if bool(control.IsPassword):
-                            raise ProtectedWindow('A password field was detected.')
-                    except ProtectedWindow:
-                        raise
-                    except Exception as exc:
-                        raise ObservationError('The input field could not be checked safely.') from exc
-                if _control_identity(current['id'], control, path) == control_id:
-                    if (kind in ('EditControl', 'DocumentControl')
-                            and sensitive_control_label(control, name, automation_id, *ancestor_labels)):
-                        raise ProtectedWindow('A protected security or credential input was detected.')
-                    metadata = {
-                        'control_id': control_id,
-                        'type': kind,
-                        'name': name,
-                        'automation_id': automation_id,
-                        'parent_type': parent_type,
-                        'ancestor_labels': ancestor_labels,
-                        'enabled': bool(control.IsEnabled),
-                        'offscreen': bool(control.IsOffscreen),
-                        'patterns': _control_patterns(control),
-                    }
-                    if kind in ('EditControl', 'DocumentControl'):
-                        value_pattern = control.GetValuePattern()
-                        metadata['read_only'] = (bool(value_pattern.IsReadOnly) if value_pattern
-                                                 else bool(getattr(control, 'IsReadOnly', True)))
-                    if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
-                        metadata['selected'] = bool(control.IsSelected)
-                    if 'toggle' in metadata['patterns']:
-                        metadata['toggle_state'] = int(control.GetTogglePattern().ToggleState)
-                    if 'expand-collapse' in metadata['patterns']:
-                        metadata['expand_state'] = int(control.GetExpandCollapsePattern().ExpandCollapseState)
-                    matches.append((control, metadata))
-                if depth < 8:
-                    try:
-                        children = control.GetChildren()
-                    except Exception:
-                        children = []
-                    labels = ancestor_labels + ((name,) if name else ())
-                    for child_index in range(len(children) - 1, -1, -1):
-                        if len(pending) + count < MAX_CONTROLS:
-                            pending.append((children[child_index], depth + 1,
-                                            path + (child_index,), kind, labels))
-            except (ProtectedWindow, ObservationPaused, ObservationError):
-                raise
-            except Exception:
-                continue
+                    value_pattern = control.GetValuePattern()
+                    metadata['read_only'] = (bool(value_pattern.IsReadOnly) if value_pattern
+                                             else bool(getattr(control, 'IsReadOnly', True)))
+                if kind in ('ListItemControl', 'TabItemControl', 'RadioButtonControl'):
+                    metadata['selected'] = bool(control.IsSelected)
+                if 'toggle' in metadata['patterns']:
+                    metadata['toggle_state'] = int(control.GetTogglePattern().ToggleState)
+                if 'expand-collapse' in metadata['patterns']:
+                    metadata['expand_state'] = int(control.GetExpandCollapsePattern().ExpandCollapseState)
+                matches.append((control, metadata))
+            return labels + ((name,) if name else ())
+
+        self._walk_controls(current, auto, stopped, match, lookup=True)
         if len(matches) != 1:
             raise ObservationError('That control_id is stale or ambiguous. Observe the current window again; no fallback target was used.')
         control, metadata = matches[0]
@@ -217,13 +180,9 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
         current = self._revalidate(selected, stopped)
         self._check_default_desktop()
         auto = self._uia()
-        with auto.UIAutomationInitializerInThread():
-            old_timeout = self._set_search_timeout(auto, 2)
-            try:
-                _, metadata = self._find_control(current, control_id, stopped)
-                return metadata
-            finally:
-                self._restore_search_timeout(auto, old_timeout)
+        with self._uia_search(auto):
+            _, metadata = self._find_control(current, control_id, stopped)
+            return metadata
 
     def _read_control_value(self, control, kind):
         return self._control_value(control, kind)
@@ -337,16 +296,11 @@ class WindowsInteractionBackend(WindowsDesktopBackend):
                                       sort_keys=True, separators=(',', ':'))
                            if before_controls is not None else None)
         auto = self._uia()
-        with auto.UIAutomationInitializerInThread():
-            old_timeout = self._set_search_timeout(auto, 2)
-            try:
-                control, metadata = self._find_control(current, control_id, stopped)
-                metadata['window_handle'] = current['handle']
-                action_result = self._run_pattern(
-                    control, current, metadata, action, text, stopped,
-                    input_monitor, input_snapshot)
-            finally:
-                self._restore_search_timeout(auto, old_timeout)
+        with self._uia_search(auto):
+            control, metadata = self._find_control(current, control_id, stopped)
+            metadata['window_handle'] = current['handle']
+            action_result = self._run_pattern(
+                control, current, metadata, action, text, stopped, input_monitor, input_snapshot)
         self._cancelled(stopped)
         current_after = self._revalidate(current, stopped)
         if action == 'invoke':
