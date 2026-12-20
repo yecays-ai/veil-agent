@@ -497,15 +497,17 @@ def _scan_historical_snapshots(root, role_id, rdir, period, dt_from, dt_to, time
         health_reports_dir(root, role_id) / 'health-snapshots.jsonl',
         predicate=lambda row: _in_range(row.get('scanned_at') or row.get('day'), dt_from, dt_to))
     learned_db = rdir / 'learned-context.sqlite3'
-    if learned_db.exists() and learned_db.stat().st_size > 0:
-        try:
+    learned_count, learned_failed = None, False
+    try:
+        if learned_db.stat().st_size > 0:
             with closing(_ro_connect(learned_db)) as db:
                 learned_count = sum(_in_range(json.loads(row[0]).get('time'), dt_from, dt_to)
                                     for row in db.execute('SELECT change FROM revisions WHERE change IS NOT NULL'))
-            learned_failed = False
-        except (sqlite3.Error, ValueError, TypeError, OSError):
-            learned_count, learned_failed = 0, True
-    else:
+    except FileNotFoundError:
+        pass  # An invalid first migration can remove its temporary database while we scan.
+    except (sqlite3.Error, ValueError, TypeError, OSError):
+        learned_count, learned_failed = 0, True
+    if learned_count is None:
         learned_rows, learned_failed = read_observations(
             rdir / 'learned-context.versions.jsonl',
             predicate=lambda row: _in_range(row.get('time'), dt_from, dt_to))
