@@ -35,7 +35,7 @@ class QQOffTest(QQFixture):
         real_take = self.hub._take_chat_input
 
         def gated_take(item):
-            if isinstance(item, tuple) and len(item) > 5 and item[5] == 'qq':
+            if getattr(item, 'source', None) == 'qq':
                 entered.set()
                 if not release.wait(5):
                     raise AssertionError('fixture did not release queued input')
