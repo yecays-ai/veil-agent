@@ -736,7 +736,8 @@ async function saveLife(x,quiet){
 // When the life page lives in its own window, or this is a detached chat window, the window that shows it opens it.
 async function openLifeRecord(id){
   if((detachedViews.has('life')&&detachedView!=='life')||(detachedView&&detachedView!=='life')){window.veilDesktop.openLifeRecord?.(id);return}
-  setPage('life');lifeKind='all';document.querySelectorAll('[data-life-kind]').forEach(x=>x.classList.toggle('active',x.dataset.lifeKind==='all'));
+  if(!await window.veilWorkspace.go('life',id,true))return;
+  lifeKind='all';document.querySelectorAll('[data-life-kind]').forEach(x=>x.classList.toggle('active',x.dataset.lifeKind==='all'));
   await loadLife();let row=lifeRows.find(x=>x.id===id);
   // An old completed note can be folded out of the list; ask for it by id before saying it is gone.
   if(!row){let gone=false;try{const r=await api('/api/life',{find:id});const d=await r.json();if(r.ok&&d.found)row=d.record;else if(r.ok&&d.found===false)gone=true}catch(e){}

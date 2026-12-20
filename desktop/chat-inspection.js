@@ -1,6 +1,6 @@
 'use strict';
 // Inspection and editing of instructions, alongside immutable request snapshots.
-window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage, detachedView}) {
+window.createVeilChatInspection = function ({$, api, notify, shortTime, detachedView}) {
   let instructionsData=null,instructionsOpen='',instructionsEditing='',instructionsSaving=false,instructionsQuery='';
   function instructionMatches(row,query){
     if(!query)return true;
@@ -209,7 +209,9 @@ window.createVeilChatInspection = function ({$, api, notify, shortTime, setPage,
     }catch(error){if(snapshotLoads.get(detail)===load){detail.textContent='读取快照失败：'+error.message+'。点击请求可重试。'}return false}
   }
   async function openInstructionEdit(id){
-    if(!instructionsData||document.body.dataset.currentPage!=='instructions')await setPage('instructions');
+    if(!instructionsData||document.body.dataset.currentPage!=='instructions'){
+      if(!await window.veilWorkspace.go('instructions', null, true))return;
+    }
     setInstructionsTab('list');
     if(!instructionsData)return;
     instructionsQuery='';$('instructions-search').value='';
