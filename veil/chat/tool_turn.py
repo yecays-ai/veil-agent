@@ -723,7 +723,7 @@ class ToolTurn:
                     checkpoint_name = chat._resolve_tool_name(call.function.name, self.offered) or call.function.name
                     mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                                 else call.function.name if call.function.name.startswith('mcp__') else None)
-                    mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
+                    mcp_side_effect = chat.mcp_services.needs_checkpoint(mcp_name, args) if mcp_name else None
                     chat.investigation.record(self.checkpoint_goal, self.request_id, call.function.name,
                                               args if isinstance(args, dict) else {}, '被拒绝', summary,
                                               'Continuing would exceed the spending limit.', self.checkpoint_resuming,
@@ -792,7 +792,6 @@ class ToolTurn:
             checkpoint_name = canonical_name or call.function.name
             mcp_name = (checkpoint_name if checkpoint_name.startswith('mcp__')
                         else call.function.name if call.function.name.startswith('mcp__') else None)
-            classified_side_effect = chat.mcp_services.needs_checkpoint(mcp_name) if mcp_name else None
             args = {}
             try:
                 args = decode_tool_arguments(call.function.arguments)
@@ -804,6 +803,7 @@ class ToolTurn:
                            else call.function.name)
             except (ValueError, TypeError, AttributeError):
                 summary = call.function.name
+            classified_side_effect = chat.mcp_services.needs_checkpoint(mcp_name, args) if mcp_name else None
             if not isinstance(summary, str):
                 summary = call.function.name
             individual_receipt = checkpoint_name in {'stickers', 'life_record', 'thought', 'set_next_wake', 'set_wake_rhythm'}

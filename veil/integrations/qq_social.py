@@ -201,7 +201,7 @@ class Social:
         if view == 'profile':
             return self.read('get_stranger_info', {'user_id': int(self.protocol.account), 'no_cache': True})
         if view not in ('history', 'unread'):
-            raise ProtocolError('Unknown inbox view.')
+            raise ProtocolError('Unknown QQ inbox view. For Space timeline, use the space tool with action=timeline.')
         peer = self.peer(args['peer']) if args.get('peer') else None
         return [
             event_view(r)
@@ -373,7 +373,7 @@ class Social:
             return receipt
         row = self.history.by_key(args.get('ref'))
         if not row or row['kind'] != 'post':
-            raise ProtocolError('Choose a post reference from your QQ Space.')
+            raise ProtocolError('Use the post ref returned by QQ Space feeds or timeline.')
         if action == 'delete':
             if row['peer'] != self.protocol.account:
                 raise ProtocolError('You can delete only your own QQ Space posts.')

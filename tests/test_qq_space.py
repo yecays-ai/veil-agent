@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 from aiohttp import web
 from tests.qq_fixture import PNG, QQFixture
 from tests.test_free_reply import _tool_message
@@ -120,6 +121,67 @@ class QQSpaceTest(QQFixture):
         self.assertEqual(state, '结果未知', value)
         self.assertIn('no confirmed result', value)
         self.assertEqual(sum(op == 'comment_qzone' for op, _ in self.endpoint.calls), 1)
+
+    def test_repeated_definite_failure_keeps_failure_receipt_without_resending(self):
+        self.endpoint.responses['send_qzone_msg'] = lambda _: web.json_response({'status': 'failed', 'retcode': 100})
+        args = {'action': 'publish', 'text': 'A refused test post.'}
+        for expected in ('protocol refused', 'already failed; nothing was resent'):
+            value, state, _ = invoke_mcp(self.chat, 'mcp__qq__space', args, 'fixture-space', 'failed-write', True)
+            self.assertEqual(state, '被拒绝', value)
+            self.assertIn(expected, value)
+        self.assertEqual(sum(op == 'send_qzone_msg' for op, _ in self.endpoint.calls), 1)
+
+    def test_autonomous_log_distinguishes_read_errors_write_refusals_and_missing_write_receipts(self):
+        post, = json.loads(self.call_space('space', {'action': 'feeds'}))['posts']
+        self.endpoint.responses['send_qzone_msg'] = lambda _: web.json_response({'status': 'failed', 'retcode': 100})
+        self.endpoint.responses['comment_qzone'] = lambda _: web.json_response({'status': 'async', 'retcode': 1})
+        actions = [
+            ('expand_capability', {'groups': ['mcp_qq']}),
+            ('mcp__qq__browse', {'view': 'timeline'}),
+            ('mcp__qq__space', {'action': 'detail'}),
+            ('mcp__qq__space', {'action': 'timeline'}),
+            ('mcp__qq__space', {'action': 'timeline'}),
+            ('mcp__qq__space', {'action': 'detail', 'ref': post['ref']}),
+            ('mcp__qq__space', {'action': 'publish', 'text': 'A refused test post.'}),
+            ('mcp__qq__space', {'action': 'publish', 'text': 'No connection.'}),
+            ('mcp__qq__space', {'action': 'comment', 'ref': post['ref'], 'text': 'One test comment.'}),
+            ('mcp__qq__space', {'action': 'comment', 'ref': post['ref'], 'text': 'One test comment.'}),
+        ]
+        seen = []
+
+        def script(messages, tools):
+            step = len(seen)
+            seen.append(step)
+            if step == len(actions):
+                return SimpleNamespace(content='', tool_calls=[])
+            name, args = actions[step]
+            self.assertIn(name, [tool['function']['name'] for tool in tools])
+            return _tool_message((str(step), name, args))
+
+        post_request = self.qq.protocol.client.post
+
+        def transport(operation, *, json, **options):
+            if operation == 'get_qzone_msg_detail':
+                raise httpx.ReadTimeout('Fixture read timeout')
+            if operation == 'send_qzone_msg' and json['content'] == 'No connection.':
+                raise httpx.ConnectTimeout('Fixture connection timeout')
+            return post_request(operation, json=json, **options)
+
+        self.script = script
+        self.hub.activity.set(True)
+        with patch.object(self.qq.protocol.client, 'post', side_effect=transport):
+            AutonomyController(self.chat, self.hub).run()
+        self.assertEqual(len(seen), len(actions) + 1)
+        results = [row for row in self.store.read(f'{self.chat.cfg.id}/tools.jsonl')
+                   if row['tool'].startswith('mcp__qq__') and row['state'] != '进行中']
+        self.assertEqual([(row['state'], row['side_effect']) for row in results], [
+            ('出错', False), ('出错', False), ('成功', False), ('成功', False), ('出错', False),
+            ('被拒绝', True), ('被拒绝', True), ('结果未知', True), ('被拒绝', True),
+        ])
+        self.assertEqual(sum(op == 'comment_qzone' for op, _ in self.endpoint.calls), 1)
+        self.assertTrue(any('ReadTimeout' in row.get('detail', '') for row in results))
+        self.assertTrue(any('not sent (ConnectTimeout)' in row.get('detail', '') for row in results))
+        self.assertFalse(self.chat.mcp_services.subagent_readable('mcp__qq__browse'))
 
     def test_friend_ref_cannot_delete_a_post_from_peters_account(self):
         friend, = json.loads(self.call_space('space', {'action': 'feeds'}))['posts']
