@@ -116,6 +116,30 @@ class ChatSendUITests(unittest.TestCase):
                 expect(page.locator(f'.msg.user[data-message-id="{second}"]')).to_have_count(1)
                 self.assertTrue(fixture.wait(lambda: [row.get('message_id') for row in
                     fixture.store.read('test/chat.jsonl') if row.get('role')=='user'] == [first,second]))
+                if mobile:
+                    from veil.chat.interactions import execute_message_interact
+                    execute_message_interact(fixture.hub.chat, json.dumps({
+                        'action': 'favorite', 'message_id': first, 'favorite': True,
+                    }))
+                    first_bubble = page.locator(f'.msg[data-message-id="{first}"]')
+                    second_bubble = page.locator(f'.msg[data-message-id="{second}"]')
+                    expect(first_bubble.locator('.msg-char-favorite')).to_be_visible()
+                    second_bubble.tap()
+                    page.get_by_role('menuitem', name='收藏', exact=True).tap()
+                    expect(second_bubble.locator('.msg-favorite')).to_be_visible()
+                    favorites = page.get_by_role('button', name='只看收藏的消息')
+                    self.assertGreaterEqual(favorites.bounding_box()['height'], 44)
+                    self.assertLessEqual(favorites.bounding_box()['x'] + favorites.bounding_box()['width'],
+                                         page.locator('#mobile-settings').bounding_box()['x'])
+                    favorites.tap()
+                    expect(favorites).to_have_attribute('aria-pressed', 'true')
+                    expect(page.locator('#col .msg[data-message-id]:visible')).to_have_count(2)
+                    second_bubble.tap()
+                    page.get_by_role('menuitem', name='取消收藏', exact=True).tap()
+                    expect(second_bubble).to_be_hidden()
+                    favorites.tap()
+                    expect(second_bubble).to_be_visible()
+
                 answers = []
                 worker = Thread(target=lambda: answers.append(fixture.hub.approval('Fictional approval')), daemon=True)
                 worker.start()
