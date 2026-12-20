@@ -91,3 +91,13 @@ test('phone tool details open the known service page without handing over the ph
   const travel = render({ mobile: true, service: { id: 'nowhere', managed: 'nowhere' } });
   assert.equal(typeof travel.list.all('button')[0].onclick, 'function');
 });
+
+test('phone keeps the service switch but hides desktop-only service management', async () => {
+  const { ids, list, calls } = render({ mobile: true });
+  assert.equal(ids['mcp-add'].hidden, true);
+  assert.equal(list.all('button').length, 0);
+  const toggle = list.all('input')[0];
+  toggle.checked = true;
+  await toggle.onchange();
+  assert.equal(calls[0].services[0].enabled, true);
+});

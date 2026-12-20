@@ -366,9 +366,11 @@ function renderLife(){
   }
   const relevant=lifeRows.filter(x=>x.kind!=='diary'&&ownerFilter(x));
   const events=relevant.filter(x=>x.kind==='event'&&x.date===lifeDay).sort(lifeEventOrder);
+  const dayChecks=lifeChecks.days?.[lifeDay]||{};
   const dailies=relevant.filter(x=>x.kind==='note'&&(
     x.repeat==='daily'||x.repeat==='weekly'&&lifeWeeklyDue(x,lifeDay)
-  ));
+  )&&(lifeDay>=today||(x.created_at||'').slice(0,10)<=lifeDay||dayChecks[x.id]));
+  const hasWeekly=relevant.some(x=>x.kind==='note'&&x.repeat==='weekly');
   const notes=relevant.filter(x=>lifeOneOffNote(x)&&(
     x.date===lifeDay||
     x.date<lifeDay&&x.state!=='completed'&&lifeDay>=today||
@@ -376,7 +378,10 @@ function renderLife(){
   ));
   const plans=relevant.filter(x=>x.kind==='plan'&&x.state==='active');
   if(lifeKind==='all'||lifeKind==='event'){
-    $('life-count').textContent=lifeKind==='all'?`${events.length} 项安排 · ${notes.filter(x=>x.state==='completed').length}/${notes.length} 项待办完成`:`${events.length} 项安排`;
+    const done=notes.filter(x=>x.state==='completed').length+dailies.filter(x=>
+      lifeDay===today?x.state==='completed':lifeDay<today&&dayChecks[x.id]?.state==='completed'
+    ).length;
+    $('life-count').textContent=lifeKind==='all'?`${events.length} 项安排 · ${done}/${notes.length+dailies.length} 项待办完成`:`${events.length} 项安排`;
     host.classList.toggle('life-overview',lifeKind==='all');
     host.append(lifeCalendar(selected,relevant));
     if(lifeKind==='all'){
@@ -400,7 +405,7 @@ function renderLife(){
       const todoHeader=document.createElement('header');
       todoHeader.className='agenda-group-heading';
       const todoTitle=document.createElement('h3');
-      todoTitle.textContent='待办';
+      todoTitle.textContent='一次性待办';
       const todoCount=document.createElement('span');
       todoCount.textContent=`${notes.filter(x=>x.state==='completed').length} / ${notes.length}`;
       todoHeader.append(todoTitle,todoCount);
@@ -418,7 +423,12 @@ function renderLife(){
         agenda.append(planGroup)
       }
       const panel=document.createElement('div');panel.className='life-day-panel';
-      panel.append(agenda,lifeDailySection(dailies,lifeDay,today),lifeDeadlineSection(relevant,today));
+      const recurring=lifeDailySection(dailies,lifeDay,today);
+      if(hasWeekly&&!dailies.some(x=>x.repeat==='weekly')){
+        const hint=document.createElement('p');hint.className='agenda-empty';
+        hint.textContent='每周待办在对应星期显示，可从日历切换日期。';recurring.append(hint);
+      }
+      panel.append(agenda,recurring,lifeDeadlineSection(relevant,today));
       const wall=document.createElement('section');wall.className='life-note-wall';
       renderStickyWall(wall,true);
       host.append(wall,panel);
