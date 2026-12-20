@@ -88,7 +88,8 @@ class DesktopInputMonitor:
         return self._refresh() != snapshot
 
     def idle_seconds(self):
-        return _tick_delta(self._now_tick(), self._refresh()) / 1000
+        last_input = self._refresh()
+        return _tick_delta(self._now_tick(), last_input) / 1000
 
     def require_idle(self, minimum_seconds):
         if self.idle_seconds() < minimum_seconds:

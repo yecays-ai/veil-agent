@@ -687,11 +687,10 @@ class WindowsDesktopBackend:
         if kind not in ('EditControl', 'DocumentControl', 'TextControl', 'ListItemControl', 'DataItemControl', 'ComboBoxControl'):
             return ''
         if (pat := _safe_attr(lambda: control.GetValuePattern())):
-            return _safe_attr(lambda: str(pat.Value or ''), '')
+            if (value := _safe_attr(lambda: str(pat.Value or ''))) is not None:
+                return value
         if kind in ('EditControl', 'DocumentControl'):
-            pat = _safe_attr(lambda: control.GetTextPattern())
-            if pat and pat.DocumentRange:
-                return _safe_attr(lambda: str(pat.DocumentRange.GetText(MAX_CONTROL_TEXT + 1) or ''), '')
+            return _safe_attr(lambda: str(control.GetTextPattern().DocumentRange.GetText(MAX_CONTROL_TEXT + 1) or ''), '')
         return ''
 
     def capture_window(self, selected, stopped, *, allow_browser=False):

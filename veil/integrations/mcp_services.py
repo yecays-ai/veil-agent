@@ -434,7 +434,8 @@ class MCPServices:
             rows = [dict(r) if isinstance(r, dict) else r for r in raw['services']]
             by_id = {r['id']: i for i, r in enumerate(rows) if isinstance(r, dict) and isinstance(r.get('id'), str)}
             managed_ids = {r['id'] for r in self.config['services'] if r.get('managed') == 'nowhere'}
-            if any(isinstance(r, dict) and r.get('managed') == 'nowhere' and r.get('id') not in managed_ids for r in rows):
+            if any(isinstance(r, dict) and r.get('managed') == 'nowhere'
+                   and (not isinstance(r.get('id'), str) or r['id'] not in managed_ids) for r in rows):
                 raise MCPConfigError('只能使用程序注册的乌有乡服务配置。')
             for cur in self.config['services']:
                 if cur.get('managed') != 'nowhere':

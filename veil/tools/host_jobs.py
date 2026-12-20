@@ -199,6 +199,7 @@ class HostJobs(JobRecords):
                 )
             data.update(status=result.status, exit_code=result.exit_code, error=result.error,
                         stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
+                        stdout_encoding=result.stdout_encoding, stderr_encoding=result.stderr_encoding,
                         log_errors=sorted(log_errors), stdout_tail=result.stdout[-400:], stderr_tail=result.stderr[-400:])
         except Exception:
             LOG.exception('Could not report host job %s', job)
@@ -264,17 +265,21 @@ class HostJobs(JobRecords):
                 job.cancel.set()
             return stopped
 
-    def _read_output(self, job, stream, offset, status, size_limit):
+    def _read_output(self, job, stream, offset, status, size_limit, encoding):
         try:
             with self._log(job, stream).open('rb') as handle:
-                handle.seek(offset)
-                raw = handle.read(size_limit)
                 size = os.fstat(handle.fileno()).st_size
+                if encoding not in ('utf-8', 'gbk', 'cp1252'):
+                    # Live and older logs have no final encoding; probe the same prefix for every page.
+                    encoding = decode_host_output(handle.read(HOST_OUTPUT_PAGE_BYTES), final=False)[2]
+                handle.seek(offset)
+                raw = handle.read(min(size_limit, max(0, size - offset)))
         except FileNotFoundError:
             return '', offset, False
         end = offset + len(raw)
         capped = size >= LOG_LIMIT
-        text, pending = decode_host_output(raw, final=end >= size and status not in ACTIVE and not capped)
+        text, pending, _ = decode_host_output(raw, encoding=encoding,
+                                              final=end >= size and status not in ACTIVE and not capped)
         # Next page starts before a split character. A capped log cannot supply trailing bytes.
         next_offset = end if capped and end >= size else end - pending
         return text, next_offset, capped
@@ -315,7 +320,8 @@ class HostJobs(JobRecords):
             size_limit = args.get('max_bytes', HOST_OUTPUT_PAGE_BYTES)
             if type(size_limit) is not int or not 4 <= size_limit <= HOST_OUTPUT_PAGE_BYTES:
                 return f'max_bytes must be between 4 and {HOST_OUTPUT_PAGE_BYTES}.', '被拒绝', job
-            output, next_offset, capped = self._read_output(job, stream, offset, data['status'], size_limit)
+            output, next_offset, capped = self._read_output(
+                job, stream, offset, data['status'], size_limit, data.get(f'{stream}_encoding'))
             data = dict(job_id=job, status=data['status'], stream=stream, offset=offset,
                         next_offset=next_offset, output=output, capped=capped,
                         log_error=stream in data.get('log_errors', ()))

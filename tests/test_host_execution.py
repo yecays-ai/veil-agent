@@ -466,25 +466,37 @@ class HostCommandExecutionTests(unittest.TestCase):
         from veil.tools.tool_access import execution_task
 
         jobs = HostJobs(SimpleNamespace(path=self.root / 'notices.json', add=lambda *args, **kwargs: None))
+        text = '价格：100元'
+        raw = text.encode('gbk')
+        for repeats in (1, 150):
+            with self.subTest(repeats=repeats):
+                code = f'import sys; data={raw!r}*{repeats}; sys.stdout.buffer.write(data); sys.stderr.buffer.write(data)'
+                command = f'"{sys.executable}" -c "{code}"'
+                if os.name == 'nt':
+                    command = '& ' + command
+                with execution_task('test'):
+                    job = json.loads(jobs.start(command, self.root, 10, None))['job_id']
+                if active := jobs.active.get(job):
+                    self.assertTrue(active.done.wait(15))
+                record = next(row for row in jobs.snapshot() if row['job_id'] == job)
+                self.assertEqual(record['status'], 'done', record)
+                for stream in ('stdout', 'stderr'):
+                    self.assertEqual(record[f'{stream}_tail'], (text * repeats)[-400:])
+                    args = {'action': 'output', 'job_id': job, 'stream': stream, 'max_bytes': 4}
+                    start = (repeats - 1) * len(raw)
+                    for offset, expected, next_offset in ((0, '价格', 4), (4, '：10', 8), (8, '0元', 11)):
+                        page = json.loads(jobs.control({**args, 'offset': start + offset}, owner=True)[0])
+                        self.assertEqual((page['output'], page['next_offset']), (expected, start + next_offset))
+
+    def test_truncated_foreground_gbk_keeps_legal_leading_tail_byte(self):
         raw = '中文错误'.encode('gbk')
-        code = f'import sys; sys.stdout.buffer.write({raw!r}); sys.stderr.buffer.write({raw!r})'
+        code = f"import sys; sys.stdout.buffer.write(b'A'*4096+{raw!r}*256+b'done')"
         command = f'"{sys.executable}" -c "{code}"'
         if os.name == 'nt':
             command = '& ' + command
-        with execution_task('test'):
-            job = json.loads(jobs.start(command, self.root, 10, None))['job_id']
-        if active := jobs.active.get(job):
-            self.assertTrue(active.done.wait(15))
-        record, = jobs.snapshot()
-        self.assertEqual(record['status'], 'done', record)
-        self.assertEqual(record['stdout_tail'], '中文错误')
-        self.assertEqual(record['stderr_tail'], '中文错误')
-        for stream in ('stdout', 'stderr'):
-            args = {'action': 'output', 'job_id': job, 'stream': stream, 'max_bytes': 5}
-            first = json.loads(jobs.control(args, owner=True)[0])
-            self.assertEqual((first['output'], first['next_offset']), ('中文', 4))
-            second = json.loads(jobs.control({**args, 'offset': first['next_offset']}, owner=True)[0])
-            self.assertEqual((second['output'], second['next_offset']), ('错误', len(raw)))
+        result = run_host_command(command, cwd=self.root, timeout=10, max_capture_bytes=2048)
+        self.assertEqual(result.exit_code, 0, result)
+        self.assertEqual(result.stdout.splitlines()[-1], '错误' + '中文错误' * 127 + 'done')
 
     def test_background_utf8_tail_drops_a_split_character(self):
         code = "import sys; sys.stdout.buffer.write(chr(0x4e2d).encode()*1024)"

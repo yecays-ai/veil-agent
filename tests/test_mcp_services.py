@@ -140,9 +140,12 @@ class MCPServicesTest(unittest.TestCase):
         self.assertTrue(self.manager.view()['services'][0]['error'])
 
     def test_save_rejects_unhashable_service_id_as_config_error(self):
-        with self.assertRaises(MCPConfigError):
-            self.manager.save({'enabled': True, 'services': [
-                {**self.config()['services'][0], 'id': []}]})
+        before = self.manager.view()['revision']
+        for extra in ({}, {'managed': 'nowhere'}):
+            with self.subTest(managed=extra), self.assertRaises(MCPConfigError):
+                self.manager.save({'enabled': True, 'services': [
+                    {**self.config()['services'][0], **extra, 'id': []}]}, expected_revision=before)
+        self.assertEqual(self.manager.view()['revision'], before)
 
     def test_old_settings_cannot_reenable_mcp_before_or_after_restart(self):
         revision = self.manager.view()['revision']

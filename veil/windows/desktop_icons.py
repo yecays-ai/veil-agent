@@ -375,19 +375,21 @@ class DesktopIconsManager:
         }
 
     def _apply_and_verify_moves(self, moves, should_stop):
-        executed, failed = [], []
+        executed, failed, interrupted = [], [], False
         for item in moves:
             if should_stop and should_stop():
+                interrupted = True
                 break
             try:
                 res = self.backend.set_icon_positions([item])
                 if item[0] in res:
                     executed.append({'icon_id': item[0], 'actual': res[item[0]]})
+                else:
+                    failed.append({'icon_id': item[0], 'error': '移动时未找到该图标。'})
             except Exception as exc:
                 failed.append({'icon_id': item[0], 'error': str(exc)})
                 break
         final_map = {i.icon_id: (i.x, i.y) for i in self.backend.get_icons()}
-        interrupted = len(executed) < len(moves) and not failed
         verified = len(executed) == len(moves) and not failed and all(
             (actual := final_map.get(iid)) and abs(actual[0] - tx) <= 50 and abs(actual[1] - ty) <= 50
             for iid, tx, ty in moves)
@@ -434,13 +436,17 @@ class DesktopIconsManager:
                 raise DesktopIconsError(f'未找到 ID 为 {snapshot_id} 的布局快照。')
             current_icons = self.backend.get_icons()
             by_id, by_name = {i.icon_id: i for i in current_icons}, {i.name: i for i in current_icons}
+            snapshot_icons = target.get('icons', [])
+            exact_ids = {i['icon_id'] for i in snapshot_icons if i['icon_id'] in by_id}
             matched, unmatched, used_ids = [], [], set()
-            for sicon in target.get('icons', []):
-                cur = by_id.get(sicon['icon_id']) or by_name.get(sicon['name'])
+            for sicon in snapshot_icons:
+                cur = by_id.get(sicon['icon_id'])
+                if cur is None and (fallback := by_name.get(sicon['name'])) and fallback.icon_id not in exact_ids:
+                    cur = fallback
                 if cur and cur.icon_id not in used_ids:
                     used_ids.add(cur.icon_id)
                     matched.append((cur.icon_id, sicon['x'], sicon['y']))
-                elif not cur:
+                else:
                     unmatched.append(sicon['name'])
             if not matched:
                 return {'status': 'no_match', 'snapshot_id': target['snapshot_id'], 'restored_count': 0,
@@ -462,10 +468,10 @@ class DesktopIconsManager:
             pre = self.take_snapshot(trigger='pre_restore')
             executed, failed, interrupted, verified, obstructions, final_map = self._apply_and_verify_moves(valid, should_stop)
             return {
-                'status': 'partial' if (interrupted or failed or skipped) else 'success',
+                'status': 'partial' if (interrupted or failed or skipped or unmatched) else 'success',
                 'snapshot_id': target['snapshot_id'], 'pre_restore_snapshot_id': pre['snapshot_id'],
-                'restored_count': len(executed), 'total_snapshot_icons': len(target.get('icons', [])),
+                'restored_count': len(executed), 'total_snapshot_icons': len(snapshot_icons),
                 'skipped_conflicts': skipped, 'failed_moves': failed, 'unmatched': unmatched,
-                'interrupted': interrupted, 'verified': verified, **self._visibility_fields(obstructions),
+                'interrupted': interrupted, 'verified': verified and not (skipped or unmatched), **self._visibility_fields(obstructions),
                 'positions': {e['icon_id']: final_map.get(e['icon_id']) for e in executed if e['icon_id'] in final_map},
             }

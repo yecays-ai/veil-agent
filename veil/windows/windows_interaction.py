@@ -540,13 +540,24 @@ class WindowsInteractionTools:
             return WindowsToolResult('Optional snapshot_id must be a non-empty string.', activity_detail='参数无效。'), '被拒绝'
 
         def op(stopped):
-            res = self.desktop_icons_manager.restore_snapshot(snapshot_id=args.get('snapshot_id'), should_stop=self._desktop_icon_stop(stopped))
-            cnt = res['restored_count']
-            detail = (f'恢复桌面图标布局 {cnt} 个（快照: {res["snapshot_id"]}）。' if not res.get('interrupted')
-                      else f'恢复图标布局被用户操作打断，已恢复 {cnt} 个。')
-            return self._success(res, detail, f'已恢复 {cnt} 个桌面图标。' if not res.get('interrupted') else '用户操作打断图标恢复。')
+            return self.desktop_icons_manager.restore_snapshot(snapshot_id=args.get('snapshot_id'), should_stop=self._desktop_icon_stop(stopped))
 
-        return self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        res, error = self._run(op, summary, should_stop, timeout=self.timeout_seconds, side_effect=True)
+        if error:
+            return res, error
+        cnt = res['restored_count']
+        interrupted = res.get('interrupted')
+        if interrupted:
+            msg, state = f'图标恢复已中断，已恢复 {cnt} 个。', '中断'
+        elif res['status'] in ('no_match', 'conflict_blocked'):
+            msg, state = res['message'], '被拒绝'
+        elif res['status'] == 'partial':
+            msg, state = f'图标未全部恢复，已移动 {cnt} 个。', '出错'
+        elif res.get('verified'):
+            msg, state = f'已恢复 {cnt} 个桌面图标。', None
+        else:
+            msg, state = f'图标恢复结果未验证，已移动 {cnt} 个。', '结果未确认'
+        return self._success(res, f'{msg}（目标快照: {res["snapshot_id"]}）', msg), state
 
     def _launch(self, args, should_stop, summary):
         if set(args) - {'app_id', 'url'} or not isinstance(args.get('app_id'), str) or ('url' in args and not isinstance(args.get('url'), str)):

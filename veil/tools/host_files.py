@@ -140,8 +140,9 @@ def keep_previous_version(root, relative, data):
     stamp = datetime.now().astimezone().strftime('%Y%m%dT%H%M%S%f')
     target = Path(root) / Path(*relative.parts[:-1]) / f'{stamp}-{relative.name}'
     target.parent.mkdir(parents=True, exist_ok=True)
+    handle = target.open('xb')
     try:
-        with target.open('xb') as handle:
+        with handle:
             if isinstance(data, bytes):
                 handle.write(data)
             else:

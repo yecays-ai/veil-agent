@@ -338,6 +338,27 @@ class WindowsObserverTests(unittest.TestCase):
         _, state, _ = tools.invoke('windows_observe', args)
         self.assertEqual(state, '成功')
 
+    def test_observe_retains_document_text_when_value_provider_fails(self):
+        class BrokenValue:
+            @property
+            def Value(self):
+                raise OSError('value provider disconnected')
+
+        candidate = {**window('1', 'Notepad', 'notepad.exe', 'Notes', 'visible, foreground'), 'handle': 42}
+        document = SimpleNamespace(
+            ControlTypeName='DocumentControl', Name='Notes', IsOffscreen=False, IsEnabled=True,
+            IsPassword=False, GetChildren=lambda: [], GetValuePattern=BrokenValue,
+            GetTextPattern=lambda: SimpleNamespace(DocumentRange=SimpleNamespace(GetText=lambda _: 'text remains readable')),
+        )
+        auto = SimpleNamespace(UIAutomationInitializerInThread=nullcontext, ControlFromHandle=lambda _: document)
+        backend = WindowsDesktopBackend()
+        with patch.multiple(backend, list_windows=Mock(return_value=[candidate]), _uia=Mock(return_value=auto),
+                            _check_default_desktop=Mock()):
+            result, state, _ = self.make_tools(backend).invoke(
+                'windows_observe', {'window_id': candidate['id'], 'visual_fallback': 'never'})
+        self.assertEqual(state, '成功')
+        self.assertIn('text remains readable', result)
+
     def test_browser_read_redacts_secrets_and_screenshots_only_when_clear(self):
         title = '讨论 api_key 与密码和支付宝的文章 - Chrome'
         candidate = {**window('1', 'Chrome', 'chrome.exe', title, 'visible, foreground'), 'handle': 42}
@@ -541,6 +562,16 @@ class StuckWindowReadTests(unittest.TestCase):
         self.assertIn('Notepad', str(listing))
 
 class IdleClockTests(unittest.TestCase):
+    def test_recent_human_input_is_sampled_before_current_tick(self):
+        now = [10000]
+
+        def last_input():
+            now[0] += 1
+            return now[0]
+
+        monitor = DesktopInputMonitor(last_input, lambda: now[0])
+        self.assertEqual(monitor.idle_seconds(), 0)
+
     def test_idle_ignores_program_input_even_if_its_operation_is_interrupted(self):
         now = [100_000]
         last = [100_000]

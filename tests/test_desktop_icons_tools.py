@@ -127,6 +127,39 @@ class DesktopIconsToolsTests(unittest.TestCase):
         self.assertFalse(json.loads(result.split('\n', 1)[1])['verified'])
         self.assertIn('屏幕上可能看不到变化', result.activity_detail)
 
+    def test_restore_retains_target_snapshot_when_a_move_target_disappears(self):
+        manager = self.interaction_tools.desktop_icons_manager
+        original = manager.take_snapshot()
+        self.interaction_tools.max_result_bytes = 40
+        apply = self.backend.set_icon_positions
+
+        def move(positions):
+            if positions[0][0] == 'icon_calc_shortcut':
+                self.backend.icons.pop('icon_calc_shortcut')
+            return apply(positions)
+
+        self.backend.set_icon_positions = move
+        result, state, _ = self.interaction_tools.invoke(
+            'desktop_icons_restore', {'snapshot_id': original['snapshot_id']})
+        self.assertEqual(state, '出错')
+        self.assertIn(original['snapshot_id'], result)
+        self.assertNotIn('用户操作打断', result)
+        self.assertEqual(json.loads(result.split('\n', 1)[1]), {'truncated': True})
+
+    def test_restore_uses_exact_id_over_earlier_name_match(self):
+        manager = self.interaction_tools.desktop_icons_manager
+        original = manager.take_snapshot()
+        calc, paint = original['icons']
+        calc['icon_id'] = 'removed-legacy-icon'
+        calc['name'] = paint['name']
+        self.store.append(manager.storage_path, {**original, 'snapshot_id': 'older-layout'})
+        self.backend.icons.pop('icon_calc_shortcut')
+        result, state, _ = self.interaction_tools.invoke('desktop_icons_restore', {'snapshot_id': 'older-layout'})
+        self.assertEqual(state, '出错')
+        data = json.loads(result.split('\n', 1)[1])
+        self.assertEqual(data['unmatched'], [paint['name']])
+        self.assertEqual(data['positions']['icon_paint_shortcut'], [10, 110])
+
     def test_invoke_desktop_icons_arrange_validation_failure(self):
         # Out of bounds move
         bad_moves = [{'icon_id': 'icon_calc_shortcut', 'x': -500, 'y': 100}]

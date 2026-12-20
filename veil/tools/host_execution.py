@@ -69,6 +69,8 @@ class HostCommandResult:
     error: str | None = None
     started: bool = False
     cleanup_confirmed: bool = True
+    stdout_encoding: str = 'utf-8'
+    stderr_encoding: str = 'utf-8'
 
     @property
     def status(self):
@@ -209,73 +211,75 @@ def pipe_reader_until(stream, closing):
     return read
 
 
+def _output_decoders():
+    for encoding, errors in (('utf-8', 'strict'), ('gbk', 'strict'),
+                             ('cp1252', 'strict'), ('utf-8', 'replace')):
+        yield encoding, codecs.getincrementaldecoder(encoding)(errors=errors)
+
+
+def decode_host_output(raw, *, final=True, encoding=None):
+    decoders = _output_decoders() if encoding is None else (
+        (encoding, codecs.getincrementaldecoder(encoding)(errors='replace')),)
+    for codec, decoder in decoders:
+        try:
+            text = decoder.decode(raw, final=final)
+        except UnicodeDecodeError:
+            continue
+        return text, len(decoder.getstate()[0]), codec
+
+
 def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_only=False):
-    """Read stream to EOF keeping head+tail (or tail-only for disk-logged jobs); return (kept, total)."""
+    """Keep bounded head/tail while remembering the character boundary of the tail."""
     head_limit = max(1024, cap_bytes // 2)
     tail_limit = cap_bytes if tail_only else max(1024, cap_bytes - head_limit)
-    head, tail, total, truncated = bytearray(), bytearray(), 0, False
+    head, tail, total = bytearray(), bytearray(), 0
+    decoders = list(_output_decoders())
+
+    def trim_tail():
+        overflow = len(tail) - tail_limit
+        if overflow > 0:
+            prefix = bytes(tail[:overflow])
+            del tail[:overflow]
+            for candidate in decoders[:]:
+                try:
+                    candidate[1].decode(prefix, final=False)
+                except UnicodeDecodeError:
+                    decoders.remove(candidate)
+
     try:
         while chunk := (read_chunk() if read_chunk else (stream.read1(8192) if on_chunk else stream.read(8192))):
             if on_chunk:
                 on_chunk(chunk)
             total += len(chunk)
-            if not tail_only and not truncated:
-                if len(head) + len(chunk) <= cap_bytes:
-                    head.extend(chunk)
+            if not tail_only and not tail:
+                head.extend(chunk)
+                if len(head) <= cap_bytes:
                     continue
-                combined = bytes(head) + chunk
-                head, tail, truncated = bytearray(combined[:head_limit]), bytearray(combined[-tail_limit:]), True
-                continue
-            tail.extend(chunk)
-            if len(tail) > tail_limit:
-                del tail[:len(tail) - tail_limit]
+                tail, head = head, head[:head_limit]
+            else:
+                tail.extend(chunk)
+            trim_tail()
     except (OSError, ValueError):
         pass
     finally:
         with suppress(OSError):
             stream.close()
-    if tail_only:
-        kept = bytes(tail)
-        if total > len(kept):
-            idx = 0
-            while idx < len(kept) and 0x80 <= kept[idx] < 0xC0:
-                idx += 1
-            kept = kept[idx:]
-        return kept, total
-    if not truncated:
-        return bytes(head), total
-    head_bytes = bytes(head).decode('utf-8', errors='ignore').encode('utf-8') if _utf8_boundary_broken(head) else bytes(head)
-    tail_raw = bytes(tail)
-    idx = 0
-    while idx < len(tail_raw) and 0x80 <= tail_raw[idx] < 0xC0:
-        idx += 1
-    marker = f'\n...[output truncated in capture, total {total} bytes]...\n'.encode('utf-8')
-    return head_bytes + marker + tail_raw[idx:], total
 
-
-def _utf8_boundary_broken(buf):
-    try:
-        bytes(buf).decode('utf-8')
-        return False
-    except UnicodeDecodeError as exc:
-        return exc.reason == 'unexpected end of data'
-
-
-def decode_host_output(raw, *, final=True):
-    for encoding, errors in (('utf-8', 'strict'), ('gbk', 'strict'),
-                             ('cp1252', 'strict'), ('utf-8', 'replace')):
-        decoder = codecs.getincrementaldecoder(encoding)(errors=errors)
+    if not tail:
+        text, _, encoding = decode_host_output(head)
+        return text, total, encoding
+    for encoding, decoder in decoders:
+        begins_mid_character = bool(decoder.getstate()[0])
         try:
-            text = decoder.decode(raw, final=final)
+            text = decoder.decode(tail, final=True)
         except UnicodeDecodeError:
             continue
-        return text, len(decoder.getstate()[0])
-
-
-def _decode_host_bytes(raw, *, utf8_only=False):
-    if utf8_only:
-        return raw.decode('utf-8', errors='replace')
-    return decode_host_output(raw)[0]
+        if begins_mid_character:
+            text = text[1:]
+        if not tail_only:
+            start = decode_host_output(head, final=False, encoding=encoding)[0]
+            text = f'{start}\n...[output truncated in capture, total {total} bytes]...\n{text}'
+        return text, total, encoding
 
 
 def truncate_utf8_middle(text, max_bytes, total_bytes=None):
@@ -475,13 +479,13 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         return HostCommandResult(command=command, cwd=str(resolved_cwd), exit_code=None,
                                  error=f'Failed to start host command: {exc}',
                                  started=isinstance(exc, _LaunchUncertain))
-    out_box, err_box = [b'', 0], [b'', 0]
+    out_box, err_box = ['', 0, 'utf-8'], ['', 0, 'utf-8']
     closing = threading.Event() if detach else None
 
     def pump(stream, box, name):
         hook = (lambda chunk: output_chunk(name, chunk)) if output_chunk is not None else None
         read_chunk = pipe_reader_until(stream, closing) if closing is not None else None
-        box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook, read_chunk=read_chunk, tail_only=tail_only)
+        box[:] = _drain_stream(stream, max_capture_bytes, hook, read_chunk=read_chunk, tail_only=tail_only)
 
     streams = ((proc.stdout, out_box, 'stdout'), (proc.stderr, err_box, 'stderr'))
     readers, read_error = [], None
@@ -540,9 +544,9 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         cleanup_confirmed=cleanup_confirmed and not any(r.is_alive() for r in readers),
         exit_code=None if (timed_out or stopped or read_error) else proc.returncode,
         error=read_error,
-        stdout=_decode_host_bytes(out_box[0], utf8_only=tail_only and out_box[1] > len(out_box[0])),
-        stderr=_decode_host_bytes(err_box[0], utf8_only=tail_only and err_box[1] > len(err_box[0])),
+        stdout=out_box[0], stderr=err_box[0],
         stdout_bytes=out_box[1], stderr_bytes=err_box[1],
+        stdout_encoding=out_box[2], stderr_encoding=err_box[2],
         timed_out=timed_out, stopped=stopped,
         duration_seconds=round(time.monotonic() - started, 3),
     )
