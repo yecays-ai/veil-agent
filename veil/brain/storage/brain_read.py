@@ -23,14 +23,20 @@ ACTIVE_BUCKETS = ('dynamic', 'permanent')
 LOOKUP_TYPES = (*ACTIVE_BUCKETS, 'note', 'feel')
 
 
-def model_recall_rows(connection, fields, tail='', params=()):
+def model_recall_rows(connection, fields, tail='', params=(), *, legacy_reader=False):
     query = (f'SELECT {fields} FROM memories m WHERE m.bucket IN (?,?) '
              "AND m.is_tombstone=0 AND m.is_deleted=0 "
              "AND COALESCE(m.type,'') NOT IN ('archived','letter','plan','i','feel')")
-    return connection.execute(
-        query + " AND NOT EXISTS(SELECT 1 FROM delete_requests d "
-                "WHERE d.memory_id=m.id AND d.status='pending')" + tail,
-        (*ACTIVE_BUCKETS, *params))
+    try:
+        return connection.execute(
+            query + " AND NOT EXISTS(SELECT 1 FROM delete_requests d "
+                    "WHERE d.memory_id=m.id AND d.status='pending')" + tail,
+            (*ACTIVE_BUCKETS, *params))
+    except sqlite3.OperationalError as exc:
+        # Standalone read-only search can open old Brain files without running startup migration.
+        if not legacy_reader or str(exc).casefold() != 'no such table: delete_requests':
+            raise
+        return connection.execute(query + tail, (*ACTIVE_BUCKETS, *params))
 
 
 def recall_visible(row):
