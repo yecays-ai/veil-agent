@@ -148,7 +148,7 @@ class MobileLanTest(TestCase):
         import base64
         from types import SimpleNamespace
         from veil.autonomy import phone_push
-        from veil.core.agent_types import ChatOutput
+        from veil.core.agent_types import SavedBubble
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
 
@@ -177,8 +177,8 @@ class MobileLanTest(TestCase):
                     def thread(**args):
                         return SimpleNamespace(start=lambda: args['target'](*args['args'], **args.get('kwargs', {})))
                     worker.side_effect = thread
-                    hub.output(ChatOutput('Companion: private first bubble', message_id='one'))
-                    hub.output(ChatOutput('Companion: private second bubble', message_id='two'))
+                    hub.output(SavedBubble('Companion', {'content': 'private first bubble', 'message_id': 'one'}))
+                    hub.output(SavedBubble('Companion', {'content': 'private second bubble', 'message_id': 'two'}))
                     phone_push.notify(cfg, 'approval', store=store, approval='a' * 12)
                     phone_push.notify(cfg, 'danmaku', store=store)
                 self.assertEqual([c.args[1] for c in send.call_args_list],

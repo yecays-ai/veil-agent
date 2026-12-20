@@ -21,7 +21,7 @@ from veil.chat.attachment_utils import MediaFiles, MEDIA_ID_PATTERN
 from veil.core.model_settings import SettingsError
 from veil.chat import chat_search, voice_output
 from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, bubble_fields
-from veil.core.agent_types import ChatOutput, identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
+from veil.core.agent_types import SavedBubble, identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
 from veil.core.budget import ActivityState, Budget
 from veil.core.character_config import load_character
 from veil.core.model_client import make_model
@@ -380,8 +380,17 @@ class Hub(ScreenPopMixin):
             return event_id
 
     def _publish_output(self, text):
-        row = vars(text) if isinstance(text, ChatOutput) else {}
-        source = row.get('source')
+        if isinstance(text, SavedBubble):
+            row = text.row
+            source = row.get('source')
+            settings_notices.publish_assistant(
+                self, row['content'], is_error=False,
+                **({'source': source} if external_chat_source(source) else {}),
+                **({'time': row['time']} if row.get('time') else {}),
+                **({'has_heart': True} if row.get('heart_note') or
+                   (row.get('heart_followup') or {}).get('heart_note') else {}),
+                **bubble_fields(self, row))
+            return
         message_id = getattr(text, 'message_id', None)
         request_id = getattr(text, 'request_id', None)
         is_error = getattr(text, 'is_error', False)
@@ -393,7 +402,6 @@ class Hub(ScreenPopMixin):
         receipt = getattr(text, 'receipt', None)
         reset = getattr(text, 'reset', False)
         text = str(text)
-        prefix = f'{self.name}: '
         if receipt in ('message_processing', 'message_read') and isinstance(message_id, str):
             self.push(receipt, '', message_id=message_id)
         elif trace in ('thought', 'tool'):
@@ -403,11 +411,6 @@ class Hub(ScreenPopMixin):
                       **({'elapsed': elapsed} if isinstance(elapsed, (int, float)) else {}))
         elif reset:
             self.push('reset', text)
-        elif 'content' in row or text.startswith(prefix):
-            settings_notices.publish_assistant(self, row.get('content', text[len(prefix):]), is_error=is_error,
-                      **({'source': source} if external_chat_source(source) else {}),
-                      **({'has_heart': True} if row.get('has_heart') else {}),
-                      **bubble_fields(self, row))
         elif is_error:
             with self.cond:
                 if request_id and request_id in self.emitted_error_requests:

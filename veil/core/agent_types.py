@@ -93,33 +93,24 @@ class RequestNotSent(UserError):
     """The provider request failed locally before anything was sent, so nothing was charged."""
 
 
-class ChatOutput(str):
-    @classmethod
-    def bubble(cls, name, row):
-        value = cls(f'{name}: {row["content"]}', row.get('media'), row.get('message_id'),
-                    row.get('request_id'), row.get('memory_refs'), row.get('attachments'),
-                    reply_to=row.get('reply_to'), source=row.get('source'), virtual_card=row.get('virtual_card'),
-                    virtual_card_event=row.get('virtual_card_event'),
-                    has_heart=bool(row.get('heart_note') or (row.get('heart_followup') or {}).get('heart_note')))
-        value.content = row['content']
-        return value
+@dataclass(frozen=True)
+class SavedBubble:
+    name: str
+    row: dict
 
-    def __new__(cls, text, media=None, message_id=None, request_id=None, memory_refs=None, attachments=None,
-                is_error=False, *, virtual_card=None, virtual_card_event=None, receipt=None, reply_to=None, reset=False, source=None, has_heart=False):
+    def __str__(self):
+        return f'{self.name}: {self.row["content"]}'
+
+
+class ChatOutput(str):
+    def __new__(cls, text, *, message_id=None, request_id=None, is_error=False,
+                receipt=None, reset=False):
         value = super().__new__(cls, text)
-        value.media = media
         value.message_id = message_id
         value.request_id = request_id
-        value.memory_refs = list(memory_refs or [])
-        value.attachments = list(attachments or [])
         value.is_error = bool(is_error)
         value.receipt = receipt
         value.reset = reset
-        value.reply_to = reply_to
-        value.source = source
-        value.has_heart = has_heart
-        value.virtual_card = virtual_card if isinstance(virtual_card, dict) else None
-        value.virtual_card_event = virtual_card_event if isinstance(virtual_card_event, dict) else None
         return value
 
 

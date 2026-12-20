@@ -94,7 +94,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                             chat.message_removed(removed)
                     else:
                         chat.history, chat.rounds = chat.recent()
-                    chat.emit_reply_bubbles(output, reply)
+                    chat.emit_reply_bubbles(output)
                 except UserError as exc:
                     chat.history, chat.rounds = chat.recent()
                     output(ChatOutput(getattr(exc, 'chat_message', str(exc)),
@@ -211,7 +211,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                     if not isinstance(exc, TooLong):
                         notify_dropped()
                     continue
-                chat.emit_reply_bubbles(output, reply)
+                chat.emit_reply_bubbles(output)
                 calendar_agreements.consider(text,str(reply))
                 notify_dropped()
             if external_command:

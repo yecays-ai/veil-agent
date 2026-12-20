@@ -44,6 +44,19 @@ def free_port():
 
 
 class WebTests(unittest.TestCase):
+    def test_saved_bubble_uses_persisted_fact_not_console_prefix(self):
+        from veil.core.agent_types import SavedBubble
+        row = {'role': 'assistant', 'message_id': 'kept', 'content': 'raw text',
+               'time': '2026-02-01T00:00:00+08:00', 'heart_note': 'do not expose'}
+        hub = Hub('Test', None)
+        hub.output('Test: diagnostic')
+        hub.output(SavedBubble('Different display name', row))
+        notice, bubble = hub.events
+        self.assertEqual((notice['kind'], notice['text']), ('notice', 'Test: diagnostic'))
+        self.assertEqual((bubble['kind'], bubble['text'], bubble['time']), ('assistant', 'raw text', row['time']))
+        self.assertTrue(bubble['has_heart'])
+        self.assertNotIn('heart_note', bubble)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -2103,7 +2116,7 @@ output_cny_per_million = "8"
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription
         from veil.autonomy import phone_push
-        from veil.core.agent_types import ChatOutput
+        from veil.core.agent_types import SavedBubble
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
         from http.client import HTTPConnection
@@ -2152,7 +2165,7 @@ output_cny_per_million = "8"
                             seen, mode, rendered, stamp, cursor = self.hub.phone_view
                             self.hub.phone_view = seen, mode, rendered, stamp - 3, cursor
                     completed.clear()
-                    self.hub.output(ChatOutput(f'Test: {key}', message_id=key))
+                    self.hub.output(SavedBubble('Test', {'content': f'{key}', 'message_id': key}))
                     self.assertFalse(completed.wait(0.2), 'allow the app to confirm delivery')
                     events = poll(port, current, 'chat', binding)['events']
                     current = next(row['id'] for row in events if row.get('message_id') == key)
@@ -2165,7 +2178,7 @@ output_cny_per_million = "8"
                 completed.clear()
                 if view is not None:
                     poll(port, current, view, token)
-                self.hub.output(ChatOutput('Test: still push', message_id=token + str(view)))
+                self.hub.output(SavedBubble('Test', {'content': 'still push', 'message_id': token + str(view)}))
                 self.assertTrue(completed.wait(3))
                 self.assertEqual(send.call_count, count + 1)
                 self.assertEqual(send.call_args.args[2], '给你发了一条新消息')
@@ -2208,7 +2221,7 @@ output_cny_per_million = "8"
                     ('current generation', None, 7)):
                 with self.subTest(receipt=label):
                     completed.clear()
-                    self.hub.output(ChatOutput(f'Test: {label}', message_id=label))
+                    self.hub.output(SavedBubble('Test', {'content': f'{label}', 'message_id': label}))
                     current = self.hub.last_event_id
                     poll(port, current, f'chat:{current}', binding, generation=generation)
                     self.assertTrue(completed.wait(3))

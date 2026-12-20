@@ -3,7 +3,7 @@ from veil.brain.recent_experiences import record_experience
 from veil.chat import stickers as sticker_module
 from veil.chat.bubble_split import split_bubbles
 from veil.core.agent_types import (
-    BudgetExceeded, ChatOutput, EmptyReplyError, RequestFailed, TooLong, UserError,
+    BudgetExceeded, ChatOutput, SavedBubble, EmptyReplyError, RequestFailed, TooLong, UserError,
     external_chat_source, identity_fields, identity_text, now, semantic_role, user_name,
 )
 from veil.core.facts import decode_tool_arguments
@@ -258,6 +258,7 @@ class MessageDelivery:
         if channel := self.reply_channel():
             channel.deliver_reply(event, self.reply_origin)
             return True  # remote acceptance already projected this bubble
+        event.setdefault('time', now())
         self.store.append(self.path, event)
         return False
 
@@ -268,6 +269,7 @@ class MessageDelivery:
                 if track:
                     projected = self.append_reply(event)
                 else:
+                    event.setdefault('time', now())
                     self.store.append(self.path, event)
             except BaseException:
                 if not external_chat_source(event.get('source')):  # external receipt owns recovery assets
@@ -282,7 +284,7 @@ class MessageDelivery:
                 self.history, self.rounds = self.recent()
             if projected:
                 return
-            output(ChatOutput.bubble(self.cfg.name, event))
+            output(SavedBubble(self.cfg.name, event))
 
     def note_context_read_failure(self, label, exc):
         """Tell lan once when saved context cannot be read; the current chat still goes through."""
@@ -478,14 +480,12 @@ class MessageDelivery:
         if sink is not None:
             sink(ChatOutput('', message_id=message_id, receipt=kind))
 
-    def emit_reply_bubbles(self, output, reply):
+    def emit_reply_bubbles(self, output):
         """Emit each saved natural bubble for an ordinary assistant reply."""
         if self.reply_displayed or external_chat_source(getattr(self, 'reply_source', None)):
             return
-        bubbles = self.last_reply_bubbles or [dict(content=reply, message_id=self.last_reply_message_id,
-                                                  request_id=self.last_reply_request_id, memory_refs=self.turn_memory_refs)]
-        for event in bubbles:
-            output(ChatOutput.bubble(self.cfg.name, event))
+        for event in self.last_reply_bubbles:
+            output(SavedBubble(self.cfg.name, event))
 
     def create_virtual_card(self, sender, kind, fields, client_action_id=None):
         """Save one card from Lan or from a caller that is not inside send_message."""
@@ -533,7 +533,7 @@ class MessageDelivery:
         payload = event_payload(updated, message_id, action, actor)
         event = {'role': 'assistant' if semantic_role(actor) == 'character' else 'user',
                  'content': event_text(updated, message_id, action, actor, user_name(self.cfg), self.cfg.name),
-                 'message_id': event_id, 'origin': 'reply' if semantic_role(actor) == 'character' else 'card',
+                 'message_id': event_id, 'time': now(), 'origin': 'reply' if semantic_role(actor) == 'character' else 'card',
                  'virtual_card_event': payload}
         self.store.update_record(self.path, index, {'virtual_card': updated, 'content': content}, append=event)
         try:
@@ -561,7 +561,7 @@ class MessageDelivery:
         if callable(callback):
             callback(args['message_id'], updated, content)
         output = self.autonomy_message_output if self.autonomy_mode else None
-        (output or self.output)(ChatOutput.bubble(self.cfg.name, event))
+        (output or self.output)(SavedBubble(self.cfg.name, event))
         return (f'Updated the virtual card {args["message_id"]} with {args["action"]}. '
                 f'Result message_id={event["message_id"]}. No real money or property moved.',
                 '成功', 'card_action')
@@ -999,7 +999,7 @@ def resume_problem(chat, task):
 def resume_receipt(chat, task, output, reply=None, *, terminal=None):
     if terminal is None:
         settle_chat_reply(chat, failed_chat_batch(chat, task.get('request_id')))
-        chat.emit_reply_bubbles(output, reply)
+        chat.emit_reply_bubbles(output)
         return
     prefix = '自动续跑失败' if terminal['status'] == 'exhausted' else '自动续跑已停止'
     reason = str(terminal.get('failure_reason') or terminal.get('cancel_reason') or '').strip()
@@ -1105,7 +1105,7 @@ def request_reply(chat, queued, output):
             retry_of_request_id=failed_batch.get('request_id') if failed_batch else current_request if resume else None,
             extra_context='\n\n'.join(x for x in (
                 identity_text('{user_name} pressed Request Reply: she wants an actual reply now.', chat.cfg), pending_later) if x))
-        chat.emit_reply_bubbles(output, reply)
+        chat.emit_reply_bubbles(output)
         settle_chat_reply(chat, failed_batch)
     except (TooLong, RequestFailed, UserError) as exc:
         output(ChatOutput(getattr(exc, 'chat_message', str(exc)), is_error=True))
@@ -1141,4 +1141,4 @@ def reply_later_due(chat, due, output):
         if reason:
             output(ChatOutput(reason, request_id=request_id, is_error=True))
         elif delivered:
-            chat.emit_reply_bubbles(output, reply)
+            chat.emit_reply_bubbles(output)

@@ -7,7 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from veil.core.veil_agent import Budget, Chat, ChatOutput, Store, load_character
+from veil.core.agent_types import SavedBubble
+from veil.core.veil_agent import Budget, Chat, Store, load_character
 from veil.core.agent_types import RequestFailed
 from veil.chat import delivery as chat_delivery
 from veil.tools import user_notices
@@ -193,7 +194,7 @@ class FreeReplyTests(unittest.TestCase):
         queue('look at both', None, 'id-3')
         batch = hub._chat_batch(hub.inbox.get_nowait())
         hub.defer_outputs = True
-        hub.deferred_outputs = [ChatOutput('Test: reply')]
+        hub.deferred_outputs = [SavedBubble('Test', {'content': 'reply'})]
         batch.complete(True)
         self.assertEqual([event['kind'] for event in hub.events], ['user', 'user', 'assistant'])
         self.assertEqual([event.get('message_id') for event in hub.events[:2]], ['id-1', 'id-2'])
