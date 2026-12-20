@@ -325,7 +325,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
     if(!preview&&(!photoGroup||!photoBubbles(photoGroup).some(node=>node!==d&&node.dataset.messageId))&&(!previousMessage||stamp-previousMessage.time>=GROUP_GAP)){
       const label=document.createElement('div');label.className='timestamp';
       label.textContent=new Date(stamp).toLocaleString();
-      col.insertBefore(label,d.parentNode===col&&d.nextSibling===end?d:end);
+      col.insertBefore(label,d.parentNode===col?d:end);
     }
     const grouped=previousMessage&&previousMessage.kind===kind&&Math.abs(stamp-previousMessage.time)<GROUP_GAP;
     d.className='msg '+kind+(grouped?' grouped':'');
@@ -386,7 +386,8 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
       d.prepend(head);
     }
   }
-  if(d.parentNode!==col||d.nextSibling!==end)col.insertBefore(d,end);
+  // Confirm optimistic bubbles in place even when the server emits later text first.
+  if(d.parentNode!==col)col.insertBefore(d,end);
   if(d.dataset.photoGroup)refreshPhotoStack(d.dataset.photoGroup);
   if(kind==='user')syncMessageReceipt();else if(kind==='assistant')observeReadBubble(d,preview);
   return d;

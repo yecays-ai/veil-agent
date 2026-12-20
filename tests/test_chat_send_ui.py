@@ -29,6 +29,71 @@ class ChatSendUITests(unittest.TestCase):
     def test_phone_gateway_receipt_and_retry(self):
         self.check_delivery(mobile=True)
 
+    def test_phone_keeps_image_ahead_of_followup_and_shows_reply_dots(self):
+        import base64
+        from threading import Event
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = web.WebTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        collect, reply = Event(), Event()
+        fixture.hub._wait_for_complete_expression = lambda: collect.wait(10)
+        def answer(*args, **kwargs):
+            reply.wait(10)
+            return 'A fictional reply', 100, 20, 10
+        fixture.model.side_effect = answer
+        token = 'fictional_phone_key_12345'
+        (fixture.store.root / 'web_service.json').write_text(json.dumps({
+            'port': fixture.port, 'token': web.TOKEN,
+            'gateway_token': fixture.server.RequestHandlerClass.gateway_token,
+        }), encoding='utf-8')
+
+        def scenario(_):
+            phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root, token, 'test'))
+            try:
+                with phone as port, sync_playwright() as pw:
+                    browser = pw.chromium.launch()
+                    page = browser.new_page(viewport={'width': 390, 'height': 844}, has_touch=True, is_mobile=True)
+                    page.set_default_timeout(5000)
+                    page.goto(f'http://127.0.0.1:{port}/mobile/?t={token}')
+                    page.locator('button[data-page="chat"]:visible').first.click()
+                    box, send = page.locator('#box'), page.locator('#send')
+                    pixels = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAAKklEQVR4nGP8z0AdwEQlcxhGDSIMRsOIMBgNI8JgNIwIg9EwIgwGXxgBAHuqAS9ARg1/AAAAAElFTkSuQmCC')
+                    page.locator('#image-file').set_input_files({'name': 'test.png', 'mimeType': 'image/png', 'buffer': pixels})
+                    box.fill('Image sent first')
+                    send.click()
+                    image = page.locator('.msg.user[data-preview-text="Image sent first"]')
+                    expect(image).to_be_visible()
+                    page.wait_for_function('() => !sending && !selectedImages.length')
+                    box.fill('Text sent second')
+                    send.click()
+                    box.blur()
+                    followup = page.locator('.msg.user[data-message-text="Text sent second"][data-message-id]')
+                    expect(followup).to_be_visible()
+                    expect(image).to_be_visible()
+                    bubbles = page.locator('.msg.user')
+                    before = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
+                    page.evaluate('() => document.activeElement.blur()')
+                    collect.set()
+                    page.wait_for_function("""() => [...document.querySelectorAll('.msg.user')]
+                        .some(node => node.dataset.messageText === 'Image sent first' && node.dataset.messageId)""")
+                    after = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
+                    dots = page.locator('#typing .typing-indicator i').count()
+                    reply.set()
+                    expected = ['Image sent first', 'Text sent second']
+                    self.assertEqual((before, after, dots), (expected, expected, 3))
+                    expect(page.locator('#typing')).to_have_count(0)
+                    self.assertTrue(fixture.wait(lambda: [
+                        row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user'
+                    ] == before))
+            finally:
+                collect.set()
+                reply.set()
+
+        fixture.run_loop(scenario)
+
+
     def check_delivery(self, *, mobile):
         from playwright.sync_api import expect, sync_playwright
 
