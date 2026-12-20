@@ -854,18 +854,32 @@ output_cny_per_million = "2"
             'models': [custom],
             'builtin_overrides': {'other': {'story_thinking': 'disabled', 'requires_user_wake': False}},
         })
-        self.assertNotIn('requires_user_wake', models.path.read_text(encoding='utf-8'))
-        self.assertNotIn('story_thinking', models.path.read_text(encoding='utf-8'))
-        prior = models.protocol_path.read_bytes()
+        saved = models.path.read_bytes()
+        self.assertIn(b'requires_user_wake', saved)
+        self.assertIn(b'story_thinking', saved)
+        self.assertFalse(models.protocol_path.exists())
         with patch.object(models, '_write', side_effect=OSError('fixture write failed')):
             with self.assertRaises(OSError):
                 models.save({'builtin_overrides': {}})
-        self.assertEqual(models.protocol_path.read_bytes(), prior)
+        self.assertEqual(models.path.read_bytes(), saved)
         models = load_character(self.root, 'test').models
         self.assertIs(models._provider(models.data, 'builtin:other')['requires_user_wake'], False)
         self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
         self.assertIs(models._provider(models.data, custom['id'])['requires_user_wake'], True)
         models.save({'builtin_overrides': {}})
+        self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
+
+    def test_legacy_protocol_import_stops_after_single_file_save(self):
+        models = self.add_relay()[0].models
+        data = json.loads(models.path.read_bytes())
+        del data['model_schema']
+        models.path.write_text(json.dumps(data), encoding='utf-8')
+        legacy = {'builtin:other': {'story_thinking': 'disabled', 'requires_user_wake': False}}
+        models.protocol_path.write_text(json.dumps(legacy), encoding='utf-8')
+        models = load_character(self.root, 'test').models
+        self.assertEqual(models._provider(models.data, 'builtin:other')['story_thinking'], 'disabled')
+        models.save({'builtin_overrides': {}})
+        self.assertEqual(json.loads(models.protocol_path.read_bytes()), legacy)
         self.assertNotIn('story_thinking', load_character(self.root, 'test').models.data['builtin_overrides'].get('other', {}))
 
     def test_separate_autonomy_model_uses_its_own_output_limit(self):

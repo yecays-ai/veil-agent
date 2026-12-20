@@ -283,6 +283,9 @@ class ModelSettings:
         return value
 
     def _read_protocol(self, value):
+        # The old sidecar is an import source, never current once settings are saved.
+        if value.get('model_schema') == 2:
+            return value
         try:
             raw = json.loads(self.protocol_path.read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -309,21 +312,6 @@ class ModelSettings:
     def _protocol_model_key(row):
         # Do not attach options to a different model reusing an ID in an older version.
         return json.dumps([row.get(key) for key in ('id', 'endpoint', 'model')], ensure_ascii=False)
-
-    def _split_protocol(self, data):
-        old = {**data, 'models': [dict(row) for row in data['models']],
-               'builtin_overrides': {name: dict(row) for name, row in data['builtin_overrides'].items()}}
-        protocol = {}
-        for key, row in [
-            *((self._protocol_model_key(row), row) for row in old['models']),
-            *(('builtin:' + name, row) for name, row in old['builtin_overrides'].items()),
-        ]:
-            options = self._protocol_overrides(row)
-            if options:
-                protocol[key] = options
-                for field in options:
-                    row.pop(field)
-        return old, protocol
 
     def _clean(self, raw):
         """Keep only entries that would pass the settings page's own checks."""
@@ -935,11 +923,7 @@ class ModelSettings:
                 if self._choice_ok(data, role, model_id):
                     data['use'][role] = model_id
             removed = [item['key_env'] for item in self.data['endpoints'] if item['id'] not in endpoint_ids]
-            _, protocol = self._split_protocol(data)
-            current_protocol = self._current_bytes()[1]
-            protocol_bytes = self._json_bytes(protocol, stable=True) if protocol or current_protocol is not None else None
-            protocol_changed = protocol_bytes != current_protocol
-            if not new_keys and not removed and not protocol_changed:
+            if not new_keys and not removed:
                 self._write(data)
                 self.data = data
                 self._source_bytes = self._current_bytes()
@@ -947,13 +931,10 @@ class ModelSettings:
                 return self.public()
             record = {'state': 'prepared', 'env': snapshot_base64(self.env_path),
                       'models': snapshot_base64(self.path),
-                      'protocol': snapshot_base64(self.protocol_path),
                       'env_mode': stat.S_IMODE(self.env_path.stat().st_mode) if self.env_path.exists() else 0o600}
             atomic_write_bytes(self.journal, json.dumps(record).encode('utf-8'))
             try:
                 self._write_env(new_keys, removed)
-                if protocol_changed:
-                    atomic_write_bytes(self.protocol_path, protocol_bytes)
                 self._write(data)
                 atomic_write_bytes(self.journal, json.dumps({**record, 'state': 'committed'}).encode('utf-8'))
             except Exception:
@@ -1005,13 +986,9 @@ class ModelSettings:
             self.revision += 1
             return self.chosen(role)
 
-    @staticmethod
-    def _json_bytes(data, *, stable=False):
-        return (json.dumps(data, ensure_ascii=False, indent=2, sort_keys=stable) + '\n').encode('utf-8')
-
     def _write(self, data):
-        old, _ = self._split_protocol(data)
-        atomic_write_bytes(self.path, self._json_bytes(old))
+        raw = json.dumps({**data, 'model_schema': 2}, ensure_ascii=False, indent=2)
+        atomic_write_bytes(self.path, (raw + '\n').encode('utf-8'))
 
     def _write_env(self, new_keys, removed):
         if not new_keys and not removed:
