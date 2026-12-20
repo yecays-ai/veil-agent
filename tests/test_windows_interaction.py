@@ -176,14 +176,32 @@ class WindowsInteractionTests(unittest.TestCase):
                 backend._foreground_window = api.GetForegroundWindow
                 backend._uia = lambda: SimpleNamespace(UIAutomationInitializerInThread=contextlib.nullcontext,
                     ControlFromHandle=lambda _: SimpleNamespace(SetFocus=focus))
-                with patch('veil.windows.windows_input.ctypes.windll', SimpleNamespace(
-                        kernel32=SimpleNamespace(GetCurrentThreadId=lambda: 1)), create=True):
-                    result = backend.manage_window({'id': WINDOW_ID, 'handle': 100}, 'activate',
-                                                   lambda: False, FakeInputMonitor(), 0)
+                result = backend.manage_window({'id': WINDOW_ID, 'handle': 100}, 'activate',
+                                               lambda: False, FakeInputMonitor(), 0)
                 self.assertTrue(result['confirmed'])
                 self.assertEqual(api.SetForegroundWindow.call_count, int(foreground != 100))
                 self.assertEqual(focus.call_count, int(denied))
                 api.AttachThreadInput.assert_not_called()
+
+    def test_pywin32_set_foreground_error_falls_back_to_uia_focus(self):
+        import pywintypes
+        state = {'foreground': 200}
+        focus = Mock(side_effect=lambda: state.update(foreground=100))
+        backend = WindowsInteractionBackend()
+        backend._revalidate = lambda selected, _: selected
+        backend._check_default_desktop = lambda: None
+        backend._foreground_window = lambda: state['foreground']
+        backend._uia = lambda: SimpleNamespace(
+            UIAutomationInitializerInThread=contextlib.nullcontext,
+            ControlFromHandle=lambda _: SimpleNamespace(SetFocus=focus),
+        )
+        with patch('win32gui.IsWindow', return_value=True), \
+                patch('win32gui.IsIconic', return_value=False), \
+                patch('win32gui.SetForegroundWindow', side_effect=pywintypes.error(1400, 'SetForegroundWindow', 'denied')):
+            result = backend.manage_window({'id': WINDOW_ID, 'handle': 100}, 'activate',
+                                           lambda: False, FakeInputMonitor(), 0)
+        self.assertTrue(result['confirmed'])
+        self.assertEqual(focus.call_count, 1)
 
     def test_failed_uia_focus_fallback_is_uncertain_not_ordinary_error(self):
         for focus in (Mock(side_effect=RuntimeError('boom')), Mock(return_value=False)):
@@ -1131,7 +1149,6 @@ idle_seconds = 3
                 self.assertEqual(perform(action, **args)[1], '被拒绝')
 
     def test_backend_canvas_action_execution_and_guards(self):
-        import ctypes, ctypes.wintypes
         backend = WindowsInteractionBackend()
         backend._check_default_desktop = lambda: None
         backend._foreground_window = lambda: 12345
@@ -1152,18 +1169,10 @@ idle_seconds = 3
         class FakeUser32:
             def IsWindow(self, _hwnd):
                 return True
-            def GetClientRect(self, _hwnd, rect_ptr):
-                r = ctypes.cast(rect_ptr, ctypes.POINTER(ctypes.wintypes.RECT)).contents
-                r.left = 0
-                r.top = 0
-                r.right = 800
-                r.bottom = 600
-                return True
-            def ClientToScreen(self, _hwnd, pt_ptr):
-                p = ctypes.cast(pt_ptr, ctypes.POINTER(ctypes.wintypes.POINT)).contents
-                p.x += 100
-                p.y += 100
-                return True
+            def GetClientRect(self, _hwnd):
+                return (0, 0, 800, 600)
+            def ClientToScreen(self, _hwnd, pt):
+                return (pt[0] + 100, pt[1] + 100)
 
         class FakeUia:
             def __init__(self):

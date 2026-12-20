@@ -3,13 +3,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
-import os
 from pathlib import Path
 import threading
 import uuid
 
 from veil.core.agent_types import NOT_ASKED, NOT_ASKED_TEXT, UserError, identity_text, not_asked
 from veil.core.budget import MAX_RUN_BUDGET_REQUEST
+from veil.paths import atomic_write_bytes
 from veil.tools.tool_access import current_execution_task
 
 STATUS_PENDING = 'pending'
@@ -18,7 +18,6 @@ STATUS_DENIED = 'denied'
 STATUS_TIMED_OUT = 'timed_out'
 STATUS_EXPIRED = 'expired'
 STATUS_REVOKED = 'revoked'
-
 VALID_KINDS = frozenset({'action', 'budget', 'enable', 'extra_wake', 'permission'})
 DEFAULT_SYNC_TTL_SECONDS = 600
 
@@ -34,21 +33,12 @@ def read_items(path):
         raise UserError(f'{path.name} 结构不对。')
     return data
 
+
 def write_items(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + f'.{uuid.uuid4().hex}.tmp')
+    payload = (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
     try:
-        with temporary.open('w', encoding='utf-8', newline='\n') as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
-            handle.write('\n')
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        atomic_write_bytes(path, payload, mode=None, sync_parent=False)
     except OSError as exc:
-        try:
-            temporary.unlink()
-        except OSError:
-            pass
         raise UserError(f'写 {path.name} 失败：{exc}') from exc
 
 
@@ -74,9 +64,7 @@ def _normalize_scope_value(value):
         return [_normalize_scope_value(item) for item in value]
     if isinstance(value, Decimal):
         return str(value)
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
+    return value if isinstance(value, (str, int, float, bool)) or value is None else str(value)
 
 
 def canonical_scope(scope, *, kind='', summary=''):
@@ -84,7 +72,6 @@ def canonical_scope(scope, *, kind='', summary=''):
     if scope is None or scope == '' or scope == {}:
         normalized = {'kind': str(kind or ''), 'summary': ' '.join(str(summary or '').split())[:200]}
     elif isinstance(scope, str):
-        # Preserve already-canonical JSON strings so stored scopes round-trip identically.
         try:
             parsed = json.loads(scope)
         except ValueError:
@@ -98,9 +85,7 @@ def canonical_scope(scope, *, kind='', summary=''):
 def is_expired(expires_at, now_dt=None, *, same_day_of=''):
     """Fail-closed expiry check shared by sync and deferred approvals."""
     current = now_dt or _now()
-    if same_day_of and str(same_day_of)[:10] != current.date().isoformat():
-        return True
-    if not expires_at:
+    if (same_day_of and str(same_day_of)[:10] != current.date().isoformat()) or not expires_at:
         return True
     try:
         expiry = datetime.fromisoformat(str(expires_at))
@@ -175,9 +160,7 @@ def revoke(grant, *, reason='revoked', now_fn=None):
             raise ApprovalDenied('already_used', '这条授权已经消费，已执行的动作不会撤回。')
         if grant.status in (STATUS_DENIED, STATUS_TIMED_OUT, STATUS_EXPIRED):
             raise ApprovalDenied(grant.status, '这条请求已结束。')
-        grant.revoked = True
-        grant.status = STATUS_REVOKED
-        grant.uses_left = 0
+        grant.revoked, grant.status, grant.uses_left = True, STATUS_REVOKED, 0
         grant.revoked_at = grant.revoked_at or current.isoformat(timespec='seconds')
         grant.reason = reason or 'revoked'
         return grant
@@ -194,9 +177,7 @@ def consume(grant, *, expected_kind=None, expected_scope=None, should_stop=None,
             raise ApprovalDenied('scope_mismatch', '这条授权不属于当前任务。')
         if callable(should_stop) and should_stop():
             if not grant.used_at and grant.status in (STATUS_PENDING, STATUS_APPROVED):
-                grant.revoked = True
-                grant.status = STATUS_REVOKED
-                grant.uses_left = 0
+                grant.revoked, grant.status, grant.uses_left = True, STATUS_REVOKED, 0
                 grant.revoked_at = grant.revoked_at or now_iso
                 grant.reason = 'stopped'
             raise ApprovalDenied('stopped', '已叫停，下一步未执行。')
@@ -206,13 +187,9 @@ def consume(grant, *, expected_kind=None, expected_scope=None, should_stop=None,
         if grant.status != STATUS_APPROVED:
             grant.uses_left = 0
             raise ApprovalDenied(grant.reason or grant.status or STATUS_DENIED, '授权未通过。', raw_answer=grant.raw_answer)
-        same_day_of = grant.decided_at if same_day_only else ''
-        if is_expired(grant.expires_at, current, same_day_of=same_day_of):
-            grant.status = STATUS_EXPIRED
-            grant.uses_left = 0
-            grant.reason = 'expired'
+        if is_expired(grant.expires_at, current, same_day_of=grant.decided_at if same_day_only else ''):
+            grant.status, grant.uses_left, grant.reason = STATUS_EXPIRED, 0, 'expired'
             raise ApprovalDenied('expired', '授权已过期。')
-
         if expected_kind is not None and grant.kind != expected_kind:
             raise ApprovalDenied('kind_mismatch', '授权类型不匹配。')
         if expected_scope is not None and grant.scope != canonical_scope(expected_scope):
@@ -220,8 +197,7 @@ def consume(grant, *, expected_kind=None, expected_scope=None, should_stop=None,
         if grant.used_at or grant.uses_left < 1:
             grant.uses_left = 0
             raise ApprovalDenied('already_used', '授权只能使用一次。')
-        grant.uses_left = 0
-        grant.used_at = now_iso
+        grant.uses_left, grant.used_at = 0, now_iso
         return grant
 
 
@@ -231,48 +207,44 @@ def ask_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive', amou
     clock = now_fn or _now
     task_id = current_execution_task() if kind == 'action' else ''
     current = clock()
-    expires_at = (current + timedelta(seconds=ttl_seconds)).isoformat(timespec='seconds')
     req = ApprovalRequest(
         id=uuid.uuid4().hex[:12], kind=kind, summary=str(summary or '')[:200],
         scope=canonical_scope(scope, kind=kind, summary=summary), risk=risk,
-        amount_cny=str(amount_cny or ''), uses=1, expires_at=expires_at, run_id=str(run_id or ''),
+        amount_cny=str(amount_cny or ''), uses=1,
+        expires_at=(current + timedelta(seconds=ttl_seconds)).isoformat(timespec='seconds'),
+        run_id=str(run_id or ''),
     )
+
+    def make(status, reason, *, uses=0, revoked=False, revoked_at='', decided_at='', raw='', tid=''):
+        return ApprovalGrant(
+            request_id=req.id, kind=req.kind, scope=req.scope, status=status, uses_left=uses,
+            expires_at=req.expires_at, revoked=revoked, amount_cny=req.amount_cny if uses else '',
+            revoked_at=revoked_at, decided_at=decided_at, reason=reason, raw_answer=raw, task_id=tid,
+        )
+
     if callable(should_stop) and should_stop():
-        return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_REVOKED,
-                             uses_left=0, expires_at=req.expires_at, revoked=True,
-                             revoked_at=current.isoformat(timespec='seconds'), reason='stopped')
+        return make(STATUS_REVOKED, 'stopped', revoked=True, revoked_at=current.isoformat(timespec='seconds'))
     if not callable(approval_cb):
-        return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_DENIED,
-                             uses_left=0, expires_at=req.expires_at, reason='unavailable')
+        return make(STATUS_DENIED, 'unavailable')
     try:
         answer = approval_cb(prompt)
     except Exception:
-        return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_DENIED,
-                             uses_left=0, expires_at=req.expires_at, reason='error')
+        return make(STATUS_DENIED, 'error')
     status, reason = normalize_answer(answer)
     raw = answer if isinstance(answer, str) else ''
-    finished = clock()
+    finished_iso = clock().isoformat(timespec='seconds')
     if callable(should_stop) and should_stop():
-        return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_REVOKED,
-                             uses_left=0, expires_at=req.expires_at, revoked=True,
-                             revoked_at=finished.isoformat(timespec='seconds'), reason='stopped', raw_answer=raw)
-    if status == STATUS_APPROVED and is_expired(req.expires_at, finished):
-        return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_EXPIRED,
-                             uses_left=0, expires_at=req.expires_at, reason='expired', raw_answer=raw)
+        return make(STATUS_REVOKED, 'stopped', revoked=True, revoked_at=finished_iso, raw=raw)
+    if status == STATUS_APPROVED and is_expired(req.expires_at, datetime.fromisoformat(finished_iso)):
+        return make(STATUS_EXPIRED, 'expired', raw=raw)
     if status == STATUS_APPROVED:
-        return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=STATUS_APPROVED,
-                             uses_left=1, expires_at=req.expires_at, amount_cny=req.amount_cny,
-                             decided_at=finished.isoformat(timespec='seconds'), reason='approved', raw_answer=raw,
-                             task_id=task_id)
-    return ApprovalGrant(request_id=req.id, kind=req.kind, scope=req.scope, status=status, uses_left=0,
-                         expires_at=req.expires_at, revoked=(status == STATUS_REVOKED),
-                         revoked_at=(finished.isoformat(timespec='seconds') if status == STATUS_REVOKED else ''),
-                         reason=reason, raw_answer=raw)
+        return make(STATUS_APPROVED, 'approved', uses=1, decided_at=finished_iso, raw=raw, tid=task_id)
+    revoked = status == STATUS_REVOKED
+    return make(status, reason, revoked=revoked, revoked_at=finished_iso if revoked else '', raw=raw)
 
 
 def authorize_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive', amount_cny='',
                   ttl_seconds=DEFAULT_SYNC_TTL_SECONDS, should_stop=None, run_id='', now_fn=None):
-    """Ask synchronously and immediately consume once through the single consumption entry."""
     grant = ask_now(approval_cb, kind=kind, summary=summary, scope=scope, prompt=prompt, risk=risk,
                     amount_cny=amount_cny, ttl_seconds=ttl_seconds, should_stop=should_stop,
                     run_id=run_id, now_fn=now_fn)
@@ -280,7 +252,6 @@ def authorize_now(approval_cb, *, kind, summary, scope, prompt, risk='sensitive'
 
 
 def refusal_text(reason, cfg, *, denied_text, unavailable_text='', error_text=''):
-    """Render standard refusal text for an unapproved/stopped/expired grant without duplicating branches."""
     if reason == 'not_asked':
         return NOT_ASKED_TEXT
     if reason == 'unavailable' and unavailable_text:
@@ -291,7 +262,6 @@ def refusal_text(reason, cfg, *, denied_text, unavailable_text='', error_text=''
 
 
 def capture_deferred_action(pending_approvals, prompt, run_id=''):
-    """Autonomy never asks Lan live; record one deferred action and return NOT_ASKED."""
     try:
         if pending_approvals is not None:
             pending_approvals.add(prompt, run_id, kind='action')
@@ -313,12 +283,9 @@ def request_autonomy_budget_shortfall(controller):
         budget = controller.activity.wake_budget(controller.chat.cfg, controller.chat.budget)
         activity_left = Decimal(str(budget['remaining_cny']))
         day_left, month_left = controller.chat.budget.headroom()
-        allocated = Decimal(str(getattr(controller.chat, 'autonomy_run_budget', 0) or 0))
-        needed = max(allocated, Decimal('0.01'))
+        needed = max(Decimal(str(getattr(controller.chat, 'autonomy_run_budget', 0) or 0)), Decimal('0.01'))
         available = min(activity_left, day_left, month_left)
-        gap = max(needed - available, Decimal('0.01')).quantize(Decimal('0.01'))
-        if gap > MAX_RUN_BUDGET_REQUEST:
-            gap = MAX_RUN_BUDGET_REQUEST
+        gap = min(max(needed - available, Decimal('0.01')).quantize(Decimal('0.01')), MAX_RUN_BUDGET_REQUEST)
         amount = str(gap)
         prompt = (f'自主活动预算不足：这次活动约需 ¥{needed.quantize(Decimal("0.01"))}，'
                   f'现在可用 ¥{available.quantize(Decimal("0.01"))}。'

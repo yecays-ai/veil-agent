@@ -158,9 +158,15 @@ def enumerate_top_level_windows():
 
 
 def foreground_window_identity():
+    import pywintypes
     import win32gui
     handle = win32gui.GetForegroundWindow()
-    return _window_identity(handle) if handle else None
+    if not handle:
+        return None
+    try:
+        return _window_identity(handle)
+    except pywintypes.error:
+        return None
 
 
 _USER_FOLDER_IDS = {

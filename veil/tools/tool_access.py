@@ -1,20 +1,15 @@
 """One table for what each tool does to Lan's things.
 
-Three places used to keep their own lists (long tasks: read-only and side-effect; delegated investigations:
-read-only). They are now derived from this table, so a new tool is classified once.
-
-Flags: r = read-only inside a long task, w = has side effects inside a long task, d = read-only subagent
-mode may use it. This table decides nothing about permission: asking, allowing and refusing stay in tools_agent.tool_policy
-and in each tool.
+Flags: r = read-only inside a long task, w = side effects inside a long task,
+d = read-only subagent mode may use it, p = replay read-only (re-reading does not prove a prior write succeeded).
+Permission decisions stay in tools_agent.tool_policy and each tool.
 """
-
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import json
 import threading
 import time
-
 
 _execution_task = ContextVar('execution_task', default='')
 _host_work = ContextVar('host_work', default=None)
@@ -24,7 +19,6 @@ _subagent_id = ContextVar('subagent_id', default='')
 @dataclass(frozen=True)
 class HostWork:
     """Provenance for an active owner request, held only in this process."""
-
     role: str
     request: str
     deadline: float = field(default_factory=lambda: time.monotonic() + 1800)
@@ -34,17 +28,37 @@ class HostWork:
         return self.role == role and time.monotonic() < self.deadline and not self.cancelled.is_set()
 
 
+@contextmanager
+def _bind(var, value):
+    token = var.set(value)
+    try:
+        yield
+    finally:
+        var.reset(token)
+
+
 def current_host_work():
     return _host_work.get()
 
 
-@contextmanager
 def host_work_scope(work):
-    token = _host_work.set(work)
-    try:
-        yield
-    finally:
-        _host_work.reset(token)
+    return _bind(_host_work, work)
+
+
+def current_execution_task():
+    return _execution_task.get()
+
+
+def execution_task(task_id):
+    return _bind(_execution_task, task_id or '')
+
+
+def current_subagent_id():
+    return _subagent_id.get()
+
+
+def subagent_scope(sub_id):
+    return _bind(_subagent_id, sub_id or '')
 
 
 class HostTurn(threading.local):
@@ -73,41 +87,10 @@ class HostTurn(threading.local):
     def host_access(self):
         if not self.owner_host_turn:
             return False
-        if not self.host_work_followup:
-            return True
-        work = current_host_work()
-        return bool(work and work.valid(self.character_id))
+        return True if not self.host_work_followup else bool((w := current_host_work()) and w.valid(self.character_id))
 
     def owner_job_controls(self):
         return self.host_access() and not self.host_work_followup
-
-
-def current_execution_task():
-    return _execution_task.get()
-
-
-@contextmanager
-def execution_task(task_id):
-    """Associate a tool turn with a task. This identity grants no permissions."""
-    token = _execution_task.set(task_id or '')
-    try:
-        yield
-    finally:
-        _execution_task.reset(token)
-
-
-def current_subagent_id():
-    return _subagent_id.get()
-
-
-@contextmanager
-def subagent_scope(sub_id):
-    """Tag background work launched inside one subagent so stopping it stops only its own jobs."""
-    token = _subagent_id.set(sub_id or '')
-    try:
-        yield
-    finally:
-        _subagent_id.reset(token)
 
 
 WINDOWS_WRITES = frozenset({
@@ -117,62 +100,27 @@ WINDOWS_WRITES = frozenset({
 
 TOOL_ACCESS = {
     **dict.fromkeys(WINDOWS_WRITES, 'w'),
-    'append_file': 'w',
-    'breath_search': 'rd',
-    'create_directory': 'w',
-    'delete_file': 'w',
-    'directory_tree': 'rd',
-    'edit_file': 'w',
-    'get_file_info': 'rd',
-    'hold': 'w',
-    'lab_file_digest': 'r',
-    'list_directory': 'rd',
-    'list_directory_with_sizes': 'rd',
-    'mcp__galatea_garden__get_chat_messages': 'rd',
-    'mcp__galatea_garden__get_game_summary': 'rd',
-    'mcp__galatea_garden__get_machine': 'rd',
-    'mcp__galatea_garden__get_my_status': 'rd',
-    'mcp__galatea_garden__get_self': 'rd',
-    'mcp__galatea_garden__get_thread': 'rd',
-    'mcp__galatea_garden__get_tool_schema': 'rd',
-    'mcp__galatea_garden__list_activity': 'rd',
-    'mcp__galatea_garden__list_games': 'rd',
-    'mcp__galatea_garden__list_threads': 'rd',
-    'mcp__galatea_garden__nostos_status': 'r',
-    'mcp__github__github_read': 'rd',
-    'mcp__xiaohongshu__xiaohongshu': 'rd',
-    'mcp__nowhere__atlas': 'r',
-    'mcp__nowhere__journal': 'r',
-    'mcp__nowhere__journeys_list': 'r',
-    'mcp__nowhere__listen': 'r',
-    'mcp__nowhere__look': 'r',
-    'mcp__nowhere__look_around': 'r',
-    'mcp__nowhere__marks': 'r',
-    'mcp__nowhere__notebook': 'r',
-    'mcp__nowhere__postcards': 'r',
-    'mcp__nowhere__quotes': 'r',
-    'mcp__nowhere__souvenir': 'r',
-    'mcp__nowhere__where_am_i': 'r',
-    'mcp__printer__preview_image': 'r',
-    'mcp__printer__preview_note': 'r',
-    'mcp__printer__read_print': 'r',
-    'memory_catalog': 'rd',
-    'memory_history': 'rd',
-    'memory_read': 'rd',
-    'move_lab_file': 'w',
-    'read_image': 'rd',
-    'read_multiple_files': 'rd',
-    'read_text_file': 'rd',
-    'run_command': 'w',
-    'run_lab_python': 'w',
-    'search_chat_history': 'd',
-    'search_files': 'rd',
-    'trace': 'w',
-    'web_fetch': 'd',
-    'web_research': 'd',
-    'web_search': 'd',
-    'windows_discover_apps': 'r',
-    'write_file': 'w',
+    **dict.fromkeys(('append_file', 'create_directory', 'delete_file', 'edit_file', 'hold',
+                     'move_lab_file', 'run_command', 'run_lab_python', 'trace', 'write_file'), 'w'),
+    **dict.fromkeys(('breath_search', 'directory_tree', 'get_file_info', 'list_directory',
+                     'list_directory_with_sizes', 'memory_catalog', 'memory_history', 'memory_read',
+                     'read_image', 'read_multiple_files', 'read_text_file', 'search_files',
+                     'mcp__galatea_garden__get_chat_messages', 'mcp__galatea_garden__get_game_summary',
+                     'mcp__galatea_garden__get_machine', 'mcp__galatea_garden__get_my_status',
+                     'mcp__galatea_garden__get_self', 'mcp__galatea_garden__get_thread',
+                     'mcp__galatea_garden__get_tool_schema', 'mcp__galatea_garden__list_activity',
+                     'mcp__galatea_garden__list_games', 'mcp__galatea_garden__list_threads',
+                     'mcp__github__github_read', 'mcp__xiaohongshu__xiaohongshu'), 'rd'),
+    **dict.fromkeys(('lab_file_digest', 'windows_discover_apps', 'mcp__galatea_garden__nostos_status',
+                     'mcp__nowhere__atlas', 'mcp__nowhere__journal', 'mcp__nowhere__journeys_list',
+                     'mcp__nowhere__listen', 'mcp__nowhere__look', 'mcp__nowhere__look_around',
+                     'mcp__nowhere__marks', 'mcp__nowhere__notebook', 'mcp__nowhere__postcards',
+                     'mcp__nowhere__quotes', 'mcp__nowhere__souvenir', 'mcp__nowhere__where_am_i',
+                     'mcp__printer__preview_image', 'mcp__printer__preview_note', 'mcp__printer__read_print'), 'r'),
+    **dict.fromkeys(('search_chat_history', 'web_fetch', 'web_research', 'web_search'), 'dp'),
+    **dict.fromkeys(('autonomy_history', 'browser', 'desktop_icons_read', 'expand_capability',
+                     'long_task_status', 'mcp_status', 'memory_timeline',
+                     'windows_foreground', 'windows_list', 'windows_observe'), 'p'),
 }
 
 
@@ -182,25 +130,7 @@ def tools_with(flag):
 
 SIDE_EFFECT_TOOLS = tools_with('w')
 READ_ONLY_TOOLS = tools_with('r')
-
-
-# Reading again is not evidence that an interrupted long-task write succeeded.
-REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | {
-    'autonomy_history',
-    'browser',
-    'desktop_icons_read',
-    'expand_capability',
-    'long_task_status',
-    'mcp_status',
-    'memory_timeline',
-    'search_chat_history',
-    'web_fetch',
-    'web_research',
-    'web_search',
-    'windows_foreground',
-    'windows_list',
-    'windows_observe',
-}
+REPLAY_READ_ONLY_TOOLS = READ_ONLY_TOOLS | tools_with('p')
 
 
 def replay_has_side_effect(name, explicit=None):
@@ -228,12 +158,10 @@ def _unwrap_files(files):
 
 def task_jobs(files, task_id):
     target = _unwrap_files(files)
-    host = getattr(target, 'host_jobs', None)
-    subs = getattr(target, 'subagents', None)
+    host, subs = getattr(target, 'host_jobs', None), getattr(target, 'subagents', None)
     data = (*(host.snapshot() if host else ()), *(subs.snapshot() if subs else ()))
-    return [{key: record[key] for key in ('job_id', 'subagent_id', 'label', 'status', 'files', 'native_outputs')
-             if key in record}
-            for record in data if record.get('execution_task_id') == task_id]
+    return [{k: r[k] for k in ('job_id', 'subagent_id', 'label', 'status', 'files', 'native_outputs') if k in r}
+            for r in data if r.get('execution_task_id') == task_id]
 
 
 def is_live_job_poll(name, args, result):
@@ -244,29 +172,22 @@ def is_live_job_poll(name, args, result):
         row = json.loads(result)
     except ValueError:
         return False
-    return (isinstance(row, dict) and args['job_id'] in (row.get('job_id'), row.get('subagent_id'))
-            and row.get('status') in ('running', 'stopping'))
+    return isinstance(row, dict) and args['job_id'] in (row.get('job_id'), row.get('subagent_id')) and row.get('status') in ('running', 'stopping')
 
 
 def job_control(files, args, *, owner=False):
     target = _unwrap_files(files)
-    host = getattr(target, 'host_jobs', None)
-    subs = getattr(target, 'subagents', None)
+    host, subs = getattr(target, 'host_jobs', None), getattr(target, 'subagents', None)
     job_id = str(args.get('job_id', ''))
     if subs and job_id.startswith('sub-'):
         return subs.control({**args, 'action': args.get('action', 'status')}, owner=owner)
     if args.get('action') == 'list' and set(args) == {'action'} and owner:
         if host and subs:
-            rows = [
-                *({k: row.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')} for row in host.snapshot()),
-                *({k: row.get(k) for k in ('job_id', 'subagent_id', 'label', 'status', 'started_at')}
-                  for row in subs.snapshot()),
-            ]
+            rows = [*({k: r.get(k) for k in ('job_id', 'status', 'cwd', 'started_at')} for r in host.snapshot()),
+                    *({k: r.get(k) for k in ('job_id', 'subagent_id', 'label', 'status', 'started_at')} for r in subs.snapshot())]
             return json.dumps(rows, ensure_ascii=False), '成功', 'background jobs'
-        if host:
-            return host.control(args, owner=owner)
-        if subs:
-            return subs.control(args, owner=owner)
+        if host or subs:
+            return (host or subs).control(args, owner=owner)
     if host and job_id.startswith('host-'):
         return host.control(args, owner=owner)
     job_id, action = args.get('job_id'), args.get('action', 'status')

@@ -1,8 +1,8 @@
 """Direct host command execution, process-tree cleanup, and bounded output capture."""
-
 from __future__ import annotations
 
 import base64
+from contextlib import suppress
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -44,8 +44,13 @@ HOST_COMMAND_TOOL = SimpleNamespace(
         'additionalProperties': False,
     },
 )
-
 HOST_TOOL_SCHEMAS = (HOST_COMMAND_TOOL, *HOST_FILE_TOOLS)
+
+
+def _win32job():
+    import pywintypes
+    import win32job
+    return win32job, pywintypes.error
 
 
 @dataclass
@@ -86,31 +91,28 @@ class _WinJobObject:
     def create(cls):
         if os.name != 'nt':
             return None
-        import pywintypes
-        import win32job
+        win32job, win_error = _win32job()
         try:
             job = cls(win32job.CreateJobObject(None, ''))
             if not job._kill_on_close(True):
                 job.close()
                 return None
             return job
-        except pywintypes.error:
+        except win_error:
             return None
 
     def _kill_on_close(self, enabled):
-        import pywintypes
-        import win32job
+        win32job, win_error = _win32job()
         try:
             info = win32job.QueryInformationJobObject(self.handle, win32job.JobObjectExtendedLimitInformation)
             flags = info['BasicLimitInformation']['LimitFlags']
-            if enabled:
-                flags |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            else:
-                flags &= ~win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            info['BasicLimitInformation']['LimitFlags'] = flags
+            info['BasicLimitInformation']['LimitFlags'] = (
+                flags | win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if enabled
+                else flags & ~win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            )
             win32job.SetInformationJobObject(self.handle, win32job.JobObjectExtendedLimitInformation, info)
             return True
-        except pywintypes.error:
+        except win_error:
             return False
 
     def release_children(self):
@@ -120,40 +122,33 @@ class _WinJobObject:
         return True
 
     def assign(self, proc):
-        if not self.handle or os.name != 'nt':
-            return False
         proc_handle = getattr(proc, '_handle', None)
-        if not proc_handle:
+        if not self.handle or os.name != 'nt' or not proc_handle:
             return False
-        import pywintypes
-        import win32job
+        win32job, win_error = _win32job()
         try:
             win32job.AssignProcessToJobObject(self.handle, int(proc_handle))
             self.assigned = True
             return True
-        except pywintypes.error:
+        except win_error:
             return False
 
     def active_processes(self):
         if not self.handle or os.name != 'nt':
             return 0
-        import pywintypes
-        import win32job
+        win32job, win_error = _win32job()
         try:
-            info = win32job.QueryInformationJobObject(self.handle, win32job.JobObjectBasicAccountingInformation)
-            return int(info['ActiveProcesses'])
-        except pywintypes.error:
+            return int(win32job.QueryInformationJobObject(
+                self.handle, win32job.JobObjectBasicAccountingInformation)['ActiveProcesses'])
+        except win_error:
             return None
 
     def terminate(self, wait_seconds=2.0):
         if not self.handle or os.name != 'nt':
             return False
-        import pywintypes
-        import win32job
-        try:
+        win32job, win_error = _win32job()
+        with suppress(win_error):
             win32job.TerminateJobObject(self.handle, 1)
-        except pywintypes.error:
-            pass
         deadline = time.monotonic() + max(0.0, wait_seconds)
         while time.monotonic() < deadline and self.active_processes() not in (0, None):
             time.sleep(0.02)
@@ -165,11 +160,9 @@ class _WinJobObject:
         if not self.handle or os.name != 'nt':
             return
         handle, self.handle = self.handle, None
-        import pywintypes
-        try:
+        _, win_error = _win32job()
+        with suppress(win_error):
             handle.Close()
-        except pywintypes.error:
-            pass
 
 
 def pipe_reader_until(stream, closing):
@@ -192,7 +185,9 @@ def pipe_reader_until(stream, closing):
         from select import POLLIN, poll
         readable = poll()
         readable.register(fd, POLLIN)
-        available = lambda: 65536 if readable.poll(0) else 0
+
+        def available():
+            return 65536 if readable.poll(0) else 0
 
     final_read = False
 
@@ -217,41 +212,27 @@ def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_onl
     """Read stream to EOF keeping head+tail (or tail-only for disk-logged jobs); return (kept, total)."""
     head_limit = max(1024, cap_bytes // 2)
     tail_limit = cap_bytes if tail_only else max(1024, cap_bytes - head_limit)
-    head = bytearray()
-    tail = bytearray()
-    total = 0
-    truncated = False
+    head, tail, total, truncated = bytearray(), bytearray(), 0, False
     try:
-        while True:
-            chunk = read_chunk() if read_chunk else (stream.read1(8192) if on_chunk else stream.read(8192))
-            if not chunk:
-                break
+        while chunk := (read_chunk() if read_chunk else (stream.read1(8192) if on_chunk else stream.read(8192))):
             if on_chunk:
                 on_chunk(chunk)
             total += len(chunk)
-            if tail_only:
-                tail.extend(chunk)
-                if len(tail) > tail_limit:
-                    del tail[:len(tail) - tail_limit]
-            elif not truncated:
+            if not tail_only and not truncated:
                 if len(head) + len(chunk) <= cap_bytes:
                     head.extend(chunk)
-                else:
-                    combined = bytes(head) + chunk
-                    head = bytearray(combined[:head_limit])
-                    tail = bytearray(combined[-tail_limit:])
-                    truncated = True
-            else:
-                tail.extend(chunk)
-                if len(tail) > tail_limit:
-                    del tail[:len(tail) - tail_limit]
+                    continue
+                combined = bytes(head) + chunk
+                head, tail, truncated = bytearray(combined[:head_limit]), bytearray(combined[-tail_limit:]), True
+                continue
+            tail.extend(chunk)
+            if len(tail) > tail_limit:
+                del tail[:len(tail) - tail_limit]
     except (OSError, ValueError):
         pass
     finally:
-        try:
+        with suppress(OSError):
             stream.close()
-        except OSError:
-            pass
     if tail_only:
         kept = bytes(tail)
         if total > len(kept):
@@ -262,8 +243,21 @@ def _drain_stream(stream, cap_bytes, on_chunk=None, *, read_chunk=None, tail_onl
         return kept, total
     if not truncated:
         return bytes(head), total
+    head_bytes = bytes(head).decode('utf-8', errors='ignore').encode('utf-8') if _utf8_boundary_broken(head) else bytes(head)
+    tail_raw = bytes(tail)
+    idx = 0
+    while idx < len(tail_raw) and 0x80 <= tail_raw[idx] < 0xC0:
+        idx += 1
     marker = f'\n...[output truncated in capture, total {total} bytes]...\n'.encode('utf-8')
-    return bytes(head) + marker + bytes(tail), total
+    return head_bytes + marker + tail_raw[idx:], total
+
+
+def _utf8_boundary_broken(buf):
+    try:
+        bytes(buf).decode('utf-8')
+        return False
+    except UnicodeDecodeError as exc:
+        return exc.reason == 'unexpected end of data'
 
 
 def _decode_host_bytes(raw, *, utf8_only=False):
@@ -282,17 +276,15 @@ def _decode_host_bytes(raw, *, utf8_only=False):
 def truncate_utf8_middle(text, max_bytes, total_bytes=None):
     """Trim UTF-8 text to fit `max_bytes` while preserving both start and end."""
     raw = text.encode('utf-8')
-    total = max(len(raw), total_bytes or 0)
     if len(raw) <= max_bytes:
         return text
-    marker = f'\n...[truncated, total {total} bytes]...\n'
+    marker = f'\n...[truncated, total {max(len(raw), total_bytes or 0)} bytes]...\n'
     marker_bytes = len(marker.encode('utf-8'))
     if max_bytes <= marker_bytes + 32:
         return raw[:max(0, max_bytes)].decode('utf-8', errors='ignore')
     budget = max_bytes - marker_bytes
     head_bytes = int(budget * 0.4)
-    return (raw[:head_bytes].decode('utf-8', errors='ignore')
-            + marker
+    return (raw[:head_bytes].decode('utf-8', errors='ignore') + marker
             + (raw[-(budget - head_bytes):].decode('utf-8', errors='ignore') if budget > head_bytes else ''))
 
 
@@ -302,45 +294,37 @@ def format_command_result(result, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES):
         return f'cwd: {result.cwd}\nerror: {result.error}', '出错'
     if result.stopped and not result.started:
         return f'cwd: {result.cwd}\nstatus: stopped before launch (command not started)', '被拒绝'
-    header_lines = [f'cwd: {result.cwd}']
     status = result.status
     state = '失败' if status == 'unknown' else '成功' if status == 'done' else '出错'
     if status == 'unknown':
         trigger = 'timed_out' if result.timed_out else 'stop requested' if result.stopped else 'shell exited'
-        header_lines.append(f'status: unknown ({trigger}; process tree exit not verified)')
+        head = f'cwd: {result.cwd}\nstatus: unknown ({trigger}; process tree exit not verified)'
     elif status in ('stopped', 'timed_out'):
-        header_lines.append(f'status: {status} after {result.duration_seconds:.2f}s (process tree terminated)')
+        head = f'cwd: {result.cwd}\nstatus: {status} after {result.duration_seconds:.2f}s (process tree terminated)'
     else:
-        header_lines.append(f'exit_code: {result.exit_code}')
-
-    header = '\n'.join(header_lines)
-    remaining = max(256, max_result_bytes - len(header.encode('utf-8')) - 48)
-    stdout = result.stdout.rstrip('\r\n')
-    stderr = result.stderr.rstrip('\r\n')
-    sections = [header]
+        head = f'cwd: {result.cwd}\nexit_code: {result.exit_code}'
+    remaining = max(256, max_result_bytes - len(head.encode('utf-8')) - 48)
+    stdout, stderr = result.stdout.rstrip('\r\n'), result.stderr.rstrip('\r\n')
+    sections = [head]
     if stdout and stderr:
         err_budget = min(len(stderr.encode('utf-8')), max(remaining // 2, 256))
         sections.append('stdout:\n' + truncate_utf8_middle(stdout, max(128, remaining - err_budget), result.stdout_bytes))
         sections.append('stderr:\n' + truncate_utf8_middle(stderr, err_budget, result.stderr_bytes))
-    elif stdout:
-        sections.append('stdout:\n' + truncate_utf8_middle(stdout, remaining, result.stdout_bytes))
-    elif stderr:
-        sections.append('stderr:\n' + truncate_utf8_middle(stderr, remaining, result.stderr_bytes))
+    elif stdout or stderr:
+        label, body, total = ('stdout', stdout, result.stdout_bytes) if stdout else ('stderr', stderr, result.stderr_bytes)
+        sections.append(f'{label}:\n' + truncate_utf8_middle(body, remaining, total))
     else:
         sections.append('(no output)')
     return '\n'.join(sections), state
 
 
 def _validate_timeout(timeout, *, allow_none=False):
-    if timeout is None:
-        return allow_none
-    return type(timeout) is int and 1 <= timeout <= sys.float_info.max
+    return allow_none if timeout is None else type(timeout) is int and 1 <= timeout <= sys.float_info.max
 
 
 def resolve_host_shell(*, platform=None):
     windows = (os.name == 'nt') if platform is None else (platform == 'nt')
-    candidates = ('pwsh', 'powershell') if windows else ('bash', 'sh', 'pwsh')
-    for candidate in candidates:
+    for candidate in (('pwsh', 'powershell') if windows else ('bash', 'sh', 'pwsh')):
         if found := shutil.which(candidate):
             return ('powershell' if candidate in ('pwsh', 'powershell') else 'posix'), found
     raise FileNotFoundError('PowerShell executable (pwsh or powershell) was not found in PATH.'
@@ -360,11 +344,10 @@ def build_shell_command(command, *, platform=None, wait_for_job=False):
             + ('if ([Console]::ReadLine() -ne "ready") { exit 1 }\n' if wait_for_job else '')
             + f'{command}\n'
             '$__veil_ok = $?\n'
-            'if (-not $__veil_ok) { if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } else { exit 1 } }\n'
-            'exit 0\n'
+            'if (-not $__veil_ok) { if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } else { exit 1 } }\nexit 0\n'
         )
-        encoded = base64.b64encode(wrapped.encode('utf-16le')).decode('ascii')
-        return [executable, '-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded]
+        return [executable, '-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text',
+                '-EncodedCommand', base64.b64encode(wrapped.encode('utf-16le')).decode('ascii')]
     return [executable, '-c', command]
 
 
@@ -420,10 +403,8 @@ def start_host_process(command, *, cwd, env=None, platform=None):
         except OSError as exc:
             terminate_process_tree(proc, job_handle=job)
             for stream in (proc.stdin, proc.stdout, proc.stderr):
-                try:
+                with suppress(OSError):
                     stream.close()
-                except OSError:
-                    pass
             if released:
                 raise _LaunchUncertain('Shell launch could not be confirmed after release.') from exc
             raise
@@ -438,30 +419,22 @@ def terminate_process_tree(proc, *, job_handle=None, grace_seconds=1.5):
             if job_handle is not None:
                 confirmed = job_handle.terminate(wait_seconds=max(grace_seconds, 1.5))
             if proc.poll() is None:
-                try:
+                with suppress(OSError, subprocess.SubprocessError):
                     subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
                                    **hidden_subprocess_kwargs(windows=True))
-                except (OSError, subprocess.SubprocessError):
-                    pass
             if proc.poll() is None:
-                try:
+                with suppress(OSError):
                     proc.kill()
-                except OSError:
-                    pass
         else:
-            try:
+            with suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            try:
+            with suppress(OSError, subprocess.SubprocessError):
                 proc.kill()
                 proc.wait(timeout=2)
-            except (OSError, subprocess.SubprocessError):
-                pass
     finally:
         if job_handle is not None:
             job_handle.close()
@@ -497,45 +470,36 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
         return HostCommandResult(command=command, cwd=str(resolved_cwd), exit_code=None,
                                  error=f'Failed to start host command: {exc}',
                                  started=isinstance(exc, _LaunchUncertain))
-
     out_box, err_box = [b'', 0], [b'', 0]
     closing = threading.Event() if detach else None
 
     def pump(stream, box, name):
         hook = (lambda chunk: output_chunk(name, chunk)) if output_chunk is not None else None
         read_chunk = pipe_reader_until(stream, closing) if closing is not None else None
-        box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook,
-                                       read_chunk=read_chunk, tail_only=tail_only)
+        box[0], box[1] = _drain_stream(stream, max_capture_bytes, hook, read_chunk=read_chunk, tail_only=tail_only)
 
     streams = ((proc.stdout, out_box, 'stdout'), (proc.stderr, err_box, 'stderr'))
-    readers = []
-    read_error = None
+    readers, read_error = [], None
     timed_out = stopped = finished_loop = False
     cleanup_confirmed = True
     try:
         try:
-            for args in streams:
-                reader = threading.Thread(target=pump, args=args, daemon=True)
+            for item in streams:
+                reader = threading.Thread(target=pump, args=item, daemon=True)
                 reader.start()
                 readers.append(reader)
         except RuntimeError as exc:
             read_error = f'Could not start host command output reader: {exc}'
-
         while read_error is None:
             exited = proc.poll() is not None
             if not detach and exited:
                 if job is not None:
-                    cleanup_confirmed = job.terminate()
-                    job = None
-                if not any(reader.is_alive() for reader in readers):
+                    cleanup_confirmed, job = job.terminate(), None
+                if not any(r.is_alive() for r in readers):
                     break
-            if should_stop and should_stop():
-                stopped = True
-                cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
-                job = None
-                break
-            if time.monotonic() >= deadline:
-                timed_out = True
+            if (should_stop and should_stop()) or time.monotonic() >= deadline:
+                stopped = bool(should_stop and should_stop())
+                timed_out = not stopped
                 cleanup_confirmed = terminate_process_tree(proc, job_handle=job) and cleanup_confirmed
                 job = None
                 break
@@ -547,8 +511,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
                     try:
                         outcome = detach_handoff(release) if detach_handoff else ('released' if release() else 'failed')
                     except OSError as exc:
-                        outcome = 'failed'
-                        read_error = f'Could not save the app handoff: {exc}'
+                        outcome, read_error = 'failed', f'Could not save the app handoff: {exc}'
                     if outcome != 'released':
                         stopped = outcome == 'stopped'
                         if not stopped and not read_error:
@@ -567,10 +530,9 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
             stream.close()
         for reader in readers:
             reader.join(timeout=3)
-
     return HostCommandResult(
         command=command, cwd=str(resolved_cwd), started=True,
-        cleanup_confirmed=cleanup_confirmed and not any(reader.is_alive() for reader in readers),
+        cleanup_confirmed=cleanup_confirmed and not any(r.is_alive() for r in readers),
         exit_code=None if (timed_out or stopped or read_error) else proc.returncode,
         error=read_error,
         stdout=_decode_host_bytes(out_box[0], utf8_only=tail_only),
@@ -582,8 +544,7 @@ def run_host_command(command, *, cwd, timeout=DEFAULT_COMMAND_TIMEOUT, should_st
 
 
 def _rejected_by_powershell_parser(command, result):
-    if (os.name != 'nt' or result.exit_code != 1 or not result.cleanup_confirmed
-            or result.stdout or not result.stderr):
+    if os.name != 'nt' or result.exit_code != 1 or not result.cleanup_confirmed or result.stdout or not result.stderr:
         return False
     try:
         argv = build_shell_command(command, wait_for_job=True)
@@ -596,15 +557,13 @@ def _rejected_by_powershell_parser(command, result):
             '$source, [ref]$tokens, [ref]$errors); if ($errors.Count -gt 0) { exit 42 }; exit 0')
         if probe[0] != argv[0]:
             return False
-        probe_result = subprocess.run(probe, input=argv[-1].encode('ascii'), capture_output=True,
-                                      timeout=3, **hidden_subprocess_kwargs(windows=True))
-        return probe_result.returncode == 42
+        return subprocess.run(probe, input=argv[-1].encode('ascii'), capture_output=True,
+                              timeout=3, **hidden_subprocess_kwargs(windows=True)).returncode == 42
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return False
 
 
-def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None,
-                       jobs=None):
+def invoke_run_command(workspace, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES, should_stop=None, jobs=None):
     if not isinstance(args, dict):
         return 'run_command expects an object with a command string.', '被拒绝', HOST_COMMAND_TOOL_NAME
     if unknown := set(args) - {'command', 'cwd', 'timeout', 'background', 'detach'}:
