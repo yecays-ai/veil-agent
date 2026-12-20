@@ -25,7 +25,6 @@ from veil.tools.host_files import (
     GIFT_PREFIXES,
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
-    _truncate_result,
     file_tool_for_role,
     host_file_operation,
     invoke_host_file_tool,
@@ -557,9 +556,6 @@ class FilesystemTools:
             if windows_path(args.get('path')):
                 return self._invoke_windows_file(name, args, max_bytes, should_stop)
             path_for = self._file_path if host else self._workspace_file_path
-            paths = args.get('paths')
-            if name == 'read_multiple_files' and isinstance(paths, list) and any(map(windows_path, paths)):
-                return self._read_scoped_batch(paths, max_bytes, path_for, should_stop)
             if name in ('write_file', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
                     candidate = path_for(self.workspace, args['path'])
@@ -573,28 +569,19 @@ class FilesystemTools:
                         args = {**args, 'path': self.cfg.tools['persistent_append_file']}
                     return self._invoke_journal_guard(
                         name, args, approval, should_stop=should_stop, direct_append=direct_append)
-            lock = getattr(self, 'workspace_operation_lock', None)
-            if lock is not None:
-                with lock:
-                    return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
-            return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
-        return 'This tool is not supported.', '被拒绝', name
+            def read_item(path):
+                if windows_path(path):
+                    return self._invoke_windows_file('read_text_file', {'path': path}, max_bytes, should_stop)
+                return invoke_host_file_tool(self.workspace, 'read_text_file', {'path': path},
+                                             max_result_bytes=max_bytes, resolve_path=path_for, should_stop=should_stop)
 
-    def _read_scoped_batch(self, paths, max_bytes, path_for, should_stop):
-        blocks, summaries, states = [], [], set()
-        for path in paths:
-            args = {'path': path}
-            if windows_path(path):
-                result, state, summary = self._invoke_windows_file('read_text_file', args, max_bytes, should_stop)
-            else:
-                result, state, summary = self._invoke_host_file('read_text_file', args, max_bytes, path_for,
-                                                               should_stop=should_stop)
-            blocks.append(f'{path} ({state}):\n{result}')
-            states.add(state)
-            if state == '成功':
-                summaries.append(summary)
-        state = '成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错'
-        return _truncate_result('\n---\n'.join(blocks), max_bytes), state, ', '.join(summaries) or 'read_multiple_files'
+            paths = args.get('paths')
+            mixed = name == 'read_multiple_files' and isinstance(paths, list) and any(map(windows_path, paths))
+            with getattr(self, 'workspace_operation_lock', None) or nullcontext():
+                return invoke_host_file_tool(
+                    self.workspace, name, args, max_result_bytes=max_bytes, version_hook=self._maybe_keep_version,
+                    resolve_path=path_for, should_stop=should_stop, read_item=read_item if mixed else None)
+        return 'This tool is not supported.', '被拒绝', name
 
     def _invoke_windows_file(self, name, args, max_bytes, should_stop):
         path = args['path']
@@ -628,14 +615,6 @@ class FilesystemTools:
         if target.is_relative_to(data_root) and not target.is_relative_to(workspace):
             raise ValueError('VEIL data outside this workspace is not available to file tools.')
         return target
-
-    def _invoke_host_file(self, name, args, max_bytes, path_for, *, should_stop=None):
-        if should_stop and should_stop():
-            return 'Stopped before the file operation; nothing was changed.', '被拒绝', name
-        return invoke_host_file_tool(
-            self.workspace, name, args, max_result_bytes=max_bytes, version_hook=self._maybe_keep_version,
-            resolve_path=path_for,
-        )
 
     def _invoke_journal_guard(self, name, args, approval, *, should_stop=None, direct_append=False):
         try:

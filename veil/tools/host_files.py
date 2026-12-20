@@ -716,10 +716,12 @@ def _handle_delete(target, summary, version_hook):
 
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
-                          version_hook=None, resolve_path=resolve_host_path, scoped=False, should_stop=None):
+                          version_hook=None, resolve_path=resolve_host_path, scoped=False, should_stop=None, read_item=None):
     """Execute any general host file or image tool directly on real paths without approval prompts."""
     if not isinstance(args, dict):
         return 'Arguments must be a JSON object.', '被拒绝', name
+    if should_stop and should_stop():
+        return 'Stopped before the file operation; nothing was changed.', '被拒绝', name
     allowed_keys = _ALLOWED_FILE_TOOL_KEYS.get(name)
     if allowed_keys is not None:
         unknown = set(args) - allowed_keys
@@ -775,8 +777,19 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
             paths = args.get('paths')
             if not isinstance(paths, list) or not paths:
                 return 'read_multiple_files requires a non-empty paths list.', '被拒绝', name
-            blocks, summaries = [], []
+            blocks, summaries, states = [], [], set()
             for item in paths:
+                if should_stop and should_stop():
+                    blocks.append('Stopped; the remaining files were not read.')
+                    states.add('被拒绝')
+                    break
+                if read_item:
+                    content, state, summary = read_item(item)
+                    blocks.append(f'{item} ({state}):\n{content}')
+                    if state == '成功':
+                        summaries.append(summary)
+                    states.add(state)
+                    continue
                 try:
                     target = resolve_path(workspace, item)
                     content = _read_single_text(target)
@@ -784,7 +797,8 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
                     blocks.append(f'{target}:\n{content}')
                 except (OSError, ValueError) as exc:
                     blocks.append(f'{item}: Error - {exc}')
-            state = '成功' if summaries else '出错'
+                    states.add('出错')
+            state = '成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错'
             return _truncate_result('\n---\n'.join(blocks), max_result_bytes), state, ', '.join(summaries) or name
 
         if name == 'read_image':
