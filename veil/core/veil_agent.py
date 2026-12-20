@@ -1,5 +1,5 @@
 """Assemble a chat session and route its turns."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import base64
 import json
 import math
@@ -754,6 +754,53 @@ class Chat(ChatToolsMixin, MessageInteractions, MessageDelivery):
         if not self.regeneration_parent_message_id:
             self.regeneration_replaced_ids = frozenset()
         return dropped
+
+
+def load_chat_profile(root, store, character, *, acceptance_limits=None, **overrides):
+    budget = Budget(store)
+    cfg = load_character(root, character)
+    if overrides:
+        cfg = replace(cfg, **overrides)
+    budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
+    if cfg.glance:
+        budget.glance_daily = cfg.glance['daily_budget_cny']
+    budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
+    return cfg, budget
+
+
+def prepare_chat(root, cfg, store, budget):
+    """Resolve the models before a listener starts; open the chat resources when it is ready."""
+    client, model = make_model(root, cfg)
+    background_client, background_model = make_model(root, cfg, provider=cfg.background_provider,
+                                                     purpose='background')
+    voice = make_voice(root, cfg, store, budget)
+    use_memory = memory_available(cfg)
+
+    @contextmanager
+    def connect(**options):
+        with ExitStack() as stack:
+            stack.enter_context(client)
+            stack.enter_context(background_client)
+            from veil.tools.tools_agent import FilesystemTools
+            from veil.integrations.web_tools import WebTools
+            tools = stack.enter_context(FilesystemTools(
+                root, cfg, store, web_factory=lambda path, config: WebTools(path, config, budget=budget)))
+            memory = None
+            if use_memory:
+                from veil.brain.memory_agent import Memory
+                memory = stack.enter_context(Memory(cfg, store, budget, model,
+                                                    runtime_monitor=options.get('runtime_monitor')))
+                memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
+                from veil.brain.memory_native import NativeMemoryTools, ToolSet
+                tools = ToolSet(tools, NativeMemoryTools(memory, cfg.tools['max_result_bytes'], model=model))
+            chat = Chat(cfg, store, budget, model, memory, tools, voice=voice,
+                        background_model=background_model, **options)
+            yield chat
+            if memory is not None:
+                for notice in memory.notices():
+                    chat.output(notice)
+
+    return connect, use_memory
 
 
 def background_cfg(cfg):

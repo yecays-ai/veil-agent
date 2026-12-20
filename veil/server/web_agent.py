@@ -22,11 +22,9 @@ from veil.core.model_settings import SettingsError
 from veil.chat import chat_search, voice_output
 from veil.server.chat_timeline import ChatAction, project_timeline_quotes, queue_request_reply, restore_chat_timeline, bubble_fields
 from veil.core.agent_types import SavedBubble, identity_text, identity_names, AUTONOMY_WAKE, GLANCE_WAKE, UserError, now, external_chat_source
-from veil.core.budget import ActivityState, Budget
-from veil.core.character_config import load_character
-from veil.core.model_client import make_model
+from veil.core.budget import ActivityState
 from veil.chat.session import run_chat
-from veil.core.veil_agent import Chat, background_cfg, make_voice, memory_available
+from veil.core.veil_agent import load_chat_profile, prepare_chat
 from veil.paths import PROJECT_ROOT as ROOT
 from veil.tools import user_notices
 from veil.server import settings_notices
@@ -1034,26 +1032,15 @@ def main(argv=None):
     try:
         store = Store(data_dir)
         with store.lock():
-            budget = Budget(store)
-            cfg = load_character(config_root, args.character)
-            if args.acceptance:
-                from dataclasses import replace
-                cfg = replace(cfg, memory={}, voice=None,
-                              windows_observation=None, windows_interaction=None,
-                              screen_pop=None, glance=None)
-            budget.autonomy_daily = cfg.autonomy['daily_budget_cny']
-            if cfg.glance:
-                budget.glance_daily = cfg.glance['daily_budget_cny']
             acceptance_limits = (Decimal('2'), Decimal('20')) if args.acceptance else None
-            budget.bind_model_settings(cfg.models, acceptance_limits=acceptance_limits)
-            client, model = make_model(config_root, cfg)
-            background_client, background_model = make_model(config_root, cfg, provider=cfg.background_provider,
-                                                             purpose='background')
-            voice = make_voice(config_root, cfg, store, budget)
+            overrides = dict(memory={}, voice=None, windows_observation=None, windows_interaction=None,
+                             screen_pop=None, glance=None) if args.acceptance else {}
+            cfg, budget = load_chat_profile(config_root, store, args.character,
+                                            acceptance_limits=acceptance_limits, **overrides)
+            connect, use_memory = prepare_chat(config_root, cfg, store, budget)
             activity = ActivityState(store.root / cfg.id / 'resident-state.json')
             from veil.system.runtime_monitor import RuntimeMonitor
             runtime_monitor = RuntimeMonitor(store, cfg.id, activity.enabled)
-            use_memory = memory_available(cfg)
             hub = Hub(cfg.name, activity, media_root=store.root / cfg.id / 'media',
                       data_root=data_dir, config_root=config_root)
             if cfg.memory and cfg.memory.get('enabled') and not use_memory:
@@ -1071,34 +1058,10 @@ def main(argv=None):
             save_endpoint(endpoint_path, port, token, server.gateway_token)
             failed = False
             try:
-                with client, background_client:
-                    from veil.tools.tools_agent import FilesystemTools
-                    from veil.integrations.web_tools import WebTools
-                    with FilesystemTools(config_root, cfg, store, web_factory=lambda root, config: WebTools(
-                            root, config, budget=budget)) as tools:
-                        if use_memory:
-                            from veil.brain.memory_agent import Memory
-                            with Memory(cfg, store, budget, model,
-                                        runtime_monitor=runtime_monitor) as memory:
-                                # Peter's background model judges which memories fit what she just said.
-                                memory.attach_recall_judge(background_cfg(cfg), background_model or model, warm=True)
-                                from veil.brain.memory_native import NativeMemoryTools, ToolSet
-                                tools = ToolSet(tools, NativeMemoryTools(
-                                    memory, cfg.tools['max_result_bytes'], model=model))
-                                hub.memory_tools = tools.native
-                                serve_chat(Chat(cfg, store, budget, model, memory, tools,
-                                                approval=hub.approval, output=hub.output,
-                                                voice=voice, runtime_monitor=runtime_monitor,
-                                                background_model=background_model), hub,
-                                           acceptance=args.acceptance)
-                                for notice in memory.notices():
-                                    hub.output(notice)
-                        else:
-                            serve_chat(Chat(cfg, store, budget, model, tools=tools,
-                                            approval=hub.approval, output=hub.output,
-                                            voice=voice, runtime_monitor=runtime_monitor,
-                                            background_model=background_model), hub,
-                                       acceptance=args.acceptance)
+                with connect(approval=hub.approval, output=hub.output,
+                             runtime_monitor=runtime_monitor) as chat:
+                    hub.memory_tools = getattr(chat.tools, 'native', None)
+                    serve_chat(chat, hub, acceptance=args.acceptance)
             except UserError as exc:
                 hub.push('error', str(exc))
                 save_startup_error(error_path, str(exc))
