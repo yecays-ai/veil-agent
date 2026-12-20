@@ -1568,7 +1568,7 @@ output_cny_per_million = "8"
                 self.assertIsInstance(json.load(response)['events'], list)
             self.assertEqual(hub.media.root, isolated_data.resolve() / 'test' / 'media')
             self.assertTrue(options['acceptance'])
-        with patch.object(web_agent, 'make_model', side_effect=lambda *_a, **_kw: (nullcontext(), self.model)), \
+        with patch('veil.core.veil_agent.make_model', side_effect=lambda *_a, **_kw: (nullcontext(), self.model)), \
              patch.object(web_agent, 'serve_chat', side_effect=connected) as serving:
             self.assertEqual(web_agent.main(['--acceptance', '--character', 'test',
                                              '--config-root', str(cfg_root), '--data-dir', str(isolated_data)]), 0)
