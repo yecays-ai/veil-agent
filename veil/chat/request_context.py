@@ -836,7 +836,7 @@ RAW_SEND_MESSAGE_TEXT_CALL = re.compile(
     # Any parameter may come first: send_message_schema adds voice, file and channel flags.
     r'[A-Za-z_][A-Za-z0-9_]*\s*[:：=]', re.IGNORECASE)
 RAW_MESSAGE_BATCH = re.compile(
-    r'(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\s*message\s+2\s*\])'
+    r'\A(?=[\s\S]*\[\s*message\s+1\s*\])(?=[\s\S]*\[\s*message\s+2\s*\])'
     r'(?=[\s\S]*\bdone\s*[:：=]\s*(?:true|false)\b)', re.IGNORECASE)
 
 

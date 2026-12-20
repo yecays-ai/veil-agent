@@ -392,8 +392,10 @@ class ModelRouter:
 
     def _candidate_cfg(self, chat, candidate, role, tools):
         cfg = getattr(self.turn, 'primary', chat.cfg)
-        if not candidate['is_default']:
-            provider = candidate['provider']
+        provider = candidate.get('provider')
+        if provider is not None and cfg.models is not None:
+            if candidate['is_default'] and chat.autonomy_mode and (limit := (cfg.autonomy or {}).get('max_input_tokens')):
+                provider = {**provider, 'max_input_tokens': min(limit, provider['max_input_tokens'])}
             plain, tool = cfg.models.output_for(provider, role)
             return replace(cfg, provider=provider, provider_name=candidate['name'],
                            max_output_tokens=tool if tools is not None else plain)
@@ -599,7 +601,7 @@ class ModelRouter:
         if index is None:
             return messages
         following = messages[index + 1] if index + 1 < len(messages) else None
-        provider = (candidate['provider'] if not candidate.get('is_default')
+        provider = (candidate['provider'] if getattr(chat.cfg, 'models', None) is not None or not candidate.get('is_default')
                     else getattr(self.turn, 'primary', chat.cfg).provider)
         if requires_user_wake_after_system(provider):
             if following is None or following.get('role') != 'user':

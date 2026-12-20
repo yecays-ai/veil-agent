@@ -162,7 +162,7 @@ class Subagents:
         sub_id = data['subagent_id']
         with self.lock:
             try:
-                atomic_write_bytes(self._path(sub_id), json.dumps(data, ensure_ascii=False).encode('utf-8'))
+                atomic_write_bytes(self._path(sub_id), json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
             except OSError:
                 self.last_results[sub_id] = dict(data)
                 LOG.exception('Could not save subagent %s; keeping result in memory', sub_id)
@@ -335,7 +335,11 @@ class Subagents:
             except Exception as exc:
                 return 'failed', '', 'Budget reservation failed: ' + str(exc)[:240]
             try:
-                budget.mark_dispatched(reservation)
+                with self.lock:
+                    if stopped():
+                        budget.release_not_sent(reservation)
+                        return 'stopped', '', 'Stopped.'
+                    budget.mark_dispatched(reservation)
                 response, _ = settle_model_call(
                     budget, deps['model'], messages, request_cfg, deps.get('purpose', 'delegate'),
                     reservation, router=router, route_id=route, source='delegate', stopped=stopped,

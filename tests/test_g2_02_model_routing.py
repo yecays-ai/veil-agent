@@ -534,6 +534,30 @@ class G202ModelRoutingTests(unittest.TestCase):
         self.assertEqual([c['model'] for c in harness.calls], ['fake-primary'])
         self.assertEqual(len(store.read('test/provider-errors.jsonl')), 1)
 
+    def test_tool_continuation_uses_new_saved_chat_model(self):
+        completion = _completion_json('fake-primary', tool_calls=[
+            _tool_call('first', 'write_file', {'path': 'note.txt', 'content': 'ok'})])
+        harness = FakeProviderHarness({
+            'fake-primary': lambda _: httpx.Response(200, json=completion),
+            'fake-backup': lambda _: _fixture_reply('fake-backup', 'Done.'),
+        })
+        tools = FakeTools()
+        cfg, _, _, chat, _ = self._make_chat(harness, tools=tools)
+        invoke = tools.invoke
+
+        def use_backup_after_tool(*args, **kwargs):
+            result = invoke(*args, **kwargs)
+            cfg.models.use('peter', 'builtin:backup')
+            return result
+
+        with patch.object(tools, 'invoke', side_effect=use_backup_after_tool):
+            with patch('openai.OpenAI', side_effect=harness.openai_factory):
+                self.assertEqual(chat.send('Write a note.'), 'Done.')
+        first, second = harness.calls
+        self.assertEqual((first['model'], second['model']), ('fake-primary', 'fake-backup'))
+        self.assertTrue(any(m.get('tool_call_id') == 'first' for m in second['messages']))
+        self.assertEqual(len(tools.invocations), 1)
+
     def test_switched_route_keeps_tool_receipts_but_not_other_routes_reasoning(self):
         def tool_reply(model, call_id, field):
             result = _completion_json(model, tool_calls=[

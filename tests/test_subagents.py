@@ -567,7 +567,8 @@ class ParallelSubagentTests(unittest.TestCase):
             return reserve(*args, **kwargs)
 
         subs = Subagents(UserNotices(self.root / 'notices', 'test'))
-        with patch.object(budget, 'reserve', side_effect=delayed):
+        with (patch.object(budget, 'reserve', side_effect=delayed),
+              patch.object(budget, 'mark_dispatched', wraps=budget.mark_dispatched) as mark_dispatched):
             try:
                 with execution_task('stop-before-dispatch'):
                     job = self.start_workspace_budget_case(subs, cfg, store, budget, files, model)
@@ -576,6 +577,7 @@ class ParallelSubagentTests(unittest.TestCase):
                 unblock.set()
                 _wait(lambda: not subs.active)
                 model.assert_not_called()
+                mark_dispatched.assert_not_called()
                 self.assertEqual(subs._record(job)['status'], 'stopped')
                 self.assertEqual(budget.category_totals('test', category='delegate'), (Decimal(0), Decimal(0)))
             finally:
