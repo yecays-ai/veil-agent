@@ -154,6 +154,14 @@ class IssueTests(Base):
         self.assertEqual(row['severity'], 'attention')
         self.assertIn('核对', row['note'])
 
+        write_rows(self.role_root / 'tools.jsonl', [
+            self.tool_row(state='出错', time=iso(10), detail='Fictional tool failure'),
+        ])
+        failures = recent_issues(self.root, self.role, hours=72, limit=1, failures_only=True)
+        self.assertEqual([item['kind'] for item in failures], ['tool_error'])
+        self.assertIn('Fictional tool failure', report_text(self.root, self.role,
+                      issue_id=failures[0]['id'], failures_only=True))
+
     def test_checkpoint_uses_latest_exact_terminal_tool_receipt(self):
         unknown = {'time': iso(8), 'tool': 'write_file', 'call': 'saved-signature', 'state': '结果未知',
                    'source': 'Lab/demo', 'evidence': 'started', 'read_only': False}

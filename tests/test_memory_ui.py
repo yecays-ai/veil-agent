@@ -328,7 +328,7 @@ window.veilDesktop = new Proxy({
         self.assertTrue(fixture.memory.is_archived(memory_id))
         self.assertFalse(errors, errors)
 
-    def test_phone_and_desktop_maintenance_controls_use_the_existing_routes(self):
+    def test_phone_and_desktop_show_actual_failures_and_keep_trace_and_health(self):
         from veil.core.agent_types import now
         from veil.brain.brain_health import load_health_settings, load_latest_report
         from veil.brain.experience_memory import ExperienceMemory, load_settings
@@ -356,13 +356,18 @@ window.veilDesktop = new Proxy({
         fixture.store.append(f'{role}/tools.jsonl', {
             'tool': 'append_file', 'path': target, 'state': '结果未确认', 'side_effect': True,
             'request_id': 'fixture-request', 'call_id': 'fixture-call', 'autonomy_run_id': 'finished-wake',
-            'time': '2026-12-19T12:30:00+00:00',
+            'time': now(),
         })
         fixture.store.append(f'{role}/tools.jsonl', {
             'tool': 'read_text_file', 'path': 'Lab/read.txt', 'state': '出错',
             'request_id': 'log-request', 'call_id': 'log-call', 'time': now(),
             'detail': 'Fictional read failure',
         })
+        # Include a checkpoint entry too: old clients can receive the same unknown as a recent issue.
+        (root / role / 'investigation-checkpoint.json').write_text(json.dumps({'evidence': [{
+            'request_id': 'fixture-request', 'call_id': 'fixture-call',
+            'tool': 'append_file', 'state': '结果未确认', 'read_only': False, 'time': now(),
+        }]}), encoding='utf-8')
         fixture.store.append(f'{role}/context-log.jsonl', {
             'kind': 'tool_step_context', 'request_id': 'log-request', 'sent': True, 'step': 1,
             'usage_status': 'reported', 'latency_seconds': 3.25, 'finish_reason': 'tool_calls', 'time': now(),
@@ -393,13 +398,10 @@ window.veilDesktop = new Proxy({
         phone.goto(f'http://127.0.0.1:{gateway.server_address[1]}/mobile/?t={phone_token}')
         phone.wait_for_function('!!window.veilWorkspace && !!window.veilMobile')
         phone.evaluate('window.veilWorkspace.go("diagnostics")')
-        recovery = phone.locator('#diag-recovery')
-        status = recovery.get_by_text('结果未确认', exact=True)
-        expect(status).to_be_visible()
-        expect(recovery.get_by_text(target, exact=True)).to_be_visible()
-        expect(recovery.locator('time')).to_have_count(1)
-        expect(status.locator('xpath=../..').locator('input, button')).to_have_count(0)
-        expect(recovery.get_by_role('button', name='停止这条提醒')).to_have_count(0)
+        issues = phone.locator('#diag-issues')
+        expect(issues.get_by_text('Fictional read failure', exact=True)).to_be_visible()
+        for label in ('结果未确认', '核实这一项', '停止这条提醒', target, 'append_file 的结果没有确认'):
+            expect(phone.locator('#diagnostics-view').get_by_text(label, exact=True)).to_have_count(0)
         expect(phone.get_by_text('常用维护入口', exact=True)).to_have_count(0)
         expect(phone.get_by_text('查询日志', exact=True)).to_have_count(0)
         self.assertFalse(any('/api/diagnostics/links' in url for _, url in requests), requests)
@@ -415,12 +417,10 @@ window.veilDesktop = new Proxy({
         expect(issue.get_by_text('3.25 秒 · tool_calls', exact=False)).to_be_visible()
         expect(issue.get_by_text('出错 · log-call', exact=False)).to_be_visible()
         expect(issue.get_by_text('预算裁掉 1 条', exact=False)).to_be_visible()
-        status.tap()
-        self.assertFalse(phone.evaluate("document.activeElement.matches('input, textarea, [contenteditable]')"))
-        self.assertFalse(recovery.evaluate('(el) => el.scrollWidth > el.clientWidth'))
+        self.assertFalse(issues.evaluate('(el) => el.scrollWidth > el.clientWidth'))
         self.assertFalse(any(method == 'POST' and '/api/diagnostics/' in url for method, url in requests), requests)
 
-        phone.get_by_role('button', name='查看待核查草稿').click()
+        phone.evaluate('window.openMemoryReview()')
         draft = phone.locator('#diag-memory-review')
         expect(draft.get_by_text('Fictional draft', exact=True)).to_be_visible()
         draft.get_by_text('查看草稿', exact=True).click()
@@ -479,7 +479,7 @@ window.veilDesktop = new Proxy({
         diagnostic_unavailable = False
 
         def desk_rpc(path, body=None):
-            if path == '/api/diagnostics/overview' and diagnostic_unavailable:
+            if path.startswith('/api/diagnostics/overview?') and diagnostic_unavailable:
                 return {'ok': False, 'status': 503, 'data': {'error': 'Fictional diagnostics outage'}}
             if not path.startswith('/api/diagnostics/'):
                 return {'ok': True, 'status': 200, 'data': {}}
@@ -493,26 +493,20 @@ window.veilDesktop = new Proxy({
         desktop, _, _ = self.open_page(browser, '', request=desk_rpc)
         self.addCleanup(desktop.close)
         desktop.evaluate('window.veilWorkspace.go("diagnostics")')
-        controls = desktop.locator('#diag-recovery')
-        expect(controls.get_by_role('textbox', name='核实依据')).not_to_be_visible()
+        diag = desktop.locator('#diagnostics-view')
+        expect(diag.get_by_text('Fictional read failure', exact=True)).to_be_visible()
+        for label in ('结果未确认', '核实这一项', '核实依据', '确认已执行', '确认未执行', '停止这条提醒',
+                      'Fictional receipt needs review.', target, 'append_file 的结果没有确认'):
+            expect(diag.get_by_text(label, exact=True)).to_have_count(0)
         desktop.get_by_role('button', name='查看报告').click()
         diagnostic_report = desktop.locator('#veil-modal-body pre')
         expect(diagnostic_report).to_contain_text('Fictional read failure')
         expect(diagnostic_report).to_contain_text('模块状态')
         desktop.locator('#veil-modal-close').click()
-        controls.get_by_text('维护提醒（1）').click()
-        controls.get_by_role('button', name='停止这条提醒').click()
-        expect(controls.locator('button').filter(has_text='停止这条提醒')).to_have_count(0)
-        controls.get_by_text('维护提醒（1）').click()
-        expect(controls.get_by_text('已停止提醒，问题尚未解决。')).to_be_visible()
-        self.assertTrue(notices.maintenance_items()[0]['handled_at'])
-        controls.get_by_text('核实这一项', exact=True).click()
-        expect(controls.get_by_role('textbox', name='核实依据')).to_be_visible()
-        expect(controls.get_by_role('button', name='确认已执行', exact=True)).to_be_visible()
-        controls.get_by_role('textbox', name='核实依据').fill('Fixture shows this operation did not execute.')
-        controls.get_by_role('button', name='确认未执行', exact=True).click()
-        expect(controls.get_by_role('textbox', name='核实依据')).to_have_count(0)
-        self.assertEqual(fixture.store.read(f'{role}/tools.jsonl')[-1]['state'], '已核实未执行')
+        self.assertFalse(next(row for row in notices.maintenance_items()
+                              if row['source'] == 'fixture').get('handled_at'))
+        original = fixture.store.read(f'{role}/tools.jsonl')
+        self.assertEqual(original[0]['state'], '结果未确认')
         expect(desktop.locator('#diag-version')).not_to_be_empty()
         diagnostic_unavailable = True
         desktop.locator('#diag-refresh').click()

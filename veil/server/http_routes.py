@@ -765,6 +765,7 @@ class ApiRoutes:
         params = {key: values[0] for key, values in query.items()}
         hours = params.get('hours', '')
         hours = diagnostics._clamp_hours(hours) if hours.isdecimal() else 72
+        failures_only = params.get('failures') == '1'
         failure = '诊断数据暂时读不到。'
         try:
             if action == 'trace':
@@ -787,7 +788,7 @@ class ApiRoutes:
             elif action == 'issues':
                 raw = params.get('limit', '')
                 limit = max(1, min(200, int(raw))) if raw.isdecimal() else 120
-                rows = diagnostics.recent_issues(root, role, hours=hours, hub=self.hub)
+                rows = diagnostics.recent_issues(root, role, hours=hours, hub=self.hub, failures_only=failures_only)
                 if params.get('module'):
                     rows = [row for row in rows if row['module'] == params['module']]
                 data = {'items': rows[:limit], 'total': len(rows)}
@@ -800,13 +801,14 @@ class ApiRoutes:
                     single = params.get('scope') == 'issue'
                     text = diagnostics.report_text(root, role, hub=self.hub,
                                                    hours=hours,
-                                                   issue_id=issue_id if single else '')
+                                                   issue_id=issue_id if single else '',
+                                                   failures_only=failures_only)
                     if single and not text:
                         return self._send(404, {'error': '找不到这条异常记录（可能已超出当前时间窗）。'})
                     data = {'text': text, 'characters': len(text)}
                 else:
-                    data = diagnostics.overview(self.hub.data_root, role, hub=self.hub)
-                    if getattr(chat, 'user_notices', None):
+                    data = diagnostics.overview(root, role, hub=self.hub, failures_only=failures_only)
+                    if not failures_only and getattr(chat, 'user_notices', None):
                         from veil.chat.chat_search import unresolved_autonomous_actions, unresolved_foreground_actions
                         data['maintenance'] = chat.user_notices.maintenance_items()
                         data['unverified_actions'] = list(unresolved_autonomous_actions(

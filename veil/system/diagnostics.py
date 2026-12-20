@@ -539,7 +539,7 @@ def _recent(rows, cutoff, *keys):
 
 
 def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, limit=ISSUE_LIMIT,
-                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None):
+                  *, history=None, health=None, now=None, state=None, consolidation=None, hub=None, failures_only=False):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
     _, runtime_status, unconfirmed = state or _state_files(root, role, history[TOOLS_LOG])
@@ -657,6 +657,8 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
             issues.append(_issue(parsed_time or '', 'mcp', 'mcp_error', 'error', f'MCP 服务 {service_id} 出错',
                                  detail=message, confirmed=False,
                                  stable_key=f'mcp|{service_id}|{_text(message)}', extra=extra_fields))
+    if failures_only:
+        issues = [row for row in issues if row['severity'] == 'error' or row['kind'] == 'denial']
     issues.sort(key=lambda row: row.get('time') or row.get('observed_at') or '', reverse=True)
     rows = issues[:limit]
     # A later successful response must belong to the same request.
@@ -682,7 +684,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
     return rows
 
 
-def overview(root, role, hub=None, hours=72, *, issue_limit=60):
+def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=False):
     now = _now()
     hours = _clamp_hours(hours)
     history = _diagnostic_history(root, role, overview=True)
@@ -695,7 +697,7 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60):
                              mcp_errors=live.get('mcp_errors')) if hub is not None else []
     issues = recent_issues(root, role, hours=hours, mcp_errors=live.get('mcp_errors'),
                            mcp_error_times=live.get('mcp_error_times'), history=history, health=health,
-                           now=now, state=state, consolidation=consolidation)
+                           now=now, state=state, consolidation=consolidation, failures_only=failures_only)
     tools = history[TOOLS_LOG][-1200:]
     modules = _attach_dependencies([
         _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
@@ -743,11 +745,12 @@ def _offline_report_data(root, role, hours):
     return data
 
 
-def report_text(root, role, hub=None, hours=72, issue_id=''):
+def report_text(root, role, hub=None, hours=72, issue_id='', *, failures_only=False):
     """Plain text for the clipboard: no chat text, no memory text, no API key."""
     now = _now()
     if issue_id:
-        data = {'issues': recent_issues(root, role, hours=hours, now=now, hub=hub)}
+        data = {'issues': recent_issues(root, role, hours=hours, now=now, hub=hub,
+                                        failures_only=failures_only)}
     elif hub is None:
         data = _offline_report_data(root, role, hours)
     else:

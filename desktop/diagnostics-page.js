@@ -1,4 +1,4 @@
-/* developer diagnostics page with explicit maintenance handoff. */
+/* Developer diagnostics and recorded failures. */
 (function () {
   const $ = id => document.getElementById(id);
   const node = veilElement;
@@ -26,9 +26,7 @@
     $('diag-state').textContent = '读取失败';
     $('diag-version').textContent = '';
     $('diag-issues-summary').textContent = '';
-    $('diag-recovery').replaceChildren();
-    $('diag-issues').replaceChildren();
-    $('diag-recovery').append(node('p', 'note-status expired', '诊断暂时读不到：' + message));
+    $('diag-issues').replaceChildren(node('p', 'note-status expired', '诊断暂时读不到：' + message));
   }
   function shortTime(value) {
     if (!value) return '';
@@ -92,74 +90,10 @@
   }
   window.openMemoryReview = openMemoryReview;
 
-  function renderRecovery(data) {
-    const host = $('diag-recovery');
-    const {auto_recovered: recovered = [], manual_actions: actions = []} = data.recovery || {};
-    const notices = data.maintenance || [], unknown = data.unverified_actions || [];
-    const review = notices.find(item => item.source === 'experience_review');
-    host.replaceChildren();
-    if (review) host.append(makeRow([node('strong', '', '记忆草稿'),
-      button('查看待核查草稿', openMemoryReview)], [review.text]));
-    for (const item of unknown) {
-      const row = makeRow([node('span', 'note-status active', '结果未确认'),
-        node('strong', 'note-text', item.tool), node('time', '', shortTime(item.time))],
-      [item.target || '原工具回执']);
-      if (!window.veilMobile) {
-        const verify = makeFold('核实这一项', false);
-        const evidence = node('input', 'veil-input');
-        evidence.placeholder = '核实依据';
-        evidence.setAttribute('aria-label', '核实依据');
-        evidence.maxLength = 400;
-        verify.append(evidence);
-        for (const [label, outcome] of [['确认已执行', 'executed'], ['确认未执行', 'not_executed']]) {
-          verify.append(button(label, event => {
-            if (!evidence.value.trim()) { evidence.focus(); return; }
-            return saveAction(event.currentTarget, '/api/diagnostics/verify-tool',
-              {request_id: item.request_id, call_id: item.call_id, outcome, evidence: evidence.value}, '保存核实失败');
-          }));
-        }
-        row.append(verify);
-      }
-      host.append(row);
-    }
-    for (const item of actions) {
-      const draft = item.module === '记忆后台整理' && item.page === 'brain-health';
-      if (draft && review) continue;
-      host.append(makeRow([node('strong', '', item.title),
-        draft ? button('查看待核查草稿', openMemoryReview)
-          : item.page && button('打开相关页面', () => window.veilWorkspace.go(item.page))],
-      [item.detail]));
-    }
-    for (const item of data.config || []) if (item.level === 'warning') {
-      host.append(makeRow([node('strong', '', item.title)], [item.detail]));
-    }
-    const other = notices.filter(item => item.source !== 'experience_review'
-      && (item.source !== 'unverified_actions' || (!window.veilMobile && unknown.length)));
-    if (!host.childElementCount && !other.some(item => !item.handled_at)) {
-      host.append(node('p', 'muted', '目前没有待处理项。'));
-    }
-    if (other.length) {
-      const fold = makeFold('维护提醒（' + other.length + '）', !host.childElementCount);
-      for (const item of other) {
-        fold.append(makeRow([node('strong', '', item.text),
-        !window.veilMobile && !item.handled_at && button('停止这条提醒', event =>
-          saveAction(event.currentTarget, '/api/diagnostics/handoff', {id: item.id}, '停止提醒失败'))],
-        [item.handled_at && '已停止提醒，问题尚未解决。']));
-      }
-      host.append(fold);
-    }
-    if (recovered.length) {
-      const fold = makeFold('已自动恢复（' + recovered.length + '）', false);
-      for (const item of recovered) fold.append(makeRow([node('strong', '', item.title)], [item.detail]));
-      host.append(fold);
-    }
-  }
-
   function issueBadges(issue) {
     const parts = [];
     if (issue.confirmed === false) parts.push('可能关联，未经确认');
     if (issue.recovery === 'confirmed') parts.push('已恢复');
-    else if (issue.kind !== 'denial' && issue.confirmed !== false) parts.push('恢复未知');
     return parts.join(' · ');
   }
 
@@ -196,11 +130,11 @@
     if (!host) return;
     host.replaceChildren();
     const activeHours = $('diag-hours')?.value || data.hours || 72;
-    const items = (data.issues || []).filter(item => item.severity !== 'info' || item.kind === 'denial').slice(0, 60);
+    const items = (data.issues || []).filter(item => item.severity === 'error' || item.kind === 'denial').slice(0, 60);
     const summary = $('diag-issues-summary');
     const countVal = totalOverride ?? data.counts?.issues ?? items.length;
     if (summary) summary.textContent = countVal + ' 条记录';
-    if (!items.length) return void host.append(node('p', 'muted', '最近 ' + activeHours + ' 小时没有匹配的异常。'));
+    if (!items.length) return void host.append(node('p', 'muted', '最近 ' + activeHours + ' 小时没有匹配的失败。'));
     items.slice(0, 8).forEach(issue => host.append(buildIssueRow(issue, data)));
     if (items.length > 8) {
       const fold = makeFold('展开其余 ' + (items.length - 8) + ' 条异常日志', false);
@@ -251,7 +185,7 @@
     const mod = $('diag-module')?.value || '';
     const summary = $('diag-issues-summary');
     if (summary) summary.textContent = '查询中…';
-    fetchJson('/api/diagnostics/issues?hours=' + encodeURIComponent(hours) + '&limit=120'
+    fetchJson('/api/diagnostics/issues?failures=1&hours=' + encodeURIComponent(hours) + '&limit=120'
       + (mod ? '&module=' + encodeURIComponent(mod) : ''))
       .then(body => renderIssues({ issues: body.items || [], hours: Number(hours) }, body.total))
       .catch(error => notify('异常日志查询失败（' + (error && error.message ? error.message : '连接问题') + '）。', 'error'));
@@ -262,9 +196,8 @@
     loading = true;
     const state = $('diag-state');
     if (state) state.textContent = '读取中…';
-    fetchJson('/api/diagnostics/overview').then(data => {
+    fetchJson('/api/diagnostics/overview?failures=1').then(data => {
       if (!data?.generated_at) throw new Error('没有收到诊断数据');
-      renderRecovery(data);
       const service = data.service || {};
       const serviceState = service.stopped ? '服务已停止' : service.ready ? '服务运行中' : '服务启动中';
       $('diag-version').textContent = [serviceState, service.commit, service.model].filter(Boolean).join(' · ');
@@ -292,7 +225,7 @@
 
   async function copyReport(issueId, defaultHours) {
     try {
-      const {text} = await fetchJson('/api/diagnostics/report?scope=issue&id='
+      const {text} = await fetchJson('/api/diagnostics/report?scope=issue&failures=1&id='
         + encodeURIComponent(issueId) + '&hours=' + encodeURIComponent(defaultHours));
       copy(text, '这条异常已复制。');
     } catch (error) {
