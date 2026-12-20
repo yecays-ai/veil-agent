@@ -267,43 +267,24 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
         return found
 
     def get_metrics(self) -> DisplayMetrics:
-        user32 = ctypes.windll.user32
-        width = user32.GetSystemMetrics(0)  # SM_CXSCREEN
-        height = user32.GetSystemMetrics(1)  # SM_CYSCREEN
-
+        import win32api
+        import win32gui
+        width = win32api.GetSystemMetrics(0)  # SM_CXSCREEN
+        height = win32api.GetSystemMetrics(1)  # SM_CYSCREEN
         monitors: List[Dict[str, Any]] = []
-
-        def _enum_monitor(_hmon, _hdc, rect_p, _lparam):
-            rect = rect_p.contents
-            monitors.append({
-                'id': len(monitors),
-                'left': rect.left,
-                'top': rect.top,
-                'right': rect.right,
-                'bottom': rect.bottom,
-                'is_primary': (rect.left == 0 and rect.top == 0),
-            })
-            return True
-
-        class RECT(ctypes.Structure):
-            _fields_ = [('left', ctypes.c_long), ('top', ctypes.c_long),
-                        ('right', ctypes.c_long), ('bottom', ctypes.c_long)]
-
-        MONITORENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p,
-                                            ctypes.POINTER(RECT), ctypes.c_void_p)
         try:
-            user32.EnumDisplayMonitors(None, None, MONITORENUMPROC(_enum_monitor), 0)
+            for idx, (_hmon, _hdc, (left, top, right, bottom)) in enumerate(win32api.EnumDisplayMonitors()):
+                monitors.append({'id': idx, 'left': left, 'top': top, 'right': right, 'bottom': bottom,
+                                 'is_primary': (left == 0 and top == 0)})
         except Exception:
             pass
-
         if not monitors:
             monitors = [{'id': 0, 'left': 0, 'top': 0, 'right': width, 'bottom': height, 'is_primary': True}]
-
         auto_arrange = False
         align_to_grid = True
         hwnd = self._get_listview_hwnd()
         if hwnd:
-            style = user32.GetWindowLongW(hwnd, -16)  # GWL_STYLE
+            style = win32gui.GetWindowLong(hwnd, -16)  # GWL_STYLE
             auto_arrange = bool(style & 0x0100)  # LVS_AUTOARRANGE
             align_to_grid = bool(style & 0x0800)  # LVS_ALIGNLEFT / grid style
         else:
@@ -320,7 +301,7 @@ class Win32DesktopIconsBackend(BaseDesktopIconsBackend):
 
         scale_factor = 1.0
         try:
-            dpi = user32.GetDpiForSystem()
+            dpi = ctypes.windll.user32.GetDpiForSystem()
             if dpi:
                 scale_factor = round(dpi / 96.0, 2)
         except Exception:
@@ -598,6 +579,27 @@ class DesktopIconsManager:
                      '请如实告诉 {user_name} 这次移动在她屏幕上可能看不到，不要说“整理好了”。', self.cfg)),
         }
 
+    def _apply_and_verify_moves(self, moves, should_stop):
+        executed, failed = [], []
+        for item in moves:
+            if should_stop and should_stop():
+                break
+            try:
+                res = self.backend.set_icon_positions([item])
+                if item[0] in res:
+                    executed.append({'icon_id': item[0], 'actual': res[item[0]]})
+            except Exception as exc:
+                failed.append({'icon_id': item[0], 'error': str(exc)})
+                break
+        final_map = {icon.icon_id: (icon.x, icon.y) for icon in self.backend.get_icons()}
+        interrupted = len(executed) < len(moves) and not failed
+        verified = len(executed) == len(moves) and not failed and all(
+            (actual := final_map.get(icon_id)) and abs(actual[0] - tx) <= 50 and abs(actual[1] - ty) <= 50
+            for icon_id, tx, ty in moves
+        )
+        obstructions = self._obstructions()
+        return executed, failed, interrupted, verified and not obstructions, obstructions, final_map
+
     def arrange_icons(
         self,
         moves: Sequence[Dict[str, Any]],
@@ -608,71 +610,27 @@ class DesktopIconsManager:
         with desktop_access():
             if should_stop and should_stop():
                 raise DesktopIconsPaused('操作前检测到用户活动或暂停信号，未调整图标。')
-
             metrics = self.backend.get_metrics()
             if metrics.auto_arrange:
                 raise DesktopIconsLayoutBlocked('Windows 桌面开启了“自动排列图标”，无法自定义排列。')
-
             current_icons = self.backend.get_icons()
             is_valid, reason = validate_layout_plan(current_icons, moves, metrics)
             if not is_valid:
                 raise DesktopIconsError(reason or '图标排列方案未通过安全校验。')
-
-            # 1. Mandatory snapshot taken before modification
             snapshot = self.take_snapshot(trigger=trigger, metrics=metrics, icons=current_icons)
-
-            # 2. Execute moves checking interruption between each icon
-            positions: List[Tuple[str, int, int]] = []
-            for move in moves:
-                positions.append((move['icon_id'], int(move['x']), int(move['y'])))
-
-            executed_moves: List[Dict[str, Any]] = []
-            failed_moves: List[Dict[str, Any]] = []
-            for item in positions:
-                if should_stop and should_stop():
-                    # Stop immediately, preserve snapshot
-                    break
-                # Set position for item
-                try:
-                    res = self.backend.set_icon_positions([item])
-                    if item[0] in res:
-                        executed_moves.append({'icon_id': item[0], 'actual': res[item[0]]})
-                except Exception as exc:
-                    failed_moves.append({'icon_id': item[0], 'error': str(exc)})
-                    break
-
-            # 3. Read back verified coordinates
-            updated_icons = self.backend.get_icons()
-            updated_map = {icon.icon_id: (icon.x, icon.y) for icon in updated_icons}
-
-            moved_count = len(executed_moves)
-            is_interrupted = (moved_count < len(positions)) and not failed_moves
-            is_partial = moved_count < len(positions)
-
-            # Strict verification of actual vs target
-            verified = (moved_count == len(positions))
-            if verified:
-                for move in moves:
-                    actual = updated_map.get(move['icon_id'])
-                    if not actual or abs(actual[0] - move['x']) > 50 or abs(actual[1] - move['y']) > 50:
-                        verified = False
-                        break
-
-            # The read-back above reads the same Windows desktop list that was just written, so
-            # it cannot prove what Lan sees. If an organizer overlay is present, say so plainly.
-            obstructions = self._obstructions()
-            if obstructions:
-                verified = False
-
+            positions = [(move['icon_id'], int(move['x']), int(move['y'])) for move in moves]
+            executed, failed, interrupted, verified, obstructions, updated_map = (
+                self._apply_and_verify_moves(positions, should_stop)
+            )
             return {
-                'status': 'partial' if is_partial else 'success',
+                'status': 'partial' if len(executed) < len(positions) else 'success',
                 'snapshot_id': snapshot['snapshot_id'],
-                'moved_count': moved_count,
+                'moved_count': len(executed),
                 'total_requested': len(positions),
                 'verified': verified,
                 **self._visibility_fields(obstructions),
-                'interrupted': is_interrupted,
-                'failed_moves': failed_moves,
+                'interrupted': interrupted,
+                'failed_moves': failed,
                 'updated_positions': {m['icon_id']: updated_map.get(m['icon_id']) for m in moves if m['icon_id'] in updated_map},
             }
 
@@ -685,24 +643,16 @@ class DesktopIconsManager:
         with desktop_access():
             if should_stop and should_stop():
                 raise DesktopIconsPaused('恢复操作前检测到用户活动或暂停信号。')
-
             if self.store is None:
                 raise DesktopIconsError('本地数据存储不可用，无法读取快照。')
-
             metrics = self.backend.get_metrics()
             if metrics.auto_arrange:
                 raise DesktopIconsLayoutBlocked('Windows 桌面开启了“自动排列图标”，无法恢复图标位置。')
-
             snapshots = self.store.read(self.storage_path)
             if not snapshots:
                 raise DesktopIconsError('暂无已保存的桌面图标布局快照。')
-
-            target_snap: Optional[Dict[str, Any]] = None
             if snapshot_id:
-                for s in snapshots:
-                    if s.get('snapshot_id') == snapshot_id:
-                        target_snap = s
-                        break
+                target_snap = next((s for s in snapshots if s.get('snapshot_id') == snapshot_id), None)
                 if not target_snap:
                     raise DesktopIconsError(f'未找到 ID 为 {snapshot_id} 的布局快照。')
             else:
@@ -711,22 +661,13 @@ class DesktopIconsManager:
             current_icons = self.backend.get_icons()
             current_map = {icon.icon_id: icon for icon in current_icons}
             name_map = {icon.name: icon for icon in current_icons}
-
-            matched_moves: List[Tuple[str, int, int]] = []
-            unmatched_in_snapshot: List[str] = []
-
+            matched_moves, unmatched_in_snapshot = [], []
             for snap_icon in target_snap.get('icons', []):
-                s_id = snap_icon['icon_id']
-                s_name = snap_icon['name']
-                target_x = snap_icon['x']
-                target_y = snap_icon['y']
-
-                cur_icon = current_map.get(s_id) or name_map.get(s_name)
+                cur_icon = current_map.get(snap_icon['icon_id']) or name_map.get(snap_icon['name'])
                 if cur_icon:
-                    matched_moves.append((cur_icon.icon_id, target_x, target_y))
+                    matched_moves.append((cur_icon.icon_id, snap_icon['x'], snap_icon['y']))
                 else:
-                    unmatched_in_snapshot.append(s_name)
-
+                    unmatched_in_snapshot.append(snap_icon['name'])
             if not matched_moves:
                 return {
                     'status': 'no_match',
@@ -736,44 +677,21 @@ class DesktopIconsManager:
                     'message': '快照中的图标均未在当前桌面找到（可能已被重命名或移除）。',
                 }
 
-            # Conflict and boundary check against unmoved desktop icons and current monitors
             matched_ids = {m[0] for m in matched_moves}
-            unmoved_current_icons = [icon for icon in current_icons if icon.icon_id not in matched_ids]
-
-            valid_restore_moves: List[Tuple[str, int, int]] = []
-            skipped_conflicts: List[Dict[str, Any]] = []
-
+            unmoved = [icon for icon in current_icons if icon.icon_id not in matched_ids]
+            valid_moves, skipped_conflicts = [], []
             for icon_id, tx, ty in matched_moves:
                 cur_icon = current_map[icon_id]
-                # Screen bounds check
-                in_bounds = any(
-                    mon['left'] <= tx <= mon['right'] - 40 and mon['top'] <= ty <= mon['bottom'] - 40
-                    for mon in metrics.monitors
-                )
-                if not in_bounds:
-                    skipped_conflicts.append({
-                        'icon_id': icon_id,
-                        'name': cur_icon.name,
-                        'reason': f'目标位置 ({tx},{ty}) 超出当前可见显示器区域。',
-                    })
-                    continue
-
-                # Overlap check with current desktop icons not being restored
-                overlaps_unmoved = any(
-                    abs(tx - other.x) < 40 and abs(ty - other.y) < 40
-                    for other in unmoved_current_icons
-                )
-                if overlaps_unmoved:
-                    skipped_conflicts.append({
-                        'icon_id': icon_id,
-                        'name': cur_icon.name,
-                        'reason': f'目标位置 ({tx},{ty}) 与桌面上新增的图标重叠。',
-                    })
-                    continue
-
-                valid_restore_moves.append((icon_id, tx, ty))
-
-            if not valid_restore_moves:
+                if not any(mon['left'] <= tx <= mon['right'] - 40 and mon['top'] <= ty <= mon['bottom'] - 40
+                           for mon in metrics.monitors):
+                    skipped_conflicts.append({'icon_id': icon_id, 'name': cur_icon.name,
+                                              'reason': f'目标位置 ({tx},{ty}) 超出当前可见显示器区域。'})
+                elif any(abs(tx - other.x) < 40 and abs(ty - other.y) < 40 for other in unmoved):
+                    skipped_conflicts.append({'icon_id': icon_id, 'name': cur_icon.name,
+                                              'reason': f'目标位置 ({tx},{ty}) 与桌面上新增的图标重叠。'})
+                else:
+                    valid_moves.append((icon_id, tx, ty))
+            if not valid_moves:
                 return {
                     'status': 'conflict_blocked',
                     'snapshot_id': target_snap['snapshot_id'],
@@ -783,49 +701,22 @@ class DesktopIconsManager:
                     'message': '所有匹配图标的目标位置均存在屏幕越界或与当前新图标重叠冲突，已取消恢复以保护桌面布局。',
                 }
 
-            # Pre-restore safety snapshot
             pre_restore_snap = self.take_snapshot(trigger='pre_restore')
-
-            restored_count = 0
-            failed_moves: List[Dict[str, Any]] = []
-            for item in valid_restore_moves:
-                if should_stop and should_stop():
-                    break
-                try:
-                    self.backend.set_icon_positions([item])
-                    restored_count += 1
-                except Exception as exc:
-                    failed_moves.append({'icon_id': item[0], 'error': str(exc)})
-                    break
-
-            interrupted = (restored_count < len(valid_restore_moves)) and not failed_moves
-
-            # Re-read verified positions
-            final_icons = self.backend.get_icons()
-            final_map = {icon.icon_id: (icon.x, icon.y) for icon in final_icons}
-
-            obstructions = self._obstructions()
-
-            # Verify actual vs target
-            verified = (restored_count == len(valid_restore_moves)) and (not failed_moves)
-            if verified:
-                for icon_id, tx, ty in valid_restore_moves:
-                    actual = final_map.get(icon_id)
-                    if not actual or abs(actual[0] - tx) > 50 or abs(actual[1] - ty) > 50:
-                        verified = False
-                        break
-
+            executed, failed, interrupted, verified, obstructions, final_map = (
+                self._apply_and_verify_moves(valid_moves, should_stop)
+            )
+            restored_count = len(executed)
             return {
-                'status': 'partial' if (interrupted or failed_moves or skipped_conflicts) else 'success',
+                'status': 'partial' if (interrupted or failed or skipped_conflicts) else 'success',
                 'snapshot_id': target_snap['snapshot_id'],
                 'pre_restore_snapshot_id': pre_restore_snap['snapshot_id'],
                 'restored_count': restored_count,
                 'total_snapshot_icons': len(target_snap.get('icons', [])),
                 'skipped_conflicts': skipped_conflicts,
-                'failed_moves': failed_moves,
+                'failed_moves': failed,
                 'unmatched': unmatched_in_snapshot,
                 'interrupted': interrupted,
-                'verified': verified and not obstructions,
+                'verified': verified,
                 **self._visibility_fields(obstructions),
-                'positions': {icon_id: final_map.get(icon_id) for icon_id, _, _ in valid_restore_moves[:restored_count]},
+                'positions': {icon_id: final_map.get(icon_id) for icon_id, _, _ in valid_moves[:restored_count]},
             }

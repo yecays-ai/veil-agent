@@ -17,12 +17,13 @@ import time
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
-from veil.windows.desktop_access import DesktopBusy, desktop_access
+from veil.windows.desktop_access import (
+    DesktopBusy, desktop_access, enumerate_top_level_windows, foreground_window_identity,
+)
 from veil.windows.windows_discovery import (
-    BROWSER_PROCESSES, SENSITIVE_WINDOW_TITLE, safe_window_capture, sensitive_control_label,
+    BROWSER_PROCESSES, PROTECTED_PROCESSES, SENSITIVE_WINDOW_TITLE, safe_window_capture, sensitive_control_label,
 )
 from veil import prompts
-from veil.windows.windows_enumeration import enumerate_top_level_windows, foreground_window_identity
 
 
 WINDOWS_OBSERVATION_TOOL_NAMES = frozenset({
@@ -55,12 +56,6 @@ UNRESPONSIVE_WINDOW_SECONDS = 600
 # clipboard; waiting a few seconds avoids bouncing the observation, but never over half its own time limit.
 DESKTOP_LOCK_WAIT_SECONDS = 3
 
-PROTECTED_PROCESSES = frozenset({
-    'consent.exe', 'credentialuibroker.exe', 'credwiz.exe', 'logonui.exe',
-    'lockapp.exe', 'winlogon.exe', '1password.exe', '1passwordcom.exe',
-    'bitwarden.exe', 'keepass.exe', 'keepassxc.exe', 'lastpass.exe',
-    'dashlane.exe', 'protonpass.exe', 'enpass.exe', 'roboform.exe',
-})
 VEIL_PROCESSES = frozenset({'veil.exe'})
 BLANK_DOMINANT_SHARE = 0.995
 BLANK_SAMPLE_PIXELS = 20000
@@ -369,11 +364,6 @@ class WindowsObservationTools:
                     activity_detail='窗口 ID 或参数无效。',
                     received=args,
                 ), '被拒绝', summary
-            if 'visual_fallback' in args and not isinstance(args['visual_fallback'], str):
-                return WindowsToolResult(
-                    'visual_fallback must be auto, force, or never.',
-                    activity_detail='参数无效：visual_fallback 只能是 auto、force 或 never。',
-                    received=args), '被拒绝', summary
 
         cancelled = threading.Event()
         result_queue = queue.Queue()
@@ -698,8 +688,6 @@ class WindowsObservationTools:
             'controls_truncated': controls_truncated,
             'visual_fallback': visual_note,
         }
-        if should_capture and image is None and not visual_note.startswith('screenshot unavailable'):
-            payload['visual_fallback'] = 'screenshot unavailable; no image was attached'
         detail = (f'读取 UIA 控件 {len(controls[:MAX_CONTROLS])} 项；'
                   f'{"截图已加入当前请求" if image else "截图失败" if should_capture else "未请求截图"}。')
         result = self._success(
@@ -741,10 +729,7 @@ class WindowsDesktopBackend:
     """Small ctypes/UIA adapter. All methods are called under desktop_access."""
 
     def _uia(self):
-        try:
-            import uiautomation as auto
-        except ImportError:
-            raise
+        import uiautomation as auto
         return auto
 
     @staticmethod
@@ -756,34 +741,20 @@ class WindowsDesktopBackend:
     def _check_default_desktop():
         if os.name != 'nt':
             raise ObservationError('Windows desktop observation is only available on Windows.')
-        import ctypes.wintypes
-
-        user32 = ctypes.windll.user32
-        user32.OpenInputDesktop.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL,
-                                            ctypes.wintypes.DWORD]
-        user32.OpenInputDesktop.restype = ctypes.wintypes.HANDLE
-        user32.GetUserObjectInformationW.argtypes = [ctypes.wintypes.HANDLE,
-                                                     ctypes.wintypes.INT, ctypes.wintypes.LPVOID,
-                                                     ctypes.wintypes.DWORD,
-                                                     ctypes.POINTER(ctypes.wintypes.DWORD)]
-        user32.GetUserObjectInformationW.restype = ctypes.wintypes.BOOL
-        user32.CloseDesktop.argtypes = [ctypes.wintypes.HANDLE]
-        user32.CloseDesktop.restype = ctypes.wintypes.BOOL
-        desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
-        if not desktop:
-            raise ObservationDegraded('The Windows input desktop is unavailable; observation stopped.')
+        import pywintypes
+        import win32service
         try:
-            size = ctypes.c_uint()
-            user32.GetUserObjectInformationW(desktop, 2, None, 0, ctypes.byref(size))  # UOI_NAME
-            if not size.value:
-                raise ObservationDegraded('The Windows input desktop could not be verified; observation stopped.')
-            name = ctypes.create_unicode_buffer(size.value // ctypes.sizeof(ctypes.c_wchar) + 1)
-            if not user32.GetUserObjectInformationW(desktop, 2, name, size.value, ctypes.byref(size)):
-                raise ObservationDegraded('The Windows input desktop could not be verified; observation stopped.')
-            if name.value.casefold() != 'default':
-                raise InputDesktopLocked('The computer is on a locked or secure Windows desktop; observation stopped.')
+            desktop = win32service.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+        except pywintypes.error as exc:
+            raise ObservationDegraded('The Windows input desktop is unavailable; observation stopped.') from exc
+        try:
+            name = win32service.GetUserObjectInformation(desktop, win32service.UOI_NAME)
+        except pywintypes.error as exc:
+            raise ObservationDegraded('The Windows input desktop could not be verified; observation stopped.') from exc
         finally:
-            user32.CloseDesktop(desktop)
+            desktop.CloseDesktop()
+        if str(name).casefold() != 'default':
+            raise InputDesktopLocked('The computer is on a locked or secure Windows desktop; observation stopped.')
 
     @staticmethod
     def _process_info(pid):
@@ -857,14 +828,9 @@ class WindowsDesktopBackend:
                 'title': _text(title, MAX_WINDOW_TITLE), 'class_name': class_name}
 
     def list_windows(self, stopped):
-        import ctypes.wintypes
-
+        import win32gui
         self._check_default_desktop()
-        user32 = ctypes.windll.user32
-        user32.GetForegroundWindow.argtypes = []
-        user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
-        foreground = int(user32.GetForegroundWindow() or 0)
-        return self._windows_from_rows(enumerate_top_level_windows(), foreground, stopped)
+        return self._windows_from_rows(enumerate_top_level_windows(), int(win32gui.GetForegroundWindow() or 0), stopped)
 
     def _windows_from_rows(self, rows, foreground, stopped):
         """Turn raw Win32 window rows into the identity records the rest of VEIL consumes."""

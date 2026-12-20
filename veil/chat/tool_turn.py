@@ -22,7 +22,8 @@ from veil.chat.request_context import (
     message_field, raw_tool_call_text_format, reasoning_field_for,
 )
 from veil.chat.stickers import sticker_write_requested
-from veil.chat.tool_progress import tool_result_advances
+from veil.chat.chat_search import LOOP_DEDUP_TOOLS
+from veil.tools.tool_access import is_live_job_poll
 from veil.core.agent_types import (
     BudgetExceeded, ChatOutput, EmptyReplyError, ModelStopped, RequestFailed, RequestNotSent, TooLong,
     UserError, _ToolExecution, identity_text, now,
@@ -671,7 +672,7 @@ class ToolTurn:
                 try:
                     execution = chat._execute_tool_call(
                         call, self.request_id, f'{step}:{getattr(call, "id", None) or call_index}',
-                        self.autonomy, self.offered, messages=self.loop_messages)
+                        self.autonomy, self.offered, messages=self.loop_messages, canonical_name=canonical_name)
                 except BaseException as exc:
                     note = 'Private printer tool.' if private_print else chat._internal_note(call.function.name, exc, args)
                     self.log_tool(call.function.name, summary, '结果未知' if side_effect else '出错',
@@ -733,7 +734,8 @@ class ToolTurn:
             chat._record_tool_result(call, execution, result_state, display_detail, self.summaries,
                                      lambda name, path, state, **metadata: self.log_tool(
                                          name, path, state, call_id=call_id, detail=log_detail, arguments_hash=args_hash,
-                                         result_hash=result_hash, side_effect=side_effect, **metadata, **activity_metadata))
+                                         result_hash=result_hash, side_effect=side_effect, **metadata, **activity_metadata),
+                                     canonical_name=canonical_name)
             self.summaries[-1].update(autonomy_tool_refs(activity_metadata))
             self.context.results[call.id] = self.summaries[-1], call_id
             if self._yielded('Autonomous activity yielded after this step to let chat or a control action proceed.'):
@@ -801,3 +803,16 @@ class ToolTurn:
         if steered is not None:
             self.take_steer(steered)
         return True
+
+
+LOOP_MESSAGE_TOOLS = frozenset({'send_message', 'stay_silent', 'reply_later'})
+
+
+def tool_result_advances(seen, key, result_hash, execution, name, args, side_effect, *, bounded):
+    delivered = execution.state == '成功' and name in LOOP_MESSAGE_TOOLS
+    fingerprint = (key, result_hash, execution.state)
+    fresh = fingerprint not in seen
+    seen.add(fingerprint)
+    # Repeated reads can stop an unproductive loop, but their real results still reach the model.
+    return (fresh or delivered or (bounded and name not in LOOP_DEDUP_TOOLS)
+            or (execution.state == '成功' and side_effect) or is_live_job_poll(name, args, execution.result))

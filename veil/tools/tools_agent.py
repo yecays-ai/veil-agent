@@ -12,7 +12,7 @@ from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 from veil.core.agent_types import character_name, identity_text, UserError
-from veil.paths import lab_name_problem
+from veil.paths import atomic_write_bytes, file_identity, is_reparse_or_link, lab_name_problem
 from veil.tools import approvals
 from veil.core.capability_state import capability_transaction, save_capabilities, record_update
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
@@ -94,21 +94,17 @@ def tool_policy(name):
         return 'desktop_read'
     if name in WINDOWS_INTERACTION_TOOL_NAMES:
         return 'desktop_control'
-    if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT:
+    if name in WEB_TOOL_NAMES | AUTONOMY_DIRECT | NATIVE:
         return 'allow'
     if name in OWN_WORK:
         return 'workspace'
     if name in LAB_ONLY:
         return 'lab'
-    if name not in ALLOW | AUTONOMY_DIRECT:
-        return 'deny'
-    return 'allow'
+    return 'allow' if name in ALLOW else 'deny'
 
 
 def _redirected(path):
-    info = path.lstat()
-    return stat.S_ISLNK(info.st_mode) or bool(
-        getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+    return is_reparse_or_link(path.lstat())
 
 
 def _path_key(path):
@@ -157,8 +153,9 @@ def _summary(root, path):
         return path.name or 'workspace'
 
 
-def _file_identity(info):
-    return (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
+def _journal_identity(info):
+    raw = file_identity(info)
+    return (raw[0], raw[1], raw[4], raw[2])  # (dev, ino, ctime_ns, size)
 
 
 def _rename_noreplace(source, destination):
@@ -668,12 +665,9 @@ class FilesystemTools:
                 any(lab_name_problem(part) for part in parts)):
             raise ValueError('use a safe relative workspace path')
         boundary = self.workspace
-        if any(_redirected(path) for path in reversed((boundary, *boundary.parents))):
-            raise ValueError('workspace was redirected')
         root = boundary.resolve(strict=True)
-        if any(_redirected(path) for path in reversed((boundary, *boundary.parents))):
-            raise ValueError('workspace was redirected')
-        if any(_redirected(path) for path in reversed((root, *root.parents))):
+        if any(_redirected(path) for path in reversed((boundary, *boundary.parents))) or (
+                root != boundary and any(_redirected(path) for path in reversed((root, *root.parents)))):
             raise ValueError('workspace was redirected')
         target = root
         for part in parts:
@@ -689,8 +683,6 @@ class FilesystemTools:
         if len(str(target)) > 240:
             raise ValueError('workspace path exceeds 240 characters')
         resolved = checked_path(root, str(target))
-        if any(_redirected(path) for path in reversed((root, *root.parents))):
-            raise ValueError('workspace was redirected')
         if not resolved.is_relative_to(root) or resolved == root:
             raise ValueError('outside workspace')
         return resolved
@@ -915,7 +907,7 @@ class FilesystemTools:
             expected = None
         if expected is None or not stat.S_ISREG(expected.st_mode) or expected.st_nlink != 1:
             return 'The append target must be an existing ordinary, unlinked file.', '被拒绝', summary
-        identity = _file_identity(expected)
+        identity = _journal_identity(expected)
         content = args.get('content')
         if not isinstance(content, str) or not content:
             return 'Append content must be non-empty text.', '被拒绝', summary
@@ -950,7 +942,7 @@ class FilesystemTools:
             with os.fdopen(fd, 'ab', buffering=0) as handle:
                 opened = os.fstat(handle.fileno())
                 if (opened.st_nlink != 1 or (opened.st_dev, opened.st_ino, opened.st_size) !=
-                        (identity[0], identity[1], identity[3]) or _file_identity(target.lstat()) != identity):
+                        (identity[0], identity[1], identity[3]) or _journal_identity(target.lstat()) != identity):
                     return 'The target file changed after confirmation, so nothing was appended. Re-read it and request approval again.', '被拒绝', summary
                 if one_off is not None:
                     try:
@@ -962,7 +954,7 @@ class FilesystemTools:
                 if handle.write(data) != len(data):
                     return 'The append did not complete. Read the file before deciding whether to retry.', '结果未知', summary
                 os.fsync(handle.fileno())
-                latest = _file_identity(target.stat())
+                latest = _journal_identity(target.stat())
                 if latest[:2] != identity[:2] or latest[3] != identity[3] + len(data):
                     return 'The file changed during the append. Read the file before deciding whether to retry.', '结果未知', summary
         except OSError:
@@ -976,14 +968,9 @@ class FilesystemTools:
         return 'Content was appended to the end of the file.', '成功', summary
 
     def _save_append_grant(self, summary, identity):
-        self.grant_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.grant_path.with_suffix('.json.tmp')
-        with temporary.open('w', encoding='utf-8') as handle:
-            json.dump({'version': 1, 'path': summary, 'device': identity[0],
-                       'inode': identity[1], 'ctime_ns': identity[2], 'size': identity[3]}, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, self.grant_path)
+        payload = json.dumps({'version': 1, 'path': summary, 'device': identity[0],
+                              'inode': identity[1], 'ctime_ns': identity[2], 'size': identity[3]}).encode('utf-8')
+        atomic_write_bytes(self.grant_path, payload, sync_parent=False)
 
     def preview_summary(self, name, args):
         if name in BROWSER_TOOL_NAMES:

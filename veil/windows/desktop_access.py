@@ -1,15 +1,14 @@
-"""One process-wide gate for operations that share Windows desktop state."""
-import ctypes
+"""One process-wide gate and thin pywin32 helpers for Windows desktop state."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
 import threading
-import uuid
 import weakref
-from contextlib import contextmanager
 
 
 _DESKTOP_LOCK = threading.RLock()
+DWMWA_CLOAKED = 14
 
 
 class DesktopBusy(RuntimeError):
@@ -27,12 +26,9 @@ def desktop_access(timeout=0):
         _DESKTOP_LOCK.release()
 
 
-# Input this program generates (UIA keyboard fallback and other desktop actions) shows up in
-# GetLastInputInfo like Lan's own. Each real-clock input tracker registers here so input made by one
-# part of VEIL is not mistaken for Lan by another (a glance waiting 2 minutes after Peter typed, or
-# Peter's next action refused right after an action went out).
 _INPUT_TRACKERS = weakref.WeakSet()
 _TRACKERS_LOCK = threading.Lock()
+OWN_INPUT_MARGIN_MS = 1500
 
 
 def register_input_tracker(tracker):
@@ -48,27 +44,32 @@ def program_input_made(source):
         tracker.note_program_input()
 
 
-# An input the program made still counts as "just now" for a moment before the real clock catches up.
-OWN_INPUT_MARGIN_MS = 1500
+def tick_delta(later, earlier):
+    return (int(later) - int(earlier)) & 0xFFFFFFFF
+
+
+def tick_is_after(candidate, reference):
+    return 0 < tick_delta(candidate, reference) < 0x80000000
 
 
 class IdleClock:
-    """How long Lan has been away from the keyboard and mouse, ignoring input this program made."""
+    """How long the user has been away from keyboard and mouse, ignoring input this program made."""
 
     def __init__(self, last_input_ms, now_ms):
         self.last_input_ms, self.now_ms = last_input_ms, now_ms
-        self.own_input_until = 0
-        self.started_at_ms = self.human_input = now_ms()
+        self.own_input_until = None
+        self.started_at_ms = self.human_input = int(now_ms()) & 0xFFFFFFFF
 
     def note_program_input(self):
-        self.own_input_until = self.now_ms()
+        self.own_input_until = int(self.now_ms()) & 0xFFFFFFFF
 
     def idle_seconds(self):
-        last = self.last_input_ms()
-        if last > self.own_input_until + OWN_INPUT_MARGIN_MS:
-            self.human_input = max(self.human_input, last)
-        return max(0, self.now_ms() - self.human_input) / 1000
-
+        last = int(self.last_input_ms()) & 0xFFFFFFFF
+        reference = (self.human_input if self.own_input_until is None
+                     else (self.own_input_until + OWN_INPUT_MARGIN_MS) & 0xFFFFFFFF)
+        if tick_is_after(last, reference):
+            self.human_input = last
+        return tick_delta(self.now_ms(), self.human_input) / 1000
 
     def observed_idle_seconds(self):
         idle = self.idle_seconds()
@@ -76,55 +77,113 @@ class IdleClock:
 
 
 def _windows_input_clock():
-    class LASTINPUTINFO(ctypes.Structure):
-        _fields_ = [('cbSize', ctypes.c_uint), ('dwTime', ctypes.c_uint)]
-
-    def last_input_ms():
-        info = LASTINPUTINFO()
-        info.cbSize = ctypes.sizeof(LASTINPUTINFO)
-        ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
-        return info.dwTime
-
-    def now_ms():
-        return ctypes.windll.kernel32.GetTickCount() & 0xFFFFFFFF
-    return last_input_ms, now_ms
+    import win32api
+    return (lambda: int(win32api.GetLastInputInfo()) & 0xFFFFFFFF,
+            lambda: int(win32api.GetTickCount()) & 0xFFFFFFFF)
 
 
-_USER_FOLDER_GUIDS = {
-    'desktop': '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}',
-    'documents': '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}',
-    'pictures': '{33E28130-4E1E-4676-835A-98395C3BC3BB}',
-    'downloads': '{374DE290-123F-4565-9164-39C4925E467B}',
+def pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == 'nt':
+        import pywintypes
+        import win32api
+        import win32process
+        try:
+            handle = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        except pywintypes.error:
+            return False
+        try:
+            return win32process.GetExitCodeProcess(handle) == 259  # STILL_ACTIVE
+        except pywintypes.error:
+            return False
+        finally:
+            win32api.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _window_identity(hwnd):
+    import win32gui
+    import win32process
+    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+    return int(pid), win32gui.GetWindowText(hwnd), win32gui.GetClassName(hwnd)
+
+
+def enumerate_top_level_windows():
+    """Visible top-level windows in z-order (front to back), from Win32 only."""
+    import ctypes
+    from ctypes import wintypes
+    import win32gui
+
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+    except (AttributeError, OSError):
+        dwmapi = None
+
+    rows = []
+
+    def visit(hwnd, _param):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            pid, title, class_name = _window_identity(hwnd)
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            cloaked = 0
+            if dwmapi is not None:
+                value = ctypes.c_int(0)
+                if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(value), ctypes.sizeof(value)) == 0:
+                    cloaked = int(value.value)
+            rows.append({
+                'handle': int(hwnd), 'pid': pid, 'title': title, 'class_name': class_name,
+                'minimized': bool(win32gui.IsIconic(hwnd)),
+                'width': max(0, right - left), 'height': max(0, bottom - top), 'cloaked': cloaked,
+            })
+        except Exception:
+            return True
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    return rows
+
+
+def foreground_window_identity():
+    import win32gui
+    handle = win32gui.GetForegroundWindow()
+    return _window_identity(handle) if handle else None
+
+
+_USER_FOLDER_IDS = {
+    'desktop': 'FOLDERID_Desktop',
+    'documents': 'FOLDERID_Documents',
+    'pictures': 'FOLDERID_Pictures',
+    'downloads': 'FOLDERID_Downloads',
 }
 
 
 def known_user_folder(name):
     """The real (possibly OneDrive-redirected) Windows user folder."""
-    guid_value = _USER_FOLDER_GUIDS[name]
     if os.name == 'nt':
-        class GUID(ctypes.Structure):
-            _fields_ = [('Data1', ctypes.c_uint32), ('Data2', ctypes.c_uint16),
-                        ('Data3', ctypes.c_uint16), ('Data4', ctypes.c_ubyte * 8)]
-        raw = uuid.UUID(guid_value).bytes_le
-        guid = GUID.from_buffer_copy(raw)
-        path = ctypes.c_wchar_p()
-        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) == 0:
-            try:
-                return Path(path.value)
-            finally:
-                ctypes.windll.ole32.CoTaskMemFree(path)
-        raise OSError(f'Windows could not locate {name}.')
+        import pywintypes
+        from win32com.shell import shell
+        try:
+            return Path(shell.SHGetKnownFolderPath(getattr(shell, _USER_FOLDER_IDS[name])))
+        except pywintypes.com_error as exc:
+            raise OSError(f'Windows could not locate {name}.') from exc
     return Path.home() / name.title()
-
-
-def _known_desktop_folder():
-    return known_user_folder('desktop')
 
 
 def desktop_item_names(limit=40, *, folder_for=None):
     """Names (never contents) of what sits on the user's Desktop, for a glance at the bare desktop."""
     try:
-        base = folder_for('desktop') if callable(folder_for) else _known_desktop_folder()
+        base = folder_for('desktop') if callable(folder_for) else known_user_folder('desktop')
         entries = sorted(base.iterdir(), key=lambda entry: entry.stat().st_mtime, reverse=True)
     except OSError:
         return None

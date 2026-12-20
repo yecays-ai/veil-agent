@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from veil.autonomy.long_tasks import HOST_OUTPUT_PAGE_BYTES
 from veil.core.agent_types import UserError, now
+from veil.paths import atomic_write_bytes
 from veil.tools.host_execution import run_host_command
 from veil.tools.tool_access import current_execution_task, current_host_work, current_subagent_id
 
@@ -111,10 +112,8 @@ class HostJobs(JobRecords):
         return self.root / f'{job_id}.{stream}.log'
 
     def _save(self, data):
-        path = self._path(data['job_id'])
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        os.replace(tmp, path)
+        atomic_write_bytes(self._path(data['job_id']),
+                           json.dumps(data, ensure_ascii=False).encode('utf-8'), sync_parent=False)
 
     def active_count(self):
         with self.lock:
@@ -140,7 +139,7 @@ class HostJobs(JobRecords):
         active = ActiveJob()
         with self.lock:
             if should_stop and should_stop():
-                raise ValueError('Background execution needs an active owner chat task.')
+                raise ValueError('Stopped before starting the background job.')
             self.root.mkdir(parents=True, exist_ok=True)
             self._save(data)
             self.active[job] = active
@@ -196,7 +195,7 @@ class HostJobs(JobRecords):
                 result = run_host_command(
                     command, cwd=cwd, timeout=timeout,
                     should_stop=lambda: active.cancel.is_set() or bool(should_stop and should_stop()),
-                    output_chunk=capture, detach=detach,
+                    output_chunk=capture, detach=detach, tail_only=True, max_capture_bytes=1024,
                     detach_handoff=(lambda release: self._detach_handoff(data, active, release)) if detach else None,
                 )
             data.update(status=result.status, exit_code=result.exit_code, error=result.error,

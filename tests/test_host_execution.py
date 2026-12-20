@@ -1093,6 +1093,7 @@ enabled = true
                                           owner_host_turn=True)
             job = json.loads(raw)['job_id']
             try:
+                active = self.tools.host_jobs.active.get(job)
                 deadline = time.monotonic() + 9
                 first = read(job, 0)
                 while len(first['output'].encode()) < 999 and time.monotonic() < deadline:
@@ -1110,6 +1111,8 @@ enabled = true
                 while not notices.pending() and time.monotonic() < deadline:
                     time.sleep(.04)
                 self.assertTrue(notices.pending())
+                if active:
+                    self.assertTrue(active.done.wait(8))
 
     @unittest.skipUnless(os.name == 'nt', 'Windows product acceptance')
     def test_background_jobs_run_through_chat_and_resume_from_notice(self):

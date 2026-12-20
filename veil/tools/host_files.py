@@ -13,11 +13,12 @@ import re
 import shutil
 import stat
 from types import SimpleNamespace
-import uuid
 from zipfile import BadZipFile, ZipFile
 
-from veil.tools.host_output import DEFAULT_MAX_RESULT_BYTES
+from veil.paths import atomic_write_bytes, check_unchanged, file_identity, is_reparse_or_link
 from veil.tools.tool_failures import ArgumentError
+
+DEFAULT_MAX_RESULT_BYTES = 8192
 
 MAX_TREE_ENTRIES = 1000
 MAX_SEARCH_RESULTS = 500
@@ -225,9 +226,9 @@ def keep_previous_version(root, relative, data):
             if isinstance(data, bytes):
                 handle.write(data)
             else:
-                before = _file_identity(os.fstat(data.fileno()))
+                before = file_identity(os.fstat(data.fileno()))
                 shutil.copyfileobj(data, handle)
-                if _file_identity(os.fstat(data.fileno())) != before:
+                if file_identity(os.fstat(data.fileno())) != before:
                     raise OSError('File changed while keeping a previous version.')
             handle.flush()
             os.fsync(handle.fileno())
@@ -281,42 +282,6 @@ def _truncate_result(text, max_result_bytes, *, offset=None):
     return f'{trimmed}{continuation}{offset + len(trimmed)}]'
 
 
-def _file_identity(info):
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-
-
-def _check_unchanged(target, expected):
-    if _file_identity(target.lstat()) != _file_identity(expected):
-        raise OSError(f'File changed during the operation; read it again: {target}')
-
-
-def _atomic_write_bytes(target, data, *, expected=None):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(f'.{target.name}.{uuid.uuid4().hex}.tmp')
-    try:
-        with temp.open('xb') as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if expected is not None:
-            if os.name != 'nt':
-                temp.chmod(stat.S_IMODE(expected.st_mode))
-            _check_unchanged(target, expected)
-            os.replace(temp, target)
-        elif os.name == 'nt':
-            os.rename(temp, target)  # Windows rename refuses an existing destination.
-        else:
-            os.link(temp, target)
-            temp.unlink()
-    except BaseException:
-        try:
-            if temp.exists():
-                temp.unlink()
-        except OSError:
-            pass
-        raise
-
-
 def _extract_document_text(raw, suffix):
     if suffix == '.docx':
         from docx import Document
@@ -358,17 +323,25 @@ def _extract_document_text(raw, suffix):
     return text
 
 
-def _read_single_text(target, head=None, tail=None, *, text_limit=None):
+def _open_regular_file(target, label):
     if not target.exists():
-        raise FileNotFoundError(f'File not found: {target}')
+        raise FileNotFoundError(f'{label} not found: {target}')
     if target.is_dir():
-        raise IsADirectoryError(f'Path is a directory, not a file: {target}')
+        raise IsADirectoryError(f'Path is a directory, not a {label.lower()}: {target}')
     if not target.is_file():
         raise ValueError(f'Path is not a regular file: {target}')
     fd = os.open(target, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
-    with os.fdopen(fd, 'rb') as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-            raise ValueError(f'Path is not a regular file: {target}')
+    handle = os.fdopen(fd, 'rb')
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode):
+        handle.close()
+        raise ValueError(f'Path is not a regular file: {target}')
+    return handle, info
+
+
+def _read_single_text(target, head=None, tail=None, *, text_limit=None):
+    handle, _ = _open_regular_file(target, 'File')
+    with handle:
         suffix = target.suffix.lower()
         is_document = suffix in _DOCUMENT_SUFFIXES
         limit = MAX_DOCUMENT_BYTES if is_document else text_limit
@@ -400,17 +373,8 @@ def _read_single_text(target, head=None, tail=None, *, text_limit=None):
 
 
 def _read_single_image(target):
-    if not target.exists():
-        raise FileNotFoundError(f'Image not found: {target}')
-    if target.is_dir():
-        raise IsADirectoryError(f'Path is a directory, not an image: {target}')
-    if not target.is_file():
-        raise ValueError(f'Path is not a regular file: {target}')
-    fd = os.open(target, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
-    with os.fdopen(fd, 'rb') as handle:
-        opened = os.fstat(handle.fileno())
-        if not stat.S_ISREG(opened.st_mode):
-            raise ValueError(f'Path is not a regular file: {target}')
+    handle, opened = _open_regular_file(target, 'Image')
+    with handle:
         if opened.st_size < 1 or opened.st_size > MAX_IMAGE_BYTES:
             raise ValueError(f'Image must be between 1 byte and {MAX_IMAGE_BYTES // (1024 * 1024)} MB: {target}')
         raw = handle.read(MAX_IMAGE_BYTES + 1)
@@ -504,9 +468,7 @@ def _matches_any(rel_posix, name, patterns):
 
 
 def _walk_entry(path, visible):
-    info = path.lstat()
-    return not (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) &
-                getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)) and visible(path)
+    return not is_reparse_or_link(path.lstat()) and visible(path)
 
 
 def _build_tree(root, exclude_patterns, visible, *, scoped=False):
@@ -541,7 +503,7 @@ def _build_tree(root, exclude_patterns, visible, *, scoped=False):
     return json.dumps(walk(root), ensure_ascii=False, indent=2)
 
 
-def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False):
+def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False, prefix=''):
     if not root.exists():
         raise FileNotFoundError(f'Directory not found: {root}')
     if not root.is_dir():
@@ -550,6 +512,10 @@ def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False):
         raise ValueError('pattern must be a non-empty string.')
     pat = pattern.strip().replace('\\', '/')
     matches = []
+
+    def add(entry):
+        matches.append(prefix + entry.relative_to(root).as_posix() if prefix else str(entry))
+        return len(matches) >= MAX_SEARCH_RESULTS
 
     def report_error(exc):
         raise exc
@@ -561,27 +527,25 @@ def _search_files(root, pattern, exclude_patterns, visible, *, scoped=False):
             rel = (rel_dir / d).as_posix() if str(rel_dir) != '.' else d
             if _matches_any(rel, d, exclude_patterns):
                 continue
-            if _walk_entry(Path(current) / d, visible):
+            entry = Path(current) / d
+            if _walk_entry(entry, visible):
                 kept_dirs.append(d)
             elif scoped:
                 continue
-            if fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat):
-                matches.append(str(Path(current) / d))
-                if len(matches) >= MAX_SEARCH_RESULTS:
-                    return '\n'.join(matches)
+            if (fnmatch.fnmatch(d, pat) or fnmatch.fnmatch(rel, pat)) and add(entry):
+                return '\n'.join(matches)
         dirnames[:] = kept_dirs
         for f in sorted(filenames, key=str.casefold):
             rel = (rel_dir / f).as_posix() if str(rel_dir) != '.' else f
             if _matches_any(rel, f, exclude_patterns):
                 continue
-            if scoped and not _walk_entry(Path(current) / f, visible):
+            entry = Path(current) / f
+            if scoped and not _walk_entry(entry, visible):
                 continue
-            if fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(rel, pat) or (
+            if (fnmatch.fnmatch(f, pat) or fnmatch.fnmatch(rel, pat) or (
                 pat.startswith('**/') and fnmatch.fnmatch(f, pat[3:])
-            ):
-                matches.append(str(Path(current) / f))
-                if len(matches) >= MAX_SEARCH_RESULTS:
-                    return '\n'.join(matches)
+            )) and add(entry):
+                return '\n'.join(matches)
     return '\n'.join(matches) if matches else 'No matches found.'
 
 
@@ -618,7 +582,7 @@ def _handle_write(target, summary, args, version_hook):
     old_bytes = target.read_bytes() if existed and version_hook else None
     if old_bytes is not None and version_hook:
         version_hook(target, old_bytes)
-    _atomic_write_bytes(target, data, expected=expected)
+    atomic_write_bytes(target, data, sync_parent=False, expected=expected, replace=False)
     action = 'Overwrote' if existed else 'Wrote'
     return f'{action} {target} ({len(data)} bytes).', '成功', summary
 
@@ -639,8 +603,8 @@ def _handle_append(target, summary, args):
     with os.fdopen(fd, 'ab') as handle:
         opened = os.fstat(handle.fileno())
         # Windows fstat timestamps need not match the pathname's nanosecond timestamps.
-        if (opened.st_nlink != 1 or _file_identity(opened)[:3] != _file_identity(expected)[:3]
-                or _file_identity(target.lstat()) != _file_identity(expected)):
+        if (opened.st_nlink != 1 or file_identity(opened)[:3] != file_identity(expected)[:3]
+                or file_identity(target.lstat()) != file_identity(expected)):
             raise ValueError(f'Append target changed; read it again before retrying: {target}')
         try:
             handle.write(data)
@@ -693,7 +657,7 @@ def _handle_edit(target, summary, args, version_hook):
         return 'The edited text cannot be encoded as UTF-8. Nothing was changed.', '被拒绝', summary
     if version_hook:
         version_hook(target, old_raw)
-    _atomic_write_bytes(target, data, expected=expected)
+    atomic_write_bytes(target, data, sync_parent=False, expected=expected, replace=False)
     return f'Edited {target} ({len(edits)} edit(s), {len(data)} bytes).', '成功', summary
 
 
@@ -706,17 +670,18 @@ def _handle_delete(target, summary, version_hook):
     regular = stat.S_ISREG(expected.st_mode)
     if regular and version_hook:
         with target.open('rb') as previous:
-            if _file_identity(os.fstat(previous.fileno()))[:3] != _file_identity(expected)[:3]:
+            if file_identity(os.fstat(previous.fileno()))[:3] != file_identity(expected)[:3]:
                 raise OSError(f'File changed during the operation; read it again: {target}')
             version_hook(target, previous)
     size = expected.st_size if regular else 0
-    _check_unchanged(target, expected)
+    check_unchanged(target, expected)
     target.unlink()
     return f'Deleted {target} ({size} bytes).', '成功', summary
 
 
 def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX_RESULT_BYTES,
-                          version_hook=None, resolve_path=resolve_host_path, scoped=False, should_stop=None, read_item=None):
+                          version_hook=None, resolve_path=resolve_host_path, scoped=False,
+                          should_stop=None, read_item=None, search_prefix=''):
     """Execute any general host file or image tool directly on real paths without approval prompts."""
     if not isinstance(args, dict):
         return 'Arguments must be a JSON object.', '被拒绝', name
@@ -756,7 +721,8 @@ def invoke_host_file_tool(workspace, name, args, *, max_result_bytes=DEFAULT_MAX
 
         if name == 'search_files':
             target = resolve_path(workspace, args.get('path', '.'))
-            text = _search_files(target, args.get('pattern'), args.get('excludePatterns'), visible, scoped=scoped)
+            text = _search_files(target, args.get('pattern'), args.get('excludePatterns'),
+                                 visible, scoped=scoped, prefix=search_prefix)
             return _truncate_result(text, max_result_bytes), '成功', _path_summary(workspace, target)
 
         if name == 'get_file_info':

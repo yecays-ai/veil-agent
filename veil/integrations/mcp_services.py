@@ -6,6 +6,7 @@ from veil.integrations.mcp_local import (
     validate_service,
 )
 from veil.integrations.mcp_schema import normalize_schema
+from veil.paths import atomic_write_bytes
 import asyncio
 from contextlib import nullcontext
 from concurrent.futures import Future, TimeoutError as FutureTimeout, wait
@@ -438,13 +439,14 @@ class MCPServices:
             try:
                 enabled = self.config['enabled'] or (not config_existed and any(r.get('enabled') is True for r in additions))
                 migrated = self._validate({'enabled': enabled, 'services': [*rows, *additions]})
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                temp = self.path.with_suffix('.tmp')
-                temp.write_text(json.dumps(migrated, ensure_ascii=False, indent=2), encoding='utf-8')
-                os.replace(temp, self.path)
+                self._write_config(migrated)
                 self.config = migrated
             except (OSError, ValueError, TypeError) as exc:
                 self._record_error('_config', str(exc))
+
+    def _write_config(self, config):
+        atomic_write_bytes(self.path, json.dumps(config, ensure_ascii=False, indent=2).encode('utf-8'),
+                           sync_parent=False)
 
     def _record_error(self, service_id, message, *, overwrite=True, worker=None):
         if worker is not None:
@@ -525,10 +527,7 @@ class MCPServices:
                                                           and rows[index].get('enabled') is True))}
             raw['services'] = rows
         config = self._validate(raw)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix('.tmp')
-        temp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding='utf-8')
-        os.replace(temp, self.path)
+        self._write_config(config)
         old_config = self.config
         old_rows = {r['id']: r for r in old_config['services']}
         keep = {r['id'] for r in config['services'] if config['enabled'] and r['enabled']
@@ -908,7 +907,9 @@ class MCPServices:
             try:
                 if not self.has_stateful_services() and not self.workers:
                     continue  # nothing to watch: stay idle (and never touch clocks other code may be mocking)
-                self.schemas()  # starts services that are not running yet and refreshes failure state
+                for service in list(self.config['services']):
+                    if self.local_blocked(service) or (not service.get('builtin') and self.config['enabled'] and service['enabled']):
+                        self._worker(service)
                 self.heal_due()
             except Exception:
                 pass

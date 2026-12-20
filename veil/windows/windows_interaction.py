@@ -276,7 +276,7 @@ def _validated_approved_apps(rows):
     actions = WindowsInteractionTools.APPROVED_ACTIONS
     return validate_applications({
         app_id: {'label': row['label'], 'process_paths': row['process_paths'],
-                 'actions': actions if row.get('text_input') is True else actions[:-1]}
+                 'actions': actions if row.get('text_input') is True else [a for a in actions if a != 'set_text']}
         for app_id, row in rows.items()
     })
 
@@ -375,7 +375,7 @@ class WindowsInteractionTools:
 
     # Apps Lan approved from a card ("always"): stored in a data file (not the tracked windows-apps.toml) so an
     # update never conflicts. Remove an entry from that file to revoke it.
-    APPROVED_ACTIONS = ['activate', 'minimize', 'restore', 'invoke', 'select', 'toggle', 'expand', 'collapse', 'set_text']
+    APPROVED_ACTIONS = list(_ALLOWED_ACTIONS)
 
     def _load_approved_apps(self):
         path = self.approved_apps_path

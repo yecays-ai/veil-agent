@@ -22,7 +22,7 @@ from veil.core.model_routing import settle_model_call
 from veil.core.agent_types import RequestNotSent, SubagentResult, UserError, identity_names, now
 from veil.paths import atomic_write_bytes
 from veil.tools.host_files import HOST_FILE_TOOL_NAMES, resolve_host_path
-from veil.tools.host_output import truncate_utf8_middle
+from veil.tools.host_execution import truncate_utf8_middle
 from veil.tools.tool_access import (current_execution_task, current_host_work, execution_task, host_work_scope,
                                     is_live_job_poll, subagent_scope, tools_with)
 from veil.windows.windows_observer import observation_image_message
@@ -116,12 +116,13 @@ def _build_subagent_tools(tools, mcp_services, *, host_access, mode, has_host_jo
 
 
 def _trim_messages_to_fit(messages, tools, cfg, budget):
+    from veil.chat.request_context import _clip_tool_text
     limit = cfg.provider['max_input_tokens']
     size = budget.input_tokens(cfg, messages, tools)
     if size > limit:
         for msg in messages[2:]:
             if msg.get('role') == 'tool' and isinstance(msg.get('content'), str) and len(msg['content']) > 600:
-                msg['content'] = truncate_utf8_middle(msg['content'], 600)
+                msg['content'] = _clip_tool_text(msg['content'], 600, '\n...[truncated]')
         size = budget.input_tokens(cfg, messages, tools)
         while len(messages) > 6 and size > limit:
             # Drop a complete exchange, including any images attached to its tool results.

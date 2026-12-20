@@ -1,5 +1,7 @@
 # 当前状态
 
+S2 工具与宿主执行平台收敛（本地候选，未部署）：基于 `#670`（`78cd9f40`），收拢 5 个单用途/重复模块并删除（`host_output.py`→`host_execution.py`、`learned_tools.py`→`profile_tools.py`、`approval_requests.py`→`pending_approvals.py`、`tool_progress.py`→`tool_turn.py`、`windows_enumeration.py`→`desktop_access.py`）；Windows Job Object、`PeekNamedPipe`、窗口枚举、显示器信息、输入空闲时钟与 Known Folder 统一改用 `pywin32`；原子写/文件身份/重解析点收归 `veil/paths.py`；消除后台命令双缓冲、`windows_file_scope` 截断标记硬编码耦合、`desktop_icons` 移动核验重复与 `_heal_loop` 每 5 秒无谓 `schemas()`；`ToolTurn` 单次透传 `canonical_name` 避免重复解析与 schema 重建。并修复 6 个真实缺陷：`tool_policy` 误将 `NATIVE` 判为 `deny`、`pending_approvals` 写入空 `kind`、`subagents` 截断破坏 `</untrusted_*>` 标签、`IdleClock` 32 位 tick 回绕、`read_shortcut` 缺 COM 初始化、`desktop_icons.get_metrics` 遗留未定义 `user32`。全仓生产文件 165→160（-5）、63,700→63,272 物理行（-428，有效行 56,726→56,384，-342）；未达到 50% 目标，原因与剩余复杂度归属见 PR 说明。未调用付费模型、未碰正式 Peter 或正式数据。
+
 聊天与工具减法（候选，未部署）：首轮复用同一次分组，超限时按完整轮次查找裁剪位置。实时与恢复共用入队和气泡字段，工具目录按连接复用参数定义，宿主与子 Agent 共用记录查询和恢复授权。非事件记忆的来源、编辑标记随正文一起提交。桌面路由统一鉴权，手机网关只共享 HTTP 读写。卡片、贴纸和文字共用发送前校验，MCP 工具发现结果用于展示和调用。Brain 启动时检查写入表，待删除记忆走部分索引。Windows 图标读写共用 Shell 视图和同一套编号。保留存储格式和费用边界。
 
 S1 聊天请求链（`#665`，本地候选，未部署）：第三轮继续收敛核心执行链，模型尝试/结算、上下文裁剪与工具批次收尾各归一处，删除重复预检、异常附加状态、重复字段与已退役兼容分支；普通聊天、自主活动和瞄一眼仍按用途选模，工具续接与切换共用逐次结算。5 个核心文件 4,906→3,773 物理行（S1 三轮 -1,133；有效行 4,378→3,418，-960），生产文件 230 个（不含生成文件）不变、无新增模块或配置；隔离验证覆盖聊天、自主、瞄一眼、选模、工具与续接、停止、上下文注入、失败切换、费用结算和子 Agent，并修复第二轮遗留的 `_turn_captures` 泄漏（原 CI 唯一失败）。未调用真实供应商、未改动正式数据或部署；50% 减半目标未达到，剩余块多为真实保护与信息块，理由见 PR。

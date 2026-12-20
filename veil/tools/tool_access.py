@@ -210,27 +210,24 @@ def replay_has_side_effect(name, explicit=None):
 def capability_policy_label(policy, canonical_name, cfg):
     from veil.core.agent_types import identity_text
 
-    if policy == 'allow':
-        label = 'Direct use'
-    elif policy == 'desktop_read':
-        label = 'Direct read-only Windows observation'
-    elif policy == 'desktop_control':
-        label = identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', cfg)
-    elif policy == 'ask':
-        label = identity_text("Needs {user_name}'s approval where policy requires it", cfg)
-    elif policy == 'workspace':
-        label = 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)'
-    elif policy == 'lab':
-        label = 'Preview or open workspace HTML pages'
-    elif canonical_name == 'trace':
-        label = identity_text("Deletion needs {user_name}'s approval", cfg)
-    else:
-        label = 'Available'
-    return label
+    if canonical_name == 'trace':
+        return identity_text("Deletion needs {user_name}'s approval", cfg)
+    return {
+        'allow': 'Direct use',
+        'desktop_read': 'Direct read-only Windows observation',
+        'desktop_control': identity_text('Windows actions inside the program allowlist; saving, sending or overwriting asks {user_name}', cfg),
+        'ask': identity_text("Needs {user_name}'s approval where policy requires it", cfg),
+        'workspace': 'Direct use anywhere in your own workspace (replaced or deleted files keep a previous version)',
+        'lab': 'Preview or open workspace HTML pages',
+    }.get(policy, 'Available')
+
+
+def _unwrap_files(files):
+    return getattr(files, 'files', files)
 
 
 def task_jobs(files, task_id):
-    target = getattr(files, 'files', files)
+    target = _unwrap_files(files)
     host = getattr(target, 'host_jobs', None)
     subs = getattr(target, 'subagents', None)
     data = (*(host.snapshot() if host else ()), *(subs.snapshot() if subs else ()))
@@ -252,7 +249,7 @@ def is_live_job_poll(name, args, result):
 
 
 def job_control(files, args, *, owner=False):
-    target = getattr(files, 'files', files)
+    target = _unwrap_files(files)
     host = getattr(target, 'host_jobs', None)
     subs = getattr(target, 'subagents', None)
     job_id = str(args.get('job_id', ''))

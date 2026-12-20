@@ -21,7 +21,7 @@ from veil.chat.interactions import (
     MessageInteractions, memory_mode, private_interaction_notices, self_facts as self_facts,
 )
 from veil.chat.session import pending_deletion_context as pending_deletion_context, run_chat as run_chat
-from veil.tools import approval_requests
+from veil.tools import pending_approvals as approval_requests
 from veil.persona.voice_style import VoiceStyle
 from veil.persona.background import append_context_log, context_chars, request_kind
 from veil.autonomy import long_tasks

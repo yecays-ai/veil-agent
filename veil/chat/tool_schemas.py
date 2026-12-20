@@ -250,11 +250,10 @@ def _repair_tool_arguments(raw):
     return re.sub(r',(\s*[}\]])', r'\1', ''.join(out))
 
 
-from veil.chat.chat_search import safe_tool_activity_detail
 from veil.chat.interactions import MESSAGE_INTERACT_TOOL, RecallRejected, execute_message_interact
 from veil.chat.mcp_turn import connection_schemas, connection_tool
 from veil.tools.tool_aliases import alias_tool_schemas, resolve_tool_name
-from veil.tools import approval_requests, tool_failures
+from veil.tools import pending_approvals as approval_requests, tool_failures
 from veil.tools.subagents import SUBAGENT_TOOL
 
 _UNSET_TOOL_SCHEMAS = object()
@@ -296,7 +295,7 @@ class ChatToolsMixin:
                           [APPROVAL_EXTRA_WAKE] if last_wake and self.autonomy_mode else [])
         profile = []
         if self.profile and history:
-            from veil.tools.learned_tools import PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL
+            from veil.chat.profile_tools import PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL
             profile = [PROFILE_MANIFEST, PROFILE_EDIT, ONGOING_TOOL]
         from veil.autonomy.thoughts import THOUGHT_TOOL
         from veil.life.life_records import LIFE_TOOL
@@ -515,7 +514,7 @@ class ChatToolsMixin:
         raise tool_failures.ArgumentError('invalid tool arguments')
 
     def _execute_tool_call(self, call, request_id, tool_call_id, autonomy,
-                           offered=_UNSET_TOOL_SCHEMAS, *, messages=None):
+                           offered=_UNSET_TOOL_SCHEMAS, *, messages=None, canonical_name=None):
         from veil.windows.windows_interaction import WINDOWS_DESKTOP_TOOL_NAMES
         from types import SimpleNamespace
         model_name = call.function.name
@@ -525,7 +524,8 @@ class ChatToolsMixin:
             return _ToolExecution(
                 'The program rejected this call because the current step has no available tools.',
                 '被拒绝', model_name)
-        canonical_name = self._resolve_tool_name(model_name, offered)
+        if canonical_name is None:
+            canonical_name = self._resolve_tool_name(model_name, offered)
         if canonical_name is None:
             return _ToolExecution(
                 'That tool is not offered on this step. Use a listed tool or open an available group.',
@@ -607,7 +607,7 @@ class ChatToolsMixin:
                 send_name = getattr(offered, 'aliases', self.active_tool_aliases).get('send_message', 'send_message')
                 result, state = stickers.run_tool(
                     self.sticker_library, sticker_args, self.attachment_reader,
-                    send_tool=send_name if self._resolve_tool_name(send_name, offered) else None,
+                    send_tool=send_name if any(s.get("function", {}).get("name") == send_name for s in offered) else None,
                     author=self.cfg.id)
                 summary = 'stickers'
             elif call.function.name == 'life_record':
@@ -697,8 +697,8 @@ class ChatToolsMixin:
             self.store.append(f'{self.cfg.id}/tool-errors.jsonl', {
                 'time': now(), 'error_id': error_id, 'tool': tool,
                 'type': type(exc).__name__,
-                'arguments': safe_tool_activity_detail(arguments) if arguments else None,
-                'traceback': safe_tool_activity_detail(traceback.format_exc(), limit=8000),
+                'arguments': tool_failures.redact(arguments) if arguments else None,
+                'traceback': tool_failures.redact(traceback.format_exc())[:8000],
             })
         except Exception:
             pass
@@ -779,10 +779,11 @@ class ChatToolsMixin:
         self.output(TraceLine(text, trace, getattr(self, '_trace_request_id', None),
                               round(time.monotonic() - started, 1) if started is not None else None))
 
-    def _record_tool_result(self, call, execution, result_state, display_detail, summaries, log_tool):
+    def _record_tool_result(self, call, execution, result_state, display_detail, summaries, log_tool, *, canonical_name=None):
         from veil.tools.tools_agent import display_call
         name = call.function.name
-        canonical_name = self._resolve_tool_name(name)
+        if canonical_name is None:
+            canonical_name = self._resolve_tool_name(name)
         # a successful message is already its own bubble, and choosing silence or a later reply
         # should leave nothing in Lan's chat; the activity page still records every call.
         if canonical_name not in ('send_message', 'stay_silent', 'reply_later', 'message_interact') or result_state != '成功':

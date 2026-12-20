@@ -43,6 +43,10 @@ def _now():
     return datetime.now().astimezone()
 
 
+def _prune_items(items):
+    return [item for item in items if item.get('state') == 'pending' or item in items[-20:]]
+
+
 class UserNotices:
     def __init__(self, data_root, character_id, *, cfg=None):
         self.cfg = cfg
@@ -107,8 +111,7 @@ class UserNotices:
                 'text': normalized, 'state': 'delivered', 'wake_attempted': True,
                 'delivered_at': now.isoformat(timespec='seconds'), 'timeline': entry,
             })
-            data['items'] = [item for item in data['items']
-                             if item.get('state') == 'pending' or item in data['items'][-20:]]
+            data['items'] = _prune_items(data['items'])
             write_items(self.path, data)
             return entry
 
@@ -272,8 +275,7 @@ class UserNotices:
                         item['delivered_at'] = now
                     changed = True
             if changed:
-                data['items'] = [item for item in data['items']
-                                 if item.get('state') == 'pending' or item in data['items'][-20:]]
+                data['items'] = _prune_items(data['items'])
                 write_items(self.path, data)
 
     def chat_context(self, *, jobs_only=False):

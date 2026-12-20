@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 from veil.core.agent_types import UserError
 from veil.core.veil_agent import Budget, Chat, Store, load_character
-from veil.tools.learned_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
+from veil.chat.profile_tools import ONGOING_TOOL, PROFILE_EDIT, PROFILE_MANIFEST
 from tests.test_learned_context import add_note
 
 

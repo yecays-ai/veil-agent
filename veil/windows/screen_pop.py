@@ -81,47 +81,18 @@ def _foreground_is_fullscreen():
     """Return whether the foreground app covers its monitor, as borderless games do."""
     if os.name != 'nt':
         return False
-    import ctypes.wintypes
+    import win32api
+    import win32con
+    import win32gui
 
-    class MonitorInfo(ctypes.Structure):
-        _fields_ = [('cbSize', ctypes.wintypes.DWORD),
-                    ('rcMonitor', ctypes.wintypes.RECT),
-                    ('rcWork', ctypes.wintypes.RECT),
-                    ('dwFlags', ctypes.wintypes.DWORD)]
-
-    user32 = ctypes.windll.user32
-    user32.GetForegroundWindow.argtypes = []
-    user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
-    user32.GetWindowRect.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.RECT)]
-    user32.GetWindowRect.restype = ctypes.wintypes.BOOL
-    user32.MonitorFromWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD]
-    user32.MonitorFromWindow.restype = ctypes.wintypes.HANDLE
-    user32.GetMonitorInfoW.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
-    user32.GetMonitorInfoW.restype = ctypes.wintypes.BOOL
-    user32.GetClassNameW.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.LPWSTR, ctypes.wintypes.INT]
-    user32.GetClassNameW.restype = ctypes.wintypes.INT
-
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd or win32gui.GetClassName(hwnd).casefold() in {'progman', 'workerw', 'shell_traywnd'}:
         return False
-    class_name = ctypes.create_unicode_buffer(256)
-    if user32.GetClassNameW(hwnd, class_name, len(class_name)):
-        if class_name.value.casefold() in {'progman', 'workerw', 'shell_traywnd'}:
-            return False
-    window = ctypes.wintypes.RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(window)):
-        raise OSError('could not read foreground window bounds')
-    monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
-    if not monitor:
-        raise OSError('could not identify foreground monitor')
-    info = MonitorInfo()
-    info.cbSize = ctypes.sizeof(info)
-    if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-        raise OSError('could not read foreground monitor bounds')
-    bounds = info.rcMonitor
+    wl, wt, wr, wb = win32gui.GetWindowRect(hwnd)
+    monitor = win32api.MonitorFromWindow(hwnd, win32con.MONITOR_DEFAULTTONEAREST)
+    bl, bt, br, bb = win32api.GetMonitorInfo(monitor)['Monitor']
     tolerance = 2
-    return (window.left <= bounds.left + tolerance and window.top <= bounds.top + tolerance and
-            window.right >= bounds.right - tolerance and window.bottom >= bounds.bottom - tolerance)
+    return wl <= bl + tolerance and wt <= bt + tolerance and wr >= br - tolerance and wb >= bb - tolerance
 
 
 def screen_state():

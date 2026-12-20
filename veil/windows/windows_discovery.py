@@ -272,10 +272,12 @@ class WindowsAppDiscoveryBackend:
         """Return (target_path, arguments, working_directory) from a .lnk shortcut."""
         if os.name != 'nt':
             return '', '', ''
+        pythoncom = None
         try:
+            import pythoncom
             import win32com.client
-            shell = win32com.client.Dispatch('WScript.Shell')
-            shortcut = shell.CreateShortcut(lnk_path)
+            pythoncom.CoInitialize()
+            shortcut = win32com.client.Dispatch('WScript.Shell').CreateShortcut(lnk_path)
             return (
                 str(shortcut.TargetPath or '').strip(),
                 str(shortcut.Arguments or '').strip(),
@@ -283,6 +285,9 @@ class WindowsAppDiscoveryBackend:
             )
         except Exception:
             return '', '', ''
+        finally:
+            if pythoncom is not None:
+                pythoncom.CoUninitialize()
 
     def read_registry_app_paths(self) -> Dict[str, str]:
         """Read HKLM and HKCU App Paths registered applications."""
@@ -492,11 +497,11 @@ class WindowsAppDiscovery:
             if 'windowsapps' in norm_target:
                 process_paths.append(f'{prog_files}\\windowsapps\\*\\{base_name}')
                 if 'mspaint' in base_name or 'pbrush' in base_name:
-                    process_paths.extend([f'{prog_files}\\windowsapps\\*\\paintapp.exe', norm_target])
+                    process_paths.append(f'{prog_files}\\windowsapps\\*\\paintapp.exe')
             elif base_name == 'calc.exe':
-                process_paths.extend([f'{prog_files}\\windowsapps\\*\\calculatorapp.exe', norm_target])
+                process_paths.append(f'{prog_files}\\windowsapps\\*\\calculatorapp.exe')
             elif base_name == 'mspaint.exe':
-                process_paths.extend([f'{prog_files}\\windowsapps\\*\\paintapp.exe', norm_target])
+                process_paths.append(f'{prog_files}\\windowsapps\\*\\paintapp.exe')
 
             process_paths = [ntpath.normcase(ntpath.normpath(p)) for p in process_paths]
             vendor_pattern = _vendor_dir_pattern(target) if base_name != 'calc.exe' else None
