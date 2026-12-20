@@ -192,7 +192,6 @@ def start_maintenance(hub):
 def publish_maintenance(hub):
     """Project existing maintenance facts after the scheduled tick; never request a wake."""
     from veil.brain.brain_health import health_report_state, load_health_settings, load_latest_report, load_scheduler_status, runtime_identity
-    from veil.brain.experience_memory import TICK_SECONDS
     from veil.system.ledger_recovery import is_unverified
     from veil.system.runtime_monitor import RuntimeMonitor
 
@@ -245,11 +244,9 @@ def publish_maintenance(hub):
             return
         state = worker.status()
         last = state.get('last') or {}
-        thread = worker._thread
-        tick = getattr(worker, '_tick_started', None)
         recovery = state.get('recovery') or {}
         if state.get('enabled') and state.get('available'):
-            if thread and (not thread.is_alive() or tick and now - tick > timedelta(seconds=3 * TICK_SECONDS)):
+            if state.get('worker_exited'):
                 emit('experience', 'worker_stalled', '经历整理后台没有按期推进。请查看诊断。')
             elif (last.get('kind') == 'error' and state.get('pending_chars') == 0
                   and recovery.get('pending') == 0 and recovery.get('needs-review') == 0

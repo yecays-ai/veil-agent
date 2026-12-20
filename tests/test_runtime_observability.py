@@ -344,7 +344,7 @@ class RuntimeMonitorTests(unittest.TestCase):
         hub = SimpleNamespace(started_at=crash.stat().st_mtime - 2, chat=SimpleNamespace(
             cfg=SimpleNamespace(id='fixture'), store=self.store, user_notices=notices,
             budget=SimpleNamespace(store=self.store), runtime_monitor=self.monitor,
-            experience=SimpleNamespace(status=lambda: worker_state, _thread=None),
+            experience=SimpleNamespace(status=lambda: worker_state),
         ))
         save_health_settings(root, 'fixture', {'enabled': True, 'schedule': 'every_6h'})
         report = {'scanned_at': now(), 'summary': {'warn_count': 2, 'error_count': 0},
@@ -364,9 +364,16 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.assertEqual({row['source'] for row in notices.maintenance_items()}, {'health', 'runtime'})
         self.assertEqual(crash.read_text(encoding='utf-8'), 'historical failure')
         self.assertEqual(self.monitor.snapshot()['classification'], 'unknown')
-        worker_state['recovery']['needs-source'] = 1
+        worker_state.update(last={'kind': 'error'}, pending_chars=500)
         settings_notices.publish_maintenance(hub)
-        self.assertIn('experience_review', {row['source'] for row in notices.maintenance_items()})
+        self.assertIn('experience', {row['source'] for row in notices.maintenance_items()})
+        worker_state['last'] = {'kind': 'checkpoint'}
+        settings_notices.publish_maintenance(hub)
+        self.assertNotIn('experience', {row['source'] for row in notices.maintenance_items()})
+        worker_state['recovery']['needs-source'] = 1
+        worker_state['last'] = {'kind': 'error'}
+        settings_notices.publish_maintenance(hub)
+        self.assertTrue({'experience', 'experience_review'} <= {row['source'] for row in notices.maintenance_items()})
 
     def test_foreground_failure_needs_the_exact_receipt_not_a_later_success(self):
         from veil.chat.chat_search import unresolved_foreground_actions, verify_autonomous_action
