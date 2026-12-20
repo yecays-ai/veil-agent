@@ -393,6 +393,7 @@ class Hub(ScreenPopMixin):
         request_id = getattr(text, 'request_id', None)
         memory_refs = getattr(text, 'memory_refs', None)
         is_error = getattr(text, 'is_error', False)
+        has_heart = getattr(text, 'has_heart', False)
         virtual_card = getattr(text, 'virtual_card', None)
         virtual_card_event = getattr(text, 'virtual_card_event', None)
         trace = getattr(text, 'trace', None)
@@ -418,6 +419,7 @@ class Hub(ScreenPopMixin):
             safe_attachments = timeline_attachments(self, attachments)
             settings_notices.publish_assistant(self, text[len(prefix):], is_error=is_error,
                       **({'source': source} if external_chat_source(source) else {}),
+                      **({'has_heart': True} if has_heart else {}),
                       **({'media': voice} if voice else {}),
                       **({'attachments': safe_attachments} if safe_attachments else {}),
                       **({'reply_to': reply_to} if reply_to else {}),
