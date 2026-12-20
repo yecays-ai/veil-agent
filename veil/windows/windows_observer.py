@@ -945,6 +945,8 @@ class WindowsDesktopBackend:
     def _check_password(control, error):
         try:
             is_password = bool(control.IsPassword)
+        except ProtectedWindow:
+            raise
         except Exception as exc:
             raise ObservationError(error) from exc
         if is_password:
@@ -980,7 +982,12 @@ class WindowsDesktopBackend:
                                                       parent_type=parent_type), ancestors)
                 if lookup and len(path) >= MAX_TREE_DEPTH:
                     continue
-                children = control.GetChildren()
+                try:
+                    children = control.GetChildren()
+                except Exception:
+                    if not lookup:
+                        raise
+                    continue
                 room = MAX_CONTROLS - count - len(pending)
                 if len(path) >= MAX_TREE_DEPTH or len(children) > room:
                     incomplete |= bool(children)
