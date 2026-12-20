@@ -210,6 +210,8 @@ class Listener:
     def __init__(self, address, handler, *, tls=None):
         self.socket = socket.socket()
         try:
+            if os.name != 'nt':
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.socket.bind(address)
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.socket.listen()

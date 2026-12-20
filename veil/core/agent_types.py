@@ -106,9 +106,10 @@ class SavedBubble:
         )
         sanitized = {
             k: v for k, v in self.row.items()
-            if k not in ('heart_note', 'heart_note_time', 'heart_followup')
+            if k not in ('heart_note', 'heart_note_time', 'heart_followup', 'has_heart')
         }
-        sanitized['has_heart'] = has_heart
+        if has_heart:
+            sanitized['has_heart'] = True
         object.__setattr__(self, 'row', sanitized)
 
     def __str__(self):

@@ -2421,6 +2421,7 @@ output_cny_per_million = "8"
 
     def test_unknown_get_and_percent_encoded_post_return_404_and_listener_timeouts(self):
         import asyncio
+        import os
         import socket
         import ssl
         import threading
@@ -2447,10 +2448,11 @@ output_cny_per_million = "8"
         finally:
             conn.close()
 
-        # Listener sets SO_REUSEADDR and survives early shutdown() before serve_forever runs.
+        # Listener survives early shutdown() before serve_forever runs.
         early = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
         try:
-            self.assertNotEqual(early.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR), 0)
+            self.assertEqual(bool(early.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)),
+                             os.name != 'nt')
             early.shutdown()
             t = threading.Thread(target=early.serve_forever, daemon=True)
             t.start()
