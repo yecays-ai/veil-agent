@@ -1578,21 +1578,11 @@ output_cny_per_million = "8"
     def test_route_permission_matrix_keeps_token_and_game_origin_boundaries(self):
         from veil.server.local_http import LocalRequestHandler
 
-        get_paths = set(LocalRequestHandler._GET_ROUTES) | {
-            '/api/health', '/api/config/overview', '/api/budget/summary',
-            '/api/pending-approvals', '/api/peter-page/versions',
-            '/api/memory/library', '/api/memory/read', '/api/memory/events',
-            '/api/memory/event', '/api/attachment', '/api/attachment-text',
-            '/api/brain/health', '/api/brain/health/export',
-            '/api/diagnostics/memory-review', '/media/missing', '/sticker/missing',
-        }
-        post_paths = set(LocalRequestHandler._POST_ROUTES) | {
-            '/api/activity', '/api/glance', '/api/quiet-hours',
-            '/api/brain/health/scan', '/api/brain/health/settings',
-            '/api/memory/edit', '/api/life', '/api/media', '/api/voice',
-            '/api/stickers/upload',
-            '/api/diagnostics/handoff', '/api/diagnostics/verify-tool',
-        }
+        routes = LocalRequestHandler.routes(None)
+        get_paths = {r.path for r in routes if 'GET' in r.methods and '{' not in r.path}
+        get_paths.update(('/api/brain/health', '/api/brain/health/export', '/media/missing', '/sticker/missing'))
+        post_paths = {r.path for r in routes if 'POST' in r.methods and '{' not in r.path}
+        post_paths.update(('/api/brain/health/scan', '/api/brain/health/settings'))
         for path in sorted(get_paths):
             with self.subTest(method='GET', path=path):
                 self.assertEqual(self.call(path, token='wrong')[0], 403)

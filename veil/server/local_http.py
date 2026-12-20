@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, MAX_PHOTO_BYTES, MAX_VOICE_UPLOAD_BYTES, MEDIA_ID_PATTERN, VOICE_MIME
 from veil.core.agent_types import identity_text, UserError
-from veil.server.http_routes import ApiRoutes, MAX_BODY
+from veil.server.http_routes import ApiRoutes, MAX_BODY, MEMORY_CHANGE_PATHS
 
 
 profile_page_write_lock = threading.Lock()
@@ -208,16 +208,79 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
                 return handler.response
             return Route(path, respond, methods=[method])
 
-        routes = [endpoint(method, path, action, mode)
-                  for method, paths, action, mode in cls.ROUTES for path in paths]
-        routes.extend(endpoint('GET', path, lambda h, u, q, b, fn=fn: fn(h, q), 'query')
-                      for path, fn in cls._GET_ROUTES.items())
-        routes.extend(endpoint('POST', path, lambda h, u, q, b, fn=fn: fn(h, b), 'json')
-                      for path, fn in cls._POST_ROUTES.items())
-        for method, mode in (('GET', 'query'), ('POST', 'json')):
-            routes.append(endpoint(method, '/{path:path}',
-                                   lambda h, u, q, b: h._send(404, {'error': 'not found'}), mode))
-        return routes
+        def get(action, *paths, mode='query'):
+            return (endpoint('GET', path, action, mode) for path in paths)
+
+        def post(action, *paths, mode='json'):
+            return (endpoint('POST', path, action, mode) for path in paths)
+
+        def missing(handler, *_):
+            handler._send(404, {'error': 'not found'})
+
+        return [
+            *get(lambda h, u, q, b: h._get_game(u), '/game/{path:path}', mode='public'),
+            *get(lambda h, u, q, b: h._get_media(u, q), '/media/{path:path}', mode='public'),
+            *get(lambda h, u, q, b: h._get_sticker_file(u, q), '/sticker/{path:path}', mode='public'),
+            *get(lambda h, u, q, b: h._get_health(), '/api/health'),
+            *get(lambda h, u, q, b: h._get_chat_archive(u, q), '/api/chat/search', '/api/chat/together'),
+            *get(lambda h, u, q, b: h._get_brain(u, q), '/api/brain/{path:path}'),
+            *get(lambda h, u, q, b: h._get_peter_page_versions(), '/api/peter-page/versions'),
+            *get(lambda h, u, q, b: h._get_memory(u, q), '/api/memory/library', '/api/memory/read',
+                 '/api/memory/events', '/api/memory/event'),
+            *get(lambda h, u, q, b: h._get_attachment(u, q), '/api/attachment', '/api/attachment-text'),
+            *get(lambda h, u, q, b: h._get_config_overview(u, q), '/api/config/overview'),
+            *get(lambda h, u, q, b: h._get_budget_summary(u), '/api/budget/summary'),
+            *get(lambda h, u, q, b: h._get_pending_approvals(), '/api/pending-approvals'),
+            *get(lambda h, u, q, b: h._get_memory_review(), '/api/diagnostics/memory-review'),
+            *post(lambda h, u, q, b: h._post_game_score(u), '/game/{path:path}', mode='public'),
+            *post(lambda h, u, q, b: h._post_screen_pop(u), '/api/screen-pop/claim', '/api/screen-pop/event', mode='raw'),
+            *post(lambda h, u, q, b: h._post_memory_change(u), *MEMORY_CHANGE_PATHS, mode='raw'),
+            *post(lambda h, u, q, b: h._post_life(), '/api/life', mode='raw'),
+            *post(lambda h, u, q, b: h._post_sticker_upload(), '/api/stickers/upload', mode='raw'),
+            *post(lambda h, u, q, b: h._post_upload(), '/api/media', mode='raw'),
+            *post(lambda h, u, q, b: h._post_upload(voice=True), '/api/voice', mode='raw'),
+            *post(lambda h, u, q, b: h._post_chat_archive(b), '/api/chat/together'),
+            *post(lambda h, u, q, b: h._post_translate(b), '/api/chat/translate'),
+            *post(lambda h, u, q, b: h._post_message_action(b), '/api/message/action'),
+            *post(lambda h, u, q, b: h._post_switch(u.path, b), '/api/activity', '/api/glance', '/api/quiet-hours'),
+            *post(lambda h, u, q, b: h._post_stickers(b), '/api/stickers'),
+            *post(lambda h, u, q, b: h._post_models(u, b), '/api/models', '/api/models/use', '/api/models/fetch'),
+            *post(lambda h, u, q, b: h._post_brain(u, b), '/api/brain/{path:path}'),
+            *post(lambda h, u, q, b: h._post_pending_approvals(b), '/api/pending-approvals'),
+            *post(lambda h, u, q, b: h._post_memory_review(b), '/api/diagnostics/memory-review'),
+            *post(lambda h, u, q, b: h._post_maintenance(u, b), '/api/diagnostics/handoff', '/api/diagnostics/verify-tool'),
+            *post(lambda h, u, q, b: h._post_send(b), '/api/send'),
+            *post(lambda h, u, q, b: h._post_voice_retry(b), '/api/voice/retry'),
+            *post(lambda h, u, q, b: h._post_approve(b), '/api/approve'),
+            *post(lambda h, u, q, b: h._post_stop(b), '/api/stop'),
+            *post(lambda h, u, q, b: h._post_desktop_icons_restore(b), '/api/desktop-icons/restore'),
+            *post(lambda h, u, q, b: h._post_composing(b), '/api/composing'),
+            *post(lambda h, u, q, b: h._post_request_reply(b), '/api/request-reply'),
+            *post(lambda h, u, q, b: h._post_category_budget(b), '/api/budget/category'),
+            *post(lambda h, u, q, b: h._post_mcp(b), '/api/mcp'),
+            *post(lambda h, u, q, b: h._post_experience_memory(b), '/api/experience-memory'),
+            *post(lambda h, u, q, b: h._post_work_checkpoint(b), '/api/work-checkpoint'),
+            *post(lambda h, u, q, b: h._post_voice_style(b), '/api/voice-style'),
+            *post(lambda h, u, q, b: h._post_instructions(b), '/api/instructions'),
+            *post(lambda h, u, q, b: h._post_windows_apps(b), '/api/windows-apps'),
+            *post(lambda h, u, q, b: h._post_peter_page(b), '/api/peter-page'),
+            *post(lambda h, u, q, b: h._post_exit(b), '/api/exit'),
+            *get(lambda h, u, q, b: h._get_stickers(q), '/api/stickers'),
+            *get(lambda h, u, q, b: h._get_life(q), '/api/life'),
+            *get(lambda h, u, q, b: h._get_windows_apps(q), '/api/windows-apps'),
+            *get(lambda h, u, q, b: h._get_peter_page(q), '/api/peter-page'),
+            *get(lambda h, u, q, b: h._get_instructions(q), '/api/instructions'),
+            *get(lambda h, u, q, b: h._get_diagnostics(q), '/api/diagnostics/overview', '/api/diagnostics/links',
+                 '/api/diagnostics/issues', '/api/diagnostics/trace', '/api/diagnostics/report'),
+            *get(lambda h, u, q, b: h._get_desktop_icon_snapshots(q), '/api/desktop-icons/snapshots'),
+            *get(lambda h, u, q, b: h._get_events(q), '/api/events'),
+            *get(lambda h, u, q, b: h._get_mcp(q), '/api/mcp'),
+            *get(lambda h, u, q, b: h._get_request_snapshots(q), '/api/request-snapshots'),
+            *get(lambda h, u, q, b: h._get_request_snapshot(q), '/api/request-snapshot'),
+            *get(lambda h, u, q, b: h._get_screen_pop_next(q), '/api/screen-pop/next'),
+            *get(missing, '/{path:path}'),
+            *post(missing, '/{path:path}'),
+        ]
 
     def _origin_error(self, *, allow_localhost=False, require_origin=False):
         port = self.server.server_address[1]
@@ -797,41 +860,3 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
             self._send(*edit_desktop_record(self.hub.chat, body))
         except (ValueError, TypeError, UnicodeError):
             self._send(400, {'error': 'invalid life record'})
-
-    _POST_ROUTES = {
-        '/api/send': ApiRoutes._post_send,
-        '/api/voice/retry': ApiRoutes._post_voice_retry,
-        '/api/approve': ApiRoutes._post_approve,
-        '/api/stop': ApiRoutes._post_stop,
-        '/api/desktop-icons/restore': _post_desktop_icons_restore,
-        '/api/composing': ApiRoutes._post_composing,
-        '/api/request-reply': ApiRoutes._post_request_reply,
-        '/api/budget/category': ApiRoutes._post_category_budget,
-        '/api/mcp': ApiRoutes._post_mcp,
-        '/api/experience-memory': _post_experience_memory,
-        '/api/work-checkpoint': _post_work_checkpoint,
-        '/api/voice-style': _post_voice_style,
-        '/api/instructions': _post_instructions,
-        '/api/windows-apps': _post_windows_apps,
-        '/api/peter-page': _post_peter_page,
-        '/api/exit': _post_exit,
-    }
-
-    _GET_ROUTES = {
-        '/api/stickers': _get_stickers,
-        '/api/life': _get_life,
-        '/api/windows-apps': _get_windows_apps,
-        '/api/peter-page': _get_peter_page,
-        '/api/instructions': _get_instructions,
-        '/api/diagnostics/overview': ApiRoutes._get_diagnostics,
-        '/api/diagnostics/links': ApiRoutes._get_diagnostics,
-        '/api/desktop-icons/snapshots': _get_desktop_icon_snapshots,
-        '/api/events': ApiRoutes._get_events,
-        '/api/mcp': ApiRoutes._get_mcp,
-        '/api/request-snapshots': ApiRoutes._get_request_snapshots,
-        '/api/request-snapshot': ApiRoutes._get_request_snapshot,
-        '/api/diagnostics/issues': ApiRoutes._get_diagnostics,
-        '/api/diagnostics/trace': ApiRoutes._get_diagnostics,
-        '/api/diagnostics/report': ApiRoutes._get_diagnostics,
-        '/api/screen-pop/next': _get_screen_pop_next,
-    }

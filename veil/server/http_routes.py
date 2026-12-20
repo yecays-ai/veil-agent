@@ -778,36 +778,3 @@ class ApiRoutes:
     def _post_maintenance(self, url, body):
         from veil.server.settings_notices import post_maintenance_action
         post_maintenance_action(self, url.path, body)
-
-    ROUTES = (
-        ('GET', ('/game/{path:path}',), lambda h, url, query, body: h._get_game(url), 'public'),
-        ('GET', ('/media/{path:path}',), lambda h, url, query, body: h._get_media(url, query), 'public'),
-        ('GET', ('/sticker/{path:path}',), lambda h, url, query, body: h._get_sticker_file(url, query), 'public'),
-        ('GET', ('/api/health',), lambda h, url, query, body: h._get_health(), 'query'),
-        ('GET', ('/api/chat/search', '/api/chat/together'), lambda h, url, query, body: h._get_chat_archive(url, query), 'query'),
-        ('GET', ('/api/brain/{path:path}',), lambda h, url, query, body: h._get_brain(url, query), 'query'),
-        ('GET', ('/api/peter-page/versions',), lambda h, url, query, body: h._get_peter_page_versions(), 'query'),
-        ('GET', ('/api/memory/library', '/api/memory/read', '/api/memory/events', '/api/memory/event'), lambda h, url, query, body: h._get_memory(url, query), 'query'),
-        ('GET', ('/api/attachment', '/api/attachment-text'), lambda h, url, query, body: h._get_attachment(url, query), 'query'),
-        ('GET', ('/api/config/overview',), lambda h, url, query, body: h._get_config_overview(url, query), 'query'),
-        ('GET', ('/api/budget/summary',), lambda h, url, query, body: h._get_budget_summary(url), 'query'),
-        ('GET', ('/api/pending-approvals',), lambda h, url, query, body: h._get_pending_approvals(), 'query'),
-        ('GET', ('/api/diagnostics/memory-review',), lambda h, url, query, body: h._get_memory_review(), 'query'),
-        ('POST', ('/game/{path:path}',), lambda h, url, query, body: h._post_game_score(url), 'public'),
-        ('POST', ('/api/screen-pop/claim', '/api/screen-pop/event'), lambda h, url, query, body: h._post_screen_pop(url), 'raw'),
-        ('POST', MEMORY_CHANGE_PATHS, lambda h, url, query, body: h._post_memory_change(url), 'raw'),
-        ('POST', ('/api/life',), lambda h, url, query, body: h._post_life(), 'raw'),
-        ('POST', ('/api/stickers/upload',), lambda h, url, query, body: h._post_sticker_upload(), 'raw'),
-        ('POST', ('/api/media',), lambda h, url, query, body: h._post_upload(), 'raw'),
-        ('POST', ('/api/voice',), lambda h, url, query, body: h._post_upload(voice=True), 'raw'),
-        ('POST', ('/api/chat/together',), lambda h, url, query, body: h._post_chat_archive(body), 'json'),
-        ('POST', ('/api/chat/translate',), lambda h, url, query, body: h._post_translate(body), 'json'),
-        ('POST', ('/api/message/action',), lambda h, url, query, body: h._post_message_action(body), 'json'),
-        ('POST', ('/api/activity', '/api/glance', '/api/quiet-hours'), lambda h, url, query, body: h._post_switch(url.path, body), 'json'),
-        ('POST', ('/api/stickers',), lambda h, url, query, body: h._post_stickers(body), 'json'),
-        ('POST', ('/api/models', '/api/models/use', '/api/models/fetch'), lambda h, url, query, body: h._post_models(url, body), 'json'),
-        ('POST', ('/api/brain/{path:path}',), lambda h, url, query, body: h._post_brain(url, body), 'json'),
-        ('POST', ('/api/pending-approvals',), lambda h, url, query, body: h._post_pending_approvals(body), 'json'),
-        ('POST', ('/api/diagnostics/memory-review',), lambda h, url, query, body: h._post_memory_review(body), 'json'),
-        ('POST', ('/api/diagnostics/handoff', '/api/diagnostics/verify-tool'), lambda h, url, query, body: h._post_maintenance(url, body), 'json'),
-    )
