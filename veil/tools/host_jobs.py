@@ -1,5 +1,4 @@
 """Role-local records and output for the existing host runner."""
-import codecs
 import json
 import logging
 import os
@@ -13,7 +12,7 @@ from uuid import uuid4
 from veil.autonomy.long_tasks import HOST_OUTPUT_PAGE_BYTES
 from veil.core.agent_types import UserError, now
 from veil.paths import atomic_write_bytes
-from veil.tools.host_execution import run_host_command
+from veil.tools.host_execution import decode_host_output, run_host_command
 from veil.tools.tool_access import current_execution_task, current_host_work, current_subagent_id
 
 ACTIVE = ('running', 'stopping')
@@ -275,10 +274,9 @@ class HostJobs(JobRecords):
             return '', offset, False
         end = offset + len(raw)
         capped = size >= LOG_LIMIT
-        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
-        text = decoder.decode(raw, final=end >= size and status not in ACTIVE and not capped)
+        text, pending = decode_host_output(raw, final=end >= size and status not in ACTIVE and not capped)
         # Next page starts before a split character. A capped log cannot supply trailing bytes.
-        next_offset = end if capped and end >= size else end - len(decoder.getstate()[0])
+        next_offset = end if capped and end >= size else end - pending
         return text, next_offset, capped
 
     def control(self, args, *, owner, subagent_id=''):

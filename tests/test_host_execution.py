@@ -479,6 +479,12 @@ class HostCommandExecutionTests(unittest.TestCase):
         self.assertEqual(record['status'], 'done', record)
         self.assertEqual(record['stdout_tail'], '中文错误')
         self.assertEqual(record['stderr_tail'], '中文错误')
+        for stream in ('stdout', 'stderr'):
+            args = {'action': 'output', 'job_id': job, 'stream': stream, 'max_bytes': 5}
+            first = json.loads(jobs.control(args, owner=True)[0])
+            self.assertEqual((first['output'], first['next_offset']), ('中文', 4))
+            second = json.loads(jobs.control({**args, 'offset': first['next_offset']}, owner=True)[0])
+            self.assertEqual((second['output'], second['next_offset']), ('错误', len(raw)))
 
     def test_background_utf8_tail_drops_a_split_character(self):
         code = "import sys; sys.stdout.buffer.write(chr(0x4e2d).encode()*1024)"

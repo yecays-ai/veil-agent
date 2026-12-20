@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import codecs
 from contextlib import suppress
 from dataclasses import dataclass
 import os
@@ -260,17 +261,21 @@ def _utf8_boundary_broken(buf):
         return exc.reason == 'unexpected end of data'
 
 
-def _decode_host_bytes(raw, *, utf8_only=False):
-    if not raw:
-        return ''
-    if utf8_only:
-        return raw.decode('utf-8', errors='replace')
-    for encoding in ('utf-8', 'gbk', 'cp1252'):
+def decode_host_output(raw, *, final=True):
+    for encoding, errors in (('utf-8', 'strict'), ('gbk', 'strict'),
+                             ('cp1252', 'strict'), ('utf-8', 'replace')):
+        decoder = codecs.getincrementaldecoder(encoding)(errors=errors)
         try:
-            return raw.decode(encoding)
+            text = decoder.decode(raw, final=final)
         except UnicodeDecodeError:
             continue
-    return raw.decode('utf-8', errors='replace')
+        return text, len(decoder.getstate()[0])
+
+
+def _decode_host_bytes(raw, *, utf8_only=False):
+    if utf8_only:
+        return raw.decode('utf-8', errors='replace')
+    return decode_host_output(raw)[0]
 
 
 def truncate_utf8_middle(text, max_bytes, total_bytes=None):
