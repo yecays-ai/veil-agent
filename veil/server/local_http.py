@@ -372,7 +372,7 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
 
             if method == 'GET':
                 if raw_path.startswith('/game/'):
-                    return await anyio.to_thread.run_sync(handler._get_game, url)
+                    return await anyio.to_thread.run_sync(handler._get_game, raw_path)
                 if raw_path.startswith('/media/'):
                     return await anyio.to_thread.run_sync(handler._get_media, url, query_dict(request))
                 if raw_path.startswith('/sticker/'):
@@ -502,8 +502,8 @@ class LocalRequestHandler(ApiRoutes, HTTPTransport):
         if error:
             return http_response(403, {'error': error})
 
-    def _get_game(self, url):
-        parts = url.path.split('/', 3)
+    def _get_game(self, raw_path):
+        parts = raw_path.split('/', 3)
         if len(parts) != 4:
             return http_response(404, {'error': 'game resource unavailable'})
         if denied := self._game_origin_denial():
