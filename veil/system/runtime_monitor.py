@@ -131,14 +131,9 @@ class RuntimeMonitor:
                                      'memory_unavailable',
                                      'The read was not confirmed; retry only from the original user action.'))
 
-    def observe_tool(self, name, state, checkpoint_verified=False, side_effect=None, receipt=None, **_ignored):
+    def observe_tool(self, name, state, side_effect=None, receipt=None, **_ignored):
         if not isinstance(name, str) or name in self._MEMORY_MUTATIONS:
             return  # Memory writes have their own operation IDs and recovery events.
-        if (state == '成功' and name == 'long_task_update' and checkpoint_verified is True
-                and self.current.get('module') == 'long_task'):
-            self._save(self._row('long_task', 'recovered', 'safe_recovery',
-                                 'checkpoint_verified', 'No action is needed.'))
-            return
         if (state == '成功' and self.current.get('module') == 'file_tools'
                 and self.current.get('code') == 'tool_unavailable'):
             # A plain tool failure leaves nothing uncertain; the next success shows the tools work again.

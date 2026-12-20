@@ -119,7 +119,6 @@ class _ToolExecution:
     result: object
     state: str
     summary: str
-    checkpoint_verified: bool = False
     activity_detail: str = None
     failure_detail: str = None
 

@@ -81,10 +81,6 @@ class RuntimeMonitorTests(unittest.TestCase):
         self.monitor.observe_tool('long_task_update', '成功')
         self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
                          ('attention', 'unknown'))
-        self.monitor.observe_tool('long_task_update', '成功', checkpoint_verified=True)
-        self.assertEqual((self.monitor.snapshot()['state'], self.monitor.snapshot()['classification']),
-                         ('recovered', 'safe_recovery'))
-
     def test_unknown_autonomous_side_effect_keeps_activity_and_private_values_out(self):
         self.monitor.observe_tool('write_file', '出错', autonomy=True,
                                   detail='FICTIONAL_PRIVATE_CHAT E:/private/file.txt')

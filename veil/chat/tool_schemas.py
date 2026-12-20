@@ -536,7 +536,6 @@ class ChatToolsMixin:
         activity_detail = None
         failure_detail = None
         try:
-            checkpoint_verified = False
             if call.function.name == 'send_message':
                 before = len(self.sent_message_ids)
                 result, state, summary = self.send_message(call.function.arguments, request_id, tool_call_id)
@@ -646,7 +645,6 @@ class ChatToolsMixin:
                 elif self.long_tasks.handles(call.function.name):
                     result, state, summary = self.long_tasks.invoke(call.function.name, args,
                                                                     self.approval, files=self.tools, owner=not autonomy and self.host_turn.owner_job_controls())
-                    checkpoint_verified = self.long_tasks.take_checkpoint_verified()
                 elif self.tools:
                     visual = canonical_name in WINDOWS_DESKTOP_TOOL_NAMES or canonical_name in (
                         'browser', 'preview_lab_page', 'run_lab_python')
@@ -682,7 +680,7 @@ class ChatToolsMixin:
         text, ledger = tool_failures.finalize(result, state, activity_detail)
         structured = (getattr(result, 'fix', None) is not None
                       or getattr(result, 'received', None) is not None)
-        return _ToolExecution(text, state, summary, checkpoint_verified, activity_detail,
+        return _ToolExecution(text, state, summary, activity_detail,
                               failure_detail or (ledger if structured else None))
 
     def _record_internal_failure(self, tool, error_id, exc, arguments):
@@ -796,8 +794,7 @@ class ChatToolsMixin:
                           **({'failure_digest': hashlib.sha256(
                               str(execution.failure_detail or execution.result).encode('utf-8', 'replace')
                           ).hexdigest()[:12]} if result_state != '成功' else {})})
-        verified = {'checkpoint_verified': True} if execution.checkpoint_verified else {}
-        log_tool(name, execution.summary, execution.state, **verified, **delivery)
+        log_tool(name, execution.summary, execution.state, **delivery)
 
     def _tool_step_limits(self, autonomy):
         configured_steps = (self.cfg.tools or {}).get('max_steps', 1)
