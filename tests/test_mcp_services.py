@@ -398,6 +398,29 @@ class MCPServicesTest(unittest.TestCase):
         self.assertIn('结果未知', results[0][0])
         self.assertEqual(results[0][1], '结果未知')
 
+    def test_late_call_receipt_belongs_to_old_connection(self):
+        cfg = self.config(permission='direct')
+        def call(args):
+            return self.manager.invoke('mcp__echo__echo', args, None)
+        for fail_old in (True, False):
+            self.manager.save(cfg)
+            self.await_status('connected')
+            old = self.manager.workers['echo']
+            real_call = old.call
+            def delayed(*args, **kwargs):
+                value = real_call(*args, **kwargs)
+                self.manager.save(self.config(service_enabled=False))
+                self.manager.save(cfg)
+                self.await_status('connected')
+                if fail_old:
+                    raise mcp_services.MCPCallUncertain('late receipt')
+                self.assertEqual(call({})[1], '出错')
+                return value
+            with patch.object(old, 'call', delayed):
+                self.assertEqual(call({'text': 'old'})[1], '结果未知' if fail_old else '成功')
+            self.assertEqual('echo' in self.manager.errors, not fail_old)
+            self.assertEqual(call({'text': 'new'})[:2], ('new', '成功'))
+
     def test_queued_call_fails_when_worker_times_out(self):
         self.manager.save(self.config(permission='direct'))
         self.await_status('connected')

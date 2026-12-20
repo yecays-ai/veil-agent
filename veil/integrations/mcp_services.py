@@ -488,8 +488,12 @@ class MCPServices:
             except (OSError, ValueError, TypeError) as exc:
                 self._record_error('_config', str(exc))
 
-    def _record_error(self, service_id, message, *, overwrite=True):
-        """Record an MCP error while keeping the original occurrence timestamp."""
+    def _record_error(self, service_id, message, *, overwrite=True, worker=None):
+        if worker is not None:
+            if self.workers.get(service_id) is not worker or worker.retired:
+                return  # A late call belongs to its caller, not to a replacement connection.
+            if worker.closing.is_set() or not worker.thread.is_alive():
+                self.failed.add(service_id)
         if not overwrite and service_id in self.errors:
             return
         if any(row['id'] == service_id and local_script(row) for row in self.config['services']):
@@ -664,13 +668,13 @@ class MCPServices:
                 if stop.is_set() or worker.retired or self.closed.is_set():
                     raise MCPConfigError('Task stopped.' if stop.is_set() else 'Service closed or changed.') from None
                 raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
-            names = self._catalog(row, worker)
-            if not names or len(names) != len(worker.tools):
-                raise MCPConfigError('No usable tools or invalid/duplicate schema.')
             with self.lock:
                 if (self.workers.get(sid) is not worker or worker.retired or not worker.thread.is_alive()
                         or self.local_blocked(row) or stop.is_set()):
                     raise MCPConfigError('Stopped or service closing. Retry later.')
+                names = self._catalog(row, worker)
+                if not names or len(names) != len(worker.tools):
+                    raise MCPConfigError('No usable tools or invalid/duplicate schema.')
                 self.failed.discard(sid)
                 self._clear_error(sid)
                 self.save(config, expected_revision=revision, verified=sid)
@@ -1132,9 +1136,7 @@ class MCPServices:
             else:
                 detail = str(exc)[:300]
             with self.lock:
-                if worker.closing.is_set() or not worker.thread.is_alive():
-                    self.failed.add(service_id)
-                self._record_error(service_id, detail)
+                self._record_error(service_id, detail, worker=worker)
             return 'MCP 服务调用失败：' + detail, '结果未知' if uncertain or is_local else '出错', name
 
     def _attach_garden_capture(self, result, name, capture_floor):
