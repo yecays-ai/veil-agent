@@ -817,12 +817,19 @@ class MCPServices:
                 return bool(self.adapters.get(adapter_id)) and getattr(self.adapters[adapter_id], 'subagent_readable', True)
             return name in READ_ONLY_TOOLS and service_id not in {'github', 'xiaohongshu'}
 
-    def needs_checkpoint(self, name):
+    def needs_checkpoint(self, name, args=None):
         from veil.tools.tool_access import READ_ONLY_TOOLS
 
-        service_id = name.removeprefix(TOOL_PREFIX).split('__', 1)[0]
+        service_id, _, tool_name = name.removeprefix(TOOL_PREFIX).partition('__')
         if name in READ_ONLY_TOOLS and service_id not in {'github', 'xiaohongshu'}:
             return False
+        with self.lock:
+            service = next((item for item in self.config['services'] if item['id'] == service_id), None)
+            if service and service.get('builtin'):
+                adapter = self.adapters.get(service.get('adapter', service_id))
+                classify = getattr(adapter, 'needs_checkpoint', None)
+                if callable(classify):
+                    return classify(tool_name, args)
         return not self.subagent_readable(name)
 
     # Ticket 343: automatic reconnect, status for Peter, and the status tool.

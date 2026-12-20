@@ -94,7 +94,7 @@ class QQProtocol:
                                 r'"code"\s*:\s*0\s*[,}]', r'"auth_flag"\s*:\s*0\s*[,}]',
                                 r'"msglist"\s*:\s*null\s*[,}]',
                             ))):
-                        raise NullSpaceList('QQ returned no timeline list; its contents were not confirmed.')
+                        raise NullSpaceList('QQ did not return the timeline list.')
                 error = UnsupportedOperation if body.get("retcode") == 1404 else ProtocolError
                 raise error(f'{operation}: protocol refused ({body.get("retcode")}).')
             if not isinstance(body, dict) or body.get('status') != 'ok' or body.get('retcode') != 0:
@@ -102,9 +102,12 @@ class QQProtocol:
             return body.get('data')
         except ProtocolError:
             raise
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise ProtocolError(f'{operation}: not sent ({type(exc).__name__}).') from exc
         except (ValueError, httpx.HTTPError) as exc:
             err = UnknownDelivery if write else ProtocolError
-            raise err(f'{operation}: no confirmed result ({type(exc).__name__}).') from exc
+            detail = 'no confirmed result' if write else 'read failed'
+            raise err(f'{operation}: {detail} ({type(exc).__name__}).') from exc
         finally:
             logging.getLogger(__name__).debug('QQ %s completed in %.3fs', operation, time.monotonic() - started)
 

@@ -103,7 +103,7 @@ class ToolAliasTests(unittest.TestCase):
             invoke = Mock(return_value=('fictional repository data', '成功', 'github_read'))
             chat.mcp_services = SimpleNamespace(
                 schemas=lambda **_kwargs: [mcp_schema], permission_for=lambda _name: 'mcp_read',
-                needs_checkpoint=lambda _name: False, invoke=invoke)
+                needs_checkpoint=lambda *_: False, invoke=invoke)
             schemas = chat.tool_schemas()
             self.assertIn('snoop_github', {row['function']['name'] for row in schemas})
             call = SimpleNamespace(id='mcp-call', function=SimpleNamespace(

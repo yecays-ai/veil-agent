@@ -21,6 +21,14 @@ stop_requested = contextvars.ContextVar('qq_stop_requested', default=None)
 class QQAdapter(Social):
     subagent_readable = False
 
+    @staticmethod
+    def needs_checkpoint(name, args):
+        if name == 'browse':
+            return isinstance(args, dict) and args.get('view') == 'unread'
+        return name != 'picture' and not (
+            name == 'space' and isinstance(args, dict) and args.get('action') in ('feeds', 'timeline', 'detail')
+        )
+
     def __init__(self, hub, path):
         self.hub = hub
         self.protocol = QQProtocol(path)
@@ -212,6 +220,8 @@ class QQAdapter(Social):
                 old = self.history.by_key(key)
                 if old['state'] in ('accepted', 'pending', 'projected'):
                     return {'receipt': old['state'], 'message_id': old['remote'], 'reference': key}
+                if old['state'] == 'failed':
+                    raise ProtocolError('This QQ operation already failed; nothing was resent.')
                 raise UnknownDelivery(
                     'This operation was already attempted; inspect the original receipt instead of resending.'
                 )
@@ -431,6 +441,9 @@ class QQAdapter(Social):
             return value, '成功', 'qq:' + name
         except UnknownDelivery as exc:
             return str(exc), '结果未知', 'qq:' + name
+        except ProtocolError as exc:
+            # A missing response to a dispatched write was handled as UnknownDelivery above.
+            return str(exc), '被拒绝' if self.needs_checkpoint(name, args) else '出错', 'qq:' + name
         except (OSError, KeyError, TypeError, ValueError, UserError) as exc:
             return str(exc), '出错', 'qq:' + name
         finally:
