@@ -434,30 +434,25 @@ class BrainRead:
                          if own.get(key) in ended or (events & ended and not events & active)}}
 
     def related_memory_refs(self, key, is_public):
-        event_ids = self._related_events_for_memory(key)
+        source = self.connection.execute(
+            "SELECT related_events_json,payload_json FROM events WHERE memory_id=? "
+            "AND status IS NOT 'merged' ORDER BY last_at DESC LIMIT 1", (key,)).fetchone()
+        if source is None:
+            return []
+        payload = _json(source[1], {})
+        links = (_json(source[0], []), payload.get('related_to') if isinstance(payload, dict) else None)
+        event_ids = [eid for group in links if isinstance(group, list) for eid in group if isinstance(eid, str) and eid]
         if not event_ids:
             return []
-        targets = dict(self.connection.execute(
-            "SELECT event_id,memory_id FROM events WHERE status IS NOT 'merged' "
-            "AND event_id IN (SELECT value FROM json_each(?))", (json.dumps(event_ids),)))
-        rows = self.memories((mid for mid in targets.values() if mid and mid != key), visibility_only=True)
-        ids = dict.fromkeys(targets[eid] for eid in event_ids if eid in targets)
-        return [{'memory_id': mid, 'title': (rows[mid].get('title') or mid)[:80]}
-                for mid in ids if mid in rows and is_public(rows[mid]) and not rows[mid].get('dont_surface')][:3]
-
-    def _related_events_for_memory(self, memory_id):
-        row = self.connection.execute(
-            "SELECT related_events_json,payload_json FROM events WHERE memory_id=? "
-            "AND status IS NOT 'merged' ORDER BY last_at DESC LIMIT 1", (memory_id,),
-        ).fetchone()
-        if row is None:
-            return []
-        imported = _json(row[0], [])
-        payload = _json(row[1], {})
-        live = payload.get('related_to') if isinstance(payload, dict) else None
-        # Imports have a dedicated column; ordinary saves keep their links in the event payload.
-        return [event_id for links in (imported, live) if isinstance(links, list)
-                for event_id in links if isinstance(event_id, str) and event_id]
+        rows = self.connection.execute('''
+            SELECT m.id,m.title,m.is_deleted,m.is_tombstone,m.bucket,m.type,m.is_hidden,m.dont_surface,
+                   EXISTS(SELECT 1 FROM delete_requests d WHERE d.memory_id=m.id AND d.status='pending') AS delete_pending
+            FROM json_each(?) ref JOIN events e ON e.event_id=ref.value
+            JOIN memories m ON m.id=e.memory_id
+            WHERE e.status IS NOT 'merged' AND m.id!=?
+            GROUP BY m.id ORDER BY MIN(CAST(ref.key AS INTEGER))''', (json.dumps(event_ids), key))
+        return [{'memory_id': row['id'], 'title': (row['title'] or row['id'])[:80]}
+                for row in map(dict, rows) if is_public(row) and not row['dont_surface']][:3]
 
     def event(self, event_id):
         from veil.brain.storage import brain_events
@@ -581,16 +576,13 @@ def read_dream_memories(db, memory_id=None, *, select=None):
             lookup = {m['id']: m for m in items}
             if not lookup:
                 return
-            ids = (json.dumps(list(lookup)),)
-            field = 'substr(body,1,200)' if preview else 'body'
-            for mid, body in conn.execute(f'SELECT id,{field} FROM memories WHERE id IN (SELECT value FROM json_each(?))', ids):
-                lookup[mid]['body'] = body or ''
-                lookup[mid]['event_story'] = ''
-            chosen = {m['event_id']: m for m in items if m['event_id']} if not preview else {}
-            if chosen:
-                for eid, story in conn.execute('SELECT event_id,story FROM events WHERE event_id IN (SELECT value FROM json_each(?))',
-                                               (json.dumps(list(chosen)),)):
-                    chosen[eid]['event_story'] = story or ''
+            pairs = {mid: (item['event_id'] or None) if not preview else None for mid, item in lookup.items()}
+            field = 'substr(m.body,1,200)' if preview else 'm.body'
+            for mid, body, story in conn.execute(f'''
+                    SELECT m.id,{field},e.story FROM json_each(?) picked
+                    JOIN memories m ON m.id=picked.key LEFT JOIN events e ON e.event_id=picked.value''',
+                    (json.dumps(pairs),)):
+                lookup[mid].update(body=body or '', event_story=story or '')
 
         if select:
             return select(memories, load)
