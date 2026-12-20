@@ -142,7 +142,8 @@ class BrainIndex:
         with BrainRead(self.db_path) as reader:
             reader.connection.execute('BEGIN')
             embedding_model = reader.embedding_model()
-            source = model_recall_rows(reader.connection, 'm.id,m.created,m.importance,m.title,m.body,m.body_sha256')
+            source = model_recall_rows(
+                reader.connection, 'm.id,m.created,m.importance,m.title,m.body,m.body_sha256', legacy_reader=True)
 
             def corpus():
                 for key, created, importance, title, body, revision in source:
@@ -175,7 +176,7 @@ class BrainIndex:
         with BrainRead(self.db_path) as reader:
             rows = model_recall_rows(
                 reader.connection, 'm.id,m.title,m.body,m.body_sha256',
-                ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(list(expected)),))
+                ' AND m.id IN (SELECT value FROM json_each(?))', (json.dumps(list(expected)),), legacy_reader=True)
             return {key: (title or '', body or '') for key, title, body, revision in rows
                     if expected[key] == (title or '', self._body_revision(body, revision))}
 

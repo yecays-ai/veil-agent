@@ -354,7 +354,7 @@ if (document.documentElement.classList.contains('mobile')) {
     if (typeof route !== 'string') return;
     const approval = route.match(/^approval(?:=([a-f0-9]{12}|live-\d+))?$/);
     if (approval) window.veilApprovalsNotify?.openChat(approval[1]);
-    else if (route === 'chat') (window.veilSetPage || window.setPage)?.('chat');
+    else if (route === 'chat') window.veilWorkspace?.go('chat');
   };
   const openFromNotification = () => {
     const url = new URL(location.href);

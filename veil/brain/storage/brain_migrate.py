@@ -7,19 +7,83 @@ archive and removed from the live role directory.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import json
 import os
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from veil.brain.storage import brain_events
 from veil.brain.storage import brain_writer
 from veil.brain.storage.brain_lock import write_lock
 from veil.core.agent_types import UserError
+
+
+@contextmanager
+def profile_revisions(path, legacy_body, versions, journal, *, writing=False):
+    path = Path(path)
+    created = not path.exists() or path.stat().st_size == 0
+    committed = False
+    db = sqlite3.connect(path, timeout=30)
+    try:
+        with db:
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if writing or version == 0:
+                db.execute('BEGIN IMMEDIATE')
+                version = db.execute('PRAGMA user_version').fetchone()[0]
+                if version == 0:
+                    db.execute("CREATE TABLE revisions (seq INTEGER PRIMARY KEY, body TEXT, change TEXT)")
+                    raw, history = _legacy_profile_snapshot(legacy_body, versions, journal)
+                    db.executemany('INSERT INTO revisions(change) VALUES(?)', ((line,) for line in history))
+                    if raw is not None:
+                        db.execute('INSERT INTO revisions(body) VALUES(?)', (raw,))
+                    db.execute('PRAGMA user_version=1')
+            if version not in (0, 1):
+                raise ValueError('Unsupported profile database version')
+            yield db
+        committed = db.execute('PRAGMA user_version').fetchone()[0] != 0
+    finally:
+        db.close()
+        if created and not committed:
+            path.unlink(missing_ok=True)
+
+
+def _legacy_profile_snapshot(legacy_body, versions, journal):
+    # Interpret the last published legacy transaction without mutating old backup files.
+    def read(path):
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    record = read(journal)
+    raw, history = read(legacy_body), read(versions)
+    if record is not None:
+        pending = json.loads(record)
+        if pending['state'] == 'prepared':
+            raw = pending['body']
+            raw = base64.b64decode(raw, validate=True) if raw is not None else None
+            length = pending['versions_size']
+            if length is None:
+                history = None
+            elif type(length) is not int or not 0 <= length <= len(history or b''):
+                raise ValueError('Incomplete legacy profile history')
+            else:
+                history = (history or b'')[:length]
+        elif pending['state'] != 'committed':
+            raise ValueError('Invalid legacy profile transaction')
+    rows = []
+    for line in (history or b'').decode('utf-8', errors='replace').splitlines():
+        try:
+            if isinstance(json.loads(line), dict):
+                rows.append(line)
+        except ValueError:
+            continue
+    return raw.decode('utf-8') if raw is not None else None, rows
 
 
 def _sha(data):
@@ -167,8 +231,7 @@ def _repair_legacy_visibility(db):
         AND NOT EXISTS (SELECT 1 FROM json_each(frontmatter_json,'$.tags') WHERE value='__letter__')
         AND (tags_json IS NULL OR (json_valid(tags_json) AND NOT EXISTS (
             SELECT 1 FROM json_each(CASE WHEN json_valid(tags_json) THEN tags_json END) WHERE value='__letter__')))"""
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delete_requests'").fetchone():
-        active += " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.status='pending')"
+    active += " AND NOT EXISTS (SELECT 1 FROM delete_requests d WHERE d.memory_id=memories.id AND d.status='pending')"
     args = (json.dumps(LOOKUP_TYPES),)
     if db.execute(f'SELECT 1 FROM memories WHERE {active} LIMIT 1', args).fetchone():
         brain_writer.verify_trusted_digest(db)
@@ -443,12 +506,14 @@ def migrate_role(store, role, archive_root=None):
              **brain_events.EVENT_LEDGER_FILES, brain_events.EVENT_STATE_FILE: 'event-state'}
     with write_lock(store, role), closing(sqlite3.connect(db_path, timeout=30)) as db:
         files = {name: path.read_bytes() for name in kinds if (path := role_dir / name).is_file()}
+        brain_writer.ensure_schema(db)
         reconcile_sidecar_state(db)
         compact_cards(db)
         stamp = time.strftime('%Y-%m-%dT%H:%M:%S%z')
         with db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("CREATE INDEX IF NOT EXISTS versions_memory_time ON versions(memory_id,time)")
+            db.execute("CREATE INDEX IF NOT EXISTS pending_deletes ON delete_requests(memory_id) WHERE status='pending'")
             db.execute("CREATE INDEX IF NOT EXISTS events_memory ON events(memory_id)")
             db.execute("CREATE INDEX IF NOT EXISTS stages_owner ON event_stages(event_id)")
             db.execute("DROP INDEX IF EXISTS versions_memory")  # the covering index has the same leftmost key
@@ -458,11 +523,19 @@ def migrate_role(store, role, archive_root=None):
             _repair_legacy_visibility(db)
             if brain_writer.migrate_continuations(db):
                 brain_writer.apply_digest(db)
+            event_tables = {'event_ledger', 'event_ledger_imports', 'event_state'}
+            if (files or any(not columns.keys() <= brain_events._columns(db, table) for table, columns in
+                             (('events', brain_events.EVENT_COLUMNS), ('event_stages', brain_events.STAGE_COLUMNS)))
+                    or not event_tables <= {row[0] for row in db.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'")}):
+                brain_writer.verify_trusted_digest(db)
+                brain_events.ensure_schema(db, commit=False)
+                brain_writer.apply_digest(db)
+            db.execute(brain_events.REVISION_INDEX)
             _compact_event_extensions(db)
             manifest = {}
             if files:
                 brain_writer.verify_trusted_digest(db)
-                brain_events.ensure_schema(db, commit=False)
                 manifest = {name: _import_file(db, name, kinds[name], raw, stamp) for name, raw in files.items()}
                 brain_writer.apply_digest(db)
             _reconcile_panel_stories(db)

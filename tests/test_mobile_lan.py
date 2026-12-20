@@ -148,7 +148,7 @@ class MobileLanTest(TestCase):
         import base64
         from types import SimpleNamespace
         from veil.autonomy import phone_push
-        from veil.core.agent_types import ChatOutput
+        from veil.core.agent_types import SavedBubble
         from veil.core.veil_agent import ActivityState
         from veil.server.web_agent import Hub
 
@@ -177,8 +177,8 @@ class MobileLanTest(TestCase):
                     def thread(**args):
                         return SimpleNamespace(start=lambda: args['target'](*args['args'], **args.get('kwargs', {})))
                     worker.side_effect = thread
-                    hub.output(ChatOutput('Companion: private first bubble', message_id='one'))
-                    hub.output(ChatOutput('Companion: private second bubble', message_id='two'))
+                    hub.output(SavedBubble('Companion', {'content': 'private first bubble', 'message_id': 'one'}))
+                    hub.output(SavedBubble('Companion', {'content': 'private second bubble', 'message_id': 'two'}))
                     phone_push.notify(cfg, 'approval', store=store, approval='a' * 12)
                     phone_push.notify(cfg, 'danmaku', store=store)
                 self.assertEqual([c.args[1] for c in send.call_args_list],
@@ -334,6 +334,46 @@ class MobileLanTest(TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(raw), {'state': {'pos': [35, 139]}, 'postcards': [{'text': 'Hello'}]})
                 self.assertEqual(calls, [('/state', None), ('/postcards', None)])
+
+    def test_paired_phone_routes_over_real_tls(self):
+        import ssl
+        from datetime import datetime, timedelta, timezone
+        from http.client import HTTPSConnection
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+
+        private = ec.generate_private_key(ec.SECP256R1())
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost')])
+        now = datetime.now(timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
+                .public_key(private.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(minutes=5))
+                .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False)
+                .sign(private, hashes.SHA256()))
+        with TemporaryDirectory() as folder:
+            certificate, key = Path(folder) / 'cert.pem', Path(folder) / 'key.pem'
+            certificate.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+            key.write_bytes(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                  serialization.NoEncryption()))
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(certificate, key)
+            # Keep the gateway's host check intact, while trusting only this fixture certificate.
+            peer = ssl.create_default_context(cafile=str(certificate))
+            with self.phone(folder, tls=tls) as (port, calls):
+                conn = HTTPSConnection('localhost', port, context=peer, timeout=5)
+                self.addCleanup(conn.close)
+                for headers, status in (({}, 403), ({'X-Token': KEY}, 200)):
+                    conn.request('GET', '/api/health', headers={'Host': f'127.0.0.1:{port}', **headers})
+                    response = conn.getresponse()
+                    self.assertEqual(status, response.status)
+                    response.read()
+                conn.request('OPTIONS', '/api/health', headers={'Host': f'127.0.0.1:{port}'})
+                response = conn.getresponse()
+                self.assertEqual(501, response.status)
+                response.read()
+                conn.close()
 
     def test_lan_requires_tls_and_snapshot_queries_are_scoped(self):
         with TemporaryDirectory() as folder:

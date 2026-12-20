@@ -1,3 +1,5 @@
+import json
+from urllib.parse import urlparse
 """Budget summary uses the running budget and does not write the ledger."""
 from decimal import Decimal
 from pathlib import Path
@@ -7,7 +9,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from veil.core.veil_agent import ActivityState, Budget, Store
-from veil.server.web_agent import make_handler
+from veil.server.local_http import LocalRequestHandler
 
 
 class BudgetWorkspaceRouteTest(TestCase):
@@ -30,18 +32,17 @@ class BudgetWorkspaceRouteTest(TestCase):
             chat=SimpleNamespace(budget=self.budget, cfg=SimpleNamespace(
                 id='fixture', models=None, autonomy={'daily_budget_cny': Decimal('2'), 'daily_max_runs': 12, 'run_budget_cny': Decimal('0.25'),
                                                    'max_tool_steps': 60}, tools={}, glance=None)))
-        handler = make_handler(self.hub, 'fictional-token')
-        self.request = handler.__new__(handler)
-        self.request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
+        self.request = LocalRequestHandler.__new__(LocalRequestHandler)
+        self.request.server = SimpleNamespace(hub=self.hub, token='fictional-token', gateway_token=None, server_address=('127.0.0.1', 65000))
         self.request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'fictional-token'}
-        self.request._send = Mock()
+
         self.request.path = '/api/budget/summary'
 
     def test_summary_reports_real_consumer_totals_without_writing(self):
         path = self.budget.store.root / 'costs.jsonl'
         before = path.read_bytes()
-        self.request.do_GET()
-        status, data = self.request._send.call_args.args
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        status, data = response.status_code, json.loads(response.body)
         self.assertEqual(200, status)
         self.assertEqual({'spent_cny': '1.25', 'limit_cny': '10', 'base_limit_cny': '10',
                           'remaining_cny': '8.25'}, data['daily'])
@@ -59,8 +60,8 @@ class BudgetWorkspaceRouteTest(TestCase):
     def test_summary_projects_one_day_and_ledger_across_midnight(self):
         self.budget.clock = Mock(side_effect=['2026-11-25T23:59:59+08:00',
                                                '2026-11-26T00:00:00+08:00'])
-        self.request.do_GET()
-        status, data = self.request._send.call_args.args
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        status, data = response.status_code, json.loads(response.body)
         self.assertEqual(200, status)
         self.assertEqual('2026-11-25', data['day'])
         self.assertEqual('1.25', data['daily']['spent_cny'])
@@ -92,8 +93,8 @@ class BudgetWorkspaceRouteTest(TestCase):
         ):
             store.append('costs.jsonl', row)
 
-        self.request.do_GET()
-        status, data = self.request._send.call_args.args
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        status, data = response.status_code, json.loads(response.body)
         self.assertEqual(200, status)
         rows = {(r['date'], r['category'], r['model']): r for r in data['breakdown']}
         chat_row = rows[(day[:10], 'chat', 'model-a')]
@@ -128,8 +129,8 @@ class BudgetWorkspaceRouteTest(TestCase):
                 'type': 'settle', 'id': key, 'amount': '0.1', 'prompt_tokens': prompt, 'completion_tokens': 20,
                 'cached_tokens': hits, 'cache_reported': True, 'usage_status': usage,
             })
-        self.request.do_GET()
-        status, data = self.request._send.call_args.args
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        status, data = response.status_code, json.loads(response.body)
         self.assertEqual(status, 200)
         rows = {row['cache_route']: row for row in data['breakdown']}
         a, b = rows['a' * 12], rows['b' * 12]
@@ -144,19 +145,21 @@ class BudgetWorkspaceRouteTest(TestCase):
 
     def test_summary_marks_active_wake_until_its_allocation_has_settled(self):
         self.hub.autonomy = SimpleNamespace(active=True)
-        self.request.do_GET()
-        self.assertTrue(self.request._send.call_args.args[1]['autonomy_limits']['wake_active'])
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        self.assertTrue(json.loads(response.body)['autonomy_limits']['wake_active'])
         self.hub.autonomy.active = False
-        self.request.do_GET()
-        self.assertFalse(self.request._send.call_args.args[1]['autonomy_limits']['wake_active'])
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        self.assertFalse(json.loads(response.body)['autonomy_limits']['wake_active'])
 
     def test_denies_unauthenticated_and_query_override(self):
         self.request.path += '?role=another'
-        self.request.do_GET()
-        self.assertEqual(400, self.request._send.call_args.args[0])
-        del self.request.headers['X-Token']
-        self.request.do_GET()
-        self.assertEqual(403, self.request._send.call_args.args[0])
+        response = self.request._get_budget_summary(urlparse(self.request.path))
+        self.assertEqual(400, response.status_code)
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.request).routes(self.request.server))
+        with TestClient(app, base_url='http://127.0.0.1:65000') as client:
+            self.assertEqual(403, client.get(self.request.path).status_code)
 
     def test_live_settings_preserve_total_caps_and_pending_reservations(self):
         from veil.core.veil_agent import BudgetExceeded

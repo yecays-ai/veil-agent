@@ -80,6 +80,16 @@ class BrainRetrievalTests(unittest.TestCase):
         text, meta = self.search('我们因为记忆吵架')
         self.assertEqual(meta['ids'][0], 'fight')
 
+    def test_standalone_search_hides_pending_deletions_when_schema_supports_them(self):
+        with closing(sqlite3.connect(self.db)) as db, db:
+            for ddl in brain_writer.TABLE_DDLS:
+                db.execute(ddl)
+            db.execute("INSERT INTO delete_requests(request_id,memory_id,status) VALUES('a','blue','pending')")
+        self.assertNotIn('blue', self.search('blue')[1]['ids'])
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE delete_requests SET status='cancelled' WHERE request_id='a'")
+        self.assertIn('blue', self.search('blue')[1]['ids'])
+
     def test_empty_keyword_corpus_keeps_vector_retrieval(self):
         with closing(sqlite3.connect(self.db)) as connection, connection:
             connection.execute("UPDATE memories SET title='Медный ключ', body='В конверте'")

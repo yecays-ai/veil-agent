@@ -2,7 +2,8 @@
 import json
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
+from veil.core.agent_types import UserError
 from functools import wraps
 from pathlib import Path
 
@@ -50,3 +51,42 @@ def local_stamp(at):
     if moment.tzinfo is None:
         return at
     return moment.astimezone().strftime('%Y-%m-%d %H:%M local time')
+
+
+def capability_record(path):
+    try:
+        row = json.loads(path.read_text(encoding='utf-8'))
+        updates = row.get('capability_updates', []) if isinstance(row, dict) else []
+        if not isinstance(updates, list):
+            return None
+        lines = [f'{local_stamp(item["at"])}: {item["text"]}' for item in updates
+                 if isinstance(item, dict) and isinstance(item.get('at'), str)
+                 and isinstance(item.get('text'), str)]
+        return ('CAPABILITY RECORD (program-maintained; use it when asked what changed, do not claim an '
+                'unlisted permission).\n' + '\n'.join(lines)) if lines else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def record_update(row, event):
+    if not isinstance(event, str) or not event:
+        return
+    updates = row.get('capability_updates')
+    updates = updates if isinstance(updates, list) else []
+    if not updates or not isinstance(updates[-1], dict) or updates[-1].get('text') != event:
+        updates = [*updates[-20:], {'at': datetime.now(timezone.utc).isoformat(), 'text': event}]
+    row['capability_updates'] = updates
+
+
+def record_capability_change(path, event, *, failure_context=None):
+    """Add one dated entry to the capability record Peter can look up on demand."""
+    with capability_lock(path):
+        try:
+            row = json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+            if not isinstance(row, dict):
+                raise ValueError('invalid capability record')
+            record_update(row, event)
+            save_capabilities(path, row)
+        except Exception as exc:
+            detail = f'，{failure_context}' if failure_context else ''
+            raise UserError(f'能力清单无法更新{detail}；请保留 data 文件夹。') from exc

@@ -46,7 +46,7 @@ class ChatSendUITests(unittest.TestCase):
         token = 'fictional_phone_key_12345'
         (fixture.store.root / 'web_service.json').write_text(json.dumps({
             'port': fixture.port, 'token': web.TOKEN,
-            'gateway_token': fixture.server.RequestHandlerClass.gateway_token,
+            'gateway_token': fixture.server.gateway_token,
         }), encoding='utf-8')
 
         def scenario(_):
@@ -130,7 +130,7 @@ class ChatSendUITests(unittest.TestCase):
         if mobile:
             (fixture.store.root / 'web_service.json').write_text(json.dumps({
                 'port': fixture.port, 'token': web.TOKEN,
-                'gateway_token': fixture.server.RequestHandlerClass.gateway_token,
+                'gateway_token': fixture.server.gateway_token,
             }), encoding='utf-8')
             phone = serve(create_server('127.0.0.1', 0, '127.0.0.0/24', fixture.store.root,
                                         'fictional_phone_key_12345', 'test'))

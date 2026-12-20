@@ -191,6 +191,11 @@ class HealthPeriodOrphanTests(unittest.TestCase):
         self.write_rows('learned-context.versions.jsonl', [
             {'time': '2026-11-14T10:00:00+08:00', 'tool': 'save_facts'},
         ])
+        from veil.brain.learned_context import LearnedContext
+        profile = LearnedContext(self.root, 'peter', {'file': 'learned-context.json'})
+        profile.read()
+        # Once migrated, health must use SQLite, not the preserved legacy source.
+        self.write_rows('learned-context.versions.jsonl', [])
         report = self.run_scan(from_date='2026-11-10', to_date='2026-11-20')
         period = report['period']
         self.assertTrue(period['requested'])

@@ -22,10 +22,6 @@ def lab_name_problem(name):
     return None
 
 
-def repo_path(*parts: str) -> Path:
-    """Resolve a path relative to the repository root."""
-    return PROJECT_ROOT.joinpath(*parts)
-
 
 def sync_directory(path):
     if os.name == 'nt':

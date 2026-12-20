@@ -726,7 +726,6 @@ max_result_bytes = 500
 
     def test_autonomy_summary_preserves_complete_locators_with_long_tool_names_and_ids(self):
         from veil.core.facts import _activity_summary
-        from veil.chat.chat_search import autonomy_tool_evidence
 
         target = 'thread_id=12345678901234567890'
         result = 'result_id=123'  # Unrecognised keys must never be shown.
@@ -736,12 +735,6 @@ max_result_bytes = 500
         tool = 'mcp__test__' + 'x' * 90
         item = {'tool': tool, 'canonical_tool': tool, 'path': 'https://example.test/?query=PRIVATE',
                 'state': '成功', 'tool_target': f'{target}, {result}', 'result_id': result_ids}
-        overview = autonomy_tool_evidence(item)
-        self.assertLessEqual(len(overview.encode('utf-8')), 120)
-        self.assertIn(target, overview)
-        self.assertIn(fields[0], overview)
-        self.assertNotIn('PRIVATE', overview)
-        self.assertTrue(all(field in fields for field in overview.split(' -> ')[1].split(', ')))
         activity = {'started_at': '2026-12-07T09:00:00+08:00', 'decision': '', 'reason': '',
                     'tools': [item], 'lab_files_changed': [], 'result': '完成', 'result_reason': '',
                     'current_focus': '', 'next_step': ''}

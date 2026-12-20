@@ -65,8 +65,6 @@ TASK_UPDATE_TOOL = SimpleNamespace(name='long_task_update', description=(
             'progress_update': {'type': 'string', 'description': 'Append one confirmed result with evidence such as file paths or IDs. Do not copy whole chat, file, memory or tool output.'},
             'next_step': {'type': 'string', 'description': 'The next small action, or empty when none.'},
             'waiting_for': {'type': 'string', 'description': 'Question or approval awaited, or empty when none.'},
-            'resolve_pending': {'type': 'boolean', 'description': 'true after you have read the pending operation\'s target.'},
-            'pending_operation_id': {'type': 'string', 'description': 'With resolve_pending: exact operation_id shown by long_task_status.'},
         }, 'required': ['action']})
 
 
@@ -76,7 +74,6 @@ class LongTaskStore:
     def __init__(self, store, character_id, *, host_jobs=False):
         self.store = store
         self.character_id = character_id
-        self._checkpoint_verified = False
         self.path = Path(store.root) / character_id / 'long-task.json'
         self.tools = [HOST_TASK_STATUS_TOOL if host_jobs else TASK_STATUS_TOOL, TASK_UPDATE_TOOL]
 
@@ -239,7 +236,6 @@ class LongTaskStore:
         return result
 
     def invoke(self, name, args, approval=None, *, files=None, owner=False):
-        self._checkpoint_verified = False
         if name == 'long_task_status':
             if 'job_id' in args or args.get('action') == 'list':
                 return job_control(files, args, owner=owner)
@@ -268,12 +264,6 @@ class LongTaskStore:
         except (KeyError, TypeError, ValueError):
             return ('Invalid long-task arguments: create needs a title and goal; update needs the current task ID.',
                     '被拒绝', '长期任务')
-
-    def take_checkpoint_verified(self):
-        """Consume the signal set only after _update persisted a verified resolution."""
-        verified = self._checkpoint_verified
-        self._checkpoint_verified = False
-        return verified
 
     def _create(self, args):
         if set(args) - {'action', 'title', 'goal'}:
@@ -319,7 +309,7 @@ class LongTaskStore:
 
     def _update(self, args, actor='character'):
         allowed = {'action', 'task_id', 'status', 'progress_update', 'next_step',
-                   'waiting_for', 'resolve_pending', 'pending_operation_id'}
+                   'waiting_for'}
         if set(args) - allowed or not isinstance(args.get('task_id'), str):
             return 'Update requires the current task ID.', '被拒绝', '长期任务'
         status = args.get('status')
@@ -333,24 +323,15 @@ class LongTaskStore:
             return 'The next step must be 500 characters or fewer.', '被拒绝', '长期任务'
         if waiting_for is not None and (not isinstance(waiting_for, str) or len(waiting_for) > 500):
             return 'The waiting item must be 500 characters or fewer.', '被拒绝', '长期任务'
-        resolve = args.get('resolve_pending', False)
-        if type(resolve) is not bool:
-            return 'resolve_pending must be a Boolean.', '被拒绝', '长期任务'
         with self.store.mutex:
             task = self._read_file()
             if not task or task['task_id'] != args['task_id']:
                 return 'The current task does not exist or the task ID does not match.', '被拒绝', '长期任务'
             if task['status'] == 'completed' and status == 'completed' and progress:
                 return 'The task is already complete; its saved completion evidence cannot be replaced.', '被拒绝', task['title']
-            if resolve and task['pending_action'] is None:
-                return 'There is no pending operation to verify.', '被拒绝', task['title']
-            if resolve and args.get('pending_operation_id') != self._operation_id(task['task_id'], task['pending_action']):
-                return 'The pending operation ID does not match.', '被拒绝', task['title']
-            if resolve and actor != 'user':
-                return 'Only the user can confirm a legacy unverified operation.', '被拒绝', task['title']
             if status == 'completed' and not progress and actor != 'user':
                 return 'To mark the task complete, include verifiable final-result evidence in this progress_update.', '被拒绝', task['title']
-            if task['pending_action'] and status == 'completed' and not resolve and actor != 'user':
+            if task['pending_action'] and status == 'completed' and actor != 'user':
                 return 'The task cannot be marked complete while an operation remains unverified.', '被拒绝', task['title']
             if status == 'completed' and not progress:
                 task['completion_evidence'] = 'Lan 手动标记完成。'
@@ -367,15 +348,7 @@ class LongTaskStore:
                                               {'task_id': task['task_id'], 'title': task['title'], **item})
                         task['progress'] = task['progress'][len(overflow):]
                     task['progress'].append({'time': now(), 'text': progress.strip()})
-            if resolve:
-                pending = task['pending_action']
-                task['tool_events'].append({'time': now(),
-                    'operation_id': self._operation_id(task['task_id'], pending),
-                    'tool': pending['tool'], 'target': pending['target'], 'state': '经检查确认',
-                    'evidence': 'User verified the outcome.'})
-                task['pending_action'] = None
-                task['tool_events'] = task['tool_events'][-MAX_TOOL_EVENTS:]
-            if status == 'blocked' and task['pending_action'] and not resolve and task['status'] != 'blocked':
+            if status == 'blocked' and task['pending_action'] and task['status'] != 'blocked':
                 pending = task['pending_action']
                 task['tool_events'].append({'time': now(),
                     'operation_id': self._operation_id(task['task_id'], pending),
@@ -391,8 +364,6 @@ class LongTaskStore:
             task['updated_at'] = now()
             task['updated_by'] = actor
             self._save(task)
-            if resolve:
-                self._checkpoint_verified = True
         return f"Long task updated; status: {task['status']}.", '成功', task['title']
 
     @staticmethod

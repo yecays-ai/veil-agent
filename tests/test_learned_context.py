@@ -43,7 +43,7 @@ class LearnedContextTests(unittest.TestCase):
         self.assertEqual(data['facts']['text'], self.legacy)
         self.assertEqual(data['growth']['text'], '')
         self.assertEqual(data['ongoing']['items'], [])
-        self.assertTrue((self.root / 'test' / 'learned-context.json').exists())
+        self.assertTrue((self.root / 'test' / 'learned-context.sqlite3').exists())
 
     def test_startup_migrates_implicit_old_file_or_explicit_role_file(self):
         from veil.core.veil_agent import Budget, Chat, Store, load_character
@@ -70,7 +70,7 @@ class LearnedContextTests(unittest.TestCase):
                 chat = Chat(load_character(self.root, role), store, Budget(store), no_model)
                 self.addCleanup(chat.mcp_services.close)
                 self.assertEqual(chat.profile.read()['facts']['text'], expected)
-                self.assertTrue((self.root / role / 'learned-context.json').exists())
+                self.assertTrue((self.root / role / 'learned-context.sqlite3').exists())
 
     def test_old_migration_protects_legacy_facts_without_freezing_peters_notes(self):
         # Emulate a profile and history written before migrated facts carried authorship.
@@ -79,12 +79,14 @@ class LearnedContextTests(unittest.TestCase):
         stored = self.ctx.read()
         stored['facts']['text'] = before
         stored['facts'].pop('lan_text', None)
-        self.ctx.path.write_text(json.dumps(stored), encoding='utf-8')
-        migration = json.loads(self.ctx.versions.read_text(encoding='utf-8').splitlines()[0])
+        with self.ctx._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET body=? WHERE body IS NOT NULL', (json.dumps(stored),))
+        migration = self.ctx.read_version_history()[-1]
         migrated = json.loads(migration['after'])
         migrated['facts'].pop('lan_text', None)
         migration['after'] = json.dumps(migrated)
-        self.ctx.versions.write_text(json.dumps(migration) + '\n', encoding='utf-8')
+        with self.ctx._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET change=? WHERE change IS NOT NULL', (json.dumps(migration),))
         self.ctx.legacy_path.unlink()
 
         rejected, status, _ = self.ctx.rewrite_dream_section(
@@ -103,7 +105,8 @@ class LearnedContextTests(unittest.TestCase):
         old = 'Same sentence.\n\nSame sentence.\n\nPeters note.'
         stored['facts']['text'] = old
         stored['facts']['lan_text'] = ['Same sentence.', 'Stale metadata.']
-        self.ctx.path.write_text(json.dumps(stored), encoding='utf-8')
+        with self.ctx._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET body=? WHERE body IS NOT NULL', (json.dumps(stored),))
 
         replace_note(self.ctx, 'facts', 'Same sentence.', 'Unauthorized new wording.')
         self.assertEqual(self.ctx.read()['facts']['text'], old)
@@ -177,8 +180,8 @@ class LearnedContextTests(unittest.TestCase):
     def test_old_archived_entries_read_as_completed(self):
         # Ticket 413 removed the archived state. Old files must not become unreadable.
         path = self.root / 'test' / 'learned-context.json'
-        self.ctx.read()
-        data = json.loads(path.read_text(encoding='utf-8'))
+        path.parent.mkdir(exist_ok=True)
+        data = self.ctx._empty(self.legacy)
         data['ongoing']['items'] = [{'id': 'old1', 'text': 'old archived thing', 'status': 'archived',
                                      'sources': [], 'updated_at': '2026-11-21T08:20:55+08:00'}]
         path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
@@ -241,6 +244,21 @@ class LearnedContextTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.ctx.read()
 
+    def test_repaired_legacy_profile_is_imported_after_failed_first_read(self):
+        role = self.root / 'test'
+        path = role / 'learned-context.json'
+        saved = self.ctx._empty('Restored facts')
+        old_change = {'tool': 'save_facts', 'after': json.dumps(saved)}
+        (role / 'learned-context.versions.jsonl').write_text(json.dumps(old_change), encoding='utf-8')
+        for broken in ('{"version":', '{"version":0}'):
+            path.write_text(broken, encoding='utf-8')
+            self.assertEqual(self.ctx.read_version_history(), [old_change])
+            self.assertFalse(self.ctx.status()['available'])
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        reopened = LearnedContext(self.root, 'test', {'file': path.name})
+        self.assertEqual(reopened.read()['facts']['text'], 'Restored facts')
+        self.assertEqual(reopened.read_version_history(), [old_change])
+
     def test_empty_ongoing_text_is_rejected(self):
         _, state, _ = self.ctx.invoke('ongoing_update', {'action': 'add', 'text': '  '})
         self.assertEqual(state, '被拒绝')
@@ -255,3 +273,40 @@ class LearnedContextTests(unittest.TestCase):
         # Nor may a longer sentence merely containing the old words be vetoed.
         self.assertFalse(_matches_governed_claim(
             'She repeated that Lan likes coffee very much every morning', governed))
+
+    def test_unmigrated_history_and_failed_load_leave_no_empty_sqlite_and_preserve_health(self):
+        from veil.brain.brain_health import _scan_historical_snapshots
+        from veil.core.agent_types import UserError
+
+        role = self.root / 'test'
+        role.mkdir(parents=True, exist_ok=True)
+        legacy = role / 'learned-context.json'
+        versions = role / 'learned-context.versions.jsonl'
+        db_file = role / 'learned-context.sqlite3'
+        change = {'time': '2026-12-01T10:00:00+08:00', 'tool': 'save_facts', 'after': '{}'}
+        versions.write_text(json.dumps(change) + '\n', encoding='utf-8')
+
+        self.assertEqual(self.ctx.read_version_history(), [change])
+        self.assertFalse(db_file.exists())
+
+        legacy.write_text('{"version":', encoding='utf-8')
+        with self.assertRaises(UserError) as exc:
+            self.ctx.read()
+        self.assertIn(self.ctx.error_path.name, str(exc.exception))
+        self.assertIn('不是合法 JSON', str(exc.exception))
+        self.assertFalse(db_file.exists())
+
+        period = {'growth': {}, 'coverage': {}}
+        _scan_historical_snapshots(self.root, 'test', role, period, None, None, False)
+        self.assertFalse(period['coverage'].get('history_read_failed'))
+        self.assertEqual(period['growth']['learned_context_changes'], 1)
+
+    def test_restore_legacy_facts_authorship_degrades_on_sqlite_error(self):
+        import sqlite3
+        from unittest.mock import patch
+
+        self.ctx.legacy_path.write_text('Legacy paragraph.', encoding='utf-8')
+        facts = {'text': 'Legacy paragraph.\n\nNew note.'}
+        with patch.object(self.ctx, '_storage', side_effect=sqlite3.OperationalError('database is locked')):
+            self.ctx._restore_legacy_facts_authorship(facts)
+        self.assertEqual(facts['lan_text'], ['Legacy paragraph.'])

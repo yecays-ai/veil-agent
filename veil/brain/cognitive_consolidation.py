@@ -462,29 +462,26 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 if not ranked:
                     break
 
-                def hydrate(rows, load):
-                    by_id = {m['id']: m for m in rows}
-                    eligible = [by_id[m['id']] for m in ranked if m['id'] in by_id
-                                and by_id[m['id']]['fingerprint'] == m['fingerprint']]
-                    load(eligible)
-                    return [m for m in eligible if not _contains_secret(m['title'], m['body'], m['event_story'])]
-
-                anchors = self._read_db_memories(select=hydrate)
+                # Ranking releases the read transaction. Recheck only its winners in a fresh snapshot.
+                current = {m['id']: m for m in self._read_db_memories([m['id'] for m in ranked])}
+                anchors = [m for old in ranked if (m := current.get(old['id']))
+                           and m['fingerprint'] == old['fingerprint']
+                           and not _contains_secret(m['title'], m['body'], m['event_story'])]
                 if len(anchors) == len(ranked):
                     break
                 rejected = {m['id'] for m in ranked} - {m['id'] for m in anchors}
                 pool = [m for m in pool if m['id'] not in rejected]
 
-        return self._build_sent_batch({
+        batch = {
             'new_memories': chosen, 'anchor_memories': anchors, 'autonomy_items': chosen_auto,
             'existing_cognition': self._existing_cognition_snapshot(), 'source_chats': sources,
             'autonomy_audit_stats': auto_audit_stats, 'active_memory_ids': active_ids,
             'active_autonomy_ids': [a['started_at'] for a in auto_rows],
-        }, len(chosen), len(anchors), len(chosen_auto))
+        }
+        return dict(batch, new_count=len(chosen) + len(chosen_auto), batch_key=self._batch_key(batch))
 
     # ------------------------------------------------------------------ step 2: model analysis
-    def _build_payload(self, batch, *, excerpt_chars=260, anchor_limit=None, new_limit=None,
-                       auto_limit=None):
+    def _build_payload(self, batch, *, excerpt_chars=260):
         def pack_mem(m):
             item = {
                 'ref': 'memory:' + m['id'],
@@ -517,9 +514,6 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
 
         existing = batch['existing_cognition']
         source_chats = batch.get('source_chats') or {}
-        new_slice = batch['new_memories'][:new_limit] if new_limit is not None else batch['new_memories']
-        anchor_slice = batch['anchor_memories'][:anchor_limit] if anchor_limit is not None else batch['anchor_memories']
-        auto_slice = batch['autonomy_items'][:auto_limit] if auto_limit is not None else batch['autonomy_items']
         return {
             'as_of': self._now(),
             **({'previous_night': batch['previous_night']} if batch.get('previous_night') else {}),
@@ -534,9 +528,9 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             },
             'new_experiences': [
                 {**pack_mem(m), **({'source_chat': source_chats[m['id']]} if m['id'] in source_chats else {})}
-                for m in new_slice
+                for m in batch['new_memories']
             ],
-            'related_past_anchors': [pack_mem(m) for m in anchor_slice],
+            'related_past_anchors': [pack_mem(m) for m in batch['anchor_memories']],
             'autonomous_experiences': [
                 {
                     'ref': a['id'],
@@ -547,50 +541,19 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                     'ok_tools': a['ok_tools'][:4],
                     'lab_files_changed': a['lab_files_changed'][:4],
                 }
-                for a in auto_slice
+                for a in batch['autonomy_items']
             ],
         }
 
     @staticmethod
-    def _build_sent_batch(batch, cur_new, cur_anc, cur_auto):
-        """Rebuild exact batch metadata matching the trimmed subset actually sent to the model."""
-        sent_new = batch['new_memories'][:cur_new]
-        sent_anc = batch['anchor_memories'][:cur_anc]
-        sent_auto = batch['autonomy_items'][:cur_auto]
+    def _batch_key(batch):
         existing = batch['existing_cognition']
-        batch_refs = set()
-        mem_by_id = {}
-        for mem in (*sent_new, *sent_anc):
-            mem_by_id[mem['id']] = mem
-            batch_refs.add('memory:' + mem['id'])
-            if mem['event_id']:
-                batch_refs.add('event:' + mem['event_id'])
-            batch_refs.update(mem['chat_refs'])
-        source_chats = batch.get('source_chats') or {}
-        batch_refs.update(source_chats[m['id']]['ref'] for m in sent_new if m['id'] in source_chats)
-        batch_refs.update(auto['id'] for auto in sent_auto)
-        for ongoing in existing.get('ongoing_items') or ():
-            oid = str(ongoing.get('id') or '').strip()
-            if oid:
-                batch_refs.add('ongoing:' + oid)
-        batch_key = _sha([
-            [(m['id'], m['fingerprint']) for m in sent_new],
-            [(m['id'], m['fingerprint'], m.get('ending_evidence')) for m in sent_anc],
-            [(a['started_at'], a['fingerprint']) for a in sent_auto],
+        return _sha([
+            [(m['id'], m['fingerprint']) for m in batch['new_memories']],
+            [(m['id'], m['fingerprint'], m.get('ending_evidence')) for m in batch['anchor_memories']],
+            [(a['started_at'], a['fingerprint']) for a in batch['autonomy_items']],
             _sha([existing['facts'], existing['growth'], [r['text'] for r in existing['relationship_items']]])[:12],
         ])[:24]
-        return {
-            **batch,
-            'batch_key': batch_key,
-            'new_memories': sent_new,
-            'anchor_memories': sent_anc,
-            'autonomy_items': sent_auto,
-            'batch_refs': batch_refs,
-            'mem_by_id': mem_by_id,
-            'new_count': len(sent_new) + len(sent_auto),
-            'trimmed_new_count': len(batch['new_memories']) - len(sent_new),
-            'trimmed_auto_count': len(batch['autonomy_items']) - len(sent_auto),
-        }
 
     def _fit_messages(self, system, batch, max_tokens, *, calibration):
         """Fit the model window in tokens; keep UTF-8 bytes only as a usage measurement."""
@@ -601,10 +564,10 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
         for excerpt_chars in (float('inf'), 800, 260, 180, 120):
             cur_new, cur_anc, cur_auto = new_n, anc_n, auto_n
             for _ in range(16):
-                payload = self._build_payload(
-                    batch, excerpt_chars=excerpt_chars,
-                    new_limit=cur_new, anchor_limit=cur_anc, auto_limit=cur_auto,
-                )
+                selected = dict(batch, new_memories=batch['new_memories'][:cur_new],
+                                anchor_memories=batch['anchor_memories'][:cur_anc],
+                                autonomy_items=batch['autonomy_items'][:cur_auto])
+                payload = self._build_payload(selected, excerpt_chars=excerpt_chars)
                 if _contains_secret(payload, system):
                     return None, 0, 0, 'sensitive_payload', None
                 body = json.dumps(payload, ensure_ascii=False, allow_nan=False)
@@ -614,12 +577,8 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 ]
                 input_tokens = estimate_request_tokens(messages, calibration=calibration)
                 if input_tokens <= max_tokens:
-                    sent_batch = batch
-                    if 'mem_by_id' not in batch or (cur_new, cur_anc, cur_auto) != (new_n, anc_n, auto_n):
-                        sent_batch = self._build_sent_batch(batch, cur_new, cur_anc, cur_auto)
-                    for mem in sent_batch['mem_by_id'].values():
-                        mem['whole'] = len(mem['event_story'] or mem['body']) <= excerpt_chars
-                    return messages, input_tokens, request_byte_size(messages), '', sent_batch
+                    sent = self._delivery_receipt(selected, payload, trimmed_new=new_n - cur_new, trimmed_auto=auto_n - cur_auto)
+                    return messages, input_tokens, request_byte_size(messages), '', sent
                 if excerpt_chars > 260:
                     break
                 if cur_anc > 2:
@@ -637,6 +596,28 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 else:
                     break
         return None, 0, 0, 'payload_too_large', None
+
+    def _delivery_receipt(self, selected, payload, *, trimmed_new, trimmed_auto):
+        # This JSON-safe receipt is both the evidence contract and the crash-recovery checkpoint.
+        # Derive admissible citations and completeness from the packet that actually fit.
+        refs = {a['ref'] for a in payload['autonomous_experiences']}
+        refs.update('ongoing:' + str(x['id']).strip() for x in payload['existing_cognition']['ongoing']
+                    if str(x.get('id') or '').strip())
+        receipt = {k: selected.get(k) or [] for k in ('autonomy_items', 'active_memory_ids', 'active_autonomy_ids')}
+        for group, wire in (('new_memories', 'new_experiences'), ('anchor_memories', 'related_past_anchors')):
+            receipt[group] = [dict(m, whole=not shown['truncated'])
+                              for m, shown in zip(selected[group], payload[wire], strict=True)]
+            for shown in payload[wire]:
+                refs.add(shown['ref'])
+                refs.update(shown.get('user_chat_refs', ()))
+                if 'event_ref' in shown:
+                    refs.add(shown['event_ref'])
+                if 'source_chat' in shown:
+                    refs.add(shown['source_chat']['ref'])
+        summary = inputs_summary_for(dict(selected, trimmed_new_count=trimmed_new, trimmed_auto_count=trimmed_auto))
+        return dict(receipt, batch_key=self._batch_key(selected), batch_refs=sorted(refs),
+                    existing_cognition={k: selected['existing_cognition'][k] for k in ('facts', 'growth')},
+                    inputs_summary=summary)
 
     @staticmethod
     def _normalize_cache_usage(cached_tok):
@@ -699,7 +680,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
             with self.mutex:
                 state = self._load_state()
                 if isinstance(state.get('in_flight'), dict):
-                    inputs = inputs_summary_for(sent_batch)
+                    inputs = sent_batch['inputs_summary']
                     state['in_flight'].update(
                         request_id=request_id, phase='dispatched', batch_key=sent_batch['batch_key'],
                         inputs={k: inputs[k] for k in ('new_memory_ids', 'anchor_memory_ids', 'autonomy_ids')})
@@ -800,7 +781,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                                         int(values['timeout_seconds']), stopped)
             sent = response.get('sent_batch') or batch
             run['batch_key'] = sent['batch_key']
-            inputs = inputs_summary_for(sent)
+            inputs = sent.get('inputs_summary') or inputs_summary_for(sent)
             finished_at = self._now()
             duration_ms = int((time.monotonic() - start) * 1000)
             today = finished_at[:10]
@@ -815,7 +796,7 @@ class CognitiveConsolidator(dream_profile.DreamApplyMixin):
                 if response.get('ok'):
                     # Save the paid result before applying; a restart can finish without paying again.
                     state['pending_commit'] = dict(
-                        run, **usage, parsed=response['parsed'], sent_batch=self._serialize_sent_batch(sent),
+                        run, **usage, parsed=response['parsed'], sent_batch=sent,
                         attempts=0)
                     if isinstance(state.get('in_flight'), dict):
                         state['in_flight'].update(phase='applying', counted_run=True,

@@ -17,6 +17,7 @@ from functools import wraps
 from pathlib import Path
 
 from veil.core.agent_types import UserError, now
+from veil.core.runtime_env import lock_file
 
 UNVERIFIED_MARKER = 'costs-unverified.json'
 UNVERIFIED_EVIDENCE = 'costs-unverified.jsonl'
@@ -290,24 +291,11 @@ class Store:
             if handle.tell() == 0:
                 handle.write(b'0')
                 handle.flush()
-            handle.seek(0)
             try:
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(handle)
             except OSError as exc:
                 raise UserError('已有聊天窗口在运行，请先关闭那个窗口。') from exc
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                if os.name == 'nt':
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    fcntl.flock(handle, fcntl.LOCK_UN)
+            yield
 
 
 class LedgerTotals:

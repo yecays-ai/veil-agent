@@ -110,6 +110,19 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         for name in restored:
             self.assertEqual((self.target / name).read_bytes(), (self.source / name).read_bytes(), name)
 
+    def test_profile_revision_database_survives_cold_backup_and_restore(self):
+        from veil.brain.learned_context import LearnedContext
+
+        settings = {'file': 'learned-context.json'}
+        profile = LearnedContext(self.source / 'data', 'fixture', settings)
+        profile.save_section('growth', 'A fictional lesson.')
+        versions = profile.read_version_history()
+        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
+        restored = LearnedContext(self.target / 'data', 'fixture', settings)
+        self.assertEqual(restored.read()['growth']['text'], 'A fictional lesson.')
+        self.assertEqual(restored.read_version_history(), versions)
+        self.assertFalse(restored.versions.exists())
+
     def test_backup_destination_inside_project_is_rejected(self):
         with self.assertRaises(backup_restore.BackupError):
             backup_restore.create_backup(self.source, self.source / "data" / "backup")
@@ -210,6 +223,35 @@ class ColdBackupTests(BackupFixture, unittest.TestCase):
         self.assertTrue(check_db(path)["digest_ok"])
         self.assertFalse((role / "memory-versions.jsonl").exists())
         self.assertFalse((role / "events.jsonl").exists())
+
+    def test_cold_legacy_event_payload_becomes_the_live_sqlite_story_on_startup(self):
+        from contextlib import closing
+
+        from tests.test_p6_s2_write_and_recovery import _init_db, _seed_event, _seed_memory
+        from veil.brain.storage.brain_migrate import migrate_role
+        from veil.brain.storage.brain_read import BrainRead, read_dream_memories
+        from veil.brain.storage.brain_writer import refresh_digest
+        from veil.core.veil_agent import Store
+
+        path = self.source / 'data' / 'fixture' / 'brain.db'
+        with closing(_init_db(path)) as db:
+            _seed_memory(db, 'live', 'short projection')
+            _seed_event(db, 'old-story', 'live', 'old full story')
+            db.execute("DELETE FROM meta WHERE key='event_native_fields_v1'")
+            db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.story',story)")
+            db.execute('ALTER TABLE events DROP COLUMN story')
+            db.commit()
+            refresh_digest(db)
+        backup_restore.restore_backup(self._create(), self.target, desktop_dir=None)
+        root = self.target / 'data'
+        db_path = root / 'fixture' / 'brain.db'
+        migrate_role(Store(root), 'fixture')
+        with BrainRead(db_path) as reader:
+            self.assertEqual(reader.experience_candidates(['live'], events=True)['live']['event_story'],
+                             'old full story')
+            self.assertEqual(reader.recall_ownership(['live'], narratives=True)['stories'],
+                             {'old-story': 'old full story'})
+        self.assertEqual(read_dream_memories(db_path, 'live')[0]['event_story'], 'old full story')
 
     def test_restore_refuses_conflicts_rolls_back_failures_and_keeps_a_safety_copy(self):
         backup = self._create()

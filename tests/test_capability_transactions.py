@@ -4,6 +4,7 @@ import os
 import tempfile
 import threading
 import unittest
+from veil.core.capability_state import capability_record, record_capability_change
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -84,16 +85,16 @@ class CapabilityTransactionTests(unittest.TestCase):
         self.assertTrue(other.enabled)
 
     def test_change_record_and_manifest_write_preserve_each_other(self):
-        self.interleave(lambda: self.manager.record_capability_change('Fixture setting changed.'),
+        self.interleave(lambda: record_capability_change(self.manager.cap_path, 'Fixture setting changed.'),
                         lambda: self.manager._record_capabilities(['read_text_file', 'write_file', 'read_image']))
         row = self.read()
         self.assertEqual(row['tools'], {'read_text_file': 'allow', 'write_file': 'allow', 'read_image': 'allow'})
         self.assertIn('Fixture setting changed.', [item['text'] for item in row['capability_updates']])
-        self.assertIn('Fixture setting changed.', self.manager.capability_record)
-        self.assertIn('write_file: unavailable → allow', self.manager.capability_record)
-        self.assertIn('read_image: unavailable → allow', self.manager.capability_record)
+        self.assertIn('Fixture setting changed.', capability_record(self.manager.cap_path))
+        self.assertIn('write_file: unavailable → allow', capability_record(self.manager.cap_path))
+        self.assertIn('read_image: unavailable → allow', capability_record(self.manager.cap_path))
         self.manager._record_capabilities(['read_text_file'])
-        self.assertIn('write_file: allow → unavailable', self.manager.capability_record)
+        self.assertIn('write_file: allow → unavailable', capability_record(self.manager.cap_path))
 
     def test_failed_replace_keeps_original_and_stops_tools(self):
         before = self.manager.cap_path.read_bytes()
@@ -120,6 +121,20 @@ class CapabilityTransactionTests(unittest.TestCase):
             else:
                 os.environ['TZ'] = old
             time.tzset()
+
+
+    def test_record_capability_change_error_uses_generic_or_caller_context(self):
+        from veil.core.agent_types import UserError
+        from veil.core.capability_state import record_capability_change
+
+        bad = self.root / 'bad-caps.json'
+        bad.write_text('[]', encoding='utf-8')
+        with self.assertRaises(UserError) as generic:
+            record_capability_change(bad, 'something changed')
+        self.assertNotIn('未切换自主活动状态', str(generic.exception))
+        with self.assertRaises(UserError) as scoped:
+            record_capability_change(bad, 'something changed', failure_context='未切换夜间安静时段')
+        self.assertIn('未切换夜间安静时段', str(scoped.exception))
 
 
 if __name__ == '__main__':

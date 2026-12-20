@@ -10,14 +10,12 @@ Facts, growth, and the relationship base sit in the stable prefix; ongoing is in
 user message so frequent updates do not invalidate the provider's prefix cache.
 Lan's edits, locks, corrections, and deletions always win.
 """
-import base64
 import copy
 import json
-import os
 import re
 import threading
+import sqlite3
 import uuid
-from collections import deque
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from hashlib import sha256
@@ -33,8 +31,8 @@ from veil.brain.learned_evidence import (
 )
 from veil.brain.profile_maintenance import ProfileMaintenance, preserved_lan_text
 from veil.brain.storage.brain_lock import write_lock
+from veil.brain.storage.brain_migrate import _legacy_profile_snapshot, profile_revisions
 from veil.core.agent_types import identity_fields, identity_text, preserve_identity_rows, UserError
-from veil.paths import atomic_write_bytes, sync_directory
 
 
 # Independent UTF-8 byte budgets per section.
@@ -99,7 +97,8 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         if not isinstance(settings, dict) or not isinstance(settings.get('file'), str):
             raise UserError('Learned Context 配置不完整。')
         self.root, self.cfg = Path(data_root) / character_id, cfg
-        self.path = self.root / settings['file']
+        self._legacy_body = self.root / settings['file']
+        self.path = self._legacy_body.with_suffix('.sqlite3')
         self.legacy_path = self.root / settings.get('legacy_file', 'about-lan.md')
         self.section_budgets = _resolve_section_budgets(settings)
         self.evidence_budget_ms = _resolve_evidence_budget(settings)
@@ -109,7 +108,7 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         self._instance_lock = threading.RLock()
         self._storage_lock_held = False
         self._lock_store = SimpleNamespace(root=self.root.parent)
-        self._journal = self.path.with_name(self.path.name + '.pending')
+        self._journal = self._legacy_body.with_name(self._legacy_body.name + '.pending')
         self._logged_error = ''
 
     @property
@@ -130,7 +129,6 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                     raise UserError(f'无法取得 {self.path.name} 的保存锁：{exc}') from exc
                 self._storage_lock_held = True
                 try:
-                    self._recover_storage_transaction()
                     yield
                 finally:
                     self._storage_lock_held = False
@@ -154,10 +152,13 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
             'updated_at': _now(),
         }
 
-    def _migrate(self):
-        if self.path.exists():
-            return
-        self._commit_with_version('migrate', None, self._empty(self._legacy_text()))
+    def _storage(self, *, writing=False):
+        return profile_revisions(self.path, self._legacy_body, self.versions, self._journal, writing=writing)
+
+    @staticmethod
+    def _current(db):
+        row = db.execute('SELECT body FROM revisions WHERE body IS NOT NULL ORDER BY seq DESC LIMIT 1').fetchone()
+        return row[0] if row else None
 
     def _restore_legacy_facts_authorship(self, facts):
         if not facts['text'] or 'lan_text' in facts:
@@ -166,11 +167,12 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
         # Only mark paragraphs still present; a deleted note must not come back.
         legacy = ''
         try:
-            with self.versions.open(encoding='utf-8') as handle:
-                row = json.loads(handle.readline())
+            with self._storage() as db:
+                first = db.execute('SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq LIMIT 1').fetchone()
+            row = json.loads(first[0]) if first else {}
             if row['tool'] == 'migrate':
                 legacy = json.loads(row['after'])['facts']['text']
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             pass
         if not isinstance(legacy, str) or not legacy:
             legacy = self._legacy_text()
@@ -180,23 +182,27 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     def _load(self):
         with self.lock:
-            self._migrate()
             try:
-                raw = self.path.read_text(encoding='utf-8')
-            except OSError as exc:
-                raise UserError(
-                    f'读不到 {self.path.name}：{exc}。请保留 data 文件夹并查看 {self.error_path.name}。'
-                ) from exc
-            try:
-                data = json.loads(raw)
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self._storage() as db:
+                    raw = self._current(db)
+                    data = self._empty(self._legacy_text()) if raw is None else json.loads(raw)
+                    self._upgrade_ongoing(data)
+                    self._upgrade_relationship(data)
+                    self._validate(data)
+                if raw is None:
+                    self._commit_with_version('migrate', None, data)
+            except UserError:
+                raise
             except json.JSONDecodeError as exc:
                 raise UserError(
                     f'{self.path.name} 第 {exc.lineno} 行第 {exc.colno} 列不是合法 JSON：{exc.msg}。'
                     f'请恢复到上一个版本；当前聊天会继续使用旧笔记。错误记录在 {self.error_path}。'
                 ) from exc
-            self._upgrade_ongoing(data)
-            self._upgrade_relationship(data)
-            self._validate(data)
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+                raise UserError(
+                    f'读不到 {self.path.name}：{exc}。请保留 data 文件夹并查看 {self.error_path.name}。'
+                ) from exc
             self._restore_legacy_facts_authorship(data['facts'])
             return data
 
@@ -386,112 +392,26 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
 
     # ---------- writing & consistency ----------
 
-    def _write(self, data, original):
-        data['updated_at'] = _now()
-        old = json.loads(original.decode('utf-8')) if original is not None else {}
-        relationship = data['relationship']
-        items = preserve_identity_rows(relationship['items'], old.get('relationship', {}).get('items', []))
-        saved = {**data, 'relationship': {**relationship, 'items': items}}
-        text = json.dumps(saved, ensure_ascii=False, indent=2) + '\n'
-        atomic_write_bytes(self.path, text.encode('utf-8'))
-
-    def _record(self, tool, before, after, *, sources=()):
-        row = {
-            'time': _now(), 'tool': tool,
-            'before': json.dumps(before, ensure_ascii=False) if before is not None else None,
-            'after': json.dumps(after, ensure_ascii=False), **({'sources': sources} if sources else {}),
-        }
-        encoded = (json.dumps(row, ensure_ascii=False) + '\n').encode('utf-8')
-        self.versions.parent.mkdir(parents=True, exist_ok=True)
-        with self.versions.open('ab') as handle:
-            if handle.write(encoded) != len(encoded):
-                raise OSError('short version write')
-            handle.flush()
-            os.fsync(handle.fileno())
-        sync_directory(self.versions.parent)
-
-    def _recover_storage_transaction(self):
-        """Recover with the role's Brain write lock already held."""
-        try:
-            try:
-                record = json.loads(self._journal.read_bytes())
-            except FileNotFoundError:
-                return None
-            state = record['state']
-            if state == 'prepared':
-                original = record['body']
-                original = base64.b64decode(original, validate=True) if original is not None else None
-                size = record['versions_size']
-                if size is not None and (type(size) is not int or size < 0):
-                    raise ValueError('invalid version history length')
-                # An append can only extend the file. Never manufacture missing history.
-                if size is None:
-                    self.versions.unlink(missing_ok=True)
-                    sync_directory(self.versions.parent)
-                else:
-                    with self.versions.open('r+b') as handle:
-                        disk_size = os.fstat(handle.fileno()).st_size
-                        if disk_size < size:
-                            raise ValueError('version history is shorter than recorded')
-                        if disk_size > size:
-                            handle.truncate(size)
-                        os.fsync(handle.fileno())
-                if original is None:
-                    self.path.unlink(missing_ok=True)
-                    sync_directory(self.path.parent)
-                else:
-                    atomic_write_bytes(self.path, original)
-                self._journal.unlink()
-                sync_directory(self._journal.parent)
-            elif state == 'committed':
-                # A prior replace may have reached disk before its directory sync failed.
-                # Keep the marker and stop if we still cannot confirm the commit.
-                try:
-                    sync_directory(self._journal.parent)
-                except OSError as exc:
-                    raise UserError('笔记正文与版本已写入，但无法确认保存是否持久化；请修复磁盘并刷新确认，不要重试写入。') from exc
-                # Match the model settings contract: a cleanup error is not a lost save.
-                try:
-                    self._journal.unlink()
-                    sync_directory(self._journal.parent)
-                except OSError:
-                    pass
-            else:
-                raise ValueError('invalid transaction state')
-            return state
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise UserError('笔记正文与版本历史的上次保存无法自动恢复；已暂停保存，请保留数据目录并检查磁盘。') from exc
-
     def _commit_with_version(self, tool, before, data, *, sources=()):
-        """Commit a body snapshot and a history append using the prepared/committed protocol."""
         with self.lock:
-            if self._journal.exists():
-                raise UserError('无法清理上次笔记保存的事务记录；本次没有保存，请检查磁盘。')
             try:
-                # The history is append-only under this lock; journalling its original byte
-                # offset lets us roll back partial appends without copying all past versions.
-                try:
-                    size = self.versions.stat().st_size
-                except FileNotFoundError:
-                    size = None
-                try:
-                    original = self.path.read_bytes()
-                except FileNotFoundError:
-                    original = None
-                record = {'state': 'prepared',
-                          'body': base64.b64encode(original).decode('ascii') if original is not None else None,
-                          'versions_size': size}
-                atomic_write_bytes(self._journal, json.dumps(record).encode('utf-8'))
-                self._write(data, original)
-                self._record(tool, before, data, sources=sources)
-                atomic_write_bytes(self._journal, b'{"state":"committed"}')
-            except Exception as exc:
-                if self._recover_storage_transaction() == 'committed':
-                    return
-                if isinstance(exc, OSError):
-                    raise UserError(f'保存 {self.path.name} 及版本历史失败：{exc}。修改没有保存。') from exc
-                raise
-            self._recover_storage_transaction()
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self._storage(writing=True) as db:
+                    original = self._current(db)
+                    old = json.loads(original) if original is not None else {}
+                    data['updated_at'] = _now()
+                    relationship = data['relationship']
+                    items = preserve_identity_rows(relationship['items'], old.get('relationship', {}).get('items', []))
+                    saved = {**data, 'relationship': {**relationship, 'items': items}}
+                    change = {
+                        'time': _now(), 'tool': tool,
+                        'before': json.dumps(before, ensure_ascii=False) if before is not None else None,
+                        'after': json.dumps(data, ensure_ascii=False), **({'sources': sources} if sources else {}),
+                    }
+                    db.execute('INSERT INTO revisions(body, change) VALUES(?,?)',
+                               (json.dumps(saved, ensure_ascii=False), json.dumps(change, ensure_ascii=False)))
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+                raise UserError(f'保存 {self.path.name} 及版本历史失败：{exc}。修改没有保存。') from exc
 
     @staticmethod
     def _operation_identity(name, args, operation_id=None):
@@ -593,23 +513,25 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 del expired[:-EXPLICIT_IDEMPOTENCY_LIMIT]
 
     def read_version_history(self):
-        """Read the latest committed version rows, newest first, without initializing a file."""
+        """Return the newest committed versions without creating a blank profile."""
         with self.lock:
-            rows = deque(maxlen=20)
+            has_db = self.path.exists() and self.path.stat().st_size > 0
+            if not has_db:
+                if not (self.versions.exists() or self._journal.exists()):
+                    return []
+                try:
+                    _, history = _legacy_profile_snapshot(self._legacy_body, self.versions, self._journal)
+                    return [json.loads(line) for line in reversed(history[-20:])]
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    raise UserError(f'读取笔记版本历史失败：{exc}') from exc
             try:
-                with self.versions.open(encoding='utf-8', errors='replace') as handle:
-                    for line in handle:
-                        try:
-                            row = json.loads(line)
-                        except ValueError:
-                            continue
-                        if isinstance(row, dict):
-                            rows.append(row)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
+                with self._storage() as db:
+                    rows = [json.loads(row[0]) for row in db.execute(
+                        'SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq DESC LIMIT 20')]
+                    db.rollback()  # Reading legacy history must not publish an unvalidated profile.
+                    return rows
+            except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'读取笔记版本历史失败：{exc}') from exc
-            return list(reversed(rows))
 
     def _log_error(self, operation, exc):
         signature = f'{operation}:{self.path.stat().st_mtime_ns if self.path.exists() else 0}:{exc}'

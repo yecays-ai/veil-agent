@@ -453,7 +453,8 @@ class AutonomyController:
                 try:
                     record(identity_text(f'{{user_name}} turned night quiet hours ({self.quiet_text()}) {"on" if enabled else "off"}: ', getattr(getattr(self, 'chat', None), 'cfg', None))
                            + ('no autonomous wakes happen during them.' if enabled else
-                              'autonomous wakes may happen at night again.'))
+                              'autonomous wakes may happen at night again.'),
+                           failure_context='未切换夜间安静时段')
                 except Exception:
                     self.chat.store.replace(f'{self.chat.cfg.id}/autonomy-quiet.json', {'enabled': previous})
                     raise
@@ -529,42 +530,30 @@ class AutonomyController:
         return wake_context.routes_cooling(self.chat)
 
     def due(self, *, allow_periodic=True):
-        state = self.activity.snapshot()
-        if not state['enabled']:
-            return False
-        current_time = datetime.now().astimezone()
-        due_alarms = self._due_alarms(current_time)
-        if self._wake_blocked(current_time, due_alarms):
-            return False
-        if due_alarms:
-            return True
-        if not allow_periodic:
-            return False
-        next_at = self.next_wake()
-        return next_at is not None and current_time >= next_at
+        return self._scheduled_wake(allow_periodic, claim=False)
 
     def claim_due(self, *, allow_periodic=True):
-        """Claim one idle wake and durably consume its alarms before it can run."""
-        state = self.activity.snapshot()
-        if not state['enabled']:
+        return self._scheduled_wake(allow_periodic, claim=True)
+
+    def _scheduled_wake(self, allow_periodic, *, claim):
+        if not self.activity.enabled():
             return False
         current_time = datetime.now().astimezone()
-        due_alarms = self._due_alarms(current_time)
-        if self._wake_blocked(current_time, due_alarms):
+        alarms = self._due_alarms(current_time)
+        if self._wake_blocked(current_time, alarms):
             return False
-        if due_alarms:
-            # Consume before returning to the chat loop. A crash between this
-            # write and model startup can miss one wake, but can never replay it.
-            self._transition_alarms({alarm['alarm_id'] for alarm in due_alarms}, 'consumed')
-            notes = [alarm['reason'] for alarm in due_alarms]
-            self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
+        if alarms:
+            if claim:
+                # A crash may miss an already claimed alarm but must not replay it.
+                self._transition_alarms({alarm['alarm_id'] for alarm in alarms}, 'consumed')
+                notes = [alarm['reason'] for alarm in alarms]
+                self.claimed_wake_reason = notes[0] if len(notes) == 1 else notes
             return True
-        if not allow_periodic:
-            return False
-        next_at = self.next_wake()
+        next_at = self.next_wake() if allow_periodic else None
         if next_at is None or current_time < next_at:
             return False
-        self.claimed_wake_reason = None
+        if claim:
+            self.claimed_wake_reason = None
         return True
 
     def status(self):
@@ -873,7 +862,6 @@ class GlanceController:
         self.settings_path = chat.store.root / chat.cfg.id / 'glance-settings.json'
         self._rng = rng or random
         self._next_at = None
-        self._claimed = False
         self._last_lock_check = 0.0
         self._desktop_ready = False
         self._budget_day, self._budget_cap = datetime.now().astimezone().date().isoformat(), None
@@ -953,13 +941,11 @@ class GlanceController:
         return today, self._budget_available_cache
 
     def due(self):
-        eligible = self._desktop_is_open()
-        today, budget_available = self._budget_available() if self.platform_enabled else (None, False)
-        if getattr(self, '_budget_day', today) != today:
-            self._budget_day = today
+        previous_day = self._budget_day
+        today, budget_available = self._budget_available() if self._desktop_is_open() else (previous_day, False)
+        if previous_day != today or not budget_available:
             self._next_at = None
-        if not eligible or not budget_available:
-            self._next_at = None
+        if not budget_available:
             return False
         current = datetime.now().astimezone()
         if self._next_at is None:
@@ -972,7 +958,6 @@ class GlanceController:
         if not self.due():
             return False
         self._next_at = None
-        self._claimed = True
         return True
 
     def desktop_items(self):
@@ -1025,7 +1010,6 @@ class GlanceController:
                 or not self._desktop_is_open())
 
     def run(self):
-        self._claimed = False
         started_at = now()
         from veil.brain.recent_experiences import begin_glance, glance_activity_outcome, record_glance
         self.chat.last_tool_summaries = []

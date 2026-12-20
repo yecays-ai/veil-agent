@@ -17,7 +17,7 @@ from veil.brain.brain_health import health_period_lines, load_latest_report
 from veil.brain.profile_maintenance import cognition_budget_for
 from veil.core.agent_types import UserError
 from veil.brain.storage.brain_writer import memory_edit_revision
-from veil.brain.storage.brain_read import (connect_readonly as _ro_connect, event_choice_sql, memory_story, continuations_sql,
+from veil.brain.storage.brain_read import (connect_readonly as _ro_connect, event_choice_sql, memory_story, nearby_continuations,
                                           stage_reason_sql, stage_reasons)
 
 
@@ -226,12 +226,8 @@ def library(hub, query_params):
         reasons = stage_reasons(conn, [event[0] for event in events.values()])
         links, back = {}, {}
         if rows:
-            edges = continuations_sql(conn, has_meta='meta' in tables)
-            for mid, label, dest, dest_label in conn.execute(f'''WITH page AS (SELECT value FROM json_each(?)),
-                edges AS NOT MATERIALIZED ({edges}), adjacent AS (
-                    SELECT * FROM edges WHERE memory_id IN page
-                    UNION ALL
-                    SELECT * FROM edges WHERE target_id IN page AND memory_id NOT IN page)
+            edges = nearby_continuations(conn, has_meta='meta' in tables)
+            for mid, label, dest, dest_label in conn.execute(f'''WITH adjacent AS ({edges})
                 SELECT m.id,{title},d.id,coalesce(nullif(d.title,''),nullif(d.name,''),d.id)
                 FROM adjacent a JOIN memories m ON m.id=a.memory_id JOIN memories d ON d.id=a.target_id
                 WHERE NOT (m.is_deleted OR m.is_tombstone OR d.is_deleted OR d.is_tombstone)
@@ -450,7 +446,7 @@ def overview(hub):
     exp_status = experience.status() if experience is not None else {'enabled': False, 'available': False}
     judge = getattr(getattr(chat, 'memory', None), 'judge', None)
     judge_status = judge.status() if judge is not None else {'enabled': False, 'available': False}
-    learned_status = chat.profile.status(with_text=True) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
+    learned_status = chat.profile.status(with_text=False) if chat and getattr(chat, 'profile', None) and hasattr(chat.profile, 'status') else {}
     cognition_budget = cognition_budget_for(learned_status)
 
     layers = [

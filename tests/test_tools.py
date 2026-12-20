@@ -1220,7 +1220,7 @@ max_result_bytes = 200
         with self.assertRaises(RequestFailed):
             chat.send('read it')
 
-        self.assertFalse(any(line.startswith('Peter: ') for line in output))
+        self.assertFalse(any(line.startswith('Peter: ') for line in map(str, output)))
         self.assertEqual(len([row for row in self.store.read('test/chat.jsonl')
                               if row.get('role') == 'assistant']), 0)
         tools.invoke.assert_not_called()
@@ -1447,7 +1447,7 @@ class MultiMessageTests(unittest.TestCase):
         output = []
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         run_chat(chat, Mock(side_effect=['hello', '/quit']), output.append)
-        self.assertEqual([s for s in output if s.startswith('Peter: ')], ['Peter: ' + t for t in texts])
+        self.assertEqual([s for s in map(str, output) if s.startswith('Peter: ')], ['Peter: ' + t for t in texts])
         self.assertEqual(model.call_count, 1)
         rows = self.store.read('test/chat.jsonl')
         self.assertEqual([r['content'] for r in rows], ['hello', *texts])
@@ -1478,7 +1478,7 @@ class MultiMessageTests(unittest.TestCase):
                 self.assertEqual([m['role'] for m in receipts], ['tool', 'tool'])
                 self.assertEqual(receipts[-1]['content'], 'fictional lab')
                 replies = [opening] if final_text == opening else [opening, final_text]
-                self.assertEqual([line for line in output if line.startswith('Peter: ')],
+                self.assertEqual([line for line in map(str, output) if line.startswith('Peter: ')],
                                  [f'Peter: {text}' for text in replies])
                 self.assertEqual([r['content'] for r in store.read('test/chat.jsonl')], ['read', *replies])
 
@@ -1492,7 +1492,7 @@ class MultiMessageTests(unittest.TestCase):
         chat = Chat(self.cfg, self.store, self.budget, model, output=output.append)
         self.assertEqual(chat.send('hello'), 'go to sleep.')
         self.assertTrue(chat.reply_displayed)
-        self.assertNotIn('Peter: Found it. Go to sleep.', output)
+        self.assertNotIn('Peter: Found it. Go to sleep.', list(map(str, output)))
         self.assertEqual([r['content'] for r in self.store.read('test/chat.jsonl')],
                          ['hello', 'found it.', 'go to sleep.'])
 

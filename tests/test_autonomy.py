@@ -464,15 +464,14 @@ daily_budget_cny = "2"
         return controller, tools, model
 
     def save_activity_limits(self, chat, limits):
-        from veil.server.web_agent import make_handler
+        from veil.server.local_http import LocalRequestHandler
         self.hub.chat = chat
-        handler = make_handler(self.hub, 'test-token')
-        request = handler.__new__(handler)
+        request = LocalRequestHandler.__new__(LocalRequestHandler)
         request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'test-token'}
-        request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
-        request._send = Mock()
-        request._post_category_budget({'limits': limits})
-        self.assertEqual(request._send.call_args.args[0], 200)
+        request.server = SimpleNamespace(hub=self.hub, token='test-token', gateway_token=None, server_address=('127.0.0.1', 65000))
+
+        response = request._post_category_budget({'limits': limits})
+        self.assertEqual(response.status_code, 200)
 
     def test_settings_entry_changes_each_limit_independently_and_survives_restart(self):
         baseline = dict(self.cfg.autonomy)
@@ -724,6 +723,28 @@ daily_budget_cny = "2"
         self.assertIn('实验室整理', activity_history(self.store, self.cfg))
         self.assertEqual(path.read_bytes(), activity_bytes)
 
+    def test_glance_restarts_timer_at_budget_day_rollover(self):
+        from veil.autonomy.autonomy import GlanceController
+        from datetime import datetime, timedelta, timezone
+        glance = GlanceController.__new__(GlanceController)
+        current = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        glance._desktop_is_open = Mock(return_value=True)
+        glance._budget_day = '2026-01-01'
+        glance._next_at = current
+        glance._rng = Mock()
+        glance._rng.randint.return_value = 15
+        glance.minimum = glance.maximum = 15
+
+        def refreshed_budget():
+            glance._budget_day = '2026-01-02'
+            return glance._budget_day, True
+
+        glance._budget_available = refreshed_budget
+        with patch('veil.autonomy.autonomy.datetime') as clock:
+            clock.now.return_value = current
+            self.assertFalse(glance.due())
+        self.assertEqual(glance._next_at, current + timedelta(minutes=15))
+
     def test_skipped_glance_is_not_a_completed_observation(self):
         from veil.core.facts import activity_view
 
@@ -915,14 +936,14 @@ daily_budget_cny = "2"
         self.assertTrue(all(not unknown for _, unknown in receipts))
 
         from veil.life.life_records import LifeRecords
-        save = LifeRecords._save
+        save = LifeRecords._save_document
 
-        def commit_then_fail(records, rows):
-            save(records, rows)
+        def commit_then_fail(records, document):
+            save(records, document)
             raise OSError('Isolated lost return after commit.')
 
         create = {'action': 'create', 'kind': 'plan', 'title': 'One plan, even after a lost return'}
-        with patch.object(LifeRecords, '_save', commit_then_fail):
+        with patch.object(LifeRecords, '_save_document', commit_then_fail):
             wake(('life_record', create))
         receipts = list(autonomous_action_receipts(self.store, 'peter'))
         self.assertTrue(receipts[-1][1])

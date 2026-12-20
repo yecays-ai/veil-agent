@@ -105,14 +105,11 @@ def format_report(data, now, *, online, hours, issue_id):
     if not online and data.get('snapshot_at'):
         blocks.append(f"（版本与配置来自最后一次在线快照：{data['snapshot_at']}；模块与问题按本地记录重算）")
 
-    recovery = data.get('recovery') or {}
     for title, rows in (
         ('模块状态', [_module_line(item) for item in data.get('modules') or []]),
         ('配置检查', [' · '.join(str(item[key]) for key in ('title', 'detail', 'evidence', 'hint') if item.get(key))
                      for item in data.get('config') or []]),
         (f'最近 {hours} 小时的异常与拒绝', [_issue_line(item) for item in issues]),
-        ('待人工处理', [item['title'] + '：' + item['detail'] for item in recovery.get('manual_actions') or []]),
-        ('已自动恢复', [item['title'] + '：' + item['detail'] for item in recovery.get('auto_recovered') or []]),
     ):
         blocks.extend(['', f'【{title}】', *(rows or ['无记录'])])
     return redact_text('\n'.join(blocks))
@@ -233,24 +230,11 @@ def service_error_path(root):
 
 # --------------------------------------------------------------- denials
 
-def _approvals(root, role):
-    data = _json(_role_dir(root, role) / 'pending-approvals.json', {}) or {}
-    items = data.get('items') if isinstance(data, dict) else None
-    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-
-
-def _approval_state(item, now=None):
-    """Effective approval status; an unread expired row must never look pending."""
-    status = _text(item.get('status'))
-    if status == 'pending':
-        expiry = _parse_time(item.get('expires_at'))
-        if expiry is not None and expiry <= (now or _now()):
-            return 'expired'
-    return status
-
-
-def _state_files(root, role, tool_rows):
+def _state_files(root, role, tool_rows, *, include_unconfirmed=True):
     base = _role_dir(root, role)
+    runtime = _json(base / RUNTIME_STATUS, {}) or {}
+    if not include_unconfirmed:
+        return runtime, []
     checkpoint = _json(base / CHECKPOINT, {})
     evidence = checkpoint.get('evidence') if isinstance(checkpoint, dict) else None
     unconfirmed = [item for item in evidence or []
@@ -266,108 +250,8 @@ def _state_files(root, role, tool_rows):
                        if (fact := terminal.get((item.get('request_id'), item.get('call_id')))) is None
                        or fact[0] != item.get('tool') or fact[1] not in (
                            '成功', '被拒绝', '已核实执行', '已核实未执行')]
-    return _approvals(root, role), _json(base / RUNTIME_STATUS, {}) or {}, unconfirmed
+    return runtime, unconfirmed
 
-
-def _ledger_unverified(root, live):
-    if (isinstance(live, dict) and live.get('budget_root') is not None and 'budget_unverified' in live
-            and Path(live['budget_root']).resolve() == Path(root).resolve()):
-        return bool(live['budget_unverified'])
-    from veil.system.ledger_recovery import is_unverified
-    return bool(_guard(lambda: is_unverified(root)))
-
-
-def recovery_and_actions(root, issues, config, modules, live, state):
-    approvals, runtime_row, unconfirmed = state
-    auto_recovered = []
-    manual_actions = []
-
-    def recovered(module, title, detail, when=''):
-        auto_recovered.append({'module': module, 'title': title, 'detail': detail, 'time': when})
-
-    def action(module, severity, title, detail, when='', page=''):
-        manual_actions.append({'module': module, 'severity': severity, 'title': title,
-                               'detail': detail, 'time': when, 'page': page})
-
-    for issue in issues:
-        if issue.get('recovery') == 'confirmed':
-            recovered(issue.get('module_label') or issue.get('module') or '',
-                      f"{issue.get('title') or ''}（同 ID 后续已成功）",
-                      redact_text(issue.get('detail'))[:160], issue.get('time') or '')
-
-    for service_id, info in sorted((live.get('mcp_recovered') or {}).items()):
-        if isinstance(info, dict):
-            recovered('MCP 服务', f'MCP {service_id} 已自动重连',
-                      f"程序自动重试 {int(info.get('attempts') or 0)} 次后恢复连接",
-                      _time_text(info.get('wall_at')) if info.get('wall_at') else '')
-
-    exp_status = live.get('experience')
-    if isinstance(exp_status, dict):
-        rec = exp_status.get('recovery') or {}
-        done = int(rec.get('recovered') or 0) + int(rec.get('covered') or 0)
-        if done > 0:
-            recovered('记忆后台整理', f'经历整理已自动恢复/覆盖 {done} 条',
-                      f"已恢复 {int(rec.get('recovered') or 0)} 条 · 已覆盖 {int(rec.get('covered') or 0)} 条 · "
-                      f"待自动重整 {int(rec.get('pending') or 0)} 条",
-                      _time_text(rec.get('last_terminal_time')))
-        review = int(rec.get('needs-review') or 0)
-        source = int(rec.get('needs-source') or 0)
-        if review + source > 0:
-            action('记忆后台整理', 'attention', f'经历整理有 {review + source} 条待人工核查',
-                   f'待人工审核 {review} 条 · 待补来源 {source} 条（不自动覆盖正式记忆）',
-                   page='brain-health')
-
-    if isinstance(runtime_row, dict):
-        state = runtime_row.get('state')
-        title = f"{runtime_row.get('module') or ''} {runtime_row.get('code') or ''}"
-        if state == 'recovered':
-            recovered('运行安全摘要', f'安全恢复：{title}',
-                      redact_text(runtime_row.get('action'))[:160], _time_text(runtime_row.get('time')))
-        elif state in ('attention', 'paused'):
-            action('运行安全摘要', 'error' if state == 'paused' else 'attention',
-                   f'需人工确认：{title}', redact_text(runtime_row.get('action'))[:180],
-                   _time_text(runtime_row.get('time')))
-
-    now = _now()
-    pending = [item for item in approvals if _approval_state(item, now) == 'pending']
-    for item in pending:
-        expiry = _parse_time(item.get('expires_at'))
-        tool_name = _text(item.get('tool'))
-        details = ['状态：待批准']
-        if item.get('created_at'):
-            details.append('发起 ' + _time_text(item.get('created_at')))
-        if expiry is not None:
-            details.append('截止 ' + _time_text(expiry))
-        details.append('原话留在本机审批界面')
-        action('工具批准', 'attention',
-               f'待你批准：{tool_name}' if tool_name else '有待你批准的工具操作',
-               ' · '.join(details), _time_text(item.get('created_at')), 'activity')
-
-    for item in unconfirmed:
-        action('工具副作用', 'attention', f"{item.get('tool')} 副作用结果未确认",
-               '程序已阻止自动重放，需人工核对目标后再决定是否继续。', _time_text(item.get('time')))
-
-    if _ledger_unverified(root, live):
-        action('费用账本', 'error', '费用账本存在待核实记录（已暂停付费请求）',
-               '请运行 python -m veil.system.data_repair ledger-status 核对。', page='workspace-budget')
-
-    for item in config or []:
-        if isinstance(item, dict) and item.get('level') == 'error':
-            fid = _text(item.get('id'))
-            action('配置与连接', 'error', item.get('title') or '',
-                   redact_text(item.get('hint') or item.get('detail'))[:160],
-                   page='mcp' if fid.startswith('mcp-') else ('more' if fid.startswith('model-') else ''))
-
-    # Only surface persistent current module blocks (not historical unconfirmed-recovery turns).
-    for mod in modules:
-        if mod.get('state') == 'error' and mod.get('id') in ('brain_health', 'consolidation'):
-            mid = mod.get('id')
-            action(mod.get('name') or mid, 'error',
-                   mod.get('evidence') or f"{mod.get('name', mid)} 当前处于异常状态",
-                   redact_text(mod.get('reason'))[:160], mod.get('last_fail_at') or '',
-                   'brain-health' if mid == 'brain_health' else 'brain-home')
-
-    return {'auto_recovered': auto_recovered[:20], 'manual_actions': manual_actions[:20]}
 
 def trace(root, role, request_id='', run_id='', call_id=''):
     request_id, run_id, call_id = _text(request_id), _text(run_id), _text(call_id)

@@ -98,17 +98,18 @@ class P4P5BrainRoutesTest(TestCase):
         memory = SimpleNamespace(brain_authority=auth, judge=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'breaker_open': False, 'spent_today': '0.02'}))
         chat = SimpleNamespace(cfg=cfg, store=store, memory=memory, experience=SimpleNamespace(status=lambda: {'enabled': True, 'available': True, 'pending_chars': 120, 'min_chars': 3000, 'spent_today': '0.01'}), profile=SimpleNamespace(status=lambda **_kw: {'available': True, 'bytes': 200, 'max_bytes': 3000}))
         self.hub = SimpleNamespace(name='Peter', ready=True, stopped=False, data_root=self.data_root, chat=chat, memory_tools=None)
-        handler = web_agent.make_handler(self.hub, 'tok-test')
-        self.req = handler.__new__(handler)
-        self.req.server = SimpleNamespace(server_address=('127.0.0.1', 65100))
+        self.req = web_agent.LocalRequestHandler.__new__(web_agent.LocalRequestHandler)
+        self.req.server = SimpleNamespace(hub=self.hub, token='tok-test', gateway_token=None, server_address=('127.0.0.1', 65100))
         self.req.headers = {'Host': '127.0.0.1:65100', 'X-Token': 'tok-test'}
-        self.req._send = Mock()
+
 
     def get(self, path, status=200):
-        self.req.path = path
-        self.req._send.reset_mock()
-        self.req.do_GET()
-        actual, payload = self.req._send.call_args.args
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.req).routes(self.req.server))
+        with TestClient(app, base_url='http://127.0.0.1:65100') as client:
+            response = client.get(path, headers={'X-Token': 'tok-test'})
+        actual, payload = response.status_code, response.json()
         self.assertEqual(actual, status, payload)
         return payload
 
@@ -254,8 +255,8 @@ class P4P5BrainRoutesTest(TestCase):
                                      for key in ('archived', 'restored', 'deleted')])
 
     def test_health_scan_is_strictly_read_only_and_exports_sanitized_report(self):
-        self.req._post_brain_health_scan({})
-        status, payload = self.req._send.call_args.args
+        response = self.req._post_brain_health_scan({})
+        status, payload = response.status_code, json.loads(response.body)
         self.assertEqual(200, status)
         self.assertTrue(payload['read_only'])
         report = payload['report']
@@ -355,8 +356,8 @@ class P4P5BrainRoutesTest(TestCase):
         reports = self.role_dir / 'health-reports'
         reports.mkdir()
         (reports / 'latest.json').mkdir()  # replacing the report must fail loudly
-        self.req._post_brain_health_scan({})
-        status, payload = self.req._send.call_args.args
+        response = self.req._post_brain_health_scan({})
+        status, payload = response.status_code, json.loads(response.body)
         self.assertEqual(500, status)
         self.assertIn('保存', payload['error'])
 
@@ -524,21 +525,23 @@ class P4P5BrainRoutesTest(TestCase):
         self.assertTrue(res_real['ok'])
         self.assertTrue(res_real['persisted'])
 
-        # Shared budget authority matches UTF-8 calculation (including 'completed' status excluded)
-        learned = {
-            'max_bytes': 4000,
-            'sections': {'facts': {'text': '事实A'}, 'growth': {'text': '成长B'}},
-            'ongoing': {'items': [
-                {'text': '进行中', 'status': 'active'},
-                {'text': '已完成1', 'status': 'done'},
-                {'text': '已完成2', 'status': 'completed'},
-            ]},
-            'relationship': {'items': [{'text': '关系1', 'status': 'confirmed'}, {'text': '旧关系', 'status': 'outdated'}]},
-        }
+        # The view uses actual admission bytes even without the text, not a recount of visible rows.
+        from veil.brain.learned_context import LearnedContext
         from veil.brain.profile_maintenance import cognition_budget_for
-        b = cognition_budget_for(learned)
-        expected = sum(len(s.encode('utf-8')) for s in ('事实A', '成长B', '进行中', '关系1'))
-        self.assertEqual(expected, b['used_bytes'])
+
+        profile = LearnedContext(self.data_root, self.hub.chat.cfg.id,
+                                 {'file': 'learned-context.json', 'max_bytes': 4000})
+        texts = ('事实A', '成长B', '待办中', '关系1')
+        profile.save_section('facts', texts[0])
+        profile.save_section('growth', texts[1])
+        profile.save_ongoing([{'id': 'open', 'text': texts[2], 'status': 'active'},
+                              {'id': 'closed', 'text': 'closed', 'status': 'completed'}])
+        profile.save_relationship([{'id': 'relation', 'text': texts[3], 'status': 'confirmed', 'source': 'user'}])
+        status = profile.status(with_text=False)
+        self.assertEqual('', status['sections']['facts']['text'])
+        self.assertEqual(dict(zip(('facts', 'growth', 'ongoing', 'relationship'),
+                                  (len(text.encode('utf-8')) for text in texts))),
+                         cognition_budget_for(status)['by_section'])
         # Strictly read-only DB invariant still holds
         self.assertEqual(self.before_db_bytes, self.db_path.read_bytes())
 

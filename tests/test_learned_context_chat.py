@@ -88,7 +88,7 @@ class LearnedContextChatTests(unittest.TestCase):
                 self.requests.clear()
                 self.assertEqual('got it', chat.send(said, message_id=f'routine-{i}'))
                 self.assertEqual(i + 1, plan.call_count)
-        versions = [json.loads(line) for line in chat.profile.versions.read_text(encoding='utf-8').splitlines()]
+        versions = list(reversed(chat.profile.read_version_history()))
         self.assertEqual([['chat:routine-0'], ['chat:routine-1']],
                          [row['sources'] for row in versions if row['tool'] == 'profile_edit'])
         reopened = Chat(self.cfg, self.store, Budget(self.store), Mock(side_effect=model), output=lambda _: None)

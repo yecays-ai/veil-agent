@@ -766,6 +766,29 @@ enabled = true
         events = [row['state'] for row in self.store.read('peter/tools.jsonl') if row['state'] != '进行中']
         self.assertEqual(events, ['成功', '成功', '被拒绝'])
 
+    def test_stop_leaves_the_rest_of_the_file_batch_unread(self):
+        from veil.tools import host_files
+        desktop = self.root / 'fictional-desktop'
+        desktop.mkdir()
+        for target in (self.tools.lab / 'first.txt', desktop / 'first.txt', self.tools.lab / 'later.txt'):
+            target.write_text(target.name, encoding='utf-8')
+        original = host_files._read_single_text
+        for first in ('lab/first.txt', '@desktop/first.txt') if os.name == 'nt' else ('lab/first.txt',):
+            with self.subTest(first=first):
+                calls = []
+                def read(target, *args, **kwargs):
+                    calls.append(target.name)
+                    return original(target, *args, **kwargs)
+                with (patch.object(host_files, '_read_single_text', side_effect=read),
+                      patch('veil.tools.windows_file_scope.known_user_folder', return_value=desktop)):
+                    result, state, _ = self.tools.invoke('read_text_file', {'paths': [first, 'lab/later.txt']},
+                                                         should_stop=lambda: bool(calls))
+                self.assertEqual(state, '被拒绝')
+                self.assertIn('first.txt', result)
+                self.assertEqual(result.count('Stopped;'), 1)
+                self.assertIn('remaining files were not read', result)
+                self.assertEqual(calls, ['first.txt'])
+
     @unittest.skipUnless(os.name == 'nt', 'uses Windows folders')
     def test_autonomous_windows_files_match_prior_scope_without_shell_or_approval(self):
         folders = {name: self.root / f'test-{name}' for name in ('desktop', 'documents', 'pictures', 'downloads')}

@@ -101,10 +101,7 @@ class EventRecovery:
         resolved = set()
         for row in rows:
             revision_id = row.get('revision_id')
-            if revision_id in resolved:
-                continue
-            event = self.story.event(row.get('event_id'))
-            if event is None:
+            if revision_id in resolved or (event := self.story.event(row.get('event_id'))) is None:
                 continue
             memory_id = event.get('memory_id')
             story, started = str(row.get('story') or ''), record_time(row.get('at'))

@@ -3,7 +3,7 @@ from concurrent.futures import Future, wait
 import threading
 from pathlib import Path
 
-from veil.core.agent_types import RequestNotSent
+from veil.core.agent_types import RequestNotSent, UserError
 from veil.core.facts import is_openai_official, parse_cache_usage
 from veil.core.model_settings import output_capacity, read_request_key
 
@@ -56,6 +56,35 @@ def call_model(model, messages, cfg, role, *, stopped=None, **options):
         if stopped():
             return None
     return future.result()
+
+
+def complete_reserved_request(budget, model, messages, cfg, role, reservation, *,
+                              stopped=None, input_bytes=None, accounting=None, category=None,
+                              previous_usage=(None, None), accept_unknown_usage=False,
+                              unknown_accounting='request-usage-unknown', provider_failure=None,
+                              **options):
+    """Execute and settle one dispatched text-model request across foreground and background."""
+    try:
+        response = call_model(model, messages, cfg, role, stopped=stopped, **options)
+    except RequestNotSent:
+        budget.release_not_sent(reservation)
+        raise
+    except BaseException as exc:
+        if provider_failure is not None and isinstance(exc, Exception) and not isinstance(exc, (UserError, EOFError)):
+            return None, None, provider_failure(exc)
+        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        raise
+    if response is None and (stopped is not None or provider_failure is not None):
+        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        return None, None, None
+    try:
+        settled = budget.settle_response(
+            reservation, cfg, response, input_bytes=input_bytes, accounting=accounting,
+            category=category, previous_usage=previous_usage, accept_unknown_usage=accept_unknown_usage)
+    except (KeyboardInterrupt, EOFError):
+        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
+        raise
+    return response, settled, None
 
 
 def make_model(root, cfg, provider=None, timeout=MODEL_TIMEOUT_SECONDS, purpose=None):

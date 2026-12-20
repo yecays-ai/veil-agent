@@ -455,8 +455,9 @@ class EventMemoryTests(unittest.TestCase):
         self.assertEqual(events.events()[event_id]['story'], story)
         self.assertEqual(self.rows()[memory_id]['content'], story)
         self.assertEqual(events.story.read_ledger('event-revision')[-1]['state'], 'done')
-        self.assertEqual(events.dream_pass('tidy'), 0)
-        self.assertEqual(len(events.story.read_ledger('event-dream-report')), 2)
+        for receipt in ({'state': 'begin', 'revision_id': 'legacy-written'}, {'revision_id': 'no-state'}):
+            events.append_ledger('event-revision', {**receipt, 'event_id': event_id})
+        self.assertEqual((events.dream_pass('tidy'), len(events.story.read_ledger('event-dream-report'))), (0, 2))
 
     def test_stage_bounds_are_instants_not_local_clock_strings(self):
         from veil.brain.storage.brain_events import belief_history, ordered_stages, stage_summary
@@ -561,7 +562,7 @@ class EventMemoryTests(unittest.TestCase):
             self.assertEqual([(x['event_id'], x['source_key'], x['state']) for x in receipts], [(event,key,'done')])
         self.assertTrue(veil_brain.check_db(dbpath)['digest_ok'])
 
-    def test_legacy_extension_story_agrees_before_migration_and_survives_rewrite(self):
+    def test_legacy_extension_story_upgrades_before_live_recall_and_survives_rewrite(self):
         from contextlib import closing
         from veil.brain.brain_growth import memory_changes
         from veil.brain.storage import brain_events, brain_migrate, brain_writer, veil_brain
@@ -592,7 +593,8 @@ class EventMemoryTests(unittest.TestCase):
             db.execute("UPDATE events SET payload_json=json_set(payload_json,'$.story','keep historical copy',"
                        "'$.memory_id',?) WHERE event_id='detached'", (mid,))
             brain_writer.apply_digest(db)
-        check()  # old role still read-only before upgrade
+        changes, _ = memory_changes(dbpath, '2026-05-01', '2026-05-01')
+        self.assertIn(full, [row.get('content') for row in changes])  # offline reports may predate startup
         brain_migrate.migrate_role(self.base_store, self.cfg.id)
         check()
         with closing(brain_writer.connect_write(dbpath)) as db, db:
@@ -1047,9 +1049,9 @@ class EventMemoryTests(unittest.TestCase):
         self.assertIn(note, rendered)
         self.assertIn(note, events.timeline(new)[0])
         self.assertEqual(events.timeline(new)[0].count('[chat:blue-ring]'), 1)
-        handler = SimpleNamespace(_header_guard=lambda: True, _send=Mock(), hub=SimpleNamespace(memory_tools=self.native))
-        ApiRoutes._get_memory(handler, SimpleNamespace(path='/api/memory/event'), {'id': [new]})
-        code, detail = handler._send.call_args.args
+        handler = SimpleNamespace(hub=SimpleNamespace(memory_tools=self.native))
+        response = ApiRoutes._get_memory(handler, SimpleNamespace(path='/api/memory/event'), {'id': [new]})
+        code, detail = response.status_code, json.loads(response.body)
         self.assertEqual((code, detail['linked_memories'][0]['memory_id']), (200, moved['memory_id']))
         self.assertNotIn('chat:blue-ring', read_dream_memories(dbpath, old['memory_id'])[0]['chat_refs'])
         with closing(brain_writer.connect_write(dbpath)) as db:

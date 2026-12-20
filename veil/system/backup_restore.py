@@ -16,6 +16,7 @@ import tempfile
 import tomllib
 import uuid
 
+from veil.core.runtime_env import lock_file
 from veil.system import ledger_recovery
 
 
@@ -226,13 +227,7 @@ class _FileLock:
             if self.handle.tell() == 0:
                 self.handle.write(b"0")
                 self.handle.flush()
-            self.handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(self.handle)
         except OSError as exc:
             if self.handle:
                 self.handle.close()
@@ -242,13 +237,6 @@ class _FileLock:
     def close(self):
         if self.handle is None:
             return
-        self.handle.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
         self.handle.close()
         self.handle = None
 

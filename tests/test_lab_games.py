@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from veil.life.lab_games import LabGames
 from veil.server.web_agent import start_server
@@ -117,6 +117,15 @@ class LabGameTests(unittest.TestCase):
         (self.game / 'js' / 'game.js').write_text('window.playable = true', encoding='utf-8')
         with urlopen(url.rsplit('/', 1)[0] + '/js/game.js') as response:
             self.assertIn(b'window.playable', response.read())
+        special = '游戏 #1 - 100% - literal %20.html'
+        (self.game / special).write_text('<html><body>Play named game</body></html>', encoding='utf-8')
+        special_url = hub.game_manager.open('lab/spider/' + special)
+        with urlopen(special_url) as response:
+            self.assertIn(b'Play named game', response.read())
+        script = 'game %20 script.js'
+        (self.game / 'js' / script).write_text('window.namedScript = true', encoding='utf-8')
+        with urlopen(special_url.rsplit('/', 1)[0] + '/js/' + quote(script)) as response:
+            self.assertIn(b'window.namedScript', response.read())
         score_url = url.rsplit('/', 1)[0] + '/score'
         origin = f'http://127.0.0.1:{server.server_address[1]}'
         request = Request(score_url, self.score(), {'Content-Type': 'application/json', 'Origin': origin},

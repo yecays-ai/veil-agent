@@ -137,6 +137,24 @@ class Phase4M3DreamTests(unittest.TestCase):
             self.assertTrue(any(m['role'] == 'system' and 'IMPORTANT FACTS' in m['content']
                                 and note in m['content'] for m in model.calls[0]))
 
+    def test_dream_does_not_send_an_anchor_edited_while_ranking(self):
+        _, _, budget, memory, profile, native = self.brain(['2026-12-03T23:40:00+08:00'])
+        for title in ('Anchor', 'New memory'):
+            self.hold(native, title, title + ' fixture', why_remembered='Our project')
+        cons = self.dream(memory, profile, now_fn=budget.clock)
+        old = cons._read_db_memories()[0]
+        def rank(db, chosen, pool, *args):
+            with closing(sqlite3.connect(db, timeout=0.1)) as conn, conn:
+                conn.execute("UPDATE memories SET title='Changed since selection' WHERE id=?", (old['id'],))
+            return [m for m in pool if m['id'] == old['id']]
+        with patch('veil.brain.cognitive_consolidation.dream_anchors', side_effect=rank), \
+             patch.object(cons, '_read_db_memories', wraps=cons._read_db_memories) as reads:
+            batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']}}, cons.settings())
+        self.assertEqual([call.args for call in reads.call_args_list], [(), ([old['id']],)])
+        self.assertEqual(batch['anchor_memories'], [])
+        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
+        self.assertNotIn('memory:' + old['id'], sent['batch_refs'])
+
     def test_quiet_open_event_is_a_bounded_anchor_and_silence_cannot_close_it(self):
         now = ['2026-12-03T23:40:00+08:00']
         store, cfg, budget, memory, profile, native = self.brain(now)
@@ -159,9 +177,9 @@ class Phase4M3DreamTests(unittest.TestCase):
             batch = cons.select_batch({'processed_memories': {old['id']: old['fingerprint']},
                                        'totals': {'completed': 0}}, values)
         self.assertIn(old['id'], [m['id'] for m in batch['anchor_memories']])
-        sent = cons._build_sent_batch(batch, len(batch['new_memories']), 1, 0)
-        summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
-        cons._apply_event_ops({'event_closures': [
+        sent = cons._fit_messages('dream', dict(batch, anchor_memories=batch['anchor_memories'][:1], autonomy_items=[]),
+                                  20000, calibration=0.4)[-1]
+        summary, _ = cons._apply_outputs({'cognition_updates': [], 'event_closures': [
             {'event_ref': 'event:' + old_eid, 'reason': 'Old checkpoint'},
             {'event_ref': 'event:' + old_eid, 'reason': 'It is old',
              'evidence_ref': 'chat:not-a-source-of-this-event',
@@ -169,7 +187,7 @@ class Phase4M3DreamTests(unittest.TestCase):
             {'event_ref': 'event:' + old_eid, 'reason': 'Fabricated completion',
              'evidence_ref': 'chat:garden-progress',
              'evidence_quote': 'The garden plan is completely resolved.'},
-        ]}, sent, summary)
+        ]}, sent, cons._load_state())
         self.assertEqual(summary['rejected_ungrounded'], 3)
         self.assertEqual(native.events.events()[old['event_id']]['status'], 'open')
 
@@ -213,7 +231,8 @@ class Phase4M3DreamTests(unittest.TestCase):
             for key, title in [('a', 'Garden path'), ('b', 'Coat repair'), ('c', 'A new telescope')]
         ]
         known = {m['id']: m['fingerprint'] for m in memories[:2]}
-        with patch.object(cons, '_read_db_memories', side_effect=lambda *, select: select(memories, lambda *a, **kw: None)):
+        with patch.object(cons, '_read_db_memories', side_effect=lambda ids=None, *, select=None: (
+                [m for m in memories if m['id'] in ids] if ids is not None else select(memories, lambda *a, **kw: None))):
             batches = [cons.select_batch({'processed_memories': known, 'totals': {'completed': i}},
                                          {**cons.settings(), 'max_anchor_memories': 1}) for i in (0, 1)]
         self.assertEqual({b['anchor_memories'][0]['id'] for b in batches}, set(known))
@@ -239,17 +258,24 @@ class Phase4M3DreamTests(unittest.TestCase):
              'locked': False},
         ]
         from veil.core.facts import estimate_request_tokens
-        payload = cons._build_payload(batch, new_limit=2)
+        payload = cons._build_payload(dict(batch, new_memories=batch['new_memories'][:2]))
         self.assertEqual(payload['existing_cognition']['relationship'][0]['text'], old_text)
         limit = estimate_request_tokens([{'role': 'system', 'content': 'dream'},
                                          {'role': 'user', 'content': json.dumps(
                                              payload, ensure_ascii=False, allow_nan=False)}], calibration=0.4)
-        _, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
+        messages, tokens, size, error, sent = cons._fit_messages('dream', batch, limit, calibration=0.4)
         self.assertLessEqual(tokens, limit)
         self.assertGreater(size, limit, 'a byte count must not act as a token ceiling')
         self.assertEqual(error, '')
         self.assertEqual(len(sent['anchor_memories']), 1)
         self.assertEqual(len(sent['new_memories']), 2)
+        wire = json.loads(messages[-1]['content'])
+        shown = wire['new_experiences'] + wire['related_past_anchors']
+        self.assertEqual(set(sent['batch_refs']), {ref for m in shown for ref in (m['ref'], m['event_ref'])})
+        self.assertEqual(sent['inputs_summary']['trimmed_new_count'], 2)
+        self.assertNotIn('whole', batch['new_memories'][0])
+        self.assertEqual(json.loads(json.dumps(sent)), sent)  # No second checkpoint representation.
+
 
     def test_missed_night_is_context_for_the_next_dream_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -691,12 +717,12 @@ class Phase4M3DreamTests(unittest.TestCase):
         _record_user_evidence(cons, eid, ref, quote)
         row = {'message_id': ref, 'role': 'user', 'content': quote}
         batch = cons.select_batch(cons._load_state(), cons.settings())
+        sent = cons._fit_messages('dream', batch, 20000, calibration=0.4)[-1]
         for edit in ({'recalled': True}, {'content': 'The router issue is still open.'}, {}):
             (store.root / cfg.id / 'chat.jsonl').write_text(json.dumps({**row, **edit}) + '\n', encoding='utf8')
             if not edit:  # Exact original quote, superseded by newer event-side evidence.
                 _record_user_evidence(cons, eid, 'router-back', 'The router issue is happening again.')
-            summary = {'event_moves': [], 'event_closures': [], 'rejected_ungrounded': 0}
-            cons._apply_event_ops(proposal, batch, summary)
+            summary, _ = cons._apply_outputs(dict(proposal, cognition_updates=[]), sent, cons._load_state())
             self.assertEqual(summary['event_closures'][0]['outcome'], 'stale')
             self.assertEqual(native.events.events()[eid]['status'], 'open')
         _record_user_evidence(cons, eid, ref, quote)
@@ -729,7 +755,7 @@ class Phase4M3DreamTests(unittest.TestCase):
         reopened = native.events.events()[eid]
         self.assertEqual(reopened['status'], 'open')
         self.assertNotIn('closed_reason', reopened)
-        native.sidecar.lan_edited(mid)
+        native.sidecar._add(mid, 'lan_edit')
         self.assertEqual(cons._dream_events().close_event(eid, 'Try to close after an edit'), 'edited')
         self.assertFalse(is_finished(native.events.events()[eid]))
 
@@ -951,6 +977,76 @@ class Phase4M3DreamTests(unittest.TestCase):
         self.assertTrue(r2.get('ok'), r2)
         self.assertEqual(profile.status(with_text=True)['sections']['growth']['text'],
                          '\n\n'.join((compact_old, filler_tail, new_note)))
+
+
+    def test_read_dream_memories_list_ids_does_not_lose_evidence_over_2000_sources(self):
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_read import read_dream_memories
+
+        _, _, _, memory, _, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        db_path = memory.brain_authority.db_path
+        with closing(sqlite3.connect(db_path)) as conn:
+            brain_writer.apply_create_memory(conn, {
+                'id': 'anchor-target', 'body': 'Shared walk by the river.',
+                'title': 'River walk', 'type': 'story', 'importance': 7, 'domain': [], 'tags': [],
+            })
+            conn.executemany(
+                'INSERT INTO sources(memory_id, ord, kind, ref) VALUES(?,?,?,?)',
+                [(f'noise-{i}', 0, 'chat', f'm-noise-{i}') for i in range(2100)]
+                + [('anchor-target', 0, 'chat', 'm-anchor-hit')],
+            )
+            conn.commit()
+            brain_writer.refresh_digest(conn)
+
+        rows = read_dream_memories(db_path, ['anchor-target'])
+        self.assertEqual([r['id'] for r in rows], ['anchor-target'])
+        self.assertIn('chat:m-anchor-hit', rows[0]['chat_refs'])
+
+    def test_experience_links_batches_bfs_layers(self):
+        from veil.brain.storage import brain_writer
+        from veil.brain.storage.brain_read import BrainRead
+
+        _, _, _, memory, _, _ = self.brain(['2026-12-04T23:45:00+08:00'])
+        db_path = memory.brain_authority.db_path
+        with closing(sqlite3.connect(db_path)) as conn:
+            for i in range(5):
+                brain_writer.apply_create_memory(conn, {
+                    'id': f'chain-{i}', 'body': f'step {i}',
+                    'title': f'step {i}', 'type': 'story', 'importance': 5, 'domain': [], 'tags': [],
+                })
+            for i in range(4):
+                if conn.execute("SELECT 1 FROM meta WHERE key='continuations_v1'").fetchone():
+                    conn.execute(
+                        "INSERT INTO relations(memory_id, type, target_id, ord) VALUES(?, 'continuation', ?, 0)",
+                        (f'chain-{i}', f'chain-{i+1}'),
+                    )
+                else:
+                    conn.execute(
+                        'INSERT OR REPLACE INTO sidecar_state(memory_id, locked, links_json, sources_json, merged_into) '
+                        'VALUES(?,0,?,?,NULL)',
+                        (f'chain-{i}', json.dumps([f'chain-{i+1}']), '[]'),
+                    )
+            conn.commit()
+            brain_writer.refresh_digest(conn)
+
+        with BrainRead(db_path) as reader:
+            calls = []
+            orig_exec = reader.connection.execute
+
+            class CountingConn:
+                def __getattr__(self, name):
+                    return getattr(orig_exec.__self__, name)
+
+                def execute(self, sql, *args, **kwargs):
+                    if 'nearby_continuations' in sql or 'WITH wanted AS' in sql:
+                        calls.append(sql)
+                    return orig_exec(sql, *args, **kwargs)
+
+            reader.connection = CountingConn()
+            chains = reader.experience_links(['chain-0', 'chain-4'], chains=True)
+        self.assertEqual(chains['chain-0'], ['chain-0', 'chain-1', 'chain-2', 'chain-3', 'chain-4'])
+        self.assertEqual(chains['chain-4'], ['chain-4', 'chain-3', 'chain-2', 'chain-1', 'chain-0'])
+        self.assertLessEqual(len(calls), 3)
 
 
 if __name__ == '__main__':

@@ -90,8 +90,6 @@ def verify_trusted_digest(connection):
 
 
 def ensure_schema(connection):
-    if getattr(connection, '_schema_ensured', False) and not connection.in_transaction:
-        return
     columns = {row[1] for row in connection.execute('PRAGMA table_info(memories)')}
     need_vector_state = 'vector_state' not in columns
     present = {row[0] for row in connection.execute(
@@ -100,8 +98,6 @@ def ensure_schema(connection):
     if not need_vector_state and not missing_tables:
         if connection.in_transaction:
             connection.commit()
-        if isinstance(connection, _TrackedWrite):
-            connection._schema_ensured = True
         return
     # P6-S2 review: run schema DDL and apply_digest() in ONE transaction (avoid executescript(),
     # which breaks transaction boundaries). Otherwise creating empty experience_recoveries before
@@ -128,8 +124,6 @@ def ensure_schema(connection):
             # write or import stores the digest.
             pass
         connection.commit()
-        if isinstance(connection, _TrackedWrite):
-            connection._schema_ensured = True
     except Exception:
         if connection.in_transaction:
             connection.rollback()
@@ -202,7 +196,7 @@ def connect_write(path, *, timeout=30):
 
 def apply_digest(connection):
     """Update the canonical digest inside the caller's current transaction."""
-    from veil.brain.storage.veil_brain import canonical_digest, table_fingerprints
+    from veil.brain.storage.veil_brain import table_fingerprints
 
     if isinstance(connection, _TrackedWrite):
         if not connection.touched:
@@ -210,7 +204,7 @@ def apply_digest(connection):
         hashes = {**connection.fingerprints, **table_fingerprints(connection, connection.touched)}
         value = json.dumps(hashes, sort_keys=True)
     else:
-        value = canonical_digest(connection)  # Offline maintenance establishes a full baseline.
+        value = json.dumps(table_fingerprints(connection), sort_keys=True)  # Offline maintenance establishes a full baseline.
     connection.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('digest', ?)", (value,))
 
 
@@ -517,7 +511,7 @@ def _store_state(db, memory_id, **fields):
 
 def save_sidecar(connection, row):
     with _write_tx(connection):
-        if row.get('kind') in ('link','unlink'):
+        if row.get('kind') in ('link', 'unlink'):
             migrate_continuations(connection)
         apply_sidecar(connection, row)
 

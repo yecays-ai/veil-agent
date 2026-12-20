@@ -1,8 +1,6 @@
 """Local self-written stdio service lifecycle on the existing MCP connection layer."""
-from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 import re
-import time
 
 
 NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
@@ -10,6 +8,53 @@ NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 
 class MCPConfigError(ValueError):
     pass
+
+
+BUILTIN_ADAPTERS = {'github', 'xiaohongshu', 'qq'}
+
+
+def validate_service(raw):
+    if isinstance(raw, dict) and raw.get('builtin') is True:
+        service_id = raw.get('id')
+        adapter_id = raw.get('adapter', service_id)
+        if (not isinstance(service_id, str) or not NAME.fullmatch(service_id)
+                or '__' in service_id or service_id.endswith('_')
+                or not isinstance(adapter_id, str) or adapter_id not in BUILTIN_ADAPTERS
+                or type(raw.get('enabled')) is not bool):
+            raise MCPConfigError('内置 MCP 服务配置无效。')
+        return {'id': service_id, 'adapter': adapter_id, 'builtin': True, 'enabled': raw['enabled'],
+                'permission': 'direct', 'command': '', 'args': [], 'cwd': None}
+    if not isinstance(raw, dict) or not NAME.fullmatch(str(raw.get('id', ''))) or '__' in raw.get('id', '') or raw['id'].endswith('_'):
+        raise MCPConfigError('服务 ID 只能使用小写字母、数字和下划线，并以字母开头。')
+    managed = raw.get('managed')
+    if managed not in (None, 'nowhere'):
+        raise MCPConfigError('内置服务标记无效。')
+    command = raw.get('command')
+    args = raw.get('args', [])
+    if not isinstance(command, str) or not command.strip() or len(command) > 500 or '\x00' in command:
+        raise MCPConfigError('请输入有效的本地启动命令。')
+    if not isinstance(args, list) or len(args) > 30 or any(
+            not isinstance(arg, str) or len(arg) > 2000 or '\x00' in arg for arg in args):
+        raise MCPConfigError('启动参数必须是字符串列表。')
+    cwd = raw.get('cwd') or None
+    if cwd is not None and (not isinstance(cwd, str) or len(cwd) > 1000 or '\x00' in cwd):
+        raise MCPConfigError('工作目录无效。')
+    permission = raw.get('permission', 'ask')
+    if permission not in ('ask', 'direct'):
+        raise MCPConfigError('服务权限无效。')
+    direct_grant = raw.get('direct_grant', False)
+    if managed and type(direct_grant) is not bool:
+        raise MCPConfigError('乌有乡直接调用授权状态无效。')
+    if managed and raw.get('enabled', True) and not direct_grant:
+        raise MCPConfigError('启用乌有乡直接调用前，必须由用户明确授权。')
+    if not isinstance(raw.get('enabled', True), bool):
+        raise MCPConfigError('服务开关无效。')
+    result = {'id': raw['id'], 'command': command.strip(), 'args': args, 'cwd': cwd,
+              'enabled': raw.get('enabled', True), 'permission': permission}
+    if managed:
+        result['managed'] = managed
+        result['direct_grant'] = direct_grant
+    return result
 
 
 def local_script(service):
@@ -56,24 +101,6 @@ def local_failure(service_id, diagnostic):
     return f'{kind}, script line {lines[-1]}.' if lines else f'{kind}.'
 
 
-def wait_for_local_worker(worker, timeout, should_stop):
-    if not should_stop:
-        worker.ready.result(timeout=timeout)
-        return
-    deadline = time.monotonic() + timeout
-    while not worker.ready.done():
-        if should_stop():
-            raise ValueError('Task stopped.')
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        try:
-            worker.ready.result(timeout=min(0.2, remaining))
-        except FutureTimeout:
-            pass
-    worker.ready.result(timeout=0)
-
-
 def change_local(services, args, stop, *, folder=None):
     sid = args.get('id')
     action = args.get('action')
@@ -109,37 +136,10 @@ def change_local(services, args, stop, *, folder=None):
         updated = {**config, 'enabled': config['enabled'] or row['enabled'], 'services': rows}
         if stop.is_set():
             raise MCPConfigError('Task stopped.')
-        if row['enabled']:
-            if services.local_blocked(row):
-                raise MCPConfigError('Host execution is disabled.')
-            if old and old['enabled']:
-                raise MCPConfigError('Already enabled. Use retry or disable first.')
-            retiring = services.retiring.get(sid)
-            if retiring and retiring.thread.is_alive():
-                raise MCPConfigError('Old MCP process is still closing. Retry later.')
-            services.retiring.pop(sid, None)
-            services._validate(updated)
-            source = local_source(services.path.parent.resolve(), row)
-    if not row['enabled']:
-        services.save(updated, expected_revision=args['revision'])
-        return f'{sid}: {action} complete. Script retained locally.'
-    try:
-        worker = services.open_local_source(sid, source, should_stop=stop.is_set)
-    except Exception as exc:
-        if stop.is_set():
-            raise MCPConfigError('Task stopped.') from None
-        raise MCPConfigError('Local MCP startup failed: ' + local_failure(sid, str(exc))) from None
-    try:
-        names = [services._usable_name(row, tool) for tool in worker.tools]
-        if not names or not all(names) or len(set(names)) != len(names):
-            raise MCPConfigError('No usable tools or invalid/duplicate schema.')
-        with services.lock:
-            if services.local_blocked(row) or stop.is_set() or not worker.thread.is_alive() or sid in services.retiring:
-                raise MCPConfigError('Stopped or service closing. Retry later.')
-            # Adopt the tested worker before discovery can start another one.
-            services.save(updated, expected_revision=args['revision'])
-            services.workers[sid], worker = worker, None
+        if old and old['enabled'] and row['enabled']:
+            raise MCPConfigError('Already enabled. Use retry or disable first.')
+    if row['enabled']:
+        names = services.activate_local(updated, row, args['revision'], stop)
         return f'Connected {sid}. Expand mcp_{sid} if hidden, then call: ' + ', '.join(names)
-    finally:
-        if worker:
-            worker.close()
+    services.save(updated, expected_revision=args['revision'])
+    return f'{sid}: {action} complete. Script retained locally.'

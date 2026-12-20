@@ -93,23 +93,38 @@ class RequestNotSent(UserError):
     """The provider request failed locally before anything was sent, so nothing was charged."""
 
 
+@dataclass(frozen=True)
+class SavedBubble:
+    name: str
+    row: dict
+
+    def __post_init__(self):
+        has_heart = bool(
+            self.row.get('has_heart')
+            or self.row.get('heart_note')
+            or (self.row.get('heart_followup') or {}).get('heart_note')
+        )
+        sanitized = {
+            k: v for k, v in self.row.items()
+            if k not in ('heart_note', 'heart_note_time', 'heart_followup', 'has_heart')
+        }
+        if has_heart:
+            sanitized['has_heart'] = True
+        object.__setattr__(self, 'row', sanitized)
+
+    def __str__(self):
+        return f'{self.name}: {self.row["content"]}'
+
+
 class ChatOutput(str):
-    def __new__(cls, text, media=None, message_id=None, request_id=None, memory_refs=None, attachments=None,
-                is_error=False, *, virtual_card=None, virtual_card_event=None, receipt=None, reply_to=None, reset=False, source=None, has_heart=False):
+    def __new__(cls, text, *, message_id=None, request_id=None, is_error=False,
+                receipt=None, reset=False):
         value = super().__new__(cls, text)
-        value.media = media
         value.message_id = message_id
         value.request_id = request_id
-        value.memory_refs = list(memory_refs or [])
-        value.attachments = list(attachments or [])
         value.is_error = bool(is_error)
         value.receipt = receipt
         value.reset = reset
-        value.reply_to = reply_to
-        value.source = source
-        value.has_heart = has_heart
-        value.virtual_card = virtual_card if isinstance(virtual_card, dict) else None
-        value.virtual_card_event = virtual_card_event if isinstance(virtual_card_event, dict) else None
         return value
 
 
@@ -118,7 +133,6 @@ class _ToolExecution:
     result: object
     state: str
     summary: str
-    checkpoint_verified: bool = False
     activity_detail: str = None
     failure_detail: str = None
 

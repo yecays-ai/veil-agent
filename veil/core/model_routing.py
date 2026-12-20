@@ -13,7 +13,7 @@ from veil.core.facts import (
 from veil.core.agent_types import (
     BudgetExceeded, ModelStopped, RequestFailed, RequestNotSent, TooLong, UserError, format_cny, now,
 )
-from veil.core.model_client import call_model
+from veil.core.model_client import complete_reserved_request
 from veil.core.model_settings import BUILTIN_PREFIX, SettingsError, output_capacity
 from veil.paths import atomic_write_bytes
 from veil.system import ledger_recovery
@@ -214,16 +214,7 @@ def _run_reserved_call(budget, model, messages, cfg, role, reservation, *,
 
     Unsent requests, local stops and post-response errors raise.
     """
-    started = time.monotonic()
-    try:
-        response = call_model(model, messages, cfg, role, stopped=stopped, **options)
-    except RequestNotSent:
-        budget.release_not_sent(reservation)
-        raise
-    except (UserError, KeyboardInterrupt, EOFError):
-        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
-        raise
-    except Exception as exc:
+    def failed(exc):
         kind, allow_failover, retry_after = classify_provider_error(exc)
         if kind != 'invalid_payload' and messages_have_images(messages) and is_image_input_rejection(exc):
             kind, allow_failover, retry_after = 'image_unsupported', True, None
@@ -240,19 +231,18 @@ def _run_reserved_call(budget, model, messages, cfg, role, reservation, *,
             except Exception as record_exc:
                 # A routing statistics write cannot replace the real provider failure.
                 _LOG.warning('Could not save route failure statistics: %s', type(record_exc).__name__)
-        return None, 0.0, (exc, kind, allow_failover)
-    if response is None:
-        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
-        return None, round(time.monotonic() - started, 3), None
-    try:
-        budget.settle_response(reservation, cfg, response, input_bytes=input_bytes,
-                               previous_usage=previous_usage, accounting=accounting,
-                               accept_unknown_usage=accept_unknown_usage)
-    except (KeyboardInterrupt, EOFError):
-        budget.settle_upper_bound(reservation, accounting=unknown_accounting)
-        raise
+        return exc, kind, allow_failover
+
+    started = time.monotonic()
+    response, _, error = complete_reserved_request(
+        budget, model, messages, cfg, role, reservation, stopped=stopped,
+        input_bytes=input_bytes, previous_usage=previous_usage, accounting=accounting,
+        accept_unknown_usage=accept_unknown_usage, unknown_accounting=unknown_accounting,
+        provider_failure=failed, **options)
+    if error:
+        return None, 0.0, error
     latency = round(time.monotonic() - started, 3)
-    if router and route_id:
+    if response is not None and router and route_id:
         router.record_success(route_id, latency)
     return response, latency, None
 

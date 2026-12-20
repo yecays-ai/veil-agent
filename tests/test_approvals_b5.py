@@ -5,6 +5,7 @@ from decimal import Decimal
 import json
 import tempfile
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -207,8 +208,12 @@ class UnifiedApprovalRulesTests(unittest.TestCase):
         self.assertEqual(decided['uses_left'], 0)
         # Switch stays ON across repeated printer calls until Lan turns it off.
         fake_tool = SimpleNamespace(name='submit_print', description='print', inputSchema={'type': 'object'})
+        ready = Future()
+        ready.set_result(None)
         fake_worker = SimpleNamespace(
+            retired=False,
             thread=SimpleNamespace(is_alive=lambda: True),
+            ready=ready,
             tools=[fake_tool],
             call=Mock(return_value='printed'),
             close=lambda: None,

@@ -110,10 +110,13 @@ class ToolTurn:
             chat.runtime_monitor.observe_tool(canonical, state, receipt=receipt, **metadata)
 
     def _fit_context(self, offered):
-        if not self.context.fit_old_tool_results(offered):
+        size = self.context.fit_old_tool_results(offered)
+        if size is None:
             self.context.fit_history(offered)
+            size = self.context.request_size(offered)
         if self.context.trim_note and not self.chat.trim_noted:
             self.chat.trim_noted, self.chat.trim_note = True, self.context.trim_note
+        return size
 
     def _call_preview(self, call, canonical_name):
         chat = self.chat
@@ -320,9 +323,7 @@ class ToolTurn:
         if step and not self.autonomy and (update := chat.user_notices.chat_context(jobs_only=True)):
             self.loop_messages.append({'role': 'system', 'content': update})
         chat._refresh_request_capabilities(self.loop_messages, self.offered, include_names=False)
-        if self.tools_enabled:
-            self._fit_context(self.offered)
-        estimated = self.context.request_size(self.offered)
+        estimated = self._fit_context(self.offered) if self.tools_enabled else self.context.request_size(self.offered)
         if self.offered and self.run_cap is not None and chat.autonomy_run_id:
             room = self.run_cap - chat.budget.wake_cost(chat.cfg.id, chat.autonomy_run_id)
             minimum = chat.budget.estimate_reserve_amount(replace(self.active_cfg, max_output_tokens=1),
@@ -602,8 +603,7 @@ class ToolTurn:
             placeholders = [{'role': 'tool', 'tool_call_id': call.id, 'content': OMITTED_RESULT}
                             for call in message.tool_calls]
             self.loop_messages.extend(placeholders)
-            self._fit_context(next_offered)
-            can_report = self.context.request_size(next_offered) <= self.context.limit
+            can_report = self._fit_context(next_offered) <= self.context.limit
             del self.loop_messages[-len(placeholders):]
             if not can_report:
                 overflow = '本轮工具结果仍超过输入长度上限；未执行的工具已停止。'

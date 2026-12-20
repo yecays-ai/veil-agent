@@ -1,7 +1,6 @@
 """Opt-in LAN transport for the shared desktop renderer; never expose the desktop server."""
 import argparse
 from http.client import HTTPConnection, HTTPException
-from http.server import ThreadingHTTPServer
 import hmac
 import ipaddress
 import json
@@ -9,12 +8,16 @@ from pathlib import Path
 import re
 from veil.server.chat_timeline import MESSAGE_ID, valid_message_action
 import ssl
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
+import anyio
 
 from veil.core.model_settings import BASIC_REQUEST_FIELDS, ROLES, basic_request_update
-from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT
-from veil.server.local_http import LocalRequestHandler
+from veil.server.http_routes import MEMORY_EDIT_BODY_LIMIT, http_response
+from veil.server.local_http import HTTPTransport, Listener, query_dict
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route
 from veil.server.chat_translation import MAX_BUBBLE_CHARS
 from veil.server.mobile_assets import MobileAssets
 
@@ -100,83 +103,119 @@ def _mcp_config_for_phone(current, requested):
     return {'enabled': requested['enabled'], 'services': config, 'revision': requested['revision']}
 
 
-class MobileGateway(MobileAssets, LocalRequestHandler):
+class MobileGateway(MobileAssets, HTTPTransport):
     def _same_host(self):
         address, port = self.server.server_address
         host = f'{address}:{port}'
         return (self.headers.get('Host') == host
                 and self.headers.get('Origin') in (None, f'{self.server.scheme}://{host}'))
 
-    def _guard(self, supplied):
+    def _denial(self, supplied):
         if not hmac.compare_digest((supplied or '').encode(), self.server.phone_token.encode()):
-            self._send(403, {'error': 'token'})
-            return False
-        return True
+            return http_response(403, {'error': 'token'})
 
-    def setup(self):
-        self.request.settimeout(15)
-        super().setup()
+    @classmethod
+    def routes(cls, server):
+        dispatch = cls._dispatcher(server)
+        return [Route('/{path:path}', dispatch, methods=['GET', 'POST'])]
 
-    def do_GET(self):
-        self.route(False)
+    @classmethod
+    def asgi(cls, server):
+        dispatch = cls._dispatcher(server)
 
-    def do_POST(self):
-        self.route(True)
+        async def app(scope, receive, send):
+            response = await dispatch(Request(scope, receive))
+            await response(scope, receive, send)
 
-    def route(self, post):
-        url = urlsplit(self.path)
-        if (url.scheme or url.netloc or not self._same_host()
-                or ipaddress.ip_address(self.client_address[0]) not in self.server.network):
-            self._send(403, {'error':'phone link restricted to home network'})
-            return
-        query = parse_qs(url.query)
-        path = url.path
-        if not post and (path == '/mobile' or path.startswith('/mobile/')):
-            item = path.removeprefix('/mobile').lstrip('/')
-            if item not in ('', 'assets/pep.png', 'assets/notification-icon') and not re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:js|css)', item):
-                self._send(404, {'error':'asset not available'})
-                return
-            self._get_mobile(url, query)
-            return
-        preview = not post and re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', path)
-        if preview:
-            path = '/media/' + preview.group(1)
-        file_request = not post and FILES.fullmatch(path) and '..' not in path
-        allowed = (path in {'/api/mobile/background', '/api/mobile/push'}
-                   or (post and path == '/api/mobile/notification-icon')
-                   or path in (POST if post else GET) or file_request)
-        if not allowed:
-            self._send(404, {'error':'not available on the phone link'})
-            return
-        if not self._guard((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
-            return
-        if path == '/api/mobile/push':
-            self._mobile_push(post)
-            return
-        if path == '/api/mobile/notification-icon':
-            self._post_mobile_icon()
-            return
-        if path == '/api/mobile/background':
-            if post:
-                self._post_mobile_background()
-            else:
-                self._get_mobile_background()
-            return
+        return app
+
+    @classmethod
+    def _dispatcher(cls, server):
+        async def dispatch(request: Request):
+            method = request.method
+            if method not in ('GET', 'POST'):
+                return Response(status_code=501)
+            raw_path = request.scope['raw_path'].decode('latin-1')
+            handler = cls(server, request)
+            url = request.url
+            if (not raw_path.startswith('/') or raw_path.startswith('//')
+                    or not handler._same_host()
+                    or ipaddress.ip_address(handler.client_address[0]) not in server.network):
+                return http_response(403, {'error': 'phone link restricted to home network'})
+
+            post = method == 'POST'
+            if not post and (raw_path == '/mobile' or raw_path.startswith('/mobile/')):
+                return await anyio.to_thread.run_sync(handler._get_mobile, url, query_dict(request))
+
+            if not post and (raw_path.startswith('/mobile-preview/')
+                             or raw_path.startswith('/media/')
+                             or raw_path.startswith('/sticker/')):
+                preview = re.fullmatch(r'/mobile-preview/([0-9a-f]{32}\.html)', raw_path)
+                path = '/media/' + preview.group(1) if preview else raw_path
+                if FILES.fullmatch(path) and '..' not in path:
+                    return await handler._relay_request(
+                        False, url, query_dict(request), path, file_request=True, preview=preview)
+                return http_response(404, {'error': 'not available on the phone link'})
+
+            if raw_path == '/api/mobile/push':
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                body = None
+                if post:
+                    try:
+                        body = await handler._read_json_body_async(4096)
+                    except (ValueError, KeyError, TypeError):
+                        return http_response(400, {'error': '网页通知订阅格式不正确。'})
+                return await anyio.to_thread.run_sync(handler._mobile_push, body)
+
+            if raw_path == '/api/mobile/background':
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                if not post:
+                    return await anyio.to_thread.run_sync(handler._get_mobile_background)
+                try:
+                    body = await handler._read_json_body_async(7 * 1024 * 1024)
+                except ValueError:
+                    return http_response(400, {'error': 'invalid background'})
+                return await anyio.to_thread.run_sync(handler._post_mobile_background, body)
+
+            if post and raw_path == '/api/mobile/notification-icon':
+                if denied := handler._denial(handler.headers.get('X-Token')):
+                    return denied
+                try:
+                    body = await handler._read_json_body_async(7 * 1024 * 1024)
+                except ValueError:
+                    return http_response(400, {'error': 'invalid notification icon'})
+                return await anyio.to_thread.run_sync(handler._post_mobile_icon, body)
+
+            allowed = POST if post else GET
+            if raw_path not in allowed:
+                return http_response(404, {'error': 'not available on the phone link'})
+            return await handler._relay_request(post, url, query_dict(request), raw_path,
+                                                strict_query=query_dict(request, keep_blank_values=True)
+                                                if raw_path in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}
+                                                else None)
+
+        return dispatch
+
+    async def _relay_request(self, post, url, query, path, *, file_request=False, preview=None, strict_query=None):
+        if denied := self._denial((query.get('t') or [''])[0] if file_request else self.headers.get('X-Token')):
+            return denied
         try:
-            memory_message = self._check_query(path, url, query)
-            body = self._post_body(path, query) if post else None
+            memory_message = self._check_query(path, url, query, strict_query)
+            body = await self._post_body(path, query) if post else None
         except ValueError as exc:
-            self._send(400, {'error': str(exc)})
-            return
-        self._forward(path, query, body, file_request, preview, memory_message)
+            return http_response(400, {'error': str(exc)})
+        return await anyio.to_thread.run_sync(
+            self._forward, path, query, body, file_request, preview, memory_message)
 
     @staticmethod
-    def _check_query(path, url, query):
+    def _check_query(path, url, query, strict=None):
         if path == '/api/life' and url.query:
             raise ValueError('invalid life request')
         if path not in {'/api/request-snapshot', '/api/request-snapshots', '/api/memory/read'}:
             return None
-        strict = parse_qs(url.query, keep_blank_values=True)
+        strict = strict if strict is not None else query
         if any(len(values) != 1 for values in strict.values()):
             raise ValueError('invalid message details request')
         fields = set(strict)
@@ -196,10 +235,10 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
             raise ValueError('invalid message details request')
         return query.pop('message_id', [None])[0]
 
-    def _post_body(self, path, query):
+    async def _post_body(self, path, query):
         bulk = path in {'/api/voice', '/api/stickers/upload'}
         limit = BODY_LIMITS.get(path, (21 if bulk else 8) * 1024 * 1024)
-        body = self._read_body(limit, allow_empty=True)
+        body = await self._read_body_async(limit, allow_empty=True)
         if path not in BODY_LIMITS:
             return body
         if query:
@@ -259,53 +298,43 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 linked = conn.getresponse()
                 refs = linked.read(16385)
                 if linked.status != 200 or len(refs) > 16384:
-                    self._send(404, {'error':'No linked memory for this message'})
-                    return
+                    return http_response(404, {'error':'No linked memory for this message'})
                 items = json.loads(refs).get('items')
                 if not isinstance(items, list) or query['id'][0] not in items:
-                    self._send(404, {'error':'No linked memory for this message'})
-                    return
+                    return http_response(404, {'error':'No linked memory for this message'})
             if path == '/api/mobile/nowhere':
                 if query:
-                    self._send(400, {'error': 'invalid observer request'})
+                    return http_response(400, {'error': 'invalid observer request'})
                 else:
-                    self._nowhere_observation(conn, headers)
-                return
+                    return self._nowhere_observation(conn, headers)
             if path == '/api/mcp' and body is not None:
                 requested = json.loads(body)
                 conn.request('GET', path, headers=headers)
                 state = conn.getresponse()
                 raw = state.read(512 * 1024 + 1)
                 if state.status != 200 or len(raw) > 512 * 1024:
-                    self._send(503, {'error': 'MCP configuration unavailable'})
-                    return
+                    return http_response(503, {'error': 'MCP configuration unavailable'})
                 current = json.loads(raw)
                 if requested.get('revision') != current['revision']:
-                    self._send(409, {'error': 'MCP settings changed; refresh and retry'})
-                    return
+                    return http_response(409, {'error': 'MCP settings changed; refresh and retry'})
                 try:
                     body = json.dumps(_mcp_config_for_phone(current, requested)).encode()
                 except ValueError:
-                    self._send(400, {'error': '请在电脑上安装、移除或编辑 MCP 程序；手机可以开关已安装的服务'})
-                    return
+                    return http_response(400, {'error': '请在电脑上安装、移除或编辑 MCP 程序；手机可以开关已安装的服务'})
             conn.request('POST' if body is not None else 'GET', target, body, headers)
             upstream = conn.getresponse()
             if 300 <= upstream.status < 400:
-                self._send(502, {'error':'unexpected redirect from desktop'})
-                return
+                return http_response(502, {'error':'unexpected redirect from desktop'})
             result = upstream.read(32 * 1024 * 1024 + 1)
             if len(result) > 32 * 1024 * 1024:
-                self._send(502, {'error':'reply too large'})
-                return
+                return http_response(502, {'error':'reply too large'})
             if preview and upstream.status == 200:
                 if upstream.getheader('Content-Type') != 'application/octet-stream':
-                    self._send(415, {'error':'not an HTML attachment'})
-                    return
-                self._send(200, result, 'text/html; charset=utf-8', {
+                    return http_response(415, {'error':'not an HTML attachment'})
+                return http_response(200, result, 'text/html; charset=utf-8', {
                     'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'",
                     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
                 })
-                return
             if path == '/api/mcp' and upstream.status == 200:
                 view = json.loads(result)
                 result = json.dumps({
@@ -325,12 +354,12 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                         }
                     models.pop('presets', None)
                     result = json.dumps(view, ensure_ascii=False).encode()
-            self._send(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
+            return http_response(upstream.status, result, upstream.getheader('Content-Type', 'application/json'))
         except TimeoutError:
-            self._send(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'
+            return http_response(504, {'error': '操作结果未确认，请刷新查看，不要重复提交'
                              if body is not None else '桌面读取超时'})
         except (OSError, ValueError, KeyError, TypeError, HTTPException):
-            self._send(503, {'error':'Desktop service unavailable, please retry'})
+            return http_response(503, {'error':'Desktop service unavailable, please retry'})
         finally:
             if conn is not None:
                 conn.close()
@@ -341,8 +370,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         reply = desktop.getresponse()
         raw = reply.read(512 * 1024 + 1)
         if reply.status != 200 or len(raw) > 512 * 1024:
-            self._send(503, {'error': 'Unable to read the MCP status'})
-            return
+            return http_response(503, {'error': 'Unable to read the MCP status'})
         services = json.loads(raw)['services']
         service = next((row for row in services if row.get('managed') == 'nowhere'
                         and row.get('status') == 'connected'), {})
@@ -351,8 +379,7 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
         # a client destination, follow a redirect, or forward either token.
         match = re.fullmatch(r'http://127\.0\.0\.1:([0-9]{1,5})/?', origin)
         if not match or not 1 <= int(match[1]) <= 65535:
-            self._send(503, {'error': 'Nowhere is not connected'})
-            return
+            return http_response(503, {'error': 'Nowhere is not connected'})
         observer = HTTPConnection('127.0.0.1', int(match[1]), timeout=5)
         try:
             result = {}
@@ -361,25 +388,11 @@ class MobileGateway(MobileAssets, LocalRequestHandler):
                 reply = observer.getresponse()
                 raw = reply.read(2 * 1024 * 1024 + 1)
                 if reply.status != 200 or len(raw) > 2 * 1024 * 1024:
-                    self._send(503, {'error': 'Nowhere sent an unavailable page'})
-                    return
+                    return http_response(503, {'error': 'Nowhere sent an unavailable page'})
                 result[name] = json.loads(raw)
-            self._send(200, result)
+            return http_response(200, result)
         finally:
             observer.close()
-
-
-class GatewayServer(ThreadingHTTPServer):
-    def finish_request(self, request, client_address):
-        if self.tls is None:
-            return super().finish_request(request, client_address)
-        request.settimeout(15)
-        try:
-            secured = self.tls.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError):
-            return
-        with secured:
-            super().finish_request(secured, client_address)
 
 
 def create_server(host, port, network, data_dir, phone_token, character, *, tls=None):
@@ -394,9 +407,7 @@ def create_server(host, port, network, data_dir, phone_token, character, *, tls=
         raise ValueError('Invalid character')
     if not address.is_loopback and tls is None:
         raise ValueError('The LAN phone gateway requires HTTPS')
-    server = GatewayServer((host, port), MobileGateway)
-    server.tls = tls
-    server.scheme = 'https' if tls else 'http'
+    server = Listener((host, port), MobileGateway, tls=tls)
     server.network, server.data_dir = network, Path(data_dir)
     server.phone_token, server.character = phone_token, character
     return server

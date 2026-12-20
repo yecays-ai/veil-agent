@@ -83,7 +83,7 @@ class GlanceContinuityTests(unittest.TestCase):
 
     def test_confirmed_danmaku_popup_and_saved_messages_each_notify_once(self):
         from veil.autonomy import phone_push
-        from veil.core.agent_types import ChatOutput
+        from veil.core.agent_types import SavedBubble
         from unittest.mock import patch
 
         stamp = now()
@@ -105,8 +105,8 @@ class GlanceContinuityTests(unittest.TestCase):
             self.assertTrue(hub.record_screen_pop_event(shown))
             self.assertTrue(hub.record_screen_pop_event({'id': pop_id, 'event': 'finished', 'item': 1}))
             notify.assert_called_once()
-            self.chat.autonomy_message_output(ChatOutput('Test: visible bubble', message_id='saved'))
-            hub.output(ChatOutput('Test: next ordinary bubble', message_id='saved-next'))
+            self.chat.autonomy_message_output(SavedBubble('Test', {'content': 'visible bubble', 'message_id': 'saved'}))
+            hub.output(SavedBubble('Test', {'content': 'next ordinary bubble', 'message_id': 'saved-next'}))
             self.assertTrue(hub.record_screen_pop_event({**shown, 'id': second_pop_id, 'style': 'popup'}))
             assistant_events = [event for event in hub.events if event['kind'] == 'assistant']
             self.assertEqual([event['message_id'] for event in assistant_events], ['saved', 'saved-next'])

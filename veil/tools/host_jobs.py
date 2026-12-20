@@ -28,10 +28,65 @@ class ActiveJob:
     status: str = 'running'
 
 
-class HostJobs:
+class JobRecords:
+    """Shared reads and one-shot task claims. Launch and save failures differ by runner."""
+
+    def _path(self, job_id):
+        return self.root / (job_id + '.json')
+
+    def snapshot(self):
+        with self.lock:
+            paths = sorted(self.root.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
+            paths = list(dict.fromkeys([*(self._path(job) for job in self.active), *paths[:24]]))
+            return [row for path in paths if (row := self._record(path.stem)) is not None]
+
+    def _record(self, job):
+        with self.lock:
+            if job in self.last_results:
+                return dict(self.last_results[job])
+            try:
+                row = json.loads(self._path(job).read_text(encoding='utf-8'))
+                if not isinstance(row, dict) or row.get(self.id_field) != job or not {'status', 'execution_task_id'} <= row.keys():
+                    raise ValueError('Invalid job record')
+                return row
+            except FileNotFoundError:
+                return None
+            except (OSError, ValueError):
+                LOG.warning('Could not read persisted background job %s; not replayed', job, exc_info=True)
+                return None
+
+    def has_resume(self, job):
+        with self.lock:
+            pair = self.resumable.get(job)
+            return bool(pair and pair[1].valid(self.role))
+
+    @contextmanager
+    def resume(self, job_ids, task_id):
+        claim = object()
+        with self.lock:
+            pairs = [self.resumable.pop(job) for job in job_ids
+                     if job in self.resumable and (row := self._record(job))
+                     and row['execution_task_id'] == task_id and row['status'] in self.resume_states]
+            work = next((work for bound, work in pairs
+                         if bound == task_id and work.valid(self.role)), None)
+            if work:
+                self.claimed_resumes[claim] = work
+        try:
+            yield work
+        finally:
+            if work:
+                with self.lock:
+                    self.claimed_resumes.pop(claim)
+
+
+class HostJobs(JobRecords):
+    id_field = 'job_id'
+    resume_states = RESUME_STATES
+
     def __init__(self, notices):
         self.notices = notices
         self.root = notices.path.with_name('host-jobs')
+        self.role = self.root.parent.name
         self.lock = threading.RLock()
         self.active = {}
         self.child_jobs = {}
@@ -52,9 +107,6 @@ class HostJobs:
             if not data.get('notified'):
                 self._notify(data)
 
-    def _path(self, job_id):
-        return self.root / (job_id + '.json')
-
     def _log(self, job_id, stream):
         return self.root / f'{job_id}.{stream}.log'
 
@@ -63,26 +115,6 @@ class HostJobs:
         tmp = path.with_suffix('.tmp')
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         os.replace(tmp, path)
-
-    def snapshot(self):
-        with self.lock:
-            paths = sorted(self.root.glob('*.json'), key=lambda p: p.stat().st_mtime, reverse=True)
-            paths = list(dict.fromkeys([*(self._path(job) for job in self.active), *paths[:24]]))
-            return [row for path in paths if (row := self._record(path.stem)) is not None]
-
-    def _record(self, job):
-        if job in self.last_results:
-            return dict(self.last_results[job])
-        try:
-            row = json.loads(self._path(job).read_text(encoding='utf-8'))
-            if not isinstance(row, dict) or row.get('job_id') != job or not {'status', 'execution_task_id'} <= row.keys():
-                raise ValueError('Invalid job record')
-            return row
-        except FileNotFoundError:
-            return None
-        except (OSError, ValueError):
-            LOG.warning('Could not read persisted host job %s; not replayed', job, exc_info=True)
-            return None
 
     def active_count(self):
         with self.lock:
@@ -167,17 +199,7 @@ class HostJobs:
                     output_chunk=capture, detach=detach,
                     detach_handoff=(lambda release: self._detach_handoff(data, active, release)) if detach else None,
                 )
-            if result.error:
-                status = 'unknown' if result.started else 'launch_failed'
-            elif not result.cleanup_confirmed:
-                status = 'unknown'
-            elif result.timed_out:
-                status = 'timed_out'
-            elif result.stopped:
-                status = 'stopped'
-            else:
-                status = 'done' if result.exit_code == 0 else 'failed'
-            data.update(status=status, exit_code=result.exit_code, error=result.error,
+            data.update(status=result.status, exit_code=result.exit_code, error=result.error,
                         stdout_bytes=result.stdout_bytes, stderr_bytes=result.stderr_bytes,
                         log_errors=sorted(log_errors), stdout_tail=result.stdout[-400:], stderr_tail=result.stderr[-400:])
         except Exception:
@@ -218,29 +240,6 @@ class HostJobs:
                 self.last_results.pop(job, None)
         except (OSError, UserError):
             LOG.exception('Could not publish host job receipt: %s', job)
-
-    def has_resume(self, job):
-        with self.lock:
-            pair = self.resumable.get(job)
-            return bool(pair and pair[1].valid(self.root.parent.name))
-
-    @contextmanager
-    def resume(self, job_ids, task_id):
-        claim = object()
-        with self.lock:
-            eligible = [job for job in job_ids if job in self.resumable and (row := self._record(job))
-                        and row['execution_task_id'] == task_id and row['status'] in RESUME_STATES]
-            pairs = [self.resumable.pop(job) for job in eligible]
-            work = next((work for bound, work in pairs
-                         if bound == task_id and work.valid(self.root.parent.name)), None)
-            if work:
-                self.claimed_resumes[claim] = work
-        try:
-            yield work
-        finally:
-            if work:
-                with self.lock:
-                    self.claimed_resumes.pop(claim)
 
     def stop_for_subagent(self, sub_id, *, wait=False):
         with self.lock:

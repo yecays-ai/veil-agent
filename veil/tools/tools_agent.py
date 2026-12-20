@@ -8,14 +8,13 @@ import re
 import stat
 import threading
 from contextlib import nullcontext
-from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 from veil.core.agent_types import character_name, identity_text, UserError
 from veil.paths import lab_name_problem
 from veil.tools import approvals
-from veil.core.capability_state import capability_transaction, save_capabilities
+from veil.core.capability_state import capability_transaction, save_capabilities, record_update
 from veil.chat.attachment_utils import MAX_ATTACHMENT_BYTES, inspect_attachment
 from veil.integrations.web_tools import WEB_TOOL_NAMES
 from veil.integrations.browser_tools import BROWSER_TOOL_NAMES, BrowserTools
@@ -26,7 +25,6 @@ from veil.tools.host_files import (
     GIFT_PREFIXES,
     HOST_FILE_TOOL_NAMES,
     _path_summary as _host_path_summary,
-    _truncate_result,
     file_tool_for_role,
     host_file_operation,
     invoke_host_file_tool,
@@ -199,15 +197,6 @@ class TraceLine(str):
 
 
 MAX_THOUGHT_CHARS = 8000
-
-
-def reasoning_text(message):
-    """The reasoning text a provider returned with this message, or ''."""
-    for key in ('reasoning_content', 'reasoning'):
-        value = getattr(message, key, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()[:MAX_THOUGHT_CHARS]
-    return ''
 
 
 class FilesystemTools:
@@ -404,51 +393,13 @@ class FilesystemTools:
                            for name in sorted(before.keys() | after.keys())
                            if after.get(name) != before.get(name)]
                 if changes:
-                    self._record_update(row, 'File tool permissions changed: ' + '; '.join(changes))
+                    record_update(row, 'File tool permissions changed: ' + '; '.join(changes))
             if row != previous:
                 save_capabilities(self.cap_path, row)
         except Exception:
             # Never permit tools if capability state cannot be durably recorded.
             self.enabled = False
             raise UserError('能力清单无法读取或保存，文件工具已停止；请保留 data 文件夹。')
-
-    @property
-    def capability_record(self):
-        try:
-            row = json.loads(self.cap_path.read_text(encoding='utf-8'))
-            updates = row.get('capability_updates', [])
-            if not isinstance(updates, list):
-                return None
-            from veil.core.capability_state import local_stamp
-            lines = [f'{local_stamp(item["at"])}: {item["text"]}' for item in updates
-                     if isinstance(item, dict) and isinstance(item.get('at'), str)
-                     and isinstance(item.get('text'), str)]
-            return ('CAPABILITY RECORD (program-maintained; use it when asked what changed, do not claim an '
-                    'unlisted permission).\n' + '\n'.join(lines)) if lines else None
-        except (OSError, ValueError, TypeError, KeyError):
-            return None
-
-    @staticmethod
-    def _record_update(row, event):
-        if not isinstance(event, str) or not event:
-            return
-        updates = row.get('capability_updates')
-        updates = updates if isinstance(updates, list) else []
-        if not updates or not isinstance(updates[-1], dict) or updates[-1].get('text') != event:
-            updates = [*updates[-20:], {'at': datetime.now(timezone.utc).isoformat(), 'text': event}]
-        row['capability_updates'] = updates
-
-    @capability_transaction
-    def record_capability_change(self, event):
-        """Add one dated entry to the capability record Peter can look up on demand."""
-        try:
-            row = json.loads(self.cap_path.read_text(encoding='utf-8')) if self.cap_path.exists() else {}
-            if not isinstance(row, dict):
-                raise ValueError('invalid capability record')
-            self._record_update(row, event)
-            save_capabilities(self.cap_path, row)
-        except Exception as exc:
-            raise UserError('能力清单无法更新，未切换自主活动状态；请保留 data 文件夹。') from exc
 
     def _description(self, names):
         if not names:
@@ -605,9 +556,6 @@ class FilesystemTools:
             if windows_path(args.get('path')):
                 return self._invoke_windows_file(name, args, max_bytes, should_stop)
             path_for = self._file_path if host else self._workspace_file_path
-            paths = args.get('paths')
-            if name == 'read_multiple_files' and isinstance(paths, list) and any(map(windows_path, paths)):
-                return self._read_scoped_batch(paths, max_bytes, path_for, should_stop)
             if name in ('write_file', 'append_file', 'edit_file', 'delete_file', 'create_directory') and isinstance(args, dict) and isinstance(args.get('path'), str):
                 try:
                     candidate = path_for(self.workspace, args['path'])
@@ -621,28 +569,19 @@ class FilesystemTools:
                         args = {**args, 'path': self.cfg.tools['persistent_append_file']}
                     return self._invoke_journal_guard(
                         name, args, approval, should_stop=should_stop, direct_append=direct_append)
-            lock = getattr(self, 'workspace_operation_lock', None)
-            if lock is not None:
-                with lock:
-                    return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
-            return self._invoke_host_file(name, args, max_bytes, path_for, should_stop=should_stop)
-        return 'This tool is not supported.', '被拒绝', name
+            def read_item(path):
+                if windows_path(path):
+                    return self._invoke_windows_file('read_text_file', {'path': path}, max_bytes, should_stop)
+                return invoke_host_file_tool(self.workspace, 'read_text_file', {'path': path},
+                                             max_result_bytes=max_bytes, resolve_path=path_for, should_stop=should_stop)
 
-    def _read_scoped_batch(self, paths, max_bytes, path_for, should_stop):
-        blocks, summaries, states = [], [], set()
-        for path in paths:
-            args = {'path': path}
-            if windows_path(path):
-                result, state, summary = self._invoke_windows_file('read_text_file', args, max_bytes, should_stop)
-            else:
-                result, state, summary = self._invoke_host_file('read_text_file', args, max_bytes, path_for,
-                                                               should_stop=should_stop)
-            blocks.append(f'{path} ({state}):\n{result}')
-            states.add(state)
-            if state == '成功':
-                summaries.append(summary)
-        state = '成功' if summaries else '被拒绝' if states == {'被拒绝'} else '出错'
-        return _truncate_result('\n---\n'.join(blocks), max_bytes), state, ', '.join(summaries) or 'read_multiple_files'
+            paths = args.get('paths')
+            mixed = name == 'read_multiple_files' and isinstance(paths, list) and any(map(windows_path, paths))
+            with getattr(self, 'workspace_operation_lock', None) or nullcontext():
+                return invoke_host_file_tool(
+                    self.workspace, name, args, max_result_bytes=max_bytes, version_hook=self._maybe_keep_version,
+                    resolve_path=path_for, should_stop=should_stop, read_item=read_item if mixed else None)
+        return 'This tool is not supported.', '被拒绝', name
 
     def _invoke_windows_file(self, name, args, max_bytes, should_stop):
         path = args['path']
@@ -676,14 +615,6 @@ class FilesystemTools:
         if target.is_relative_to(data_root) and not target.is_relative_to(workspace):
             raise ValueError('VEIL data outside this workspace is not available to file tools.')
         return target
-
-    def _invoke_host_file(self, name, args, max_bytes, path_for, *, should_stop=None):
-        if should_stop and should_stop():
-            return 'Stopped before the file operation; nothing was changed.', '被拒绝', name
-        return invoke_host_file_tool(
-            self.workspace, name, args, max_result_bytes=max_bytes, version_hook=self._maybe_keep_version,
-            resolve_path=path_for,
-        )
 
     def _invoke_journal_guard(self, name, args, approval, *, should_stop=None, direct_append=False):
         try:

@@ -84,7 +84,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
             if action == 'regenerate':
                 user = raw_text.payload['user']
                 try:
-                    reply = chat.send(user['content'], extra_context=pending_deletion_context(chat),
+                    chat.send(user['content'], extra_context=pending_deletion_context(chat),
                                       media=user.get('media'), persist_user=False,
                                       user_events=user.get('user_events'),
                                       regeneration_parent_message_id=user.get('message_id'))
@@ -94,7 +94,7 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                             chat.message_removed(removed)
                     else:
                         chat.history, chat.rounds = chat.recent()
-                    chat.emit_reply_bubbles(output, reply)
+                    chat.emit_reply_bubbles(output)
                 except UserError as exc:
                     chat.history, chat.rounds = chat.recent()
                     output(ChatOutput(getattr(exc, 'chat_message', str(exc)),
@@ -204,32 +204,14 @@ def run_chat(chat, input_fn=input, output=print, drop=None, activity=None, auton
                         # Every exit (including storage errors and interrupts)
                         # releases the adapter's transaction exactly once.
                         complete(chat.last_send_persisted)
-                except TooLong as exc:
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    continue
-                except RequestFailed as exc:
+                except (TooLong, RequestFailed, EmptyReplyError, BudgetExceeded, RequestNotSent) as exc:
+                    if isinstance(exc, (EmptyReplyError, BudgetExceeded)):
+                        chat.history, chat.rounds = chat.recent()
                     output(ChatOutput(getattr(exc, 'chat_message', str(exc)), request_id=message_id, is_error=True))
-                    notify_dropped()
+                    if not isinstance(exc, TooLong):
+                        notify_dropped()
                     continue
-                except EmptyReplyError as exc:
-                    chat.history, chat.rounds = chat.recent()
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    notify_dropped()
-                    continue
-                except BudgetExceeded as exc:
-                    # The daily/monthly cap refused the request before sending: tell Lan and keep the
-                    # session alive. Letting it escape closed the whole service and killed every retry.
-                    chat.history, chat.rounds = chat.recent()
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    notify_dropped()
-                    continue
-                except RequestNotSent as exc:
-                    # missing model/key is a configuration error Lan can fix in settings;
-                    # keep the chat loop and desktop service running instead of exiting the process.
-                    output(ChatOutput(str(exc), request_id=message_id, is_error=True))
-                    notify_dropped()
-                    continue
-                chat.emit_reply_bubbles(output, reply)
+                chat.emit_reply_bubbles(output)
                 calendar_agreements.consider(text,str(reply))
                 notify_dropped()
             if external_command:

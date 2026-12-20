@@ -102,33 +102,6 @@ function expireToast(node,text){
   clearTimeout(node.expiryTimer);
   node.expiryTimer=setTimeout(()=>node.remove(),Math.min(15000,Math.max(2000,text.length*80)));
 }
-function setPage(name){
-  if(!['chat','activity','context','instructions','memory','mcp','more','life','peter','diagnostics','together'].includes(name)&&!window.veilWorkspace?.isCustom(name))return;
-  if(detachedView&&name!==detachedView&&!(['memory','workspace-events'].includes(detachedView)&&['memory','workspace-events'].includes(name)))return;
-  const previousPage=document.body.dataset.currentPage,previousContext=dashboardContext();
-  document.body.dataset.currentPage=name;
-  if(name==='more'&&!window.veilMobile){
-    void loadWindowsApps();
-    $('config-overview-refresh').click();
-  }
-  document.querySelectorAll('[data-page]').forEach(button=>{
-    const active=button.dataset.page===name;button.classList.toggle('active',active);
-    if(active)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
-  });
-  document.querySelectorAll('[data-page-view]').forEach(page=>{page.hidden=page.dataset.pageView!==name});
-  window.veilWorkspace?.onPage?.(name);
-  if(previousContext!==dashboardContext()||(name==='activity'&&name!==previousPage))refreshDashboard();
-  if(name==='instructions'){
-    $('instructions-view').appendChild($('instructions-pane-snapshots'));
-    return inspection.openInstructions();
-  }
-  if(name==='context'){
-    $('context-snapshots').appendChild($('instructions-pane-snapshots'));
-    $('instructions-pane-snapshots').hidden=false;
-    inspection.loadSnapshots(true);
-  }
-  if(name==='diagnostics'&&window.diagnosticsLoad)window.diagnosticsLoad();
-}
 function resizeBox(){box.style.height='auto';box.style.height=Math.min(box.scrollHeight,200)+'px'}
 function scrollIfFollowing(action){
   const stick=log.scrollHeight-log.scrollTop-log.clientHeight<80;
@@ -646,7 +619,7 @@ box.addEventListener('input',()=>{
 });
 $('request-reply').onclick=requestReply;
 document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>{
-  if(b.dataset.cmd==='/cost')setPage('chat');
+  if(b.dataset.cmd==='/cost')window.veilWorkspace.go('chat');
   send(b.dataset.cmd);
 });
 function bindActivitySwitch(id,path,status,apply){
@@ -729,11 +702,9 @@ async function loadWindowsApps(){
   try{const r=await api('/api/windows-apps');if(!r.ok)throw r.status;const data=await r.json();if(seq===windowsAppsSeq)renderWindowsApps(data)}
   catch(error){if(seq===windowsAppsSeq)windowsAppsNotice()}
 }
-const inspection=window.createVeilChatInspection({$,api,notify,shortTime,setPage,detachedView});
+const inspection=window.createVeilChatInspection({$,api,notify,shortTime,detachedView});
 bindLiveContextControls();
 window.veilReadMemory=inspection.readRawMemory;
-document.querySelectorAll('[data-page], [data-rail-page]').forEach(button=>button.onclick=()=>
-  window.veilWorkspace.go(button.dataset.page||button.dataset.railPage));
 const sidebarToggle=$('sidebar-toggle');
 function setSidebarCollapsed(collapsed){
   document.body.classList.toggle('sidebar-collapsed',collapsed);
@@ -890,26 +861,14 @@ document.querySelectorAll('[data-page]').forEach(tab=>tab.addEventListener('poin
   if(moved&&outside){const view=tabDrag.view;tabDrag=null;window.veilDesktop.detachView(view,{x:event.screenX,y:event.screenY})}
 }));
 document.querySelectorAll('[data-page]').forEach(tab=>{tab.addEventListener('pointerup',()=>{tabDrag=null});tab.addEventListener('pointercancel',()=>{tabDrag=null})});
-window.veilDesktop.onShowActivity(()=>setPage('activity'));
-window.veilDesktop.onShowView((view,target)=>window.veilWorkspace.go(view,target,true));
-window.veilDesktop.onShowSettings(()=>setPage('more'));
-if(detachedView&&['chat','activity','context','instructions','memory','life','mcp','more','peter','diagnostics'].includes(detachedView)){
-  document.body.classList.add('detached-window');$('detached-header').hidden=false;
-  $('detached-title').append(' · '+({chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView]));setPage(detachedView);
-}else if(window.veilMobile)setPage('together');
-else{setPage('chat');box.focus()}
 if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
   voiceHold.dataset.unavailable='true';
   voiceHold.disabled=true;
   voiceHold.title='当前环境无法录音';
 }
-setBusy(true);poll();
-
-if(detachedView==='life')loadLife();
-if(detachedView==='peter')window.peterLoadPage?.();
+setBusy(true);
 setInterval(()=>{if(document.body.dataset.currentPage==='life'&&!document.hidden)loadLife()},15000);
 const configOverviewRefresh=$('config-overview-refresh');
-document.querySelectorAll('[data-setting-page]').forEach(button=>button.onclick=()=>window.veilWorkspace.go(button.dataset.settingPage));
 configOverviewRefresh.onclick=async()=>{
   const status=$('config-overview-status'), rows=$('config-overview-rows');
   const source={runtime:'运行时',startup:'启动时',saved:'用户选择',settings_default:'默认选择'};
@@ -1036,8 +995,6 @@ bindVeilStickers();
     };
   }
 
-  // Boot unified workspace shell & memory library add-on
-  window.veilSetPage=setPage;
   window.workspaceRequest=async function workspaceRequest(url,opt){
     if(opt&&String(opt.method||'GET').toUpperCase()==='POST'){
       let payload={};

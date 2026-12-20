@@ -1,9 +1,11 @@
+import json
+from urllib.parse import urlparse, parse_qs
 """The configuration view is role-bound and never changes settings."""
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
-from veil.server.web_agent import make_handler
+from veil.server.local_http import LocalRequestHandler
 
 
 class ConfigOverviewRouteTests(TestCase):
@@ -18,16 +20,15 @@ class ConfigOverviewRouteTests(TestCase):
         hub = SimpleNamespace(chat=SimpleNamespace(cfg=SimpleNamespace(id='fixture', models=self.models,
                                                                        provider={'model': 'fixture-chat'})),
                               background_running='builtin:current')
-        handler = make_handler(hub, 'fixture-token')
-        self.request = handler.__new__(handler)
-        self.request.server = SimpleNamespace(server_address=('127.0.0.1', 65000))
+        self.request = LocalRequestHandler.__new__(LocalRequestHandler)
+        self.request.server = SimpleNamespace(hub=hub, token='fixture-token', gateway_token=None, server_address=('127.0.0.1', 65000))
         self.request.headers = {'Host': '127.0.0.1:65000', 'X-Token': 'fixture-token'}
-        self.request._send = Mock()
+
         self.request.path = '/api/config/overview'
 
     def test_get_returns_scoped_safe_projection(self):
-        self.request.do_GET()
-        status, view = self.request._send.call_args.args
+        response = self.request._get_config_overview(urlparse(self.request.path), parse_qs(urlparse(self.request.path).query))
+        status, view = response.status_code, json.loads(response.body)
         self.assertEqual(200, status)
         self.assertEqual({'role_id': 'fixture'}, view['scope'])
         self.assertNotIn('fixture-secret-hint', str(view))
@@ -36,12 +37,15 @@ class ConfigOverviewRouteTests(TestCase):
 
     def test_cannot_select_another_role(self):
         self.request.path += '?role=another'
-        self.request.do_GET()
-        self.assertEqual(400, self.request._send.call_args.args[0])
+        response = self.request._get_config_overview(urlparse(self.request.path), parse_qs(urlparse(self.request.path).query))
+        self.assertEqual(400, response.status_code)
         self.models.public.assert_not_called()
 
     def test_requires_existing_request_guard(self):
         del self.request.headers['X-Token']
-        self.request.do_GET()
-        self.assertEqual(403, self.request._send.call_args.args[0])
+        from starlette.applications import Starlette
+        from starlette.testclient import TestClient
+        app = Starlette(routes=type(self.request).routes(self.request.server))
+        with TestClient(app, base_url='http://127.0.0.1:65000') as client:
+            self.assertEqual(403, client.get(self.request.path).status_code)
         self.models.public.assert_not_called()

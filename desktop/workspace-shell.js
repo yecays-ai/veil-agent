@@ -46,15 +46,10 @@
     'workspace-budget': { crumb: '管理 · 账本预算', title: '实时费用与分类预算' },
   };
 
-  let initialized = false;
-  let currentPage = 'chat';
-  let customSections = new Map();
-  let navExtButtons = new Map();
+  const customSections = new Map();
   let jumpRoot = null;
   let jumpUp = null;
   let jumpDown = null;
-  let requestFn = null;
-  let nativeSetPageFn = null;
   let indicatorRaf = 0;
 
   const el = veilElement;
@@ -199,6 +194,7 @@
     const parent = document.getElementById('log')?.parentElement || document.querySelector('.workspace') || document.body;
     const section = el('section', 'page workspace-view');
     section.id = `${page}-view`;
+    section.dataset.pageView = page;
     section.hidden = true;
     const meta = PAGE_META[page] || { crumb: 'VEIL', title: page };
     const head = el('div', 'workspace-heading');
@@ -211,23 +207,13 @@
   }
 
   async function renderCustomPage(page) {
-    const entry = ensureCustomSection(page);
-    const req = requestFn || ((url, opt) => fetch(url, opt));
+    const { host } = customSections.get(page);
     if (window.veilBrain?.isBrainPage?.(page)) {
-      await window.veilBrain.renderPage(page, entry.host, req);
+      await window.veilBrain.renderPage(page, host, window.workspaceRequest);
       return;
     }
     if (page === 'workspace-budget' && typeof window.renderWorkspaceBudget === 'function') {
-      await window.renderWorkspaceBudget(entry.host, req);
-    }
-  }
-
-  function showCustomSection(activeCustomPage) {
-    for (const [page, { section }] of customSections) {
-      section.hidden = page !== activeCustomPage;
-    }
-    for (const [page, btn] of navExtButtons) {
-      btn.setAttribute('aria-current', String(page === activeCustomPage));
+      await window.renderWorkspaceBudget(host, window.workspaceRequest);
     }
   }
 
@@ -247,13 +233,13 @@
     document.body.append(jumpRoot);
 
     const activeScroller = () => {
-      const page = document.body.dataset.currentPage || currentPage;
+      const page = document.body.dataset.currentPage;
       if (page === 'chat') return document.getElementById('log');
       if (CUSTOM_PAGES.has(page)) return customSections.get(page)?.section || null;
       return [...document.querySelectorAll('.page:not(.workspace-view)')].find(p => !p.hidden) || null;
     };
     const updateJump = () => {
-      const page = document.body.dataset.currentPage || currentPage;
+      const page = document.body.dataset.currentPage;
       const box = activeScroller();
       if (!box) {
         jumpRoot.hidden = true;
@@ -284,33 +270,66 @@
     document.addEventListener('scroll', updateJump, true);
     window.addEventListener('resize', () => {
       updateJump();
-      updateSubnav(currentPage);
+      updateSubnav(document.body.dataset.currentPage);
     });
     window.__veilUpdateJump = updateJump;
   }
 
-  const detachedPage = new URLSearchParams(location.search).get('detached') === '1'
-    ? new URLSearchParams(location.search).get('view') : null;
   const pairedPages = ['memory', 'workspace-events'];
+  const pageButtons = [...document.querySelectorAll('[data-page], [data-workspace-page], [data-rail-page], [data-setting-page]')];
+  const buttonPage = ({dataset}) => dataset.page || dataset.workspacePage || dataset.railPage || dataset.settingPage;
 
   async function go(page, target, received = false) {
-    if (!PAGE_META[page] || !nativeSetPageFn) return false;
-    const sharedReader = pairedPages.includes(detachedPage) && pairedPages.includes(page);
-    const separate = (document.body.dataset.detachedViews || '').split(' ').includes(page);
-    if (!received && page !== detachedPage && !sharedReader && (detachedPage || separate)) {
+    if (!Object.hasOwn(PAGE_META, page)) return false;
+    const sharedReader = pairedPages.includes(detachedView) && pairedPages.includes(page);
+    const otherWindow = page !== detachedView && !sharedReader;
+    if (!received && otherWindow && (detachedView || detachedViews.has(page))) {
       try {
         if (await window.veilDesktop.focusView(page, target)) return true;
       } catch { /* a failed route must be visible */ }
       window.notify?.('无法打开目标页面', 'error');
       return false;
     }
-    if (document.body.dataset.currentPage === 'peter' && page !== 'peter' &&
-        await window.peterLeaveGuard?.() === 'cancel') return false;
-    nativeSetPageFn(page);
-    if (document.body.dataset.currentPage !== page) return false;
+    if (detachedView && otherWindow) return false;
+    const previous = document.body.dataset.currentPage, previousContext = dashboardContext();
+    if (previous === 'peter' && page !== 'peter' && await window.peterLeaveGuard?.() === 'cancel') return false;
+    if (previous && previous !== page) window.veilBrain?.leavePage?.(previous);
+    if (CUSTOM_PAGES.has(page)) ensureCustomSection(page);
+    document.body.dataset.currentPage = page;
+    for (const view of document.querySelectorAll('[data-page-view]')) view.hidden = view.dataset.pageView !== page;
+    for (const button of pageButtons) {
+      const active = buttonPage(button) === page;
+      if (button.dataset.workspacePage) button.setAttribute('aria-current', String(active));
+      if (button.dataset.page) {
+        button.classList.toggle('active', active);
+        if (active) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      }
+    }
+    window.veilMobile?.closeApps?.();
+    if (page !== 'activity') {
+      updateSubnav(page);
+      window.__veilUpdateJump?.();
+    }
+    if (previousContext !== dashboardContext() || (page === 'activity' && page !== previous)) refreshDashboard();
+    if (CUSTOM_PAGES.has(page)) void renderCustomPage(page);
+    if (page === 'more' && !window.veilMobile) {
+      void loadWindowsApps();
+      $('config-overview-refresh').click();
+    }
+    if (page === 'context' || page === 'instructions') {
+      const pane = $('instructions-pane-snapshots');
+      $(page === 'context' ? 'context-snapshots' : 'instructions-view').append(pane);
+      if (page === 'instructions') await inspection.openInstructions();
+      else {
+        pane.hidden = false;
+        inspection.loadSnapshots(true);
+      }
+    }
+    if (page === 'diagnostics') window.diagnosticsLoad?.();
     if (page === 'memory' && !target) window.veilBrain.mountMemoryLibraryAddon(window.workspaceRequest);
     if (page === 'peter') window.peterLoadPage?.();
-    if (page === 'life') window.loadLife?.();
+    if (page === 'life' && !target) window.loadLife?.();
     if (page === 'together') window.veilChatArchive.loadTogether();
     if (page === 'mcp') loadMCP();
     const open = { memory: 'openMemory', 'workspace-events': 'openEvent', 'brain-recall': 'openRecallTurn' }[page];
@@ -319,48 +338,9 @@
     return true;
   }
 
-  function onPage(page) {
-    const previousPage = currentPage;
-    currentPage = page;
-    if (previousPage && previousPage !== page) {
-      window.veilBrain?.leavePage?.(previousPage);
-    }
-    if (!CUSTOM_PAGES.has(page)) {
-      showCustomSection(null);
-    } else {
-      // Render first: a page that is not cached yet is created inside renderCustomPage,
-      // so showing it before the render would leave the section hidden on first entry.
-      renderCustomPage(page);
-      showCustomSection(page);
-    }
-    if (page === 'activity') return;
-    updateSubnav(page);
-    window.__veilUpdateJump?.();
-  }
-
-  function init(options = {}) {
-    if (initialized) return;
-    initialized = true;
-    requestFn = options.request || ((url, opt) => fetch(url, opt));
-    nativeSetPageFn = options.setPage || null;
-    for (const btn of document.querySelectorAll('[data-workspace-page]')) {
-      const page = btn.dataset.workspacePage;
-      if (!page) continue;
-      navExtButtons.set(page, btn);
-      btn.addEventListener('click', () => go(page));
-    }
-    initThemePills();
-    ensureJumpButtons();
-
-    updateSubnav(currentPage);
-  }
-
   window.veilWorkspace = {
-    init,
     go,
-    onPage,
-    isCustom: page => CUSTOM_PAGES.has(page),
-    refreshSubnav: () => updateSubnav(currentPage),
+    refreshSubnav: () => updateSubnav(document.body.dataset.currentPage),
     applyVisualTheme: applyVisualThemeState,
     openMemory: id => go('memory', id),
     openEvent: id => go('workspace-events', id),
@@ -503,23 +483,30 @@
         mcpEditing=null
       }
     };
-    if(detachedPage==='mcp')loadMCP();
     setInterval(()=>{if(!document.hidden&&document.body.dataset.currentPage==='mcp'&&!mcpLoading&&$('mcp-form').hidden)loadMCP()},3000);
 
     return loadMCP;
   }
 
-  if (typeof window.workspaceRequest === 'function' && typeof window.veilSetPage === 'function') {
-    loadMCP = bindServices();
-    window.veilWorkspace.init({ request: window.workspaceRequest, setPage: window.veilSetPage });
-    if (window.veilMobile && document.body.dataset.currentPage === 'together') go('together');
-    if (detachedPage === 'memory') window.veilBrain.mountMemoryLibraryAddon(window.workspaceRequest);
-    if (CUSTOM_PAGES.has(detachedPage)) {
-      document.body.classList.add('detached-window');
-      document.getElementById('detached-header').hidden = false;
-      document.getElementById('detached-title').textContent = PAGE_META[detachedPage].title;
-      go(detachedPage);
-    }
-
+  loadMCP = bindServices();
+  for (const button of pageButtons) button.onclick = () => go(buttonPage(button));
+  initThemePills();
+  ensureJumpButtons();
+  window.veilDesktop.onShowActivity(() => go('activity', null, true));
+  window.veilDesktop.onShowView((page, target) => go(page, target, true));
+  window.veilDesktop.onShowSettings(() => go('more', null, true));
+  if (detachedView && Object.hasOwn(PAGE_META, detachedView)) {
+    document.body.classList.add('detached-window');
+    $('detached-header').hidden = false;
+    const shortTitle = {chat:'聊天',activity:'活动记录',context:'实时上下文',instructions:'指令',memory:'记忆',
+      life:'生活',mcp:'MCP',more:'设置',peter:'角色档案',diagnostics:'诊断'}[detachedView];
+    if (shortTitle) $('detached-title').append(' · ' + shortTitle);
+    else $('detached-title').textContent = PAGE_META[detachedView].title;
+    void go(detachedView, null, true);
+  } else if (window.veilMobile) void go('together');
+  else {
+    void go('chat');
+    box.focus();
   }
+  poll();
 })();

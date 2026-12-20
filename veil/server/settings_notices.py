@@ -45,7 +45,7 @@ def set_glance(hub, enabled, *, notify=True):
             recorder = getattr(hub.chat, 'record_capability_change', None)
             if callable(recorder):
                 try:
-                    recorder(f'Glance is now {state}.')
+                    recorder(f'Glance is now {state}.', failure_context='未切换「瞄一眼」状态')
                 except Exception:
                     hub.glance.set_enabled(previous)
                     raise
@@ -110,22 +110,19 @@ def mcp_changes(hub, before, after):
             notify_user_action(hub, f'{{user_name}}刚刚{state}了 MCP 服务「{service_id}」。')
 
 
-def post_category_budget(routes, body):
+def post_category_budget(hub, body):
     """Save budget limits, then record one neutral fact per real change."""
-    hub = routes.hub
     with hub.cond:
         if hub.stopping or hub.stopped or hub.chat is None:
-            routes._send(409, {'error': '服务正在退出。'})
-            return
+            return (409, {'error': '服务正在退出。'})
     try:
         before = hub.activity.snapshot()
         values = hub.activity.set_budget_limits(body.get('limits'))
         hub.activity.bind(hub.chat)
     except (UserError, OSError) as exc:
-        routes._send(400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
-        return
+        return (400 if isinstance(exc, UserError) else 500, {'error': str(exc)})
     budget_changes(hub.chat, before, values)
-    routes._send(200, {'ok': True, 'limits': {k: format_cny(v) for k, v in values.items()}})
+    return (200, {'ok': True, 'limits': {k: format_cny(v) for k, v in values.items()}})
 
 
 def approve_setting(hub, item):
@@ -372,33 +369,28 @@ def _discard_experience_draft(worker, item):
                 worker.store.update_record(worker.path, index, {'items': items})
 
 
-def memory_review_action(routes, body=None):
+def memory_review_action(hub, body=None):
     """List or close drafts in the original recovery ledger, never in diagnostics exports."""
     from veil.brain.content_safety import contains_secret, safe_tool_activity_detail
 
-    worker = getattr(routes.hub.chat, 'experience', None)
+    worker = getattr(hub.chat, 'experience', None)
     if worker is None or not callable(getattr(worker, 'recovery_items', None)):
-        routes._send(503, {'error': '经历整理记录还没准备好。'})
-        return
+        return (503, {'error': '经历整理记录还没准备好。'})
     statuses = {'needs-review', 'needs-source'}
     if body is not None:
         if body.get('action') != 'dismiss' or not all(isinstance(body.get(k), str) for k in ('source_key', 'ref')):
-            routes._send(400, {'error': '未指定要关闭的整理草稿。'})
-            return
+            return (400, {'error': '未指定要关闭的整理草稿。'})
         with worker._lock:
             item = next((row for row in worker.recovery_items()
                          if row['status'] in statuses and row['ref'] == body['ref']
                          and row['source_key'] == body['source_key']), None)
             if item is None:
-                routes._send(409, {'error': '这条草稿已处理，请刷新清单。'})
-                return
+                return (409, {'error': '这条草稿已处理，请刷新清单。'})
             try:
                 _discard_experience_draft(worker, item)
             except (UserError, OSError):
-                routes._send(500, {'error': '没能关闭经历草稿，请重试。'})
-                return
-        routes._send(200, {'ok': True})
-        return
+                return (500, {'error': '没能关闭经历草稿，请重试。'})
+        return (200, {'ok': True})
 
     rows = []
     for item in reversed(worker.recovery_items()):
@@ -411,18 +403,17 @@ def memory_review_action(routes, body=None):
         row['reason'] = safe_tool_activity_detail(str(item.get('last_error') or ''), limit=180)
         row['draft'] = draft if isinstance(draft, str) and not contains_secret(draft) else ''
         rows.append(row)
-    routes._send(200, {'items': rows})
+    return (200, {'items': rows})
 
 
-def post_maintenance_action(routes, path, body):
+def post_maintenance_action(hub, path, body):
     """Handle a user handoff or evidence entry after normal loopback request authorization."""
     from veil.chat.chat_search import verify_autonomous_action
 
-    chat = routes.hub.chat
+    chat = hub.chat
     notices = getattr(chat, 'user_notices', None)
     if notices is None:
-        routes._send(503, {'error': '维护记录尚未准备好。'})
-        return
+        return (503, {'error': '维护记录尚未准备好。'})
     try:
         if path == '/api/diagnostics/handoff':
             item = notices.take_maintenance(body.get('id'))
@@ -433,16 +424,15 @@ def post_maintenance_action(routes, path, body):
             monitor = getattr(chat, 'runtime_monitor', None)
             item = verify_autonomous_action(chat.store, chat.cfg.id, *arguments, body.get('evidence'),
                                             active_run=getattr(chat, 'autonomy_run_id', None),
-                                            allow_foreground=not routes.hub.busy)
+                                            allow_foreground=not hub.busy)
             if item and monitor is not None:
                 monitor.verify_tool_receipt(f'receipt:{arguments[0]}:{arguments[1]}')
     except UserError as exc:
-        routes._send(400, {'error': str(exc)})
-        return
+        return (400, {'error': str(exc)})
     if item:
-        routes._send(200, {'item': item, 'ok': True})
+        return (200, {'item': item, 'ok': True})
     else:
-        routes._send(409, {'error': '状态已变化，请重新读取诊断。'})
+        return (409, {'error': '状态已变化，请重新读取诊断。'})
 
 
 def approval_decided(hub, item, action):

@@ -26,7 +26,7 @@ from veil.system.diagnostic_report import (
     _guard, _json, _now, _parse_time, _state_files,
     _dir_size as _dir_size, _git_info as _git_info,
     _role_dir, _rows, _text, _time_text, format_report, provider_path as provider_path,
-    recovery_and_actions, service_error_path, service_info, trace as trace, valid_id as valid_id,
+    service_error_path, service_info, trace as trace, valid_id as valid_id,
 )
 
 SNAPSHOT_NAME = 'diagnostics-snapshot.json'
@@ -262,7 +262,7 @@ def _brain_health_module(snapshot, now):
                    last_fail=scanned_at if error else None)
 
 
-def _live_module_facts(hub):
+def _live_module_facts(hub, *, connections_only=False):
     if hub is None:
         return {}
     chat = getattr(hub, 'chat', None)
@@ -271,20 +271,22 @@ def _live_module_facts(hub):
     mcp = getattr(chat, 'mcp_services', None)
     budget = getattr(chat, 'budget', None)
     from veil.system.ledger_recovery import is_unverified
-    return {
+    live = {
         'ready': getattr(hub, 'ready', False), 'stopped': getattr(hub, 'stopped', False),
         'started_at': getattr(hub, 'started_at', None), 'seen': getattr(hub, 'last_client_seen', None),
+        'mcp': _guard(lambda: mcp.view()) if mcp is not None else None,
+        'mcp_errors': _guard(lambda: dict(getattr(mcp, 'errors', {}) or {})) or {},
+        'mcp_error_times': _guard(lambda: dict(getattr(mcp, 'error_times', {}) or {})) or {},
+    }
+    if connections_only:
+        return live
+    return {**live,
         'memory': getattr(chat, 'memory', None), 'experience': _guard(lambda: exp.status()) if exp is not None else None,
         'autonomy': (_guard(lambda: autonomy.status()) or {}) if autonomy is not None else {},
         'glance': (_guard(lambda: glance.status()) or {}) if glance is not None else {},
         'enabled': _guard(lambda: activity.enabled()) if activity else None,
-        'mcp': _guard(lambda: mcp.view()) if mcp is not None else None,
-        'mcp_errors': _guard(lambda: dict(getattr(mcp, 'errors', {}) or {})) or {},
-        'mcp_error_times': _guard(lambda: dict(getattr(mcp, 'error_times', {}) or {})) or {},
-        'mcp_recovered': _guard(lambda: dict(getattr(mcp, 'recovered', {}) or {})) or {},
         'daily': getattr(budget, 'autonomy_daily', None),
         'budget': _guard(lambda: budget.category_totals(chat.cfg.id)) if budget else None,
-        'budget_root': getattr(getattr(budget, 'store', None), 'root', None),
         'budget_unverified': bool(_guard(lambda: is_unverified(budget.store.root))) if budget else False,
     }
 
@@ -542,7 +544,7 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
                   *, history=None, health=None, now=None, state=None, consolidation=None, hub=None, failures_only=False):
     now = now or _now()
     history = _diagnostic_history(root, role) if history is None else history
-    _, runtime_status, unconfirmed = state or _state_files(root, role, history[TOOLS_LOG])
+    runtime_status, unconfirmed = state or _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
     if hub is not None:
         mcp = getattr(getattr(hub, 'chat', None), 'mcp_services', None)
         mcp_errors = dict(getattr(mcp, 'errors', {}) or {})
@@ -691,10 +693,10 @@ def recent_issues(root, role, hours=72, mcp_errors=None, mcp_error_times=None, l
 def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=False):
     now = _now()
     hours = _clamp_hours(hours)
-    history = _diagnostic_history(root, role, overview=True)
-    live = _live_module_facts(hub)
-    health = _brain_health_snapshot(root, role)
-    state = _state_files(root, role, history[TOOLS_LOG])
+    history = _diagnostic_history(root, role, overview=not failures_only)
+    live = _live_module_facts(hub, connections_only=failures_only)
+    health = None if failures_only else _brain_health_snapshot(root, role)
+    state = _state_files(root, role, history[TOOLS_LOG], include_unconfirmed=not failures_only)
     consolidation = _consolidation_snapshot(root, role, hub=hub) or {'available': False}
     chat = getattr(hub, 'chat', None)
     config = config_findings(getattr(chat, 'tool_inventory_snapshot', None), chat=chat,
@@ -702,25 +704,29 @@ def overview(root, role, hub=None, hours=72, *, issue_limit=60, failures_only=Fa
     issues = recent_issues(root, role, hours=hours, mcp_errors=live.get('mcp_errors'),
                            mcp_error_times=live.get('mcp_error_times'), history=history, health=health,
                            now=now, state=state, consolidation=consolidation, failures_only=failures_only)
-    tools = history[TOOLS_LOG][-1200:]
-    modules = _attach_dependencies([
-        _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
-        _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
-        _experience_module(history[EXPERIENCE_LOG], live.get('experience')),
-        _consolidation_module(consolidation),
-        _brain_health_module(health, now),
-        _autonomy_module(history[AUTONOMY_LOG][-100:], live.get('enabled'), live.get('autonomy', {}), now),
-        _glance_module(tools, live.get('glance', {})), _tools_module(tools),
-        _mcp_module(_json(_role_dir(root, role) / 'mcp-services.json', {}) or {}, live.get('mcp'),
-                    live.get('mcp_errors', {}), live.get('mcp_error_times', {})),
-        _long_task_module(_json(_role_dir(root, role) / 'long-task.json', None)),
-        _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
-        _desktop_module(live, now),
-    ])
+    mcp = _mcp_module(_json(_role_dir(root, role) / 'mcp-services.json', {}) or {}, live.get('mcp'),
+                    live.get('mcp_errors', {}), live.get('mcp_error_times', {}))
+    desktop = _desktop_module(live, now)
+    if failures_only:
+        modules = [desktop, mcp]
+    else:
+        tools = history[TOOLS_LOG][-1200:]
+        modules = _attach_dependencies([
+            _chat_state(live), _model_module(history[CONTEXT_LOG], history[PROVIDER_LOG]),
+            _memory_module(tools, history[MEMORY_DIAGNOSTICS][-200:], live.get('memory')),
+            _experience_module(history[EXPERIENCE_LOG], live.get('experience')),
+            _consolidation_module(consolidation),
+            _brain_health_module(health, now),
+            _autonomy_module(history[AUTONOMY_LOG][-100:], live.get('enabled'), live.get('autonomy', {}), now),
+            _glance_module(tools, live.get('glance', {})), _tools_module(tools),
+            mcp,
+            _long_task_module(_json(_role_dir(root, role) / 'long-task.json', None)),
+            _budget_state(live.get('budget'), live.get('daily'), live.get('budget_unverified')),
+            desktop,
+        ])
     return {'generated_at': now.isoformat(timespec='seconds'), 'character': role,
             'service': service_info(root, role, hub),
             'modules': modules,
-            'recovery': recovery_and_actions(root, issues, config, modules, live, state),
             'config': config, 'issues': issues[:issue_limit],
             'counts': {'issues': len(issues)},
             'hours': hours}

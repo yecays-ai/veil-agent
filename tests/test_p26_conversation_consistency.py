@@ -10,7 +10,7 @@ from tests import test_free_reply as helpers
 from tests.timeline_support import timeline_texts, without_time
 from tests.test_free_reply import _model_script, _text_message, _tool_message
 from veil.core.veil_agent import ActivityState, Budget, Chat, RequestFailed, run_chat
-from veil.server.web_agent import ChatAction, Hub
+from veil.server.web_agent import ChatInput, ChatAction, Hub
 
 
 def _fact_edit(text):
@@ -120,8 +120,8 @@ class ConversationConsistencyTests(unittest.TestCase):
         media_dir.mkdir(parents=True, exist_ok=True)
         (media_dir / 'fake.png').write_bytes(b'fictional image')
         media = {'id': 'photo', 'filename': 'fake.png', 'mime': 'image/png'}
-        hub.inbox.put(('second picture', media, None, 'picture', False))
-        hub.inbox.put(('compare these', None, None, 'caption', False))
+        hub.inbox.put(ChatInput('second picture', media, None, 'picture', persisted=False))
+        hub.inbox.put(ChatInput('compare these', None, None, 'caption', persisted=False))
         chat.send('first picture')
         parts = prompts[0][-1]['content']
         self.assertEqual([part['type'] for part in parts], ['text', 'text', 'image_url', 'text'])

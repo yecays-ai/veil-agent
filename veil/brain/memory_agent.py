@@ -126,7 +126,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
         payload = json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         return hmac.new(self._fingerprint_key, payload.encode('utf-8'), hashlib.sha256).hexdigest()
 
-    def call(self, name, args, *, search_rows=False):
+    def call(self, name, args, *, search_rows=False, via=None):
         authority = self.brain_authority
         op_id = uuid.uuid4().hex if name in ('hold', 'trace') else None
         try:
@@ -143,7 +143,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             elif name == 'trace' and args.get('_panel_edit') is False:
                 # Older ordinary trace claims excluded the internal owner-mode flag.
                 legacy = self.write_fingerprint({k: v for k, v in args.items() if k != '_panel_edit'})
-            reply, seq, op_id = authority.call(name, args, embedder=embedder,
+            reply, seq, op_id = authority.call(name, args, embedder=embedder, via=via,
                                                claim=(op_id, self.write_fingerprint(args), legacy))
             authority.acknowledge(seq, op_id)
         except Exception as exc:
@@ -183,9 +183,6 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             row = reader.memory(memory_id)
             return reader.tombstoned(memory_id) or bool(row and (row.get('is_deleted') or row.get('is_tombstone')))
         return self._brain_read(_read, default=False)
-
-    def hidden_ids(self):
-        return set(self.native_hidden)
 
     def _notice_once(self, key, text):
         seen = getattr(self._turn_notice_local, 'seen', None)
@@ -430,9 +427,7 @@ class Memory(RecallDelivery, MemoryCandidateMixin):
             self.visible([(key, body) for key, body in normal if key in eligible]),
             self.visible([(key, body) for key, body in opening_candidates if key in eligible]),
             metas, vectors, ledger, recall_cfg, rotation=self.rotation.last,
-            judge_status=debug['judge'].get('status'), widen=widen, wake=wake,
-            make_directories=lambda kept: self._experience_directories(
-                kept, metas, chains, recall_cfg['directory_members']))
+            judge_status=debug['judge'].get('status'), widen=widen, wake=wake, chains=chains)
         debug['dropped'].extend(dropped)
         self._pending_recall = {'blocks': blocks_out, 'include_opening': include_opening}
         if defer:

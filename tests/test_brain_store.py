@@ -56,6 +56,21 @@ class BrainStoreTests(unittest.TestCase):
         self.assertEqual(sidecar.get('m1')['links'], [])
         self.assertFalse(sidecar.locked('m1'))
 
+    def test_unlink_on_first_write_to_a_legacy_sidecar_does_not_resurrect_it(self):
+        from contextlib import closing
+        from veil.brain.memory_sidecar import Sidecar
+        side = Sidecar(self.store, 'fake', lambda: 't')
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("INSERT INTO sidecar_state(memory_id,links_json,sources_json) VALUES('m1',?, '[]')",
+                       ('["m2","keep"]',))
+            brain_writer.apply_digest(db)
+        self.assertEqual(side.get('m1')['links'], ['m2', 'keep'])
+        self.save_sidecar({'memory_id': 'm1', 'kind': 'unlink', 'to': 'm2'})
+        self.save_sidecar({'memory_id': 'm1', 'kind': 'link', 'to': 'added'})
+        self.assertEqual(side.get('m1')['links'], ['keep', 'added'])
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT links_json FROM sidecar_state WHERE memory_id='m1'").fetchone(), ('[]',))
+
     def state(self, memory_id):
         connection = sqlite3.connect(self.db)
         try:
@@ -103,7 +118,7 @@ class BrainStoreTests(unittest.TestCase):
             reconcile_sidecar_state(connection)
         finally:
             connection.close()
-        self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').all()['a']['merged_into'])
+        self.assertEqual('b', Sidecar(self.store, 'fake', lambda: 't').get('a')['merged_into'])
 
 
     def test_sidecar_migration_never_rebases_unrelated_tampering(self):

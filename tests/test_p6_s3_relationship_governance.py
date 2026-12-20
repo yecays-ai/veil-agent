@@ -83,10 +83,12 @@ class BudgetAndMigrationTests(unittest.TestCase):
 
     def test_over_budget_section_still_readable_and_allows_shrinking(self):
         self.lc.read()
-        path = self.root / 'peter' / 'learned-context.json'
-        raw = json.loads(path.read_text(encoding='utf-8'))
+        with self.lc._storage() as db:
+            raw = json.loads(self.lc._current(db))
         raw['facts']['text'] = ('a' * 2800) + ('b' * 500)  # exceeds 3000B
-        path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+        with self.lc._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET body=? WHERE seq=(SELECT MAX(seq) FROM revisions)',
+                       (json.dumps(raw, ensure_ascii=False),))
 
         # Must still load cleanly and report capacity_degraded on facts only
         st = self.lc.status()
@@ -105,9 +107,12 @@ class BudgetAndMigrationTests(unittest.TestCase):
 
     def test_old_profile_without_veto_list_keeps_data_until_an_owner_edit(self):
         self.lc.save_section('facts', 'Lan drinks oolong.')
-        raw = json.loads(self.lc.path.read_text(encoding='utf-8'))
+        with self.lc._storage() as db:
+            raw = json.loads(self.lc._current(db))
         raw['relationship'].pop('vetoed')
-        self.lc.path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+        with self.lc._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET body=? WHERE seq=(SELECT MAX(seq) FROM revisions)',
+                       (json.dumps(raw, ensure_ascii=False),))
         original = self.lc.path.read_bytes()
         self.lc = LearnedContext(self.root, 'peter', {'file': 'learned-context.json', 'legacy_file': 'about-lan.md'})
         self.assertIn('Lan drinks oolong.', self.lc.context())
@@ -137,12 +142,15 @@ class CapacityAndPresentationBudgetTests(unittest.TestCase):
 
     def test_budget_is_utf8_bytes_and_near_full_success_says_how_to_merge(self):
         limit = self.lc.section_budgets['facts']
-        path = self.root / 'peter' / 'learned-context.json'
+        path = self.lc.path
         self.lc.read()  # materialize the file before writing Peter's own (unlocked) passage
-        raw = json.loads(path.read_text(encoding='utf-8'))
+        with self.lc._storage() as db:
+            raw = json.loads(self.lc._current(db))
         raw['facts']['text'] = 'a' * (limit - 22) + 'ZZMARKERZZ' + 'aa'  # 10 bytes free
         raw['facts'].pop('lan_text', None)
-        path.write_text(json.dumps(raw, ensure_ascii=False), encoding='utf-8')
+        with self.lc._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET body=? WHERE seq=(SELECT MAX(seq) FROM revisions)',
+                       (json.dumps(raw, ensure_ascii=False),))
         # One CJK character costs three UTF-8 bytes; the second reaches the limit exactly.
         for _ in range(2):
             message, state, _ = add_note(self.lc, 'facts', '你')
@@ -313,7 +321,7 @@ class UserSovereigntyAndConsistencyTests(unittest.TestCase):
         self.assertEqual(current[0]['restored_from'], old_id)
 
         # Simulate version write failure -> data file must roll back cleanly
-        with patch.object(self.lc, '_record', side_effect=UserError('disk full')):
+        with patch.object(self.lc, '_storage', side_effect=OSError('disk full')):
             with self.assertRaises(UserError):
                 self.lc.save_section('facts', 'corrupted partial write')
         self.assertEqual(self.lc.read()['facts']['text'], '')

@@ -37,7 +37,7 @@ if (window.veilMobile) {
     navigation.querySelector('[data-page="more"]').click();
     closeApps();
   });
-  new MutationObserver(closeApps).observe(document.body, { attributes: true, attributeFilter: ['data-current-page'] });
+  window.veilMobile.closeApps = closeApps;
   closeApps();
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeApps(); });
 }

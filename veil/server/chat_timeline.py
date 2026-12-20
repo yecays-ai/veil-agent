@@ -63,47 +63,44 @@ def valid_message_action(body):
     return set(body) == fields
 
 
-def post_message_action(handler, body):
+def post_message_action(hub, body):
     if not valid_message_action(body):
-        handler._send(400, {'ok': False, 'message': '无效的消息操作。'})
-        return
+        return (400, {'ok': False, 'message': '无效的消息操作。'})
     action, message_id = body.get('action'), body.get('message_id')
     if action in ('read', 'react', 'voice_state'):
-        if handler.hub.chat is None:
-            handler._send(409, {'ok': False})
-            return
+        if hub.chat is None:
+            return (409, {'ok': False})
         try:
-            with handler.hub.cond:
+            with hub.cond:
                 if action == 'read':
                     from veil.chat.interactions import record_read_receipts
-                    record_read_receipts(handler.hub.chat, body.get('message_ids'))
+                    record_read_receipts(hub.chat, body.get('message_ids'))
                     extra = {}
                 elif action == 'react':
                     from veil.chat.interactions import record_user_reaction
-                    reactions = record_user_reaction(handler.hub.chat, message_id, body.get('emoji', ''))
-                    handler.hub.push('message_updated', '', message_id=message_id, reactions=reactions)
+                    reactions = record_user_reaction(hub.chat, message_id, body.get('emoji', ''))
+                    hub.push('message_updated', '', message_id=message_id, reactions=reactions)
                     extra = {'reactions': reactions}
                 else:
                     from veil.chat.interactions import record_voice_state
-                    voice = record_voice_state(handler.hub.chat, message_id, body.get('state'))
+                    voice = record_voice_state(hub.chat, message_id, body.get('state'))
                     extra = {'voice': voice}
         except UserError as exc:
-            handler._send(400, {'ok': False, 'error': str(exc)})
+            return (400, {'ok': False, 'error': str(exc)})
         except OSError:
-            handler._send(503, {'ok': False, 'error': '互动状态未能保存。'})
+            return (503, {'ok': False, 'error': '互动状态未能保存。'})
         else:
-            handler._send(200, {'ok': True, **extra})
-        return
+            return (200, {'ok': True, **extra})
     if action == 'heart':
         try:
-            chat = handler.hub.chat
+            chat = hub.chat
             if chat is None or not isinstance(message_id, str):
                 raise UserError('当前消息不可用。')
             _, row = chat.message_record(message_id)
             if row.get('role') != 'assistant' or row.get('recalled') or chat.is_replaced_reply(row):
                 raise UserError('这条消息没有可查看的心情。')
         except UserError as exc:
-            handler._send(409, {'ok': False, 'message': str(exc)})
+            return (409, {'ok': False, 'message': str(exc)})
         else:
             result = {'ok': True, 'note': row.get('heart_note'),
                       'time': row.get('heart_note_time') or row.get('time')}
@@ -115,33 +112,30 @@ def post_message_action(handler, body):
                     ('note', 'heart_note'), ('idea', 'heart_idea')) if isinstance(followup.get(source), str)}
                 if later:
                     result['followup'] = {**later, 'time': followup.get('time')}
-            handler._send(200, result)
-        return
+            return (200, result)
     if action == 'memory':
         try:
-            items, kinds = message_memory(handler.hub, message_id)
+            items, kinds = message_memory(hub, message_id)
         except UserError as exc:
-            handler._send(409, {'ok': False, 'message': str(exc)})
+            return (409, {'ok': False, 'message': str(exc)})
         else:
-            handler._send(200, {'ok': True, 'items': items,
+            return (200, {'ok': True, 'items': items,
                              'kinds': kinds})
-        return
-    result = message_action(handler.hub, action, message_id, message_ids=body.get('message_ids'),
+    result = message_action(hub, action, message_id, message_ids=body.get('message_ids'),
                                 content=body.get('content'), favorite=body.get('favorite'),
                                 card=body.get('card'))
     accepted = result in ('已开始重新生成。', '消息已删除。', '已删除所选消息。', '消息已撤回。',
                           '消息已更新。', '已收藏消息。', '已取消收藏。', '虚拟卡片已发送。',
                           '虚拟卡片状态已更新。')
-    if accepted and action == 'favorite' and handler.hub.chat is not None:
+    if accepted and action == 'favorite' and hub.chat is not None:
         from veil.chat.interactions import record_user_favorite_event
         try:
-            with handler.hub.cond:
-                record_user_favorite_event(handler.hub.chat, message_id, body.get('favorite'))
+            with hub.cond:
+                record_user_favorite_event(hub.chat, message_id, body.get('favorite'))
         except OSError:
             pass
-    handler._send(200 if accepted else 409,
+    return (200 if accepted else 409,
                {'ok': accepted, 'message': result, 'action': action if accepted else None})
-    return
 
 
 def queue_request_reply(hub):
@@ -212,6 +206,27 @@ def reconcile_reply_later(chat):
 def timeline_attachments(hub, attachments):
     return [info for item in attachments or [] if isinstance(item, dict)
             if (info := hub.media.attachment_info(item.get('id')))]
+
+
+def bubble_fields(hub, row):
+    fields = {key: row[key] for key in ('message_id', 'request_id') if isinstance(row.get(key), str)}
+    for key in ('virtual_card', 'virtual_card_event'):
+        if isinstance(row.get(key), dict):
+            fields[key] = row[key]
+    if row.get('reply_to') and not row.get('recalled'):
+        fields['reply_to'] = row['reply_to']
+    if isinstance(row.get('memory_refs'), list) and row['memory_refs']:
+        fields['memory_refs'] = row['memory_refs']
+    if attachments := timeline_attachments(hub, row.get('attachments')):
+        fields['attachments'] = attachments
+    media = row.get('media')
+    if row.get('role') == 'user':
+        media = media or hub.media.media_for_request(row.get('request_id'))
+    elif isinstance(media, dict):
+        media = hub.media.register_voice_media(media)
+    if media:
+        fields['media'] = media
+    return fields
 
 
 def project_timeline_quotes(chat, events):
@@ -290,26 +305,15 @@ def restore_chat_timeline(hub, chat):
         if message['role'] == 'interaction_activity':
             hub.push('interaction_activity', message['content'], time=message['time'], history=True)
             continue
-        media = message.get('media') or (hub.media.media_for_request(message.get('request_id'))
-                                         if message['role'] == 'user' else None)
-        if message['role'] == 'assistant' and isinstance(media, dict):
-            media = hub.media.register_voice_media(media)
-        attachments = timeline_attachments(hub, message.get('attachments'))
         state = states.get(message['message_id']) or {}
 
         hub.push(message['role'], message['content'], time=message['time'], history=True,
-                 message_id=message['message_id'], request_id=message.get('request_id'), source=message.get('source'),
-                 favorite=message.get('favorite') is True,
-                 memory_refs=message.get('memory_refs', []),
+                 source=message.get('source'), favorite=message.get('favorite') is True,
                  **({'has_heart': True} if message['message_id'] in heart_ids else {}),
                  **({'reactions': state['reactions']} if state.get('reactions') else {}),
                  **({'character_favorite': True} if state.get('character_favorite') else {}),
-                 **({'attachments': attachments} if attachments else {}),
-                 **({'recalled': True} if message.get('recalled') else
-                    {'reply_to': message['reply_to']} if message.get('reply_to') else {}),
-                 **({'media': media} if media else {}),
-                 **({'virtual_card': message['virtual_card']} if isinstance(message.get('virtual_card'), dict) else {}),
-                 **({'virtual_card_event': message['virtual_card_event']} if isinstance(message.get('virtual_card_event'), dict) else {}))
+                 **({'recalled': True} if message.get('recalled') else {}),
+                 **bubble_fields(hub, message))
     processing = chat.store.read(f'{chat.cfg.id}/message-processing.jsonl')
     # A pending record can be left by a stopped process. Only the live chat loop
     # may announce processing; replay only durable read receipts.

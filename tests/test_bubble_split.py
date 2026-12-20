@@ -35,7 +35,7 @@ output_cny_per_million = "8"
         store = Store(root / 'data')
         self.budget = Budget(store)
         self.chat = Chat(cfg, store, self.budget, lambda *a, **k: ('ok', 10, 2, 0),
-                         output=lambda out, *_: self.shown.append(getattr(out, 'text', out)))
+                         output=lambda out, *_: self.shown.append(getattr(out, 'text', str(out))))
 
     def send(self, args, tool_call_id='call-1'):
         return self.chat.send_message(json.dumps(args), 'req-1', tool_call_id)
@@ -100,7 +100,7 @@ output_cny_per_million = "8"
         rows = [r['content'] for r in self.chat.store.read(self.chat.path) if r.get('role') == 'assistant']
         self.assertEqual(rows, lines)
         emitted = []
-        self.chat.emit_reply_bubbles(emitted.append, out)
+        self.chat.emit_reply_bubbles(emitted.append)
         self.assertEqual([getattr(x, 'text', str(x)) for x in emitted], [f'Test: {line}' for line in lines])
         reopened = Chat(self.chat.cfg, self.chat.store, self.budget, lambda *a, **k: ('ok', 10, 2, 0))
         self.assertEqual([r['content'] for r in reopened.history if r['role'] == 'assistant'], lines)

@@ -70,8 +70,7 @@ class DenialTests(Base):
             'peek_screen 被拒绝': 'Permission denied at fixture path.',
             'write_file 被拒绝': '这条记录没有保留拒绝原因。',
         })
-        actions = result['recovery']['manual_actions']
-        self.assertEqual([row['title'] for row in actions if row['module'] == '工具批准'], ['待你批准：browser'])
+        self.assertNotIn('recovery', result)
 
 
 class ConfigTests(Base):
@@ -282,12 +281,16 @@ class ModuleTests(Base):
 
 
 class ReviewFixTests(Base):
-    def test_an_expired_approval_is_not_reported_as_waiting(self):
-        write_json((self.role_root / 'pending-approvals.json'), {'version': 1, 'items': [
-            {'id': 'a1', 'run_id': 'wake-1', 'status': 'pending', 'prompt': 'x',
-             'expires_at': (datetime.now().astimezone() - timedelta(hours=1)).isoformat()}]})
-        result = overview(self.root, self.role)
-        self.assertFalse(any(item['module'] == '工具批准' for item in result['recovery']['manual_actions']))
+    def test_live_failures_do_not_build_the_report_only_sections(self):
+        write_rows(diagnostics.provider_path(self.root, self.role), [
+            {'time': iso(4), 'status': 503, 'request_id': 'fixture-failure'}])
+        hub = SimpleNamespace(chat=SimpleNamespace(experience=SimpleNamespace(
+            status=Mock(side_effect=AssertionError('report-only computation')))))
+        result = overview(self.root, self.role, hub=hub, failures_only=True)
+        self.assertEqual({'desktop', 'mcp'}, {module['id'] for module in result['modules']})
+        self.assertIn('fixture-failure', {row['request_id'] for row in result['issues']})
+        self.assertNotIn('recovery', result)
+        hub.chat.experience.status.assert_not_called()
 
     def test_run_trace_uses_its_own_requests_and_redacts_details(self):
         write_rows((self.role_root / 'tools.jsonl'), [
@@ -535,8 +538,8 @@ class S2MaintenanceClosureTests(Base):
         self.assertTrue(mcp_issue['time'])
 
         data = overview(self.root, self.role)
-        self.assertTrue(data['recovery']['auto_recovered'])
-        self.assertTrue(data['recovery']['manual_actions'])
+        self.assertEqual('confirmed', next(row for row in data['issues'] if row['request_id'] == 'req-rec')['recovery'])
+        self.assertNotIn('recovery', data)
 
         text = report_text(self.root, self.role, hours=72)
         for secret in ('u:p@', 'fictional_tok', 'sk-fictional1234567890', 'AIzaSyFictionalKey1234567890123456', 'secret999'):
@@ -545,7 +548,6 @@ class S2MaintenanceClosureTests(Base):
             self.assertNotIn(private, text)
         self.assertIn('too long', text)
         self.assertIn('[已隐藏]', text)
-        self.assertIn('【已自动恢复】', text)
         self.assertIn('web_service_traceback.txt', '\n'.join(str(i) for i in issues))
 
     def test_pr512_review_fixes_filtered_copy_approval_privacy_and_manual_actions(self):
@@ -586,12 +588,10 @@ class S2MaintenanceClosureTests(Base):
         self.assertEqual(report_text(self.root, self.role, hours=72, issue_id=old_issue['id']), '')
         self.assertEqual(report_text(self.root, self.role, hours=168, issue_id='nonexistent-id'), '')
 
-        # 3. Historical unconfirmed-recovery model_error must stay in issues, NOT enter manual_actions;
-        # pending approval enters manual_actions with tool name only, zero prompt leak.
+        # Historical failures are preserved as evidence, not published as a to-do list.
         ov = overview(self.root, self.role, hours=72)
-        manual_titles = [item['title'] for item in ov['recovery']['manual_actions']]
-        self.assertTrue(any('write_file' in t for t in manual_titles), manual_titles)
-        self.assertFalse(any('HTTP 503' in t for t in manual_titles), manual_titles)
+        self.assertIn('req-old-id', {row['request_id'] for row in ov['issues']})
+        self.assertNotIn('recovery', ov)
         full = report_text(self.root, self.role, hours=168)
         self.assertNotIn('PRIVATE-APPROVAL-PROMPT-TEXT', full)
         self.assertNotIn('PRIVATE-APPROVAL-PROMPT-TEXT', json.dumps(ov, ensure_ascii=False))

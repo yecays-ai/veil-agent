@@ -77,11 +77,6 @@ class BrainAuthority:
         self._last_pending_retry = 0.0
         self._pending_vector_cursor = 0
 
-    def _connect(self):
-        connection = brain_writer.connect_write(self.db_path)
-        brain_writer.ensure_schema(connection)
-        return connection
-
     @staticmethod
     def _embed_callable(embedder):
         """The writer takes a plain function; retrieval takes an object with .embed().
@@ -93,9 +88,9 @@ class BrainAuthority:
         method = getattr(embedder, 'embed', None)
         return method if callable(method) else embedder
 
-    def call(self, name, args, embedder=None, *, claim=None, search_rows=False):
+    def call(self, name, args, embedder=None, *, claim=None, search_rows=False, via=None):
         if name in ('hold', 'trace'):
-            return self._write(name, args, embedder, claim)
+            return self._write(name, args, embedder, claim, via)
         if name == 'breath_search':
             return self.breath_search(args.get('query') or '',
                                       args.get('max_results') or 8, embedder,
@@ -103,10 +98,10 @@ class BrainAuthority:
                                       date_to=str(args.get('date_to') or ''), rows=search_rows)
         raise ValueError('unsupported authority tool: %s' % name)
 
-    def _write(self, name, args, embedder, claim):
+    def _write(self, name, args, embedder, claim, via):
         operation_id, fingerprint, legacy_fingerprint = claim or (None, None, None)
         embed = self._embed_callable(embedder)
-        with write_lock(self.store, self.cfg.id), closing(self._connect()) as db:
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db:
             if claim:
                 query = ("SELECT seq, detail_json FROM write_journal WHERE "
                          "json_extract(detail_json,'$.pending_fingerprint')=?")
@@ -152,6 +147,11 @@ class BrainAuthority:
                     last = db.execute('SELECT coalesce(max(seq),0) FROM write_journal').fetchone()[0]
                 write = self._hold if name == 'hold' else self._trace
                 result, ready, key = write(db, args, vector, brain_writer.embedding_model_of(embed))
+                if via and via != 'edit':
+                    brain_writer.apply_sidecar(db, dict(memory_id=key, kind='source', via=via))
+                if via in ('edit', 'rewrite', 'experience-rewrite') and db.execute(
+                        'SELECT 1 FROM sidecar_state WHERE memory_id=? AND lan_edited IS NOT NULL', (key,)).fetchone():
+                    brain_writer.apply_sidecar(db, dict(memory_id=key, kind='peter_after_lan'))
                 if claim:
                     detail = {'operation_id': operation_id, 'pending_fingerprint': fingerprint,
                               'reply': str(result), 'edited': isinstance(result, EditedMemoryBody)}
@@ -165,14 +165,14 @@ class BrainAuthority:
         return (result, row, operation_id) if claim else result
 
     def acknowledge(self, seq, operation_id):
-        with write_lock(self.store, self.cfg.id), closing(self._connect()) as db, db:
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, db:
             db.execute("UPDATE write_journal SET detail_json=json_remove(detail_json,"
                        "'$.pending_fingerprint','$.reply','$.edited') WHERE seq=? "
                        "AND json_extract(detail_json,'$.operation_id')=?", (seq, operation_id))
 
     def _retry_pending(self, embed):
         try:
-            with write_lock(self.store, self.cfg.id, timeout=0), closing(self._connect()) as db:
+            with write_lock(self.store, self.cfg.id, timeout=0), closing(brain_writer.connect_write(self.db_path)) as db:
                 now = time.monotonic()
                 if self._last_pending_retry and now - self._last_pending_retry < 60:
                     return
@@ -317,7 +317,7 @@ class BrainAuthority:
         return results
 
     def write_event_rows(self, write, *, require_unlocked=()):
-        with write_lock(self.store, self.cfg.id), closing(self._connect()) as db, brain_writer._write_tx(db):
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as db, brain_writer._write_tx(db):
             if _locked_memory(db, require_unlocked):
                 return False
             result = write(db)
@@ -332,7 +332,7 @@ class BrainAuthority:
         """Commit event, projection and evidence together. Only a new foreground stage may wait on a lock."""
         from veil.brain.storage import brain_events
         embed = self._embed_callable(embedder)
-        with write_lock(self.store, self.cfg.id), closing(self._connect()) as connection, connection:
+        with write_lock(self.store, self.cfg.id), closing(brain_writer.connect_write(self.db_path)) as connection, connection:
             memory_id = event.get('memory_id')
             result = None
             vector, state = (brain_writer._vector(projection, None, embed)
@@ -473,7 +473,7 @@ def prepare_write_receipts(memory):
     source = Path(memory.store.root) / memory.cfg.id / 'memory/_agent/write-reconciliation.jsonl'
     monitor = memory.runtime_monitor
     fault_id = (getattr(monitor, 'current', {}) or {}).get('operation_id') if monitor else None
-    with write_lock(memory.store, memory.cfg.id), closing(authority._connect()) as db:
+    with write_lock(memory.store, memory.cfg.id), closing(brain_writer.connect_write(authority.db_path)) as db:
         with db:
             key = db.execute("SELECT value FROM meta WHERE key='write_fingerprint_key'").fetchone()
             if key is None:

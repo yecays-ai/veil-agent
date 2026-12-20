@@ -44,6 +44,19 @@ def free_port():
 
 
 class WebTests(unittest.TestCase):
+    def test_saved_bubble_uses_persisted_fact_not_console_prefix(self):
+        from veil.core.agent_types import SavedBubble
+        row = {'role': 'assistant', 'message_id': 'kept', 'content': 'raw text',
+               'time': '2026-02-01T00:00:00+08:00', 'heart_note': 'do not expose'}
+        hub = Hub('Test', None)
+        hub.output('Test: diagnostic')
+        hub.output(SavedBubble('Different display name', row))
+        notice, bubble = hub.events
+        self.assertEqual((notice['kind'], notice['text']), ('notice', 'Test: diagnostic'))
+        self.assertEqual((bubble['kind'], bubble['text'], bubble['time']), ('assistant', 'raw text', row['time']))
+        self.assertTrue(bubble['has_heart'])
+        self.assertNotIn('heart_note', bubble)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1087,7 +1100,7 @@ output_cny_per_million = "8"
             status, replacement = self.call('/api/media', {**body, 'upload_id': '2' * 32})
         self.assertEqual(status, 201)
         self.assertNotEqual(first['id'], replacement['media']['id'])
-        self.assertIsNone(self.hub.media.pending_media_info(first['id']))
+        self.assertIsNone(self.hub.media.pending_media.get(first['id']))
         self.assertFalse((self.hub.media.root / '.uploads' / first['filename']).exists())
 
     def test_image_request_rejects_bad_metadata_and_commands(self):
@@ -1116,7 +1129,7 @@ output_cny_per_million = "8"
         status, _ = self.call('/api/send', {'text': 'hello', 'media': {'id': media['id']}})
         self.assertEqual(status, 200)
         self.assertIsNotNone(self.hub.media.info(media['id']))
-        self.assertIsNone(self.hub.media.pending_media_info(media['id']))
+        self.assertIsNone(self.hub.media.pending_media.get(media['id']))
 
     def test_media_restart_preserves_completed_and_marked_voice_without_adopting_other_files(self):
         media_root = self.store.root / 'test' / 'torn-media'
@@ -1433,11 +1446,39 @@ output_cny_per_million = "8"
             with self.assertRaises(UserError):
                 serve_chat(chat, hub)
         self.assertTrue(hub.stopping)
-        self.assertFalse(hub.defer_outputs)
-        self.assertEqual(hub.deferred_outputs, [])
+        self.assertIsNone(hub.deferred_outputs)
         self.assertFalse(any(e['kind'] == 'user' for e in hub.events))
         self.assertTrue(any(e['text'] == 'buffered diagnostic' for e in hub.events))
         self.model.assert_not_called()
+
+    def test_stopping_a_paused_task_keeps_health_responsive(self):
+        entered, release, health_ready = (threading.Event() for _ in range(3))
+        stopped, health = [], []
+
+        def cancel_paused_task(_reason):
+            entered.set()
+            return release.wait(5)
+
+        def read_health():
+            health.append(self.call('/api/health')[0])
+            health_ready.set()
+
+        self.hub.busy = False
+        self.hub.chat = SimpleNamespace(paused_tasks=SimpleNamespace(cancel_paused_task=cancel_paused_task))
+        worker = threading.Thread(target=lambda: stopped.append(self.call('/api/stop', {})[0]))
+        probe = threading.Thread(target=read_health)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            probe.start()
+            self.assertTrue(health_ready.wait(2), 'stopping a paused task blocked the HTTP server')
+        finally:
+            release.set()
+            worker.join(5)
+            if probe.ident is not None:
+                probe.join(5)
+        self.assertEqual(stopped, [200])
+        self.assertEqual(health, [200])
 
     def test_slow_media_commit_does_not_block_events_or_other_handlers(self):
         hub = self.hub
@@ -1556,7 +1597,7 @@ output_cny_per_million = "8"
                 self.assertIsInstance(json.load(response)['events'], list)
             self.assertEqual(hub.media.root, isolated_data.resolve() / 'test' / 'media')
             self.assertTrue(options['acceptance'])
-        with patch.object(web_agent, 'make_model', side_effect=lambda *_a, **_kw: (nullcontext(), self.model)), \
+        with patch('veil.core.veil_agent.make_model', side_effect=lambda *_a, **_kw: (nullcontext(), self.model)), \
              patch.object(web_agent, 'serve_chat', side_effect=connected) as serving:
             self.assertEqual(web_agent.main(['--acceptance', '--character', 'test',
                                              '--config-root', str(cfg_root), '--data-dir', str(isolated_data)]), 0)
@@ -1564,22 +1605,12 @@ output_cny_per_million = "8"
         self.assertFalse((isolated_data / 'web_service.json').exists())
 
     def test_route_permission_matrix_keeps_token_and_game_origin_boundaries(self):
-        from veil.server.http_routes import ApiRoutes
+        from veil.server.local_http import LocalRequestHandler
 
-        get_paths = set(ApiRoutes._GET_ROUTES) | {
-            '/api/health', '/api/config/overview', '/api/budget/summary',
-            '/api/pending-approvals', '/api/peter-page/versions',
-            '/api/memory/library', '/api/memory/read', '/api/memory/events',
-            '/api/memory/event', '/api/attachment', '/api/attachment-text',
-            '/api/brain/health', '/api/brain/health/export',
-            '/api/diagnostics/memory-review', '/media/missing', '/sticker/missing',
-        }
-        post_paths = set(ApiRoutes._POST_ROUTES) | {
-            '/api/brain/health/scan', '/api/brain/health/settings',
-            '/api/memory/edit', '/api/life', '/api/media', '/api/voice',
-            '/api/stickers/upload',
-            '/api/diagnostics/handoff', '/api/diagnostics/verify-tool',
-        }
+        get_paths = set(LocalRequestHandler.GET_ROUTES)
+        get_paths.update(('/api/brain/health', '/api/brain/health/export', '/media/missing', '/sticker/missing'))
+        post_paths = set(LocalRequestHandler.POST_ROUTES)
+        post_paths.update(('/api/brain/health/scan', '/api/brain/health/settings'))
         for path in sorted(get_paths):
             with self.subTest(method='GET', path=path):
                 self.assertEqual(self.call(path, token='wrong')[0], 403)
@@ -2102,7 +2133,7 @@ output_cny_per_million = "8"
         from tests.test_mobile_lan import KEY, MobileLanTest, serve
         from tests.test_phone_push import subscription
         from veil.autonomy import phone_push
-        from veil.core.agent_types import ChatOutput
+        from veil.core.agent_types import SavedBubble
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
         from http.client import HTTPConnection
@@ -2111,7 +2142,7 @@ output_cny_per_million = "8"
         self.hub.chat = chat
         self.hub.ready = True
         save_endpoint(self.store.root / 'web_service.json', self.port, TOKEN,
-                      self.server.RequestHandlerClass.gateway_token)
+                      self.server.gateway_token)
         gateway = create_server('127.0.0.1', 0, '127.0.0.0/24', self.store.root, KEY, self.cfg.id)
         gateway.scheme = 'https'
 
@@ -2151,7 +2182,7 @@ output_cny_per_million = "8"
                             seen, mode, rendered, stamp, cursor = self.hub.phone_view
                             self.hub.phone_view = seen, mode, rendered, stamp - 3, cursor
                     completed.clear()
-                    self.hub.output(ChatOutput(f'Test: {key}', message_id=key))
+                    self.hub.output(SavedBubble('Test', {'content': f'{key}', 'message_id': key}))
                     self.assertFalse(completed.wait(0.2), 'allow the app to confirm delivery')
                     events = poll(port, current, 'chat', binding)['events']
                     current = next(row['id'] for row in events if row.get('message_id') == key)
@@ -2164,7 +2195,7 @@ output_cny_per_million = "8"
                 completed.clear()
                 if view is not None:
                     poll(port, current, view, token)
-                self.hub.output(ChatOutput('Test: still push', message_id=token + str(view)))
+                self.hub.output(SavedBubble('Test', {'content': 'still push', 'message_id': token + str(view)}))
                 self.assertTrue(completed.wait(3))
                 self.assertEqual(send.call_count, count + 1)
                 self.assertEqual(send.call_args.args[2], '给你发了一条新消息')
@@ -2207,7 +2238,7 @@ output_cny_per_million = "8"
                     ('current generation', None, 7)):
                 with self.subTest(receipt=label):
                     completed.clear()
-                    self.hub.output(ChatOutput(f'Test: {label}', message_id=label))
+                    self.hub.output(SavedBubble('Test', {'content': f'{label}', 'message_id': label}))
                     current = self.hub.last_event_id
                     poll(port, current, f'chat:{current}', binding, generation=generation)
                     self.assertTrue(completed.wait(3))
@@ -2253,7 +2284,7 @@ output_cny_per_million = "8"
         from veil.server.local_http import save_endpoint
         from veil.server.mobile_gateway import create_server
         save_endpoint(Path(folder) / 'web_service.json', self.port, TOKEN,
-                      self.server.RequestHandlerClass.gateway_token)
+                      self.server.gateway_token)
         server = create_server('127.0.0.1', 0, '127.0.0.0/24', folder, token, 'test')
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -2342,7 +2373,7 @@ output_cny_per_million = "8"
                          ('current-autonomy', '[图片]', 'phone'))
         self.assertEqual(self._phone_send(self.port, TOKEN, 'unknown entrance', 'unknown-source'), 200)
         unknown = self.hub.inbox.get_nowait()
-        self.assertIsNone(unknown[-1])
+        self.assertIsNone(unknown.source)
         index = next(i for i, row in enumerate(self.store.read('test/chat.jsonl'))
                      if row.get('message_id') == 'phone-steer')
         self.store.update_record('test/chat.jsonl', index, {'content': '[Message recalled]', 'recalled': True})
@@ -2387,6 +2418,91 @@ output_cny_per_million = "8"
         presence = presence_text(SimpleNamespace(glance=None, _desktop_lock_probe=lambda: ''),
                                  [raw], datetime.now().astimezone())
         self.assertNotIn('last chat message from', presence)
+
+    def test_unknown_get_and_percent_encoded_post_return_404_and_listener_timeouts(self):
+        import asyncio
+        import os
+        import socket
+        import ssl
+        import threading
+        import time
+        from http.client import HTTPConnection
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from veil.server import local_http
+
+        # Unauthenticated GET to unknown path returns 404 (not 403).
+        conn = HTTPConnection('127.0.0.1', self.port, timeout=5)
+        try:
+            conn.request('GET', '/api/no-such-route')
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 404)
+
+            # Percent-encoded unknown POST path with empty/invalid JSON body returns 404 (not 400).
+            conn.request('POST', '/api/no-such%2Froute', body=b'not-json',
+                         headers={'X-Token': self.server.token, 'Content-Type': 'application/json'})
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 404)
+        finally:
+            conn.close()
+
+        # Listener survives early shutdown() before serve_forever runs.
+        early = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
+        try:
+            self.assertEqual(bool(early.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)),
+                             os.name != 'nt')
+            early.shutdown()
+            t = threading.Thread(target=early.serve_forever, daemon=True)
+            t.start()
+            t.join(timeout=2)
+            self.assertFalse(t.is_alive())
+        finally:
+            early.server_close()
+
+        # Slow HTTP headers (Slowloris) are closed by _TimedH11Protocol timeout.
+        with patch.object(local_http, 'REQUEST_TIMEOUT', 0.25):
+            slow = local_http.Listener(('127.0.0.1', 0), local_http.LocalRequestHandler)
+            slow.token = 'tok'
+            slow.gateway_token = None
+            slow.hub = self.hub
+            st = threading.Thread(target=slow.serve_forever, daemon=True)
+            st.start()
+            try:
+                with socket.create_connection(slow.server_address, timeout=2) as sock:
+                    sock.sendall(b'GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n')
+                    t0 = time.monotonic()
+                    sock.settimeout(2)
+                    data = sock.recv(1024)
+                    self.assertEqual(data, b'')
+                    self.assertLess(time.monotonic() - t0, 1.5)
+            finally:
+                slow.shutdown()
+                slow.server_close()
+
+        # _Server forwards ssl_handshake_timeout=15 to loop.create_server when TLS is enabled.
+        captured = {}
+
+        async def check_tls_timeout():
+            cfg = SimpleNamespace(ssl=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
+            srv = local_http._Server.__new__(local_http._Server)
+            srv.config = cfg
+            loop = asyncio.get_running_loop()
+            orig = loop.create_server
+
+            async def fake_create(*_a, **kw):
+                captured.update(kw)
+                return None
+
+            with patch.object(local_http.uvicorn.Server, 'startup',
+                              new=lambda _self, _s=None: loop.create_server(None, ssl=cfg.ssl)):
+                with patch.object(loop, 'create_server', side_effect=fake_create):
+                    await srv.startup()
+
+        asyncio.run(check_tls_timeout())
+        self.assertEqual(captured.get('ssl_handshake_timeout'), local_http.REQUEST_TIMEOUT)
+
 
 class StartupErrorTests(unittest.TestCase):
     def test_service_environment_refreshes_stale_windows_path(self):
@@ -2483,4 +2599,3 @@ class StartupErrorTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-

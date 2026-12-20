@@ -7,6 +7,7 @@ from datetime import date as calendar_date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from veil.core.agent_types import identity_fields, identity_text, preserve_identity_rows, semantic_role, UserError, now
+from veil.paths import atomic_write_bytes
 
 LIFE_TOOL = SimpleNamespace(name='life_record', description=(
     'Life: event (time for reminders), note (daily/weekly), plan, deadline (date due, no reminder). '
@@ -170,28 +171,23 @@ class LifeRecords:
     def set_auto_record_enabled(self, enabled):
         if type(enabled) is not bool: raise ValueError('invalid calendar setting')
         with self.store.mutex:
-            self.calendar_settings_path.parent.mkdir(parents=True,exist_ok=True)
-            temp=self.calendar_settings_path.with_suffix('.tmp')
-            with temp.open('w',encoding='utf-8') as handle:
-                handle.write(json.dumps({'auto_record':enabled})+'\n')
-                handle.flush(); os.fsync(handle.fileno())
-            os.replace(temp,self.calendar_settings_path)
-    def _save(self, rows):
-        document = self._document()
+            atomic_write_bytes(self.calendar_settings_path,
+                               (json.dumps({'auto_record':enabled})+'\n').encode('utf-8'))
+
+    def _save(self, rows, document=None):
+        if document is None:
+            document = self._document()
         document['records'] = preserve_identity_rows(rows, document['records'])
         self._save_document(document)
 
     def _save_document(self, document):
-        self.path.parent.mkdir(parents=True,exist_ok=True)
-        temp=self.path.with_suffix('.tmp')
-        with temp.open('w',encoding='utf-8') as handle:
-            handle.write(json.dumps(document,ensure_ascii=False,indent=2)+'\n')
-            handle.flush(); os.fsync(handle.fileno())
-        os.replace(temp,self.path)
+        atomic_write_bytes(self.path, (json.dumps(document,ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
+
     def write(self, body, actor, *, auto=False, expected_revision=None, undo_id=None):
         actor=semantic_role(actor)
         with self.store.mutex:
-            rows=self.read()
+            document=self._document()
+            rows=[identity_fields(row) for row in document['records']]
             key=body.get('id')
             creation=body.get('create_id')
             if creation is not None:
@@ -225,7 +221,7 @@ class LifeRecords:
                        'updated_at':stamp,'updated_by':actor,
                        'last_completed_at':stamp,'last_completion_day':yesterday}
                 rows[rows.index(original)]=saved
-                self._save(rows)
+                self._save(rows, document)
                 return {**saved,'state':'completed','completion_day':yesterday,
                         'completed_at':stamp,'today_state':'active'}
             kind=body.get('kind',prior.get('kind') if prior else None)
@@ -289,7 +285,7 @@ class LifeRecords:
                 # A missing receipt must never leave behind a calendar change.
                 self.store.append(f'{self.path.parent.name}/calendar-agreements.jsonl',
                                   {'at':stamp,'undo_id':undo_id,'before':original,'after':row})
-            self._save(rows)
+            self._save(rows, document)
             # The log is compared with what it already says for today, not only with the record's previous state:
             # a tick saved while the log could not be written is caught up on the next save, and a note that just
             # became daily gets its first line. Repeating the same save adds nothing.
@@ -303,7 +299,8 @@ class LifeRecords:
     def delete(self, key, actor='user'):
         actor=semantic_role(actor)
         with self.store.mutex:
-            rows=self.read()
+            document=self._document()
+            rows=[identity_fields(row) for row in document['records']]
             row=next((r for r in rows if r.get('id')==key),None)
             if not row: raise ValueError('record not found')
             if actor=='character' and row.get('created_by')!='character':
@@ -318,7 +315,7 @@ class LifeRecords:
                 handle.write(json.dumps({'deleted_at':now(),'deleted_by':actor,'record':row},ensure_ascii=False)+'\n')
                 handle.flush(); os.fsync(handle.fileno())
             rows.remove(row)
-            self._save(rows)
+            self._save(rows, document)
 
     def claim_due_reminder(self, at=None):
         """Claim one due event once, including reminders missed while VEIL was closed."""
@@ -501,15 +498,11 @@ class LifeRecords:
             day=today or now()[:10]
             ticked=[r for r in (effective(r) for r in self.read()) if r.get('kind')=='note' and r.get('repeat') in ('daily','weekly')
                     and r.get('state')=='completed' and str(r.get('completed_at') or '')[:10]==day]
-            self.checks_path.parent.mkdir(parents=True,exist_ok=True)
-            temp=self.checks_path.with_suffix('.tmp')
-            with temp.open('w',encoding='utf-8') as handle:
-                handle.write(json.dumps({'started':day})+'\n')
-                for row in ticked:
-                    handle.write(json.dumps({'day':day,'id':row['id'],'title':row.get('title'),'state':'completed',
-                                             'at':row['completed_at'],'by':row.get('updated_by')},ensure_ascii=False)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
-            os.replace(temp,self.checks_path)
+            lines = [{'started':day}, *({'day':day,'id':row['id'],'title':row.get('title'),
+                                          'state':'completed','at':row['completed_at'],'by':row.get('updated_by')}
+                                         for row in ticked)]
+            atomic_write_bytes(self.checks_path,
+                               ''.join(json.dumps(row,ensure_ascii=False)+'\n' for row in lines).encode('utf-8'))
     def daily_checks(self, rows=None):
         """{'started': day or None, 'days': {day: {id: {'state','at','by','title'}}}} — last entry per day wins.
         Before the log started, completions found in the records' own history are added as evidence."""
@@ -562,12 +555,8 @@ class LifeRecords:
             saved={date:({key:value for key,value in old[date].items() if semantic_role(key)!=person}
                          | ({person:days[date][person]} if person in days[date] else {}))
                    if date==day and date in old else old.get(date,people) for date,people in days.items()}
-            self.moods_path.parent.mkdir(parents=True,exist_ok=True)
-            temp=self.moods_path.with_suffix('.tmp')
-            with temp.open('w',encoding='utf-8') as handle:
-                handle.write(json.dumps({'days':saved},ensure_ascii=False,indent=2)+'\n')
-                handle.flush(); os.fsync(handle.fileno())
-            os.replace(temp,self.moods_path)
+            atomic_write_bytes(self.moods_path,
+                               (json.dumps({'days':saved},ensure_ascii=False,indent=2)+'\n').encode('utf-8'))
             return days.get(day,{})
 
     @staticmethod

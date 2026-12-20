@@ -4,6 +4,7 @@ No arbitrary URL, MCP tool, cookies, credentials or write operation enters the
 model schema. Authentication is performed by the human-only setup command.
 """
 from veil.core.agent_types import identity_text
+from veil.core.runtime_env import lock_file
 import hashlib
 import http.client
 import json
@@ -124,24 +125,11 @@ def account_lock(folder):
         handle.seek(0)
         handle.write(b'0')
         handle.flush()
-        handle.seek(0)
         try:
-            if os.name == 'nt':
-                import msvcrt
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(handle)
         except OSError as exc:
             raise Transient('The dedicated account is busy in another login/read session.') from exc
-        try:
-            yield
-        finally:
-            handle.seek(0)
-            if os.name == 'nt':
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+        yield
 
 
 def binary_path(root, name):

@@ -121,7 +121,8 @@ class MultiCharacterTests(unittest.TestCase):
                      {'id': 'old-character', 'text': 'A tentative interpretation.', 'status': 'uncertain',
                       'source': 'peter', 'sources': []}]
         data['relationship']['items'] = old_items
-        profile.path.write_text(json.dumps(data), encoding='utf-8')
+        with profile._storage(writing=True) as db:
+            db.execute('UPDATE revisions SET body=? WHERE seq=(SELECT MAX(seq) FROM revisions)', (json.dumps(data),))
         old_bytes = profile.path.read_bytes()
         loaded = profile.read()
         self.assertEqual([item['source'] for item in loaded['relationship']['items']], ['user', 'character'])
@@ -130,4 +131,5 @@ class MultiCharacterTests(unittest.TestCase):
         self.assertGreater(SOURCE_RANK['evidence'], SOURCE_RANK[semantic_role('peter')])
         self.assertIsNotNone(profile._automatic_write_error(loaded, 'Replacement', previous=loaded['relationship']['items'][0]))
         profile.save_section('growth', 'A fictional lesson from an offline test.')
-        self.assertEqual(json.loads(profile.path.read_text(encoding='utf-8'))['relationship']['items'], old_items)
+        with profile._storage() as db:
+            self.assertEqual(json.loads(profile._current(db))['relationship']['items'], old_items)

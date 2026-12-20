@@ -858,7 +858,7 @@ class BackgroundFlowTests(Fixture):
         self.assertEqual(stage['source']['message_ids'], ['garden-source'])
         self.assertNotIn('source', entry)
         self.assertNotIn('continues', entry)
-        self.assertNotIn('unrelated-memory', (feature.sidecar.all().get(saved['memory_id']) or {}).get('links', ()))
+        self.assertNotIn('unrelated-memory', (feature.sidecar.get(saved['memory_id']) or {}).get('links', ()))
 
     def test_unconsumed_chat_becomes_one_experience_with_source_and_cursor(self):
         clock = ['2026-11-20T09:00:00+08:00']

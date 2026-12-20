@@ -556,11 +556,6 @@ class MediaFiles:
                     return dict(row)
         return None
 
-    def pending_media_info(self, media_id):
-        with self.lock:
-            row = self.pending_media.get(media_id)
-            return dict(row) if row else None
-
     def save_media(self, mime, raw, original_name='image', upload_id=None):
         if (self.root is None or mime not in MEDIA_TYPES or not isinstance(original_name, str)
                 or not raw or len(raw) > MAX_PHOTO_BYTES):
