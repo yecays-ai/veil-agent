@@ -254,36 +254,6 @@ window.createVeilBrainDiagnostics = function ({
     await loadTurns();
   }
 
-  function describeHealthPeriod(period) {
-    const lines = [], samples = [];
-    const hist = period.historical_state || {};
-    if (period.state === 'incomplete' || ['incomplete', 'unavailable'].includes(period.status)) {
-      lines.push({ text: '指定期间检查未完成，计数未统计。' });
-      lines.push({ muted: true, text: '历史快照：本轮未完成，不判断有没有快照。' });
-      return { lines, samples };
-    }
-    const growth = period.growth || {};
-    lines.push({ text: `期间新增：记忆 ${growth.memories_created ?? 0} 条 · 事件 ${growth.events_created ?? 0} 个 · 阶段 ${growth.event_stages ?? 0} 个 · 版本 ${growth.versions ?? 0} 条 · 认知版本变更 ${growth.learned_context_changes ?? 0} 条` });
-    lines.push({ text: `期间重复：${period.duplicates?.count ?? 0} 组 · 悬空引用：${period.dangling?.count ?? 0} 处 · 索引异常：${period.index_anomalies?.count ?? 0} 条` });
-    const coverage = period.coverage || {};
-    if (coverage.note) lines.push({ muted: true, text: `证据边界：${coverage.note}` });
-    if (hist.available && hist.delta_known === false) {
-      lines.push({ text: `历史快照：${hist.observations || 0} 次完整记录，变化未知。` });
-      if (hist.limit) lines.push({ muted: true, text: hist.limit });
-    } else if (hist.available) {
-      const delta = hist.delta || {};
-      lines.push({ text: `历史快照：${hist.observations || 0} 次 · 活跃记忆变化 ${delta.active_memories ?? '—'} · 事件变化 ${delta.events_total ?? '—'}` });
-      lines.push({ muted: true, text: hist.limit || '快照只记录每日总量。' });
-      if (hist.coverage === 'partial') lines.push({ muted: true, text: `快照覆盖不完整：${hist.reason || ''}` });
-    } else {
-      lines.push({ muted: true, text: '该时间段没有巡检历史快照；只报告有库内时间字段支持的期间变化，不推断当时整体健康状态。' });
-    }
-    for (const [key, label] of [['duplicates', '重复'], ['dangling', '悬空引用'], ['index_anomalies', '索引异常']]) {
-      for (const ev of (period[key]?.evidences || []).slice(0, 4)) samples.push(`${label}｜${ev.label || ''}：${ev.note || ''}`);
-    }
-    return { lines, samples };
-  }
-
   function validHealthSettings(settings) {
     return Boolean(settings && typeof settings === 'object'
       && typeof settings.enabled === 'boolean'
@@ -292,68 +262,60 @@ window.createVeilBrainDiagnostics = function ({
 
   async function renderHealthWorkspace(host, req) {
     host.replaceChildren(el('p', '', '正在加载只读健康报告与巡检设置…'));
-    const healthRes = await reqJson(req, '/api/brain/health');
-    const healthSettings = healthRes.data?.settings;
-    if (!healthRes.ok || !validHealthSettings(healthSettings)) {
-      host.replaceChildren(renderEmptyState(
-        healthRes.ok ? '巡检设置未能加载，已停止显示保存表单' : '暂时无法读取健康巡检数据',
-        '为避免用默认值覆盖你的原配置，请检查后端服务后重新打开本页。'));
+    const healthRes = await reqJson(req, '/api/brain/health?format=markdown');
+    if (!healthRes.ok) {
+      host.replaceChildren(renderEmptyState('暂时无法读取健康巡检', healthRes.data?.error || '请稍后重新打开本页。'));
       return;
     }
     let filterFrom = '', filterTo = '';
-
-    const schedBar = el('div', 'veil-card');
-    const schedHead = el('div', 'veil-card-head');
-    schedHead.append(el('h3', '', '定期只读巡检设置'), pill('不修改任何记忆'));
-    const controls = el('div', 'filter-bar');
-    const enabledChk = document.createElement('input');
-    enabledChk.type = 'checkbox';
-    enabledChk.setAttribute('role', 'switch');
-    enabledChk.setAttribute('aria-label', '启用定期巡检');
-    const chkLabel = el('label', 'mcp-switch'), track = el('span', 'mcp-switch-track');
-    track.setAttribute('aria-hidden', 'true');
-    chkLabel.append(enabledChk, track);
-    const schedSel = document.createElement('select');
-    for (const [value, text] of SCHEDULE_OPTIONS) {
-      const option = el('option', '', text);
-      option.value = value;
-      schedSel.append(option);
-    }
-    function syncSchedule(enabled, schedule) {
-      const on = Boolean(enabled && schedule !== 'manual_only');
-      enabledChk.checked = on;
-      schedSel.value = on ? (schedule || 'daily_night') : 'manual_only';
-      schedSel.disabled = !on;
-    }
-    syncSchedule(healthSettings.enabled, healthSettings.schedule);
-    enabledChk.addEventListener('change', () => syncSchedule(
-      enabledChk.checked, schedSel.value === 'manual_only' ? 'daily_night' : schedSel.value));
-    schedSel.addEventListener('change', () => syncSchedule(schedSel.value !== 'manual_only', schedSel.value));
-    const saveSchedBtn = btn('保存巡检设置', 'sm');
-    const schedMsg = el('small', '', '');
-    saveSchedBtn.addEventListener('click', async () => {
-      saveSchedBtn.disabled = true;
-      try {
-        const res = await reqJson(req, '/api/brain/health/settings', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: enabledChk.checked, schedule: schedSel.value }),
-        });
-        if (res.ok && validHealthSettings(res.data?.settings)) {
-          syncSchedule(res.data.settings.enabled, res.data.settings.schedule);
-          schedMsg.textContent = '已保存设置';
-        } else {
-          schedMsg.textContent = res.data?.error || '保存失败';
+    const settings = healthRes.data?.settings;
+    const schedBar = el('details', 'tech-evidence');
+    schedBar.append(el('summary', '', '定期检查设置'));
+    if (validHealthSettings(settings)) {
+      const controls = el('div', 'inline-controls');
+      controls.setAttribute('role', 'radiogroup');
+      controls.setAttribute('aria-label', '检查频率');
+      const schedules = SCHEDULE_OPTIONS.map(([value, text]) => {
+        const option = el('input');
+        option.type = 'radio';
+        option.name = 'brain-health-schedule';
+        option.value = value;
+        const label = el('label');
+        label.append(option, ' ' + text);
+        controls.append(label);
+        return option;
+      });
+      const showSchedule = ({enabled, schedule}) => {
+        for (const option of schedules) option.checked = option.value === (enabled ? schedule : 'manual_only');
+      };
+      showSchedule(settings);
+      const save = btn('保存巡检设置', 'sm');
+      const message = el('small');
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        try {
+          const {value} = schedules.find(option => option.checked);
+          const {ok, data} = await reqJson(req, '/api/brain/health/settings', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: value !== 'manual_only', schedule: value }),
+          });
+          if (ok && validHealthSettings(data?.settings)) {
+            showSchedule(data.settings);
+            message.textContent = '已保存';
+          } else message.textContent = data?.error || '保存失败';
+        } catch (error) {
+          message.textContent = error?.message || '保存失败';
+        } finally {
+          save.disabled = false;
         }
-      } catch (err) {
-        schedMsg.textContent = err?.message || '保存失败';
-      } finally {
-        saveSchedBtn.disabled = false;
-      }
-    });
-    controls.append(el('span', '', '启用定期巡检'), chkLabel, schedSel, saveSchedBtn, schedMsg);
-    schedBar.append(schedHead, controls);
+      });
+      controls.append(save, message);
+      schedBar.append(controls);
+    } else {
+      schedBar.append(el('p', 'muted', '暂时无法读取巡检设置，原设置未改动。'));
+    }
 
-    function drawHealth(report) {
+    function drawHealth(report, periodLines = [], markdown) {
       const sum = report.summary || { status: 'good', status_label: '尚未运行检查', total_checks: 0, good_count: 0, warn_count: 0, error_count: 0 };
       const checks = report.checks || [];
       const healthWarnFlag = Boolean(sum.warn_count || sum.error_count);
@@ -368,18 +330,17 @@ window.createVeilBrainDiagnostics = function ({
       statusBadge.append(el('span', `health-badge-dot ${iconCls}`));
       const leadText = el('div');
       const scopeLabel = report.scope?.label || (report.from_date || report.to_date ? '全库当前 + 指定期间' : '全库当前');
-      leadText.append(el('h3', '', sum.status_label || '状态正常'),
-        el('small', '', `检查时间: ${formatTime(report.scanned_at)} · 耗时 ${report.duration_ms ?? 0}ms · 数据范围: ${scopeLabel} · 只读核验 · 零模型消耗`));
+      leadText.append(el('h3', '', sum.status_label || '状态正常'));
+      if (report.scanned_at) leadText.append(el('small', '', `${formatTime(report.scanned_at)} · ${scopeLabel} · 通过 ${sum.good_count ?? 0} 项 · 需关注 ${(sum.warn_count ?? 0) + (sum.error_count ?? 0)} 项`));
       lead.append(statusBadge, leadText);
       const scanBtn = btn('立即全面检查', 'primary sm');
-      const copyReportBtn = btn('复制巡检报告', 'sm');
-      const previewHealthBtn = btn('预览报告', 'sm');
-      previewHealthBtn.hidden = true;
-      const exportBtn = btn('导出脱敏报告', 'sm');
       const bannerMsg = el('small', '', '');
       const btnGroup = el('div', 'workspace-links');
-      btnGroup.append(scanBtn, copyReportBtn, previewHealthBtn, exportBtn, bannerMsg);
+      btnGroup.append(scanBtn);
       banner.append(lead, btnGroup);
+      const range = el('details', 'tech-evidence');
+      range.open = Boolean(report.period?.requested);
+      range.append(el('summary', '', '按日期范围检查'));
       const rangeBar = el('div', 'inline-controls');
       const fromInp = el('input', 'veil-input');
       fromInp.type = 'date';
@@ -390,7 +351,8 @@ window.createVeilBrainDiagnostics = function ({
       toInp.value = filterTo;
       toInp.ariaLabel = '巡检结束日期';
       const rangeScanBtn = btn('按日期范围巡检', 'sm');
-      rangeBar.append(el('small', 'muted', '指定日期范围：'), fromInp, el('span', '', '至'), toInp, rangeScanBtn);
+      rangeBar.append(fromInp, el('span', '', '至'), toInp, rangeScanBtn);
+      range.append(rangeBar);
       const period = report.period || {};
       let periodCard = null;
       if (period.requested) {
@@ -398,33 +360,17 @@ window.createVeilBrainDiagnostics = function ({
         const pHead = el('div', 'veil-card-head');
         pHead.append(el('h3', '', '指定期间变化与异常（与全库当前分开）'),
           pill(`${report.from_date || '最早'} 至 ${report.to_date || '最新'}`, 'warn'));
-        const described = describeHealthPeriod(period);
-        const pBody = el('div', 'stack-sm');
-        for (const line of described.lines) pBody.append(el('div', line.muted ? 'muted' : '', line.text));
-        if (described.samples.length) {
-          const ul = el('ul', 'model-list');
-          for (const line of described.samples) ul.append(el('li', '', line));
-          pBody.append(ul);
-        }
-        periodCard.append(pHead, pBody);
+        const list = el('ul', 'model-list');
+        for (const line of periodLines) list.append(el('li', '', line.trimStart().slice(2)));
+        periodCard.append(pHead, periodLines.length ? list
+          : el('p', 'muted', '这次报告没有返回期间明细；请使用与界面同版本的服务。'));
       }
-      let lastHealthReportText = '';
       const stats = report.stats || {};
-      const kpis = el('div', 'health-kpis');
-      for (const [label, value] of [
-        ['活跃记忆', stats.active_memories ?? '—'], ['事件故事', stats.events_total ?? '—'],
-        ['向量索引', stats.vectors_total ?? '—'], ['通过项', sum.good_count ?? 0],
-        ['需关注', (sum.warn_count ?? 0) + (sum.error_count ?? 0)],
-      ]) {
-        const box = el('div', 'health-kpi-item');
-        box.append(el('small', '', label), el('strong', '', value));
-        kpis.append(box);
-      }
-      const sorted = [...checks].sort((a, b) => {
-        const score = c => (c.severity === 'error' ? 0 : c.severity === 'warn' ? 1 : 2);
-        return score(a) - score(b);
-      });
+      const details = el('details', 'tech-evidence');
+      details.append(el('summary', '', '检查范围和正常项目'),
+        el('small', 'muted', `活跃记忆 ${stats.active_memories ?? '—'} · 事件 ${stats.events_total ?? '—'} · 向量索引 ${stats.vectors_total ?? '—'} · 耗时 ${report.duration_ms ?? 0}ms`));
       const checksWrap = el('div', '');
+      const sorted = [...checks].sort((a, b) => Number(b.severity === 'error') - Number(a.severity === 'error'));
       for (const chk of sorted) {
         const item = el('article', 'health-item');
         const cHead = el('div', 'veil-card-head');
@@ -433,7 +379,6 @@ window.createVeilBrainDiagnostics = function ({
             chk.severity === 'good' ? 'good' : (chk.severity === 'error' ? 'danger' : 'warn')));
         item.append(cHead, el('p', '', chk.impact || ''));
         const tech = el('details', 'tech-evidence');
-        if (chk.severity === 'warn' || chk.severity === 'error') tech.open = true;
         tech.append(el('summary', '', '查看检查依据与样本证据'));
         const kv = el('div', 'health-kv');
         kv.append(
@@ -462,69 +407,49 @@ window.createVeilBrainDiagnostics = function ({
           tech.append(evList);
         }
         item.append(tech);
-        checksWrap.append(item);
+        (chk.severity === 'good' ? details : checksWrap).append(item);
       }
-      const runScanWithRange = async (btnEl, defaultText) => {
-        filterFrom = fromInp.value;
-        filterTo = toInp.value;
-        btnEl.disabled = true;
-        btnEl.textContent = '巡检中…';
+      async function runScan(useRange) {
+        filterFrom = useRange ? fromInp.value : '';
+        filterTo = useRange ? toInp.value : '';
+        scanBtn.disabled = rangeScanBtn.disabled = true;
+        bannerMsg.textContent = '巡检中…';
         try {
-          const res = await reqJson(req, '/api/brain/health/scan', {
+          const {ok, data} = await reqJson(req, '/api/brain/health/scan', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ from: filterFrom, to: filterTo }),
+            body: JSON.stringify({ from: filterFrom, to: filterTo, format: 'markdown' }),
           });
-          if (!res.ok || !res.data?.report) {
-            bannerMsg.textContent = res.data?.error || '巡检失败，请稍后重试。';
-            return;
-          }
-          drawHealth(res.data.report);
-        } catch (err) {
-          bannerMsg.textContent = err?.message || '巡检失败，请稍后重试。';
+          if (!ok || !data?.report) bannerMsg.textContent = data?.error || '巡检失败，请稍后重试。';
+          else drawHealth(data.report, data.period_lines, data.markdown);
+        } catch (error) {
+          bannerMsg.textContent = error?.message || '巡检失败，请稍后重试。';
         } finally {
-          btnEl.disabled = false;
-          btnEl.textContent = defaultText;
+          scanBtn.disabled = rangeScanBtn.disabled = false;
         }
-      };
-      scanBtn.addEventListener('click', () => runScanWithRange(scanBtn, '立即全面检查'));
-      rangeScanBtn.addEventListener('click', () => runScanWithRange(rangeScanBtn, '按日期范围巡检'));
-      for (const [button, label, action] of [
-        [copyReportBtn, '复制', async text => {
-          lastHealthReportText = text;
-          previewHealthBtn.hidden = false;
-          const ok = await copyText(text);
-          bannerMsg.textContent = ok ? '已复制脱敏巡检报告 ✓' : '已生成报告（点击预览报告查看）';
-        }],
-        [exportBtn, '导出', text => {
-          downloadMarkdown(text, 'veil-brain-health-' + new Date().toISOString().slice(0, 10) + '.md');
-          bannerMsg.textContent = '已导出脱敏报告。';
-        }],
-      ]) {
-        button.addEventListener('click', async () => {
-          button.disabled = true;
-          try {
-            const res = await reqJson(req, '/api/brain/health/export?format=markdown');
-            const text = res.ok && typeof res.data?.text === 'string' && res.data.text;
-            if (!text) { bannerMsg.textContent = label + '失败：后端没有返回报告正文。'; return; }
-            await action(text);
-          } catch (err) {
-            bannerMsg.textContent = err?.message || label + '失败。';
-          } finally {
-            button.disabled = false;
-          }
-        });
       }
-      previewHealthBtn.addEventListener('click', () => {
-        if (!lastHealthReportText) return;
-        openWorkspaceModal('健康巡检脱敏报告', '严格只读检查摘要', body => {
-          body.append(el('pre', 'report-preview-box', lastHealthReportText));
-        });
-      });
-      wrap.append(banner, rangeBar, ...(periodCard ? [periodCard] : []), kpis, schedBar, checksWrap);
+      scanBtn.addEventListener('click', () => runScan(false));
+      rangeScanBtn.addEventListener('click', () => runScan(true));
+      if (markdown) {
+        const view = btn('查看巡检报告', 'sm');
+        view.addEventListener('click', () => openWorkspaceModal('健康巡检报告', '只读报告，不含记忆正文', body => {
+          const copy = btn('复制', 'sm'), save = btn('下载 Markdown', 'sm');
+          copy.addEventListener('click', async () => {
+            copy.textContent = await copyText(markdown) ? '已复制' : '复制失败';
+          });
+          save.addEventListener('click', () => downloadMarkdown(markdown,
+            'veil-brain-health-' + report.scanned_at.slice(0, 10) + '.md'));
+          body.append(copy, save, el('pre', 'report-preview-box', markdown));
+        }));
+        btnGroup.append(view);
+      } else if (report.scanned_at) {
+        bannerMsg.textContent = '服务未返回与本次检查对应的报告文本，无法导出；请使用与界面同版本的服务。';
+      }
+      btnGroup.append(bannerMsg);
+      wrap.append(banner, ...(periodCard ? [periodCard] : []), checksWrap, details, range, schedBar);
       host.replaceChildren(wrap);
     }
 
-    drawHealth(healthRes.data.report || {});
+    drawHealth(healthRes.data.report || {}, healthRes.data.period_lines, healthRes.data.markdown);
   }
 
   return {renderRecallWorkspace, renderHealthWorkspace};

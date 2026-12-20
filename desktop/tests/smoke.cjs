@@ -262,6 +262,7 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
       json(res, { turns: [{ request_id: 'req-demo-1', model: 'fictional-model', time: new Date().toISOString(), retrieval_mode: 'hybrid', recall: { retrieval_mode: 'hybrid', relationship_base: ['关系底座'], opening: ['fictional-mem-1'], items: [{ memory_id: 'fictional-mem-1', title: '周末书店散步', score: 0.92 }] }, costs: { total_cost: '0.004' } }] });
     } else if (url.pathname === '/api/brain/health' || url.pathname === '/api/brain/health/scan') {
       json(res, {
+        ...(url.searchParams.get('format') === 'markdown' ? {markdown: 'Fictional paired health report'} : {}),
         settings: { enabled: true, schedule: 'daily_night', idle_only: true },
         report: {
           schema_version: 1, scanned_at: new Date().toISOString(), duration_ms: 18, read_only: true,
@@ -292,8 +293,8 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
         config_checks: [],
         issues: [],
       });
-    } else if (url.pathname === '/api/diagnostics/links') {
-      json(res, { items: [{ id: 'memory', name: '记忆维护（VEIL Brain）', state: 'page', page: 'memory' }] });
+    } else if (url.pathname === '/api/diagnostics/report' && url.searchParams.get('scope') === 'overview') {
+      json(res, {text: 'Fictional diagnostics report via Electron IPC'});
     } else {
       json(res, { error: 'not found' }, 404);
     }
@@ -845,12 +846,22 @@ const failSafe = setTimeout(() => { console.error('SMOKE timeout'); app.exit(1);
   assert.equal(relationshipPosted.items[0].status, 'confirmed');
   await chat.webContents.executeJavaScript('document.querySelector("[data-workspace-page=workspace-budget]").click()');
   await wait(() => chat.webContents.executeJavaScript('document.querySelector("#workspace-budget-view")?.textContent.includes("29.82")'), 'workspace-budget did not render');
-  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !!document.querySelector("#brain-health-view .filter-bar select") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');
+  assert.equal(await chat.webContents.executeJavaScript('!!document.querySelector("#workspace-budget-view form .workspace-budget-save") && !!document.querySelector("#brain-health-view input[type=radio]") && !document.querySelector("#diag-cost")'), true, 'budget, on-demand health, or diagnostics entry regressed');
   await chat.webContents.executeJavaScript('window.veilWorkspace.go("diagnostics")');
-  const memoryShortcut = '[...document.querySelectorAll("#diag-links button")].find(button => button.textContent === "记忆维护（VEIL Brain）")';
-  await wait(() => chat.webContents.executeJavaScript(`!!(${memoryShortcut})`), 'diagnostics did not offer the memory library');
-  await chat.webContents.executeJavaScript(`(${memoryShortcut}).click()`);
-  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#memory-view")?.hidden'), 'diagnostics did not open the memory library');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#diagnostics-view")?.hidden'), 'diagnostics did not open');
+  await chat.webContents.executeJavaScript('document.querySelector("#diag-copy").click()');
+  await wait(() => chat.webContents.executeJavaScript('document.querySelector("#veil-modal-body pre")?.textContent.includes("via Electron IPC")'), 'diagnostics report was refused by desktop IPC');
+  await chat.webContents.executeJavaScript('document.querySelector("#veil-modal-close").click(); window.veilWorkspace.go("brain-health")');
+  const healthReport = '[...document.querySelectorAll("#brain-health-view button")].find(button => button.textContent === "查看巡检报告")';
+  await wait(() => chat.webContents.executeJavaScript('!!(' + healthReport + ')'), 'paired health report missing in Electron');
+  await chat.webContents.executeJavaScript('(' + healthReport + ').click()');
+  await wait(() => chat.webContents.executeJavaScript('document.querySelector("#veil-modal-body pre")?.textContent.includes("Fictional paired health report")'), 'health report text was not paired with the open view');
+  await chat.webContents.executeJavaScript('document.querySelector("#veil-modal-close").click()');
+  await chat.webContents.executeJavaScript('window.veilWorkspace.go("brain-home")');
+  const memoryTab = 'document.querySelector("[data-subnav-page=memory]")';
+  await wait(() => chat.webContents.executeJavaScript('!!(' + memoryTab + ')'), 'Brain navigation did not offer the memory library');
+  await chat.webContents.executeJavaScript(memoryTab + '.click()');
+  await wait(() => chat.webContents.executeJavaScript('!document.querySelector("#memory-view")?.hidden'), 'Brain navigation did not open the memory library');
   for (const theme of ['rose', 'gold', 'blue', 'night']) {
     await chat.webContents.executeJavaScript(`document.querySelector('[data-visual-theme-pick=${theme}]').click()`);
     await wait(() => chat.webContents.executeJavaScript(`document.documentElement.dataset.visualTheme === '${theme}' && document.documentElement.dataset.theme === '${theme === 'night' ? 'dark' : 'light'}'`), `visual theme ${theme} failed`);

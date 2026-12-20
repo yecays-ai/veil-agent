@@ -185,6 +185,8 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/diagnostics/memory-review?', 'GET', 'brain-health'), false);
   assert.equal(allowed('/api/diagnostics/memory-review#ignored', 'GET', 'brain-health'), false);
   assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), false);
+  assert.equal(allowed('/api/brain/health?format=markdown', 'GET', 'brain-health'), true);
+  assert.equal(allowed('/api/brain/health?format=html', 'GET', 'brain-health'), false);
   assert.equal(allowed('/api/brain/health/scan', 'POST', 'brain-home'), true);
   assert.equal(allowed('/api/brain/health/scan', 'POST', 'activity'), false);
 });
