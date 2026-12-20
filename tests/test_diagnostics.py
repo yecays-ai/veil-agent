@@ -156,7 +156,12 @@ class IssueTests(Base):
 
         write_rows(self.role_root / 'tools.jsonl', [
             self.tool_row(state='出错', time=iso(10), detail='Fictional tool failure'),
+            self.tool_row(tool='run_command', state='出错', time=iso(5), foreground_unknown=True,
+                          side_effect=True, detail='Fixture transport disconnected'),
         ])
+        projected = next(item for item in recent_issues(self.root, self.role, limit=1))
+        self.assertEqual(projected['kind'], 'unknown_side_effect')
+        self.assertEqual(projected['detail'], 'Fixture transport disconnected')
         failures = recent_issues(self.root, self.role, hours=72, limit=1, failures_only=True)
         self.assertEqual([item['kind'] for item in failures], ['tool_error'])
         self.assertIn('Fictional tool failure', report_text(self.root, self.role,

@@ -74,7 +74,7 @@
           if (!window.confirm('移出这条草稿？正式记忆不变。')) return;
           await saveAction(event.currentTarget, '/api/diagnostics/memory-review', {
             source_key: item.source_key, ref: item.ref, action: 'dismiss',
-          }, '关闭草稿失败', () => { openMemoryReview(); load(); });
+          }, '关闭草稿失败', openMemoryReview);
         }));
         host.append(row);
       }
