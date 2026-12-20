@@ -400,7 +400,7 @@
 
 | 工单 | 隔离环境证据 |
 | --- | --- |
-| 4.1 输入与投递 | test_chat_send_ui：已实收后 503 不恢复草稿，未发出可重试，同句不同 ID。test_p26_conversation_consistency：普通输入与补话同 ID 只有一条正文和一份状态串。test_virtual_cards：输入期间卡片、文字按序，回执落盘失败不产生半条。test_web：撤回、停止、重生成和附件保留。 |
+| 4.1 输入与投递 | test_chat_send_ui：已实收后 503 不恢复草稿，未发出可重试，同句不同 ID；手机网关中先发图、再补文字，图在确认前后均留在上方，处理期间有回复三点。test_p26_conversation_consistency：普通输入与补话同 ID 只有一条正文和一份状态串。test_virtual_cards：输入期间卡片、文字按序，回执落盘失败不产生半条。test_web：撤回、停止、重生成和附件保留。 |
 | 4.2 上下文与退出 | test_tools：溢出只发已写好的气泡，相邻文件操作不执行；重复两次读取都把真实结果给模型。test_history_compaction、test_p26_conversation_consistency：长中文不丢，摘要按窗口适配；补话重算，不发过时草稿。test_autonomy：超过十条、重叠原文按区裁剪、闹钟太近不自动改时。 |
 | 4.3 职责与真实入口 | test_web、test_mobile_lan：本地媒体、事件与回执。test_autonomy、test_g2_02_model_routing：瞄一眼可继续，也可主动结束；续跑按原活动记账、输入中回复只入一次；异常后恢复会话状态。保留旧日志读取。 |
 | 4.4 生活记录 | test_life_records：23:30、23:50、05:59、06:00；改名读最新、改期不认旧；生活记录、经期和旧打卡共享一次读档，聊天保留最近三个不同任务。test_voice_style：资料、样例、经历开与关按最终标签计。 |
