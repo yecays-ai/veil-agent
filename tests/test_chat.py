@@ -989,7 +989,7 @@ output_cny_per_million = "8"
                            else model_tool_result(tool, body, '成功'))
                 message = {'role': 'tool', 'tool_call_id': 'fixture', 'content': content}
                 context = ToolRequestContext([message], 0, 0, {'max_input_tokens': 700}, 1.0,
-                                             render_result=model_tool_result, degrade_photo=Mock(), log_tool=Mock())
+                                             degrade_photo=Mock(), log_tool=Mock())
                 context.request_size = lambda _tools: len(context.loop_messages[0]['content'])
                 self.assertTrue(context.fit_old_tool_results([]))
                 clipped = context.loop_messages[0]['content']
@@ -1082,10 +1082,11 @@ output_cny_per_million = "8"
 
         self.cfg.provider['max_input_tokens'] = 6000
         self.chat.tool_mode = True
-        with patch.object(self.chat, '_tool_chat', side_effect=TooLong('tool result too large')):
+        with patch('veil.chat.tool_turn.ToolTurn._request_step', side_effect=TooLong('tool result too large')):
             with self.assertRaises(TooLong):
                 self.chat.send('saved before tool overflow')
         self.assertTrue(self.chat.last_send_persisted)
+        self.assertEqual(self.budget.totals()[2], 0)
         self.assertEqual(self.store.read('test/chat.jsonl')[-1]['content'],
                          'saved before tool overflow')
 
@@ -1550,22 +1551,22 @@ output_cny_per_million = "8"
                                    inputSchema=schema) for name in names],
             capability_event=None, description='Authorized tools are available. ')
         chat = Chat(self.cfg, self.store, self.budget, self.model, tools=tools)
-        chat._tool_chat = Mock(return_value=('A fictional reply', []))
+        self.model.return_value = (SimpleNamespace(content='A fictional reply', tool_calls=[]), 100, 20, 10)
 
         reply = chat.send('Please review the available information and explain the likely cause. ' * 40)
 
         self.assertEqual(reply, 'A fictional reply')
-        chat._tool_chat.assert_called_once()
+        self.model.assert_called_once()
         # send_message, recall_message, card_action, stay_silent, reply_later, capability_history,
         # autonomy_history, search_chat_history, thought and the two long-task tools sit beside the authorized ones.
         offered = {item['function']['name'] for item in chat.tool_schemas()}
         self.assertTrue(set(names) <= offered)
         self.assertIn('message_interact', offered)
         rows, costs = self.store.read('test/chat.jsonl'), self.store.read('costs.jsonl')
-        chat._tool_chat.reset_mock()
+        self.model.reset_mock()
         with self.assertRaises(UserError):
             chat.send('Please analyze this unusually large report. ' * 2000)
-        chat._tool_chat.assert_not_called()
+        self.model.assert_not_called()
         self.assertEqual(self.store.read('test/chat.jsonl'), rows)
         self.assertEqual(self.store.read('costs.jsonl'), costs)
 

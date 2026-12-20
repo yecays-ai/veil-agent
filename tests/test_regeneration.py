@@ -68,18 +68,14 @@ class RegenerationTests(unittest.TestCase):
 
     def test_a_turn_that_delivers_nothing_gives_back_its_recall_cooldown(self):
         chat = self.chat([])
-        chat.memory = Mock()
-
-        def failing(*args, **kwargs):
-            raise UserError('boom')
-        chat._send_under_model_lock = failing
+        chat.memory = Mock(context=Mock(return_value=[]))
+        chat.model.side_effect = [UserError('boom'), ('ok', 100, 10, 0)]
         with self.assertRaises(UserError):
             chat.send('hi')
         chat.memory.rollback_recall.assert_called_once()
-        chat.memory.rollback_recall.reset_mock()
-        chat._send_under_model_lock = lambda *a, **k: setattr(chat, 'reply_row_saved', True) or 'ok'
         chat.send('hi')
-        chat.memory.rollback_recall.assert_not_called()
+        chat.memory.confirm_delivery.assert_called_once()
+        chat.memory.rollback_recall.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -596,12 +596,12 @@ class Hub(ScreenPopMixin):
 
     def _sync_chat_model(self):
         models = getattr(getattr(self.chat, 'cfg', None), 'models', None)
-        if models is None or models.revision == getattr(self.chat, '_model_revision', None):
+        if models is None or models.revision == self.chat.cfg.model_revision:
             return
         with models.env_lock, models.lock:
             after = models.startup_choice('peter')
             if after is not None:
-                self.chat._apply_pending_model(fallback=after[1:])
+                self.chat.sync_chat_model(after)
 
     def refresh_models(self, reload=False):
         """rebuild the 模型 card's data; called at start and after every change."""

@@ -727,6 +727,8 @@ class ModelSettings:
                 if provider is None:
                     continue
                 seen.add(model_id)
+                provider['_settings_revision'] = self.revision
+                provider['_request_options'] = self.data['request_options'].get(role, {})
                 name = (model_id[len(BUILTIN_PREFIX):] if model_id.startswith(BUILTIN_PREFIX)
                         else provider.get('endpoint_name', ''))
                 items.append({

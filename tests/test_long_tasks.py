@@ -141,10 +141,8 @@ max_result_bytes = 4096
         budget = Budget(self.store)
         chat = Chat(cfg, self.store, budget, model, tools=fake_tools, output=lambda *_: None)
         self.create()
-        request_id, _ = budget.reserve(cfg)
 
-        result, _ = chat._tool_chat([{'role': 'user', 'content': 'Correct the memory.'}],
-                                    request_id, 0, history_start=0, autonomy=True)
+        result = chat.send("Correct the memory.", autonomy=True)
 
         saved = chat.long_tasks.read()
         self.assertEqual(result, 'Memory updated.')
@@ -186,10 +184,8 @@ max_result_bytes = 4096
         self.assertEqual(self.tasks.path.read_bytes(), before)
         self.assertEqual(self.tasks.read()['status'], 'active')
         self.assertFalse(self.tasks.read().get('completion_evidence'))
-        request_id, _ = budget.reserve(cfg)
         with self.assertRaisesRegex(RequestFailed, 'RuntimeError'):
-            chat._tool_chat([{'role': 'user', 'content': 'Run fictional task.'}], request_id, 0,
-                            history_start=0, autonomy=True)
+            chat.send("Run fictional task.", autonomy=True)
         self.assertTrue((workspace / 'checkpoint.txt').exists(), self.store.read('peter/tools.jsonl'))
         self.assertEqual((workspace / 'checkpoint.txt').read_text(encoding='utf-8'), 'FICTIONAL_EFFECT')
         # Ticket 152: the write returned success before the provider failed, so it is recorded
@@ -204,9 +200,7 @@ max_result_bytes = 4096
             (_tool_message(('complete', 'long_task_update', completion)), 100, 10, 0),
             (_text_message('Fictional task completed.'), 100, 10, 0),
         ])
-        request_id, _ = budget.reserve(cfg)
-        reply, _ = resumed._tool_chat([{'role': 'user', 'content': 'Resume safely.'}], request_id, 0,
-                                      history_start=0, autonomy=True)
+        reply = resumed.send("Resume safely.", autonomy=True)
         saved = resumed.long_tasks.read()
         self.assertEqual(reply, 'Fictional task completed.')
         self.assertEqual(saved['status'], 'completed')

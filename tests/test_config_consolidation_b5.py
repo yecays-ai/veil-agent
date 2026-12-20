@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -149,12 +150,18 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
             self.assertEqual(first.settings(), conflict['settings'])
             self.assertEqual(accepted['settings'], conflict['settings'])
 
-    def test_ui_roles_and_a_stale_queued_switch_use_the_latest_route_after_restart(self):
+    def test_ui_roles_use_the_latest_route_after_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _setup_workspace(root)
             seen = []
-            with patch('openai.OpenAI', side_effect=_fake_openai(seen)):
+            def check_shared_model(body):
+                if len(seen) == 2:
+                    self.assertEqual(body['model'], 'alpha-model')
+                    self.assertEqual(chat.cfg.provider['model'], 'beta-model')
+                    self.assertIs(chat.cfg, cfg)
+
+            with patch('openai.OpenAI', side_effect=_fake_openai(seen, on_request=check_shared_model)):
                 _, budget, cfg, clients, chat, hub = _boot(root)
                 with clients:
                     hub.use_model('peter', 'builtin:beta')
@@ -168,7 +175,6 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
 
                     for direct in (False, True):
                         with self.subTest(direct=direct):
-                            chat.switch_model('beta', {**chat.cfg.provider, 'model': 'beta-model'})
                             switch = cfg.models.use if direct else hub.use_model
                             switch('peter', 'builtin:alpha')
                             chat.send('Latest selection wins')
@@ -189,25 +195,28 @@ class ConfigConsolidationB5Tests(unittest.TestCase):
             root = Path(tmp)
             _setup_workspace(root)
             seen = []
-            holder = {}
+            entered = threading.Event()
+
+            def switch():
+                entered.set()
+                hub.use_model('peter', 'builtin:beta')
 
             def on_request(body):
+                nonlocal pending
                 if len(seen) == 1:
-                    # Mid-flight: queue a model switch; must not mutate the in-flight request or cfg.provider yet.
-                    chat = holder['chat']
-                    chat.switch_model('beta', {**chat.cfg.provider, 'model': 'beta-model'})
+                    pending = pool.submit(switch)
+                    self.assertTrue(entered.wait(3))
+                    self.assertFalse(pending.done())
+                    self.assertEqual(body['model'], 'alpha-model')
                     self.assertEqual(chat.cfg.provider['model'], 'alpha-model')
 
-            with patch('openai.OpenAI', side_effect=_fake_openai(seen, on_request=on_request)):
+            pending = None
+            with (ThreadPoolExecutor(max_workers=1) as pool,
+                  patch('openai.OpenAI', side_effect=_fake_openai(seen, on_request=on_request))):
                 _store, _budget, _cfg, clients, chat, hub = _boot(root)
-                holder['chat'] = chat
                 try:
                     chat.send('in flight')
-                    self.assertEqual(seen[0]['model'], 'alpha-model')
-                    # Still alpha until next request starts.
-                    self.assertEqual(chat.cfg.provider['model'], 'alpha-model')
-
-                    # Next request uses the queued switched model without needing another hub.use_model call.
+                    pending.result(timeout=5)
                     chat.send('next after inflight')
                     self.assertEqual(seen[1]['model'], 'beta-model')
                 finally:

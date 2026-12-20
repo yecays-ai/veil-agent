@@ -52,6 +52,7 @@ class Character:
     # P2-B: the config/secret root of this instance; None means the repository root (normal launch).
     root: str = None
     user_name: str = '用户'
+    model_revision: int = None
 
 
 def positive_int(value):
@@ -429,7 +430,7 @@ def load_character(root, character_id):
                          persona_path=str(persona_path),
                          background=str(background_path(persona_path)),
                          voice_style=str(voice_path(persona_path)),
-                         background_provider=background_provider, models=models,
+                         background_provider=background_provider, models=models, model_revision=models.revision,
                          tool_aliases=tool_aliases,
                          context={'work_checkpoint': keep_checkpoint},
                          user_persona=user_persona, root=str(root), user_name=str(cfg.get('user_name') or '用户'))

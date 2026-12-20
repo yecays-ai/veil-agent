@@ -1341,7 +1341,6 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
         ctx = ToolRequestContext([{'role': 'user', 'content': 'Look at the image.'}], 0, 0,
                                  self.cfg.provider, None, cfg=self.cfg,
-                                 render_result=lambda name, value, status: str(value),
                                  degrade_photo=Mock(), log_tool=Mock())
         receipt = 'Image not sent; the model has not seen it.'
         ctx.loop_messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})

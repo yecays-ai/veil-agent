@@ -383,7 +383,7 @@ class MessageDelivery:
         if callable(complete):
             complete(True)
 
-    def _publish_send_reply(self, reply, request_id, tool_summaries, autonomy,
+    def _publish_send_reply(self, reply, request_id, autonomy,
                             opening_turn, processing_batch, message_ids):
         with saving():
             if not isinstance(reply, str):
@@ -391,14 +391,13 @@ class MessageDelivery:
             reply = self.separate_heart(reply)
             quiet_heart = autonomy and self.has_private_update
             if not reply.strip() and not quiet_heart and not (autonomy and self.tool_mode and (
-                    tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
+                    self.last_tool_summaries or self.tool_stop_reason or self.autonomy_step_limited)):
                 if (autonomy or not self.tool_mode or self.force_reply
                         or not (self.sent_messages or self.silent_chosen or self.reply_later_called
                                 or self.interaction_reply_ids or self.tool_stop_reason)):
                     raise EmptyReplyError('接口没有返回文字回复；本次保留预留费用。')
                 self.reply_displayed = True
                 reply = ''
-            self.last_tool_summaries = tool_summaries
             if autonomy and isinstance(reply, str) and reply.strip():
                 self.autonomy_reply_delivered = True
             if not autonomy and not self.reply_displayed:
