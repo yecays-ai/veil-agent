@@ -184,7 +184,9 @@ test('Peter page API is allowed for the main and detached window', async () => {
   assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'diagnostics'), true);
   assert.equal(allowed('/api/diagnostics/memory-review?', 'GET', 'brain-health'), false);
   assert.equal(allowed('/api/diagnostics/memory-review#ignored', 'GET', 'brain-health'), false);
-  assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), false);
+  assert.equal(allowed('/api/diagnostics/memory-review', 'POST', 'brain-health'), true);
+  assert.equal(allowed('/api/diagnostics/verify-tool', 'POST', 'brain-health'), false);
+  assert.equal(allowed('/api/diagnostics/memory-review', 'GET', 'activity'), false);
   assert.equal(allowed('/api/brain/health?format=markdown', 'GET', 'brain-health'), true);
   assert.equal(allowed('/api/brain/health?format=html', 'GET', 'brain-health'), false);
   assert.equal(allowed('/api/brain/health/scan', 'POST', 'brain-home'), true);
@@ -235,7 +237,19 @@ test('chat IPC scopes memory and maintenance actions to their supported windows'
   }
   assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/overview', {})).status, 403);
   assert.equal((await handler({ view: 'diagnostics', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
-  assert.equal((await handler({ view: 'brain-health', trusted: true }, '/api/diagnostics/memory-review')).status, 403);
+  assert.equal((await handler({ view: 'brain-health', trusted: true }, '/api/diagnostics/memory-review')).status, 200);
+  const diagnostics = { view: 'diagnostics', trusted: true };
+  for (const route of [
+    '/api/diagnostics/overview?failures=1',
+    '/api/diagnostics/issues?failures=1&hours=72&limit=120&module=tools',
+    '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&hours=72',
+  ]) assert.equal((await handler(diagnostics, route)).status, 200);
+  for (const route of [
+    '/api/diagnostics/overview?failures=0',
+    '/api/diagnostics/issues?failures=1&failures=1',
+    '/api/diagnostics/report?scope=overview&failures=1',
+    '/api/diagnostics/report?scope=issue&failures=1&id=known-fixture&extra=x',
+  ]) assert.equal((await handler(diagnostics, route)).status, 403);
   assert.equal(forwarded[0].options.headers['X-Token'], 'fixture-token');
   const count = forwarded.length;
   for (const view of [null, 'chat', 'memory', 'workspace-events', 'context']) {

@@ -72,6 +72,12 @@ class ChatSendUITests(unittest.TestCase):
                     followup = page.locator('.msg.user[data-message-text="Text sent second"][data-message-id]')
                     expect(followup).to_be_visible()
                     expect(image).to_be_visible()
+                    cross_id = 'fixture-cross-device'
+                    self.assertEqual(fixture.call('/api/send', {'text': 'Later from the other device',
+                                                               'request_id': cross_id})[0], 200)
+                    cross = page.locator(f'.msg.user[data-message-id="{cross_id}"]')
+                    expect(cross).to_be_visible()
+                    expect(page.locator(f'.msg.user[data-message-id="{cross_id}"] + .message-receipt')).to_be_visible()
                     bubbles = page.locator('.msg.user')
                     before = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
                     page.evaluate('() => document.activeElement.blur()')
@@ -81,12 +87,22 @@ class ChatSendUITests(unittest.TestCase):
                     after = bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)')
                     dots = page.locator('#typing .typing-indicator i').count()
                     reply.set()
-                    expected = ['Image sent first', 'Text sent second']
+                    expected = ['Image sent first', 'Text sent second', 'Later from the other device']
                     self.assertEqual((before, after, dots), (expected, expected, 3))
                     expect(page.locator('#typing')).to_have_count(0)
                     self.assertTrue(fixture.wait(lambda: [
                         row['content'] for row in fixture.store.read('test/chat.jsonl') if row.get('role') == 'user'
                     ] == before))
+                    def reject_image(route):
+                        route.fulfill(status=503, json={'error': 'fixture', 'message': 'Fixture image refused'})
+                    page.route('**/api/send', reject_image)
+                    page.locator('#image-file').set_input_files({'name': 'fail.png', 'mimeType': 'image/png', 'buffer': pixels})
+                    box.fill('Rejected image')
+                    with page.expect_response(lambda res: res.url.endswith('/api/send') and res.status == 503):
+                        send.click()
+                    expect(page.get_by_text('Fixture image refused', exact=True)).to_be_visible()
+                    expect(page.locator('.msg.user[data-preview-text="Rejected image"]')).to_have_count(0)
+                    self.assertEqual(bubbles.evaluate_all('(nodes) => nodes.map(node => node.dataset.messageText)'), expected)
             finally:
                 collect.set()
                 reply.set()

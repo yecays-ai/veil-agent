@@ -348,6 +348,28 @@ class EventMemoryTests(unittest.TestCase):
         self.assertFalse(events._event(eid)['story_pending'])
         self.assertEqual(timeline_check()['severity'], 'good')
 
+    def test_archived_unfinished_stage_waits_for_restore_without_an_empty_dream(self):
+        events = self.native.events
+        saved = events.record('The lantern first glowed.', 'Lantern')
+        eid, mid = saved['event_id'], saved['memory_id']
+        authority = self.memory.brain_authority
+        with patch.object(authority, 'commit_event_bundle', side_effect=OSError('interrupted fixture write')):
+            result = events.record('The lantern warmed my hand.', 'Lantern', event_id=eid)
+        self.assertTrue(result['pending'])
+        pending_id = events.pending_stages()[0]['stage_id']
+        self.assertTrue(self.native.panel_archive(mid)[0])
+        before = len(events.story.read_ledger('event-dream-report'))
+
+        with patch.object(authority, 'commit_event_bundle', wraps=authority.commit_event_bundle) as commit:
+            self.assertEqual(events.dream_pass('tidy'), 0)
+            self.assertEqual(events.retry_pending(), 0)
+            commit.assert_not_called()
+        self.assertEqual(len(events.story.read_ledger('event-dream-report')), before)
+        self.assertEqual([row['stage_id'] for row in events.pending_stages()], [pending_id])
+        self.assertTrue(self.native.panel_unarchive(mid)[0])
+        self.assertEqual(events.retry_pending(), 1)
+        self.assertIn(pending_id, [row['stage_id'] for row in events.stages(eid)])
+
     def test_committed_split_receipt_survives_story_rebuild_failure(self):
         events = self.native.events
         first = events.record('The lantern first glowed.', 'Lantern')

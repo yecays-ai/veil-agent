@@ -265,7 +265,7 @@ function showEvent(e,motion=false){
   if(pending){
     scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,pending,e));
   }else{
-    renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e)),motion);
+    renderBubbleWithMotion(e,()=>scrollIfFollowing(()=>add(e.kind,e.text,e.id,e.time,e.media,e.message_id,e.request_id,e.favorite,e.attachments,e.virtual_card,e.virtual_card_event,null,e,motion===true&&e.kind==='user')),motion);
   }
   if(e.kind==='approval'&&e.id!==pendingApproval)finishApproval(e.id);
   else if(e.kind==='approval')window.veilApprovalsNotify?.focusRequested();
@@ -304,7 +304,7 @@ function receiveEvent(e,initial){
     setBusy(busy);
   }else{prefetchLiveBubble(e);revealQueue.push(e);revealNext()}
 }
-function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null){
+function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachments=[],virtualCard=null,virtualCardEvent=null,pending=null,event=null,liveUser=false){
   if(kind==='error'){
     if(pendingTextBubbles.get(requestId)?.releasePhotoPreview){
       takePendingText(requestId).remove();refreshPhotoStack(photoRequestGroup(requestId));
@@ -318,7 +318,7 @@ function add(kind,text,id,time,media,messageId,requestId,favorite=false,attachme
   const preview=pending===true;
   const d=preview||!pending?document.createElement('div'):pending;
   if(window.veilMobile&&id&&!preview&&kind!=='user')d.dataset.pushEvent=id;
-  const end=preview?typing:timelineEnd();
+  const end=preview||liveUser?typing:timelineEnd();
   if(kind==='user'||kind==='assistant'){
     const stamp=Date.parse(time)||Date.now();
     const photoGroup=kind==='user'&&media?.id&&media.kind!=='voice'&&photoRequestGroup(messageId||requestId);
