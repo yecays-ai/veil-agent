@@ -186,16 +186,14 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with self._storage() as db:
                     raw = self._current(db)
+                    data = self._empty(self._legacy_text()) if raw is None else json.loads(raw)
+                    self._upgrade_ongoing(data)
+                    self._upgrade_relationship(data)
+                    self._validate(data)
                 if raw is None:
-                    data = self._empty(self._legacy_text())
                     self._commit_with_version('migrate', None, data)
-                else:
-                    data = json.loads(raw)
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'Could not read {self.path.name}: {exc}') from exc
-            self._upgrade_ongoing(data)
-            self._upgrade_relationship(data)
-            self._validate(data)
             self._restore_legacy_facts_authorship(data['facts'])
             return data
 
@@ -512,8 +510,10 @@ class LearnedContext(ProfileMaintenance, LearnedEvidence):
                 return []
             try:
                 with self._storage() as db:
-                    return [json.loads(row[0]) for row in db.execute(
+                    rows = [json.loads(row[0]) for row in db.execute(
                         'SELECT change FROM revisions WHERE change IS NOT NULL ORDER BY seq DESC LIMIT 20')]
+                    db.rollback()  # Reading legacy history must not publish an unvalidated profile.
+                    return rows
             except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
                 raise UserError(f'Could not read {self.path.name} versions: {exc}') from exc
 

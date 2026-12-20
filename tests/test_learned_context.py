@@ -244,6 +244,21 @@ class LearnedContextTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.ctx.read()
 
+    def test_repaired_legacy_profile_is_imported_after_failed_first_read(self):
+        role = self.root / 'test'
+        path = role / 'learned-context.json'
+        saved = self.ctx._empty('Restored facts')
+        old_change = {'tool': 'save_facts', 'after': json.dumps(saved)}
+        (role / 'learned-context.versions.jsonl').write_text(json.dumps(old_change), encoding='utf-8')
+        for broken in ('{"version":', '{"version":0}'):
+            path.write_text(broken, encoding='utf-8')
+            self.assertEqual(self.ctx.read_version_history(), [old_change])
+            self.assertFalse(self.ctx.status()['available'])
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        reopened = LearnedContext(self.root, 'test', {'file': path.name})
+        self.assertEqual(reopened.read()['facts']['text'], 'Restored facts')
+        self.assertEqual(reopened.read_version_history(), [old_change])
+
     def test_empty_ongoing_text_is_rejected(self):
         _, state, _ = self.ctx.invoke('ongoing_update', {'action': 'add', 'text': '  '})
         self.assertEqual(state, '被拒绝')
