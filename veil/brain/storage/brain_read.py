@@ -421,7 +421,7 @@ class BrainRead:
         unique.update(own)
         selected = {event for key, event in unique.items() if key in own or event in reviewed}
         stories = dict(self.connection.execute(
-            f"SELECT event_id,e.story FROM events e WHERE event_id IN (SELECT value FROM json_each(?))",
+            "SELECT event_id,e.story FROM events e WHERE event_id IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(selected)),))) if narratives and selected else {}
         return {'unique': unique, 'owners': owners, 'own': own.keys(), 'reviewed': reviewed, 'stories': stories,
                 'cold': {key for key, events in owners.items()
