@@ -198,10 +198,16 @@ tool_groups = [{groups}]
         self.chat.tool_groups = tuple(g for g in PETER_GROUPS if g != 'web')
         self.cfg.provider['max_input_tokens'] = 65536
         direct = {'run_command', 'list_directory', 'read_text_file', 'write_file',
-                  'windows_observe'}
-        extra = {'browser', 'web_search', 'web_fetch', 'web_research', 'desktop_icons_read', 'read_image',
-                 'preview_lab_page'}
-        self.tools.tools = [tool(n) for n in sorted(direct | extra)]
+                  'windows_observe', 'peek_screen', 'snooping_around', 'desktop_icons_read',
+                  'desktop_icons_arrange', 'desktop_icons_restore', 'preview_lab_page', 'open_lab_game',
+                  'lab_file_digest', 'ambush_your_screen'}
+        extra = {'browser', 'web_search', 'web_fetch', 'web_research', 'read_image', 'windows_control_action'}
+        self.chat.tool_aliases = {'windows_foreground': 'peek_screen', 'windows_list': 'snooping_around',
+                                  'screen_pop': 'ambush_your_screen'}
+        aliases = {name: original for original, name in self.chat.tool_aliases.items()}
+        self.tools.tools = [tool(aliases.get(n, n)) for n in sorted(direct | extra)]
+        printer = {'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print'}
+        self.chat.mcp_services.schemas.return_value = [schema(n) for n in sorted(printer | {'mcp__printer__read_print'})]
         seen = []
         def model(messages, **kwargs):
             seen.append([x['function']['name'] for x in kwargs['tools']])
@@ -212,7 +218,8 @@ tool_groups = [{groups}]
         self.assertEqual(len(seen), 2)
         for names in seen:
             self.assertEqual(set(names) & (direct | extra), direct)
-            self.assertIn('send_message', names)
+            self.assertLessEqual(printer | {'send_message'}, set(names))
+            self.assertNotIn('mcp__printer__read_print', names)
         chat_tools.expand_capability(self.chat, json.dumps({'groups': ['web', 'lab', 'desktop_control']}))
         self.assertLessEqual(extra, self.names())
         self.assertNotIn('append_file', self.names())

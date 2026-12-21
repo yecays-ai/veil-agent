@@ -10,9 +10,10 @@ a tool the program defines is missing here or the text carried on every request 
 """
 
 ALWAYS_ON = frozenset({
-    # talking to the user & tangible gestures (printer note, mini-game/page preview, desktop note)
+    # Everyday conversation and tangible gestures: keep these reachable before expanding.
     'send_message', 'recall_message', 'message_interact', 'stay_silent', 'reply_later', 'stickers', 'screen_pop',
-    'mcp__printer__print_note',
+    'mcp__printer__preview_note', 'mcp__printer__preview_image', 'mcp__printer__submit_print',
+    'open_lab_game', 'preview_lab_page', 'lab_file_digest',
     # memory he uses in most conversations
     'hold', 'breath_search', 'memory_read', 'search_chat_history', 'thought', 'life_record',
     'profile_manifest', 'profile_edit', 'autonomy_history',
@@ -21,7 +22,8 @@ ALWAYS_ON = frozenset({
     'ongoing_update',
     # Host execution, real-path file tools, subagents, and window observation. Web search/fetch follow the role's web setting.
     'run_command', 'list_directory', 'read_text_file', 'write_file',
-    'windows_observe',
+    'windows_foreground', 'windows_list', 'windows_observe',
+    'desktop_icons_read', 'desktop_icons_arrange', 'desktop_icons_restore',
     # wakes and long tasks: a running long task must always be able to report progress
     'set_next_wake', 'long_task_status', 'long_task_update', 'request_approval',
     # plumbing
@@ -30,12 +32,11 @@ ALWAYS_ON = frozenset({
 
 GROUP_TOOL_NAMES = {
     'web': frozenset({'web_search', 'web_fetch', 'web_research', 'browser'}),
-    'desktop_control': frozenset({'read_image', 'windows_foreground', 'windows_list', 'desktop_icons_read',
-                                  'desktop_icons_arrange', 'desktop_icons_restore', 'windows_launch', 'windows_manage', 'windows_control_action',
+    'desktop_control': frozenset({'read_image', 'windows_launch', 'windows_manage', 'windows_control_action',
                                   'windows_canvas_action', 'windows_discover_apps'}),
     'memory_admin': frozenset({'trace', 'memory_history', 'memory_catalog', 'memory_timeline'}),
     # Phase 2b: rarer workspace/lab tools; files are opened from here when the work needs them.
-    'lab': frozenset({'lab_file_digest', 'open_lab_game', 'preview_lab_page', 'move_lab_file',
+    'lab': frozenset({'move_lab_file',
                       'subagent', 'mcp_local', 'run_lab_python'}),
     # Phase 2b: his own rhythm and records, asked about now and then rather than every turn.
     'self': frozenset({'set_wake_rhythm', 'card_action', 'capability_history', 'model_routing'}),
