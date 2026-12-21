@@ -84,7 +84,7 @@ class QQBridgeTest(QQFixture):
         self.assertEqual(state, '成功', req_out)
         by_peer = {row['peer']: row for row in json.loads(req_out)}
         self.assertCountEqual(list(by_peer), ['1200', '2002'])
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_schemas import invoke_mcp
         for peer, flag, _ in ((1200, 'owner-request', ''), (2002, 'friend-request', '')):
             res, st, _ = invoke_mcp(self.chat, 'mcp__qq__friend',
                                     {'action': 'accept', 'ref': by_peer[str(peer)]['ref']}, 'wake', flag, True)
@@ -249,7 +249,7 @@ class QQBridgeTest(QQFixture):
         self.assertIn('during an autonomous wake via QQ', str(self.requests[-1][0]))
 
     def test_owner_sticker_is_an_image_in_both_protocol_and_timeline(self):
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_schemas import invoke_mcp
         from veil.chat.stickers import StickerLibrary
 
         library = StickerLibrary(self.store.root / 'stickers')
@@ -474,7 +474,7 @@ class QQBridgeTest(QQFixture):
         self.assertEqual([user['media']['name'], user['media']['album'][0]['name']], ['qq-1.png', 'qq-2.png'])
 
     def test_lab_photo_is_preserved_in_profile_and_private_message_payloads(self):
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_schemas import invoke_mcp
         from veil.tools.tools_agent import FilesystemTools
 
         cfg = replace(self.chat.cfg, tools={**self.chat.cfg.tools, 'lab': 'lab'})

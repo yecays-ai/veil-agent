@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from veil.brain.learned_context import LearnedContext
-from veil.chat.profile_tools import _edit
+from veil.chat.tool_schemas import execute_profile_tool
 from tests.test_learned_context import add_note, replace_note
 
 
@@ -58,8 +58,9 @@ class SovereigntyTests(unittest.TestCase):
             self.assertIn(requested, kwargs['prompt'])
             self.profile.save_relationship([{'id': 'r', 'text': updated, 'status': 'confirmed'}])
 
-        with patch('veil.chat.profile_tools.approvals.authorize_now', side_effect=concurrent_save) as ask:
-            text, state, _ = _edit(chat, args, False)
+        with patch('veil.chat.tool_schemas.approvals.authorize_now', side_effect=concurrent_save) as ask:
+            call = SimpleNamespace(function=SimpleNamespace(name='profile_edit', arguments=json.dumps(args)))
+            text, state, _ = execute_profile_tool(chat, call, autonomy=False, request_id='r1', tool_call_id='c1')
         ask.assert_called_once()
         self.assertEqual('被拒绝', state)
         self.assertIn('changed after you read it', text)

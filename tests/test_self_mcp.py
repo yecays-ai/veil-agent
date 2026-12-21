@@ -302,7 +302,7 @@ class LocalMCPTest(unittest.TestCase):
 
     def test_local_timeout_and_stop_preserve_unknown_after_side_effect(self):
         from unittest.mock import patch
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_schemas import invoke_mcp
         from veil.integrations.mcp_local import change_local
 
         files = FilesystemTools(self.root, self.cfg, self.store)

@@ -458,6 +458,6 @@ def stop_turn(hub):
         if not active:
             return bool(stopped_job or cancelled or cancelled_delivery)
         if hub.pending is not None:
-            hub.answers.put('cancel')  # stopping is distinct from Lan clicking Reject
+            hub.answer(hub.pending, 'cancel')  # stopping is distinct from Lan clicking Reject
         hub.push('notice', '已叫停，等这一步说完就停。')
         return True

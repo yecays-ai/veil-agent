@@ -595,7 +595,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
         hub2 = self.hub()
         hub2.input_coordinator.enqueue(ChatInput('stuck', None, None, 'id-3', persisted=False))
         hub2.set_composing(True)
-        with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.15):
+        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.15):
             hub2._input_fn()
         self.assertFalse(hub2.is_user_composing())
 
@@ -657,7 +657,7 @@ class WaitWhileLanTypesTests(unittest.TestCase):
             hub.set_composing(False, client_id='main-win')
 
         worker = threading.Thread(target=keep_recording)
-        with patch('veil.server.input_coordinator.TYPING_MAX_WAIT_SECONDS', 0.12):
+        with patch('veil.server.web_agent.TYPING_MAX_WAIT_SECONDS', 0.12):
             worker.start()
             batch = hub._input_fn()
         worker.join()
@@ -676,13 +676,13 @@ class WaitWhileLanTypesTests(unittest.TestCase):
 
     def test_composing_order_survives_expiry_and_unsequenced_cancel(self):
         hub = self.hub()
-        with patch('veil.server.input_coordinator.time.monotonic', return_value=100):
+        with patch('veil.server.web_agent.time.monotonic', return_value=100):
             hub.set_composing(True, client_id='desk', seq=2)
             hub.set_composing(False, client_id='desk')  # The desktop draft-cancel path has no seq.
             hub.set_composing(True, client_id='desk', seq=1)
             self.assertFalse(hub.is_user_composing())
             hub.set_composing(True, client_id='phone', seq=3)
-        with patch('veil.server.input_coordinator.time.monotonic', return_value=200):
+        with patch('veil.server.web_agent.time.monotonic', return_value=200):
             self.assertFalse(hub.is_user_composing())
             hub.set_composing(True, client_id='phone', seq=2)
             self.assertFalse(hub.is_user_composing())

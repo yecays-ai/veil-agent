@@ -323,14 +323,14 @@ class ApiRoutes:
                          'user_name': user_name(getattr(self.hub.chat, 'cfg', None)), 'ready': self.hub.ready, 'stopped': self.hub.stopped})
 
     def _get_chat_archive(self, url, query):
-        from veil.server import chat_archive
+        from veil.server import chat_timeline
         chat = self.hub.chat
         if chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         elif url.path.endswith('/search'):
-            return http_response(*chat_archive.search(chat, query))
+            return http_response(*chat_timeline.archive_search(chat, query))
         else:
-            return http_response(*chat_archive.together(chat))
+            return http_response(*chat_timeline.archive_together(chat))
 
     def _get_peter_page_versions(self):
         from veil.brain.brain_p4_api import learned_versions
@@ -729,11 +729,11 @@ class ApiRoutes:
             return http_response(404, {'error': 'not found'})
 
     def _post_chat_archive(self, body):
-        from veil.server import chat_archive
+        from veil.server import chat_timeline
         if self.hub.chat is None:
             return http_response(503, {'error': '聊天记录还没准备好。'})
         else:
-            return http_response(*chat_archive.together(self.hub.chat, body))
+            return http_response(*chat_timeline.archive_together(self.hub.chat, body))
 
     def _post_translate(self, body):
         from veil.server.chat_translation import translate_bubble

@@ -85,7 +85,7 @@ max_result_bytes = 500
         return lib
 
     def test_printer_receipt_survives_stop_after_submit(self):
-        from veil.chat.mcp_turn import invoke_mcp
+        from veil.chat.tool_schemas import invoke_mcp
         chat = Chat(self.cfg, self.store, self.budget, Mock(), output=lambda _: None)
         self.addCleanup(chat.mcp_services.close)
         submit = 'mcp__printer__submit_print'
@@ -156,8 +156,7 @@ max_result_bytes = 500
 
     def test_recent_print_original_is_private_and_rolls_with_chat(self):
         import base64
-        from veil.chat.mcp_turn import project_recent_print
-        from veil.chat.request_context import first_exchange_end, fit_initial_context
+        from veil.chat.request_context import first_exchange_end, fit_initial_context, project_recent_print
         from veil.core.facts import wrap_untrusted_tool_data
 
         proof = 'a' * 32

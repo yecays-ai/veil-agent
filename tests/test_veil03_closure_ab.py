@@ -15,7 +15,7 @@ from veil.autonomy.autonomy import AutonomyController, GlanceController
 from veil.autonomy.long_tasks import PausedTasks
 from veil.chat import delivery as chat_delivery
 from veil.chat.delivery import TurnState
-from veil.chat.request_context import InitialRequest
+from veil.chat.request_context import TurnContext
 from veil.chat.tool_turn import ToolTurn
 from veil.core.agent_types import RequestNotSent, SavedBubble, now
 from veil.core.budget import ActivityState, Budget
@@ -211,11 +211,11 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertEqual(chat_delivery.memory_ref_fields(fake_legacy), {'memory_refs': []})
 
     def test_initial_request_does_not_smuggle_chat_or_mutate_turn_memory_refs(self):
-        """Counterexample for B: InitialRequest must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
-        for cls in (InitialRequest, ToolTurn):
+        """Counterexample for B: TurnContext must not clear chat.turn.memory_refs or expose initial.chat to ToolTurn."""
+        for cls in (TurnContext, ToolTurn):
             for name, method in inspect.getmembers(cls, inspect.isfunction):
                 self.assertFalse({'chat', 'hub'} & set(inspect.signature(method).parameters), name)
-        request = InitialRequest.__new__(InitialRequest)
+        request = TurnContext.__new__(TurnContext)
         request.heart_message = {'content': 'private'}
         request.thought_offer, request.heart_time = None, None
         request.projected_heart = 'note'
@@ -263,8 +263,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         run = ToolTurn.run
 
         def inspect_execution(execution):
-            for owner in (execution, execution.initial, execution.inputs, execution.calls,
-                          execution.model, execution.model.snapshots):
+            for owner in (execution.context, execution.snapshots):
                 self.assertFalse(any(value is chat for value in vars(owner).values()), type(owner).__name__)
             executions.append(execution)
             return run(execution)
@@ -280,9 +279,9 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
         self.assertIsNot(first.turn, second.turn)
         self.assertIs(second.turn, chat.turn)
         with patch.object(chat.pending_approvals, 'confirm_delivery') as confirm:
-            first.model.confirm_delivery([], None)
+            first._confirm_delivery([])
             confirm.assert_not_called()
-            second.model.confirm_delivery([], None)
+            second._confirm_delivery([])
             confirm.assert_called_once_with([])
         chat_delivery.emit_reply_bubbles(chat, outputs.append)
         self.assertIn('secret-fact-42', r2)
@@ -302,7 +301,7 @@ class TestItemBSingleWritersAndBoundaries(unittest.TestCase):
 
     def test_b2_exp2_standalone_input_coordinator_without_chat_or_hub(self):
         """B2 Experiment 2: Production InputCoordinator runs standalone with fake clock and real queue."""
-        from veil.server.input_coordinator import InputCoordinator
+        from veil.server.web_agent import InputCoordinator
 
         now_t = [100.0]
         coord = InputCoordinator(clock=lambda: now_t[0], composing_timeout=90.0)

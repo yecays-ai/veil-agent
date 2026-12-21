@@ -1412,21 +1412,21 @@ tool_groups = ["github", "desktop_control", "memory_admin", "build", "lab", "sel
         self.assertEqual(base64.b64decode(encoded), external_img.read_bytes())
 
     def test_oversize_image_leaves_a_receipt_that_fits_the_request(self):
-        from veil.chat.request_context import ToolRequestContext
+        from veil.chat.request_context import TurnContext
 
         img = self._make_image(self.root / 'picture.png')
         result, state, _ = self.tools.invoke('read_image', {'path': str(img)}, owner_host_turn=True)
-        ctx = ToolRequestContext([{'role': 'user', 'content': 'Look at the image.'}], 0, 0,
-                                 self.cfg.provider, None, cfg=self.cfg,
-                                 degrade_photo=Mock(), log_tool=Mock())
+        ctx = TurnContext.for_tool_loop([{'role': 'user', 'content': 'Look at the image.'}], 0, 0,
+                                        self.cfg.provider, None, cfg=self.cfg,
+                                        degrade_photo=Mock(), log_tool=Mock())
         receipt = 'Image not sent; the model has not seen it.'
-        ctx.loop_messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
+        ctx.messages.append({'role': 'tool', 'tool_call_id': 'image-1', 'content': receipt})
         ctx.limit = ctx.request_size([])
-        ctx.loop_messages.pop()
+        ctx.messages.pop()
         ctx.append_tool_result(SimpleNamespace(id='image-1'), SimpleNamespace(result=result, state=state),
                                'read_image', [])
 
-        self.assertEqual(ctx.loop_messages[-1]['content'], receipt)
+        self.assertEqual(ctx.messages[-1]['content'], receipt)
         self.assertEqual(ctx.pending_image_messages, [])
         self.assertLessEqual(ctx.request_size([]), ctx.limit)
 

@@ -19,7 +19,6 @@ PROMPT_MODULES = (
     'veil/tools/pending_approvals.py',
     'veil/tools/user_notices.py',
     'veil/chat/request_context.py',
-    'veil/chat/mcp_turn.py',
     'veil/chat/delivery.py',
     'veil/integrations/qq_adapter.py',
     'veil/chat/history_compaction.py',
