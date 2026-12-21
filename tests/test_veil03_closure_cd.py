@@ -23,7 +23,7 @@ from veil.tools.tool_access import ToolDirectory
 from veil.tools.tool_activity import recent_tool_facts_context, tool_activity_metadata
 from veil.tools.tool_facts import (
     classify_tool_fact_row, record_tool_activity, replay_receipt,
-    tool_fact_rows, verify_autonomous_action,
+    side_effect_receipts, tool_fact_rows, verify_autonomous_action,
 )
 
 
@@ -308,7 +308,7 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         (self.root / 'role_d').mkdir(parents=True, exist_ok=True)
         self.addCleanup(self.tmp.cleanup)
 
-    def test_delegate_records_confirmation_before_truncating_detail(self):
+    def test_delegate_records_confirmation_but_does_not_replay_same_call(self):
         name = 'mcp__galatea_garden__create_reply'
         payload = json.dumps({'hint': 'x' * 500, 'status': 'write_confirmation_required'})
         service = SimpleNamespace(
@@ -323,7 +323,10 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
         for step in range(2):
             result = Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
                                             lambda: False, data, step, 0)
-            self.assertEqual(result[1], '成功')
+            self.assertEqual(result[1], '成功' if step == 0 else '被拒绝')
+        call.function.arguments = '{"thread_id":9,"confirmed":true}'
+        self.assertEqual(Subagents._invoke_tool(SimpleNamespace(role='role_d'), call, names, deps, True,
+                                               lambda: False, data, 2, 0)[1], '成功')
         row, _ = next(tool_fact_rows(self.store.read('role_d/tools.jsonl')))
         self.assertEqual(row['fact_status'], 'confirmation_required')
         self.assertNotIn('write_confirmation_required', row['detail'])
@@ -392,20 +395,21 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             detail='truncated display text',
             stamp=now(), metadata={**meta, 'side_effect': True, 'arguments_hash': args_hash},
         )
-        self.assertEqual(classify_tool_fact_row(row_confirm), ('[confirmed]', 'not executed (confirmation requested)'))
-        # Confirmation-required was NOT executed, so replay guard must not treat it as an executed side effect
-        self.assertIsNone(replay_receipt([(row_confirm, False)], ('mcp__galatea_garden__create_reply',), args_hash, recovering=True))
+        self.assertEqual(classify_tool_fact_row(row_confirm), ('[reported]', 'confirmation requested by tool'))
+        # A service's text is not proof that the write did not run.
+        self.assertIsNotNone(replay_receipt([(row_confirm, False)], ('mcp__galatea_garden__create_reply',), args_hash, recovering=True))
+        self.assertEqual(list(side_effect_receipts([row_confirm])), [(row_confirm, False)])
 
         # Verify model context and search_tool_history agree across wording variants
         rows = self.store.read('role_d/tools.jsonl')
         facts_ctx = recent_tool_facts_context(rows)
         self.assertIn('status: unconfirmed', facts_ctx)
-        self.assertIn('status: not executed (confirmation requested)', facts_ctx)
+        self.assertIn('status: confirmation requested by tool', facts_ctx)
         search_out = search_tool_history(
             rows, '*', '', sanitize=lambda s, limit=600: s[:limit], wrap_result=lambda s: s
         )
         self.assertIn('status: unconfirmed', search_out)
-        self.assertIn('status: not executed (confirmation requested)', search_out)
+        self.assertIn('status: confirmation requested by tool', search_out)
 
         # Verify diagnostics flags the unconfirmed foreground side effect regardless of wording
         issues = recent_issues(self.root, 'role_d', hours=72)
@@ -476,8 +480,8 @@ class TestItemDStructuredToolFacts(unittest.TestCase):
             'state': '成功', 'detail': '{"code":"x","status":"write_confirmation_required"}', 'time': now(),
         }
         self.assertEqual(classify_tool_fact_row(legacy_unknown), ('[unconfirmed]', 'unconfirmed'))
-        self.assertEqual(classify_tool_fact_row(legacy_confirm), ('[confirmed]', 'not executed (confirmation requested)'))
-        self.assertEqual(classify_tool_fact_row(legacy_confirm_reordered), ('[confirmed]', 'not executed (confirmation requested)'))
+        self.assertEqual(classify_tool_fact_row(legacy_confirm), ('[reported]', 'confirmation requested by tool'))
+        self.assertEqual(classify_tool_fact_row(legacy_confirm_reordered), ('[reported]', 'confirmation requested by tool'))
 
     def test_partial_execution_is_blocked_while_unexecuted_is_distinguished(self):
         args_hash = tool_arguments_hash(json.dumps({'path': 'lab/p.txt'}))

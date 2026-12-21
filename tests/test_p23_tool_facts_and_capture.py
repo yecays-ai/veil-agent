@@ -384,7 +384,7 @@ max_result_bytes = 500
         self.assertIn('status: succeeded', result.result)
         self.assertIn('status: unconfirmed | target: thread_id=5', result.result)
         self.assertIn('status: failed | target: thread_id=6 | result: permission denied', result.result)
-        self.assertIn('not executed (confirmation requested)', result.result)
+        self.assertIn('confirmation requested by tool', result.result)
         self.assertNotIn('not-for-history', result.result)
         self.assertIn('<untrusted_tool_history>', result.result)
         self.assertNotIn('other_read', result.result)

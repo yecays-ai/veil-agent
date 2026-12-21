@@ -36,7 +36,7 @@ def _clip_result(text, limit):
 
 _FACT_STATUS_DISPLAY = {
     'in_progress': ('[unconfirmed]', 'unconfirmed'),
-    'confirmation_required': ('[confirmed]', 'not executed (confirmation requested)'),
+    'confirmation_required': ('[reported]', 'confirmation requested by tool'),
     'succeeded': ('[confirmed]', 'succeeded'),
     'partial': ('[confirmed]', 'partial'),
     'stopped': ('[confirmed]', 'stopped'),
@@ -201,8 +201,6 @@ def side_effect_receipts(rows):
         name = row.get('canonical_name') or row['tool']
         if name in WINDOWS_WRITES or row.get('side_effect', name in SIDE_EFFECT_TOOLS or name.startswith('mcp__')):
             status = tool_fact_status(row, orphaned=orphaned)
-            if status == 'confirmation_required':
-                continue
             if status in ('succeeded', 'verified_executed') or (row.get('state') == '成功' and not orphaned):
                 yield row, False
             elif orphaned or status == 'unconfirmed' or row.get('state') == '部分完成':
@@ -296,7 +294,7 @@ def requires_replay_guard(name, arguments, side_effect):
 
 def _blocks_replay(row, orphaned, *, recovering):
     status = tool_fact_status(row, orphaned=orphaned)
-    if status in ('verified_not_executed', 'confirmation_required', 'failed', 'rejected'):
+    if status in ('verified_not_executed', 'failed', 'rejected'):
         return False
     state = row.get('state')
     if status in ('unconfirmed', 'in_progress', 'verified_executed') or state == '部分完成':
@@ -380,7 +378,8 @@ def action_replay_guard(store, character, long_tasks, *, autonomy, task_id, prio
         if row := replay_receipt(prior, names, arguments_hash, recovering=True):
             return ('This side effect was already completed or has an unconfirmed outcome in an '
                     'earlier attempt; check the recorded result before doing anything else. '
-                    + str(row.get('detail') or row.get('path') or '')[:600])
+                    + str((None if tool_fact_status(row) == 'confirmation_required' else row.get('detail'))
+                          or row.get('path') or '')[:600])
         return None
 
     return guard
